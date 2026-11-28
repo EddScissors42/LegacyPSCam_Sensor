@@ -41,12 +41,13 @@ DEFAULT_CONFIG = {
     "camera_x_range_m": 2.2,
     "camera_x_deadzone": 0.025,
     "camera_x_smoothing": 0.42,
-    "coach_assist_enabled": True,
-    "coach_assist_multiplier": 1.25,
+    "coach_assist_enabled": False,
+    "coach_assist_multiplier": 1.0,
     "coach_assist_max_m": 1.20,
-    "slot_snap_enabled": True,
-    "slot_snap_gain": 1.25,
+    "slot_snap_enabled": False,
+    "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
+    "tracking_tuning_version": 2,
     "face_follow_enabled": True,
     "face_follow_zoom": 1.22,
     "face_follow_smoothing": 0.20,
@@ -242,9 +243,42 @@ class ConfigManager:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     self.config.update(data)
+                if self._migrate_legacy_tracking_defaults(data):
+                    self.save()
             except Exception as e:
                 print(f"[WARN] Failed to load config: {e}. Using defaults.")
         return self.config
+
+    def _migrate_legacy_tracking_defaults(self, loaded_data: dict) -> bool:
+        """
+        One-time migration for existing AppData config.json files from v1 defaults
+        so users automatically receive true 1:1 Kinect lateral scale, depth_gain=0.80,
+        and 30+ FPS High preset without overwriting custom user overrides.
+        """
+        if int(loaded_data.get("tracking_tuning_version", 1)) >= 2:
+            return False
+        if abs(float(self.config.get("depth_gain", 0.80)) - 0.65) < 1e-4:
+            self.config["depth_gain"] = 0.80
+        if (
+            bool(self.config.get("coach_assist_enabled", False))
+            and abs(float(self.config.get("coach_assist_multiplier", 1.0)) - 1.25) < 1e-4
+        ):
+            self.config["coach_assist_enabled"] = False
+            self.config["coach_assist_multiplier"] = 1.0
+        if (
+            bool(self.config.get("slot_snap_enabled", False))
+            and abs(float(self.config.get("slot_snap_gain", 1.0)) - 1.25) < 1e-4
+        ):
+            self.config["slot_snap_enabled"] = False
+            self.config["slot_snap_gain"] = 1.0
+        if str(self.config.get("tracking_preset", "")).strip().lower() == "high":
+            if abs(float(self.config.get("smoothing_alpha", 0.65)) - 0.55) < 1e-4:
+                self.config["smoothing_alpha"] = 0.65
+            if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
+                self.config["infer_quality_mode"] = "auto"
+                self.config["adaptive_infer_scale"] = True
+        self.config["tracking_tuning_version"] = 2
+        return True
 
     def save(self):
         try:

@@ -643,11 +643,12 @@ class TestTrackingMath(unittest.TestCase):
             sway_vals.append(tx.update(p_sway, dt=dt_30))
         self.assertLess(max(sway_vals[6:]) - min(sway_vals[6:]), 0.025)
 
-        # Deliberate step to Slot Right (cam_x = 0.28 -> positive X) reaches > 0.40m within 15 frames (0.5s)
+        # Deliberate step to Slot Right (cam_x = 0.28 -> positive X, true 1:1 metric target ~0.43m)
         p_step = _make_standing_pose(0.28)
         for _ in range(15):
             off_step = tx.update(p_step, dt=dt_30)
-        self.assertGreater(off_step, 0.40)
+        self.assertGreater(off_step, 0.35)
+        self.assertLess(off_step, 0.45, "1:1 metric lateral scale must not overshoot real room width")
 
     def test_legacy10_x64_qpc_30hz_pacer_and_no_data_polling(self):
         import os

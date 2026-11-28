@@ -713,10 +713,10 @@ class CameraSpaceXTracker:
 
             target = centered * float(self.cfg.get('camera_x_range_m', 2.2))
 
-            if self.cfg.get('coach_assist_enabled', True):
-                target = target * float(self.cfg.get('coach_assist_multiplier', 1.25))
-                max_m = float(self.cfg.get('coach_assist_max_m', 1.20))
-                target = float(np.clip(target, -max_m, max_m))
+            if self.cfg.get('coach_assist_enabled', False):
+                target = target * float(self.cfg.get('coach_assist_multiplier', 1.0))
+            max_m = float(self.cfg.get('coach_assist_max_m', 1.20))
+            target = float(np.clip(target, -max_m, max_m))
 
             dt_sec = min(0.10, max(0.004, float(dt))) if (dt is not None and dt > 0.0005) else self.REF_DT
             max_step = max(0.05, 0.12 * (dt_sec / self.REF_DT))
@@ -876,14 +876,14 @@ def apply_slot_snap(joints, cfg=None):
     so scoring geometry remains unchanged while player selection becomes less
     ambiguous near slot boundaries.
     """
-    if cfg is not None and not cfg.get('slot_snap_enabled', True):
+    if cfg is None or not cfg.get('slot_snap_enabled', False):
         return joints
     if not joints:
         return joints
     arr = np.array(joints, dtype=np.float32)
     hip_x = float(arr[0, 0])
-    gain = float(cfg.get('slot_snap_gain', 1.25)) if cfg else 1.25
-    dead = float(cfg.get('slot_snap_deadzone', 0.06)) if cfg else 0.06
+    gain = float(cfg.get('slot_snap_gain', 1.0))
+    dead = float(cfg.get('slot_snap_deadzone', 0.06))
     if abs(hip_x) <= dead:
         target_x = hip_x
     else:
