@@ -205,12 +205,12 @@ class AdaptiveSmoother:
     """
     REF_DT = 1.0 / 30.0
     VEL_DEADZONE = 0.010       # Backwards-compatible constant
-    VEL_DEADZONE_XY = 0.075    # m/s on filtered XY velocity (absorbs residual stationary jitter)
+    VEL_DEADZONE_XY = 0.085    # m/s on filtered XY velocity (absorbs residual stationary jitter)
     VEL_DEADZONE_Z = 0.105     # m/s on filtered Z velocity (monocular Z has higher variance)
-    D_CUTOFF_XY = 1.0          # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
-    D_CUTOFF_Z = 0.85          # Hz: derivative low-pass cutoff for Z
-    BETA_XY = 6.5              # Hz / (m/s): cutoff slope for slow-to-medium precise XY motion
-    BETA_Z = 4.8               # Hz / (m/s): cutoff slope for Z motion
+    D_CUTOFF_XY = 1.05         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
+    D_CUTOFF_Z = 0.95          # Hz: derivative low-pass cutoff for Z
+    BETA_XY = 10.5             # Hz / (m/s): responsive slope cuts slow-move phase lag (~33-43ms)
+    BETA_Z = 7.5               # Hz / (m/s): cuts slow frontal Z phase lag for GestureDetectorDurango
     FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for genuine fast punches/swings
 
     def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15):
@@ -258,8 +258,8 @@ class AdaptiveSmoother:
     def _base_min_cutoffs(self) -> tuple[float, float]:
         """Maps user `base_alpha` [0.15..0.95] to resting One-Euro cutoff frequencies (Hz) for XY and Z."""
         a = min(0.95, max(0.15, self.base_alpha))
-        # Calibrated around base_alpha=0.55 -> 1.55 Hz XY / 1.05 Hz Z; 0.75 -> 2.15 Hz XY / 1.45 Hz Z
-        min_fc_xy = 0.70 + 1.90 * a
+        # Calibrated around base_alpha=0.55 -> 1.86 Hz XY / 1.27 Hz Z; 0.75 -> 2.21 Hz XY / 1.50 Hz Z
+        min_fc_xy = 0.90 + 1.75 * a
         min_fc_z = min_fc_xy * 0.68
         return min_fc_xy, min_fc_z
 
@@ -598,7 +598,7 @@ class SkeletonCalibrator:
 
         hip_h = float(self.cfg.get('hip_height_m', 1.0))
         baseline_z = float(self.cfg.get('baseline_z_m', 2.0))
-        depth_gain = float(self.cfg.get('depth_gain', 0.65))
+        depth_gain = float(self.cfg.get('depth_gain', 0.80))
 
         # Ground baseline Z to true physical stereo depth using robust torso median + slew-rate clamp
         # Prevents single-joint stereo outliers (walls/plain shirts) from causing whole-body Z jumps.

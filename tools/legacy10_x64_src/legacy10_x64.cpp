@@ -909,7 +909,7 @@ public:
         NUI_SKELETON_FRAME* /*pSkeletonFrame*/,
         const NUI_TRANSFORM_SMOOTH_PARAMETERS* /*pSmoothingParams*/
     ) override {
-        // Adaptive dynamic EMA smoothing is already applied by PoseTracker
+        // Adaptive One-Euro smoothing is already applied by PoseTracker
         return S_OK;
     }
 

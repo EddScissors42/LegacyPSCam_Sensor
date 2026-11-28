@@ -357,7 +357,7 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        _step_down_thresholds = (31.0, 38.0, 48.0)
+        _step_down_thresholds = (31.0, 33.5, 42.0)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
             self._slow_streak += 1

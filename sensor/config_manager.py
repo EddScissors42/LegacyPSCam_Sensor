@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
     "target_height_m": 1.75,
     "hip_height_m": 1.0,
     "baseline_z_m": 2.2,
-    "depth_gain": 0.65,
+    "depth_gain": 0.80,
     "auto_calibrate": True,
     "launch_pscam_tray": True,
     "show_hud": True,
