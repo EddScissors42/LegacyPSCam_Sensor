@@ -363,10 +363,11 @@ class AdaptiveSmoother:
                 eff_v_xy = max(0.0, speed_hat_xy - self.VEL_DEADZONE_XY)
                 eff_v_z = max(0.0, speed_hat_z - self.VEL_DEADZONE_Z)
 
-                # Instantaneous fast-attack boost only for genuine fast swings (> 2.2 m/s),
-                # never triggered by slow moves or ±2.5cm stationary jitter (~1.1 m/s).
+                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s XY) and intentional
+                # frontal Z thrusts (> 1.35 m/s Z, preserving Legacy Lab EnergyFactor / preventing PERFECT_MALUS)
+                # without triggering on slow moves or ±2.5cm stationary jitter.
                 fast_boost_xy = max(0.0, raw_speed_xy - self.FAST_ATTACK_MPS) * 4.0
-                fast_boost_z = max(0.0, raw_speed_z - (self.FAST_ATTACK_MPS * 1.15)) * 2.5
+                fast_boost_z = max(0.0, raw_speed_z - 1.35) * 3.5
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
                 fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
@@ -690,7 +691,10 @@ class SkeletonCalibrator:
 
         hip_h = float(self.cfg.get('hip_height_m', 1.0))
         baseline_z = float(self.cfg.get('baseline_z_m', 2.0))
-        depth_gain = float(self.cfg.get('depth_gain', 0.68))
+        depth_gain = float(self.cfg.get('depth_gain', 0.78))
+        # Calmer Z gain on torso anchor joints (Spine/Shoulders/Hips) curbs monocular Z breathing
+        # for pose_LocalOrientation while keeping full limb depth_gain on arms/legs for EnergyFactor.
+        torso_z_joints = (1, 2, 4, 8, 12, 16)
 
         # Ground baseline Z to true physical stereo depth using robust torso median + slew-rate clamp
         # Prevents single-joint stereo outliers (walls/plain shirts) from causing whole-body Z jumps.
@@ -726,7 +730,8 @@ class SkeletonCalibrator:
             # the robust torso stereo `baseline_z` (eliminates per-joint stereo patch popping on moving limbs).
             k_x = -(x - origin_x) * scale
             k_y = -(y - origin_y) * scale + hip_h
-            k_z = baseline_z + (z - origin_z) * scale * depth_gain
+            eff_dg = (depth_gain * 0.72) if idx in torso_z_joints else depth_gain
+            k_z = baseline_z + (z - origin_z) * scale * eff_dg
 
             # ALWAYS stabilize Head(3) Z depth (both monocular AND Stereo Vision):
             # Just Dance PC sizes its built-in face-framing avatar box inversely to Head.z.

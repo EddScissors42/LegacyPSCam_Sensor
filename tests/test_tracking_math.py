@@ -794,6 +794,42 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(statistics.mean(lags_ms), 18.0, f"Slow-ramp phase lag too high: {statistics.mean(lags_ms):.1f}ms")
         self.assertLess(statistics.median(angs_xy), 24.0, f"Slow-ramp XY direction jitter too high: {statistics.median(angs_xy):.1f}deg")
 
+    def test_frontal_z_energy_factor_preservation_and_calm_torso_depth(self):
+        import math
+        import statistics
+        from sensor.pose_filters import SkeletonCalibrator
+
+        # 1) SkeletonCalibrator damps torso Z breathing (0.72x) while preserving full limb depth_gain (0.78)
+        calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 0.78})
+        calib.is_calibrated = True
+        calib.scale = 1.0
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints[8] = (-0.20, -0.45, -0.20, 0.95)   # ShoulderRight (torso)
+        joints[11] = (-0.25, -0.20, -0.40, 0.95)  # HandRight (limb)
+        out_c = calib.transform(joints)
+        sh_dz = abs(out_c[8][2] - 2.2)
+        hd_dz = abs(out_c[11][2] - 2.2)
+        self.assertAlmostEqual(sh_dz, 0.20 * 0.78 * 0.72, delta=0.005)
+        self.assertAlmostEqual(hd_dz, 0.40 * 0.78, delta=0.005)
+
+        # 2) Frontal Z thrust (1.5 Hz, 0.35m Z amplitude) must retain >= 80% linear kinetic energy
+        #    so Legacy Lab's CurrentEnergyFactor does not falsely trigger PERFECT_MALUS.
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
+        dt = 1.0 / 30.0
+        gt_z, out_z = [], []
+        for k in range(80):
+            t = k * dt
+            z_true = 1.8 + 0.35 * math.sin(2.0 * math.pi * 1.5 * t)
+            gt_z.append(z_true)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[11] = (0.20, 1.25, 1.8 + (z_true - 1.8) * 0.78, 0.95)
+            out_z.append(s.apply(pose, dt=dt)[11][2])
+        gt_vz = [abs(gt_z[i] - gt_z[i - 1]) / dt for i in range(20, 80)]
+        ou_vz = [abs(out_z[i] - out_z[i - 1]) / dt for i in range(20, 80)]
+        e_ratio = statistics.mean(ou_vz) / statistics.mean(gt_vz)
+        # Input is scaled by depth_gain=0.78 (ceiling=0.780); >= 0.75 proves >96% filter pass-through
+        self.assertGreaterEqual(e_ratio, 0.75, f"Frontal Z energy ratio too low for EnergyFactor: {e_ratio:.3f}")
+
 
 if __name__ == "__main__":
     unittest.main()

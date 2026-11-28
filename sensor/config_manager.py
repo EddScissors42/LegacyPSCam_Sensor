@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
     "target_height_m": 1.75,
     "hip_height_m": 1.0,
     "baseline_z_m": 2.2,
-    "depth_gain": 0.68,
+    "depth_gain": 0.78,
     "auto_calibrate": True,
     "launch_pscam_tray": True,
     "show_hud": True,
@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     "slot_snap_enabled": False,
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
-    "tracking_tuning_version": 3,
+    "tracking_tuning_version": 4,
     "face_follow_enabled": True,
     "face_follow_zoom": 1.22,
     "face_follow_smoothing": 0.20,
@@ -256,7 +256,7 @@ class ConfigManager:
         and 30+ FPS High preset without overwriting custom user overrides.
         """
         ver = int(loaded_data.get("tracking_tuning_version", 1))
-        if ver >= 3:
+        if ver >= 4:
             return False
         if ver < 2:
             if (
@@ -277,10 +277,11 @@ class ConfigManager:
                 if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
                     self.config["infer_quality_mode"] = "auto"
                     self.config["adaptive_infer_scale"] = True
-        # v3: Calm monocular Z depth_gain (0.80 -> 0.68) to cut slow-move 3D direction jitter
-        if abs(float(self.config.get("depth_gain", 0.68)) - 0.80) < 1e-4 or abs(float(self.config.get("depth_gain", 0.68)) - 0.65) < 1e-4:
-            self.config["depth_gain"] = 0.68
-        self.config["tracking_tuning_version"] = 3
+        # v4: Differentiated torso/limb Z depth_gain=0.78 (torso 0.72x calm, limbs 1.0x for Legacy Lab EnergyFactor)
+        cur_dg = float(self.config.get("depth_gain", 0.78))
+        if any(abs(cur_dg - prev_def) < 1e-4 for prev_def in (0.65, 0.68, 0.80)):
+            self.config["depth_gain"] = 0.78
+        self.config["tracking_tuning_version"] = 4
         return True
 
     def save(self):
