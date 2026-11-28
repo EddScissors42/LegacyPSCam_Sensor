@@ -831,7 +831,7 @@ def test_project_structure():
     assert ui.CALIB_PRESETS["balanced"]["pose_model"] == "lite"
     assert ui.CALIB_PRESETS["balanced"]["tag"] == "RECOMMENDED"
     assert ui.CALIB_PRESETS["high"]["pose_model"] == "full"
-    assert ui.CALIB_PRESETS["high"]["infer_quality_mode"] == "high"
+    assert ui.CALIB_PRESETS["high"]["infer_quality_mode"] == "auto"
     assert all(p.get("icon", "") == "" for p in ui.CALIB_PRESETS.values()), "Preset metadata must not contain emojis"
     assert "stable" not in ui.CALIB_PRESETS, "Ultra Stable / Heavy preset must be removed"
     assert hasattr(ui, "generate_icons")

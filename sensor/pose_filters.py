@@ -192,35 +192,54 @@ class HandAnchorFilter:
 
 class AdaptiveSmoother:
     """
-    Dynamic Exponential Moving Average (EMA) filter with delta-time (dt) normalization
-    and decoupled XY / Z velocity response.
-    - Suppresses stationary micro-jitter (including on extremities like wrists/hands)
-      using a velocity deadzone and tighter resting Z-axis floor.
-    - Snaps instantly (alpha up to 0.96) on rapid dance swings & punches for zero lag.
+    Continuous-time 3D One-Euro Filter (Casiez et al.) with decoupled XY / Z filtered velocity
+    derivatives and delta-time (dt) invariance.
+    - Cancels alternating stationary & slow-move jitter via a low-pass filtered velocity derivative
+      (`d_cutoff = 1.0 Hz`), preventing false energy/force spikes in Just Dance 2021 / Legacy Lab.
+    - Tracks slow, precise continuous moves (0.10-0.60 m/s) smoothly without hard-deadzone velocity
+      pulsations or sign reversals.
+    - Snaps instantaneously (alpha up to 0.96) on rapid dance swings & punches (> 2.2 m/s) for zero lag.
     - Guards extremities against physically impossible 1-frame limb-swap teleports.
-    - Normalized to a 30 Hz reference tick (dt_ref = 1/30s) so 30/60/120 FPS cameras
-      exhibit identical physical smoothing time constants.
+    - Exact continuous-time exponential factor `1 - exp(-2*pi*fc*dt)` guarantees identical physical
+      smoothing time constants across 30 / 60 / 120 FPS.
     """
     REF_DT = 1.0 / 30.0
-    VEL_DEADZONE = 0.010  # 1.0 cm per 30Hz tick (~0.30 m/s): absorbs micro-jitter cleanly
+    VEL_DEADZONE = 0.010       # Backwards-compatible constant
+    VEL_DEADZONE_XY = 0.075    # m/s on filtered XY velocity (absorbs residual stationary jitter)
+    VEL_DEADZONE_Z = 0.105     # m/s on filtered Z velocity (monocular Z has higher variance)
+    D_CUTOFF_XY = 1.0          # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
+    D_CUTOFF_Z = 0.85          # Hz: derivative low-pass cutoff for Z
+    BETA_XY = 6.5              # Hz / (m/s): cutoff slope for slow-to-medium precise XY motion
+    BETA_Z = 4.8               # Hz / (m/s): cutoff slope for Z motion
+    FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for genuine fast punches/swings
 
     def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15):
         self.base_alpha = float(base_alpha)
         self.alpha_fast = float(alpha_fast)
         self.speed_threshold = float(speed_threshold)
         self.prev_joints = None
+        self.prev_raw_joints = None
+        self.prev_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
         self.last_pixel_time = None
 
     def reset(self):
         self.prev_joints = None
+        self.prev_raw_joints = None
+        self.prev_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
         self.last_pixel_time = None
 
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)
+
+    @staticmethod
+    def _cutoff_alpha(cutoff_hz: float, dt_sec: float) -> float:
+        """Exact continuous-time low-pass smoothing factor: 1 - exp(-2 * pi * fc * dt)."""
+        fc = max(0.05, float(cutoff_hz))
+        return 1.0 - math.exp(-2.0 * math.pi * fc * dt_sec)
 
     @classmethod
     def _dt_adjusted_alpha(cls, alpha_at_ref: float, dt_sec: float) -> float:
@@ -236,10 +255,20 @@ class AdaptiveSmoother:
             return a
         return 1.0 - (1.0 - a) ** (dt_sec / cls.REF_DT)
 
+    def _base_min_cutoffs(self) -> tuple[float, float]:
+        """Maps user `base_alpha` [0.15..0.95] to resting One-Euro cutoff frequencies (Hz) for XY and Z."""
+        a = min(0.95, max(0.15, self.base_alpha))
+        # Calibrated around base_alpha=0.55 -> 1.55 Hz XY / 1.05 Hz Z; 0.75 -> 2.15 Hz XY / 1.45 Hz Z
+        min_fc_xy = 0.70 + 1.90 * a
+        min_fc_z = min_fc_xy * 0.68
+        return min_fc_xy, min_fc_z
+
     def apply(self, joints, dt=None):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
             self.prev_joints = [tuple(j) for j in joints]
+            self.prev_raw_joints = [tuple(j) for j in joints]
+            self.prev_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.last_time = now
             return self.prev_joints
 
@@ -254,13 +283,20 @@ class AdaptiveSmoother:
             dt_sec = min(0.10, max(0.004, float(dt)))
         self.last_time = now
 
-        # Velocity scaling factor relative to 30 FPS reference (at 60 FPS, dt_scale ~ 2.0)
-        dt_scale = self.REF_DT / dt_sec
-        eff_thresh = max(1e-4, self.speed_threshold - self.VEL_DEADZONE)
-        # Tighter resting floor on monocular Z (higher variance than XY) while keeping fast punches instant
-        base_alpha_z = min(self.base_alpha * 0.72, 0.52)
+        inv_dt = 1.0 / dt_sec
+        # Derivative low-pass factors (continuous-time exact)
+        a_d_xy = self._cutoff_alpha(self.D_CUTOFF_XY, dt_sec)
+        a_d_z = self._cutoff_alpha(self.D_CUTOFF_Z, dt_sec)
+        min_fc_xy, min_fc_z = self._base_min_cutoffs()
+        # Slightly firmer resting cutoff on extremities (wrists/hands/feet) to suppress MediaPipe jitter
+        ext_min_fc_xy = min(min_fc_xy, 1.90)
+        ext_min_fc_z = min(min_fc_z, 1.25)
+
         # dt-scaled physical teleport guard (~10.5 m/s at 30 FPS = 0.35m/frame)
         glitch_disp = max(0.32, 0.35 * (dt_sec / self.REF_DT))
+        max_alpha_xy = min(0.98, max(self.alpha_fast, 0.50))
+        max_alpha_ext_xy = min(0.96, self.alpha_fast + 0.04)
+        max_alpha_ext_z = min(0.94, self.alpha_fast + 0.02)
 
         # Measure torso (HipCenter) displacement to distinguish genuine whole-body motion
         # from physically impossible 1-frame MediaPipe limb-swap teleport spikes.
@@ -269,47 +305,69 @@ class AdaptiveSmoother:
             h0, h1 = self.prev_joints[0], joints[0]
             hip_disp = math.sqrt((h1[0] - h0[0]) ** 2 + (h1[1] - h0[1]) ** 2 + (h1[2] - h0[2]) ** 2)
 
+        prev_raw_list = self.prev_raw_joints if (self.prev_raw_joints and len(self.prev_raw_joints) == len(joints)) else self.prev_joints
+        prev_vel_list = self.prev_vel if (self.prev_vel and len(self.prev_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+
         smoothed = []
-        for i, (curr, prev) in enumerate(zip(joints, self.prev_joints)):
+        next_vel = []
+        for i, (curr, prev, prev_raw, pvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
-            disp_xy = math.hypot(dx, dy)
-            disp_z = abs(dz)
             disp = math.sqrt(dx * dx + dy * dy + dz * dz)
 
-            norm_speed_xy = disp_xy * dt_scale
-            norm_speed_z = disp_z * dt_scale
+            # Raw input velocity (cancels alternating jitter to ~0 in the derivative LPF while
+            # responding immediately on the first tick of a smooth slow ramp!)
+            rvx = (curr[0] - prev_raw[0]) * inv_dt
+            rvy = (curr[1] - prev_raw[1]) * inv_dt
+            rvz = (curr[2] - prev_raw[2]) * inv_dt
 
-            # Deadzone-gated speed ratios prevent micro-jitter from inflating alpha
-            ratio_xy = min(1.0, max(0.0, (norm_speed_xy - self.VEL_DEADZONE) / eff_thresh))
-            ratio_z = min(1.0, max(0.0, (norm_speed_z - self.VEL_DEADZONE * 1.4) / eff_thresh))
+            is_glitch = (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
+            if is_glitch:
+                # Do not let a 1-frame teleport spike poison the velocity estimator
+                vx_hat, vy_hat, vz_hat = pvel
+                eff_alpha_xy = self._dt_adjusted_alpha(0.22, dt_sec)
+                eff_alpha_z = self._dt_adjusted_alpha(0.18, dt_sec)
+            else:
+                vx_hat = pvel[0] + a_d_xy * (rvx - pvel[0])
+                vy_hat = pvel[1] + a_d_xy * (rvy - pvel[1])
+                vz_hat = pvel[2] + a_d_z * (rvz - pvel[2])
 
-            alpha_ref_xy = self.base_alpha + ratio_xy * (self.alpha_fast - self.base_alpha)
-            alpha_ref_z = base_alpha_z + ratio_z * (self.alpha_fast - base_alpha_z)
+                speed_hat_xy = math.hypot(vx_hat, vy_hat)
+                speed_hat_z = abs(vz_hat)
+                raw_speed_xy = math.hypot(rvx, rvy)
+                raw_speed_z = abs(rvz)
 
-            if i in EXTREMITY_JOINTS:
-                # Guard against 1-frame MediaPipe L/R hand/foot swap glitches while hip is steady
-                if disp > glitch_disp and hip_disp < 0.12:
-                    alpha_ref_xy = min(alpha_ref_xy, 0.22)
-                    alpha_ref_z = min(alpha_ref_z, 0.18)
-                else:
-                    # Keep hands/feet calm on stationary holds (no resting 1.25x jitter boost),
-                    # while ramping up to 0.96 responsiveness as soon as a dance swing starts.
-                    rest_cap = min(self.base_alpha, 0.56)
-                    alpha_ref_xy = rest_cap + ratio_xy * (min(0.96, self.alpha_fast + 0.04) - rest_cap)
-                    alpha_ref_z = base_alpha_z + ratio_z * (min(0.94, self.alpha_fast + 0.02) - base_alpha_z)
+                eff_v_xy = max(0.0, speed_hat_xy - self.VEL_DEADZONE_XY)
+                eff_v_z = max(0.0, speed_hat_z - self.VEL_DEADZONE_Z)
 
-            eff_alpha_xy = self._dt_adjusted_alpha(alpha_ref_xy, dt_sec)
-            eff_alpha_z = self._dt_adjusted_alpha(alpha_ref_z, dt_sec)
+                # Instantaneous fast-attack boost only for genuine fast swings (> 2.2 m/s),
+                # never triggered by slow moves or ±2.5cm stationary jitter (~1.1 m/s).
+                fast_boost_xy = max(0.0, raw_speed_xy - self.FAST_ATTACK_MPS) * 3.5
+                fast_boost_z = max(0.0, raw_speed_z - (self.FAST_ATTACK_MPS * 1.15)) * 2.5
+
+                fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
+                fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
+
+                fc_xy = fc_base_xy + self.BETA_XY * eff_v_xy + fast_boost_xy
+                fc_z = fc_base_z + self.BETA_Z * eff_v_z + fast_boost_z
+
+                cap_xy = max_alpha_ext_xy if i in EXTREMITY_JOINTS else max_alpha_xy
+                cap_z = max_alpha_ext_z if i in EXTREMITY_JOINTS else max_alpha_xy
+
+                eff_alpha_xy = min(cap_xy, self._cutoff_alpha(fc_xy, dt_sec))
+                eff_alpha_z = min(cap_z, self._cutoff_alpha(fc_z, dt_sec))
 
             new_x = prev[0] + eff_alpha_xy * dx
             new_y = prev[1] + eff_alpha_xy * dy
             new_z = prev[2] + eff_alpha_z * dz
             new_conf = curr[3]
             smoothed.append((new_x, new_y, new_z, new_conf))
+            next_vel.append((vx_hat, vy_hat, vz_hat))
 
         self.prev_joints = smoothed
+        self.prev_raw_joints = [tuple(j) for j in joints]
+        self.prev_vel = next_vel
         return smoothed
 
     def apply_pixel(self, pixel_joints, frame_w=640, frame_h=480, dt=None):
@@ -601,7 +659,8 @@ class CameraSpaceXTracker:
     """
     Tracks player horizontal movement in 2D camera normalized coordinates
     and computes the lateral offset (dx in meters) to translate the 3D skeleton.
-    This enables dynamic dancer slot selection (Slots 1, 2, 3, 4) in Just Dance PC.
+    Uses a 1D continuous-time One-Euro filter so small stationary hip sway never injects
+    spurious lateral velocity into slow hand moves, while deliberate steps across Slots 1-4 remain responsive.
     """
     REF_DT = 1.0 / 30.0
 
@@ -609,10 +668,14 @@ class CameraSpaceXTracker:
         self.cfg = cfg or {}
         self.offset = 0.0
         self.valid = False
+        self._prev_target = 0.0
+        self._vel_x = 0.0
 
     def reset(self):
         self.offset = 0.0
         self.valid = False
+        self._prev_target = 0.0
+        self._vel_x = 0.0
 
     def update(self, norm, dt=None):
         if not self.cfg.get('camera_x_slot_tracking', True):
@@ -655,19 +718,26 @@ class CameraSpaceXTracker:
                 max_m = float(self.cfg.get('coach_assist_max_m', 1.20))
                 target = float(np.clip(target, -max_m, max_m))
 
-            alpha = float(np.clip(float(self.cfg.get('camera_x_smoothing', 0.42)), 0.05, 1.0))
-            if dt is not None and dt > 0.0005:
-                dt_sec = min(0.10, max(0.004, float(dt)))
-                eff_alpha = AdaptiveSmoother._dt_adjusted_alpha(alpha, dt_sec)
-                max_step = max(0.05, 0.12 * (dt_sec / self.REF_DT))
-            else:
-                eff_alpha = alpha
-                max_step = 0.12
+            dt_sec = min(0.10, max(0.004, float(dt))) if (dt is not None and dt > 0.0005) else self.REF_DT
+            max_step = max(0.05, 0.12 * (dt_sec / self.REF_DT))
 
             if not self.valid:
                 self.offset = target
+                self._prev_target = target
+                self._vel_x = 0.0
                 self.valid = True
             else:
+                # 1D One-Euro filter: calms small hip sway (~1.2 Hz floor) so slow hand poses stay
+                # uncontaminated, while deliberate walking across dancer slots opens cutoff rapidly.
+                raw_vx = (target - self._prev_target) / dt_sec
+                a_d = AdaptiveSmoother._cutoff_alpha(1.2, dt_sec)
+                self._vel_x = self._vel_x + a_d * (raw_vx - self._vel_x)
+                self._prev_target = target
+
+                eff_v = max(0.0, abs(self._vel_x) - 0.08)
+                fc_x = 1.2 + 4.0 * eff_v
+                eff_alpha = min(0.85, AdaptiveSmoother._cutoff_alpha(fc_x, dt_sec))
+
                 # Clamp single-frame lateral offset jump (prevents whole-body ping-pong on hip/shoulder flicker)
                 delta = float(np.clip(target - self.offset, -max_step, max_step))
                 self.offset = self.offset + delta * eff_alpha

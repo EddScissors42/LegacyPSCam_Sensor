@@ -100,8 +100,8 @@ class PoseTracker:
     # Maximum width fed into MediaPipe RGB conversion & segmentation tensor (aspect-preserving)
     INFER_MAX_W = 640
     INFER_MAX_W_2P = 640
-    # Adaptive 1P inference width ladder for low-end CPUs (never degrades fast 30-60 FPS PCs)
-    _ADAPTIVE_WIDTH_TIERS = (640, 384, 320)
+    # Adaptive 1P inference width ladder to sustain >= 30 FPS (above Kinect v1's 33ms pacer)
+    _ADAPTIVE_WIDTH_TIERS = (640, 480, 384, 320)
     _MORPH_KERNEL_SMALL = MORPH_KERNEL_SMALL
     _MORPH_KERNEL_LARGE = MORPH_KERNEL_LARGE
 
@@ -344,9 +344,9 @@ class PoseTracker:
 
     def _update_adaptive_infer_width(self, infer_ms: float) -> int:
         """
-        Adapts 1P MediaPipe input width (640 -> 384 -> 320) when CPU inference latency stays
-        above 48 ms (< ~20 FPS), matching the 320x240 native Kinect mask on low-end CPUs
-        while keeping fast 30-60 FPS PCs untouched at 640px.
+        Adapts 1P MediaPipe input width (640 -> 480 -> 384 -> 320) when CPU inference latency
+        exceeds 34 ms (< ~29.4 FPS), preventing below-30-FPS staircasing against Kinect v1's
+        33 ms pacer while keeping fast 30-60 FPS PCs untouched at 640px.
         """
         if not self._adaptive_infer_enabled or self.max_players >= 2:
             return self.INFER_MAX_W
@@ -357,7 +357,8 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        step_down_ms = 48.0 if self._adaptive_tier_idx == 0 else 58.0
+        _step_down_thresholds = (34.0, 42.0, 52.0)
+        step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
             self._slow_streak += 1
             self._fast_streak = 0

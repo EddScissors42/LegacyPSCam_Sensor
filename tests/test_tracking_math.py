@@ -261,13 +261,18 @@ class TestTrackingMath(unittest.TestCase):
             w = pt._update_adaptive_infer_width(15.0)
         self.assertEqual(w, 640)
 
-        # Overloaded CPU (110ms = ~9 FPS) steps down 640 -> 384 -> 320
+        # Sub-30 FPS CPU (38ms = 26 FPS, like Full AI under game load) steps down gently 640 -> 480
+        for _ in range(25):
+            w = pt._update_adaptive_infer_width(38.0)
+        self.assertEqual(w, 480)
+
+        # Overloaded CPU (110ms = ~9 FPS) steps down 480 -> 384 -> 320
         for _ in range(45):
             w = pt._update_adaptive_infer_width(110.0)
         self.assertEqual(w, 320)
 
-        # Recovered CPU (14ms) steps back up 320 -> 384 -> 640 cleanly with hysteresis
-        for _ in range(120):
+        # Recovered CPU (14ms) steps back up 320 -> 384 -> 480 -> 640 cleanly with hysteresis
+        for _ in range(160):
             w = pt._update_adaptive_infer_width(14.0)
         self.assertEqual(w, 640)
 
@@ -585,6 +590,64 @@ class TestTrackingMath(unittest.TestCase):
             self.assertFalse(blk_a, "0G free-fall must NEVER flip Sony DS4 accel to Block A")
             self.assertTrue(locked)
             self.assertEqual((ax_f, ay_f, az_f), (10, -20, 15))
+
+    def test_adaptive_smoother_slow_precise_ramp_and_22fps_jitter_suppression(self):
+        from sensor.pose_filters import CameraSpaceXTracker
+
+        # 1) Stationary held pose with +-2.5 cm alternating jitter at 22 FPS (dt=45ms, reproducing t=324s telemetry):
+        #    One-Euro filtered derivative must cancel alternating noise and cut jitter amplitude by > 60%.
+        s_jit = AdaptiveSmoother(base_alpha=0.65, alpha_fast=0.92, speed_threshold=0.15)
+        dt_22 = 0.045
+        ys_out = []
+        for k in range(30):
+            raw_y = 1.64 + (0.025 if (k % 2 == 0) else -0.025)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[11] = (0.0, raw_y, 1.50, 0.95)
+            out = s_jit.apply(pose, dt=dt_22)
+            ys_out.append(out[11][1])
+        steady_amp = 0.5 * (max(ys_out[10:]) - min(ys_out[10:]))
+        self.assertLess(
+            steady_amp, 0.010,
+            f"Held pose +-2.5cm jitter at 22 FPS must damp below +-1.0cm (got +-{steady_amp*100:.2f}cm)",
+        )
+
+        # 2) Slow precise continuous ramp (0.30 m/s in +X at 30 FPS, reproducing t=21s telemetry):
+        #    Must track monotonically (zero sign flips), smooth velocity, and small steady-state phase lag (< 2.5cm).
+        s_ramp = AdaptiveSmoother(base_alpha=0.65, alpha_fast=0.92, speed_threshold=0.15)
+        dt_30 = 1.0 / 30.0
+        xs_out = []
+        xs_raw = []
+        for k in range(30):
+            rx = 0.30 * (k * dt_30)
+            xs_raw.append(rx)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[11] = (rx, 1.20, 1.70, 0.95)
+            out = s_ramp.apply(pose, dt=dt_30)
+            xs_out.append(out[11][0])
+        vels = [(xs_out[i] - xs_out[i - 1]) / dt_30 for i in range(1, len(xs_out))]
+        self.assertTrue(all(v > 0.0 for v in vels), f"Slow continuous ramp must never reverse velocity: {vels}")
+        steady_vels = vels[10:]
+        self.assertGreater(min(steady_vels), 0.26, f"Slow ramp velocity dropped too low: {steady_vels}")
+        self.assertLess(max(steady_vels), 0.34, f"Slow ramp velocity spiked too high: {steady_vels}")
+        steady_lag_m = xs_raw[-1] - xs_out[-1]
+        self.assertLess(steady_lag_m, 0.025, f"Slow 0.30 m/s ramp lag too high: {steady_lag_m*100:.2f}cm")
+
+        # 3) CameraSpaceXTracker 1D One-Euro calms small hip sway while staying agile on deliberate lateral steps
+        tx = CameraSpaceXTracker(cfg={"camera_x_slot_tracking": True})
+        p_center = _make_standing_pose(0.50)
+        tx.update(p_center, dt=dt_30)
+        sway_vals = []
+        for k in range(20):
+            # +-3.5% hip sway around center (outside 2.5% deadzone)
+            p_sway = _make_standing_pose(0.50 + (0.035 if k % 2 == 0 else -0.035))
+            sway_vals.append(tx.update(p_sway, dt=dt_30))
+        self.assertLess(max(sway_vals[6:]) - min(sway_vals[6:]), 0.025)
+
+        # Deliberate step to Slot Right (cam_x = 0.28 -> positive X) reaches > 0.40m within 15 frames (0.5s)
+        p_step = _make_standing_pose(0.28)
+        for _ in range(15):
+            off_step = tx.update(p_step, dt=dt_30)
+        self.assertGreater(off_step, 0.40)
 
 
 if __name__ == "__main__":
