@@ -703,6 +703,30 @@ class TestTrackingMath(unittest.TestCase):
             self.assertGreaterEqual(dt_ms, 28, f"Timestamp delta too short: {res['dts']}")
             self.assertLessEqual(dt_ms, 40, f"Timestamp delta too long (GetTickCount64 jitter?): {res['dts']}")
 
+    def test_adaptive_smoother_prevents_hand_wrist_slingshot_on_fast_swing(self):
+        import math
+
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
+        pose0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        pose0[9] = (0.20, 1.25, 2.00, 0.95)   # ElbowRight
+        pose0[10] = (0.20, 1.00, 2.00, 0.95)  # WristRight (25cm forearm)
+        pose0[11] = (0.20, 0.90, 2.00, 0.95)  # HandRight (10cm past wrist)
+        s.apply(pose0, dt=1.0 / 30.0)
+
+        # Fast legitimate arm swing: wrist moves 30cm (< 35cm guard) while hand tip moves 38cm (> 35cm guard).
+        # Hand must NOT stall behind wrist (no 49cm stretch or 167deg backward fold!).
+        pose1 = list(pose0)
+        pose1[9] = (0.35, 1.35, 1.95, 0.95)
+        pose1[10] = (0.50, 1.00, 1.95, 0.95)
+        pose1[11] = (0.58, 0.90, 1.95, 0.95)
+        out = s.apply(pose1, dt=1.0 / 30.0)
+        hw_len = math.dist(out[11][:3], out[10][:3])
+        self.assertLessEqual(hw_len, 0.17, f"Hand stretched away from wrist during fast swing: {hw_len*100:.1f}cm")
+        ew = (out[10][0] - out[9][0], out[10][1] - out[9][1], out[10][2] - out[9][2])
+        hw = (out[11][0] - out[10][0], out[11][1] - out[10][1], out[11][2] - out[10][2])
+        dot = (ew[0] * hw[0] + ew[1] * hw[1] + ew[2] * hw[2]) / (math.dist(out[10][:3], out[9][:3]) * hw_len)
+        self.assertGreater(dot, -0.20, f"Hand folded backward against forearm (cos={dot:.2f})")
+
 
 if __name__ == "__main__":
     unittest.main()

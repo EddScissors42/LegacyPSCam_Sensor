@@ -323,6 +323,17 @@ class AdaptiveSmoother:
             rvz = (curr[2] - prev_raw[2]) * inv_dt
 
             is_glitch = (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
+            # If HandLeft(7)/HandRight(11) moves coherently with its own Wrist(6/10) during a fast arm swing
+            # (within anatomical hand length <= 0.18m of the new wrist), do NOT stall the hand behind the wrist!
+            if is_glitch and i in (7, 11):
+                wi = i - 1
+                cw = joints[wi]
+                pw = self.prev_joints[wi]
+                hw_curr = math.sqrt((curr[0] - cw[0]) ** 2 + (curr[1] - cw[1]) ** 2 + (curr[2] - cw[2]) ** 2)
+                w_disp = math.sqrt((cw[0] - pw[0]) ** 2 + (cw[1] - pw[1]) ** 2 + (cw[2] - pw[2]) ** 2)
+                if hw_curr <= 0.18 and w_disp <= glitch_disp and w_disp >= 0.15:
+                    is_glitch = False
+
             if is_glitch:
                 # Do not let a 1-frame teleport spike poison the velocity estimator
                 vx_hat, vy_hat, vz_hat = pvel
@@ -364,6 +375,42 @@ class AdaptiveSmoother:
             new_conf = curr[3]
             smoothed.append((new_x, new_y, new_z, new_conf))
             next_vel.append((vx_hat, vy_hat, vz_hat))
+
+        # Post-smoothing anatomical Wrist->Hand tether: prevents decoupled EMA/glitch damping
+        # between Wrist(6/10) and Hand(7/11) from ever stretching the hand >16cm or folding >98deg backward.
+        if len(smoothed) >= 12:
+            for ei, wi, hi in ((5, 6, 7), (9, 10, 11)):
+                el, wr, hd = smoothed[ei], smoothed[wi], smoothed[hi]
+                fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
+                f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
+                if 0.12 <= f_len <= 0.50:
+                    hdx, hdy, hdz = hd[0] - wr[0], hd[1] - wr[1], hd[2] - wr[2]
+                    h_len = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)
+                    ux, uy, uz = fdx / f_len, fdy / f_len, fdz / f_len
+                    changed = False
+                    nhx, nhy, nhz = hd[0], hd[1], hd[2]
+                    if h_len > 0.165:
+                        scale_h = 0.165 / h_len
+                        nhx = wr[0] + hdx * scale_h
+                        nhy = wr[1] + hdy * scale_h
+                        nhz = wr[2] + hdz * scale_h
+                        hdx, hdy, hdz = nhx - wr[0], nhy - wr[1], nhz - wr[2]
+                        h_len = 0.165
+                        changed = True
+                    if h_len > 1e-4:
+                        align = (hdx * ux + hdy * uy + hdz * uz) / h_len
+                        if align < -0.15:
+                            target_len = max(0.06, min(0.14, h_len))
+                            ex_x = wr[0] + ux * target_len
+                            ex_y = wr[1] + uy * target_len
+                            ex_z = wr[2] + uz * target_len
+                            pull = min(1.0, (-0.15 - align) / 0.65)
+                            nhx = nhx + (ex_x - nhx) * pull
+                            nhy = nhy + (ex_y - nhy) * pull
+                            nhz = nhz + (ex_z - nhz) * pull
+                            changed = True
+                    if changed:
+                        smoothed[hi] = (nhx, nhy, nhz, hd[3])
 
         self.prev_joints = smoothed
         self.prev_raw_joints = [tuple(j) for j in joints]
