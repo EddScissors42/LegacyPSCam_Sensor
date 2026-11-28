@@ -1017,9 +1017,23 @@ def test_telemetry_and_adaptive_benchmark():
         assert acc_c == (0, int(PSMOVE_ACCEL_COUNTS_PER_G), 0), f"Unexpected vertical accel mapping: {acc_c}"
         assert gyro_c == (0, int(PSMOVE_GYRO_COUNTS_PER_RAD_S), 0), f"Unexpected vertical gyro mapping: {gyro_c}"
 
+        # Default mode suppresses menu face buttons so the physical DS4 + virtual PS Move never double-fire
+        # (e.g. Square opening & immediately closing the Friends drawer in Legacy Lab)
+        btn_mask_default = buttons_dict_to_psmove_mask(
+            {"square": True, "cross": True, "circle": True, "options": True, "r1": True, "r2": True},
+            trigger_analog=240,
+        )
+        assert btn_mask_default & PSMOVE_BTN_MOVE
+        assert btn_mask_default & PSMOVE_BTN_TRIGGER
+        assert (btn_mask_default & PSMOVE_BTN_CROSS) == 0
+        assert (btn_mask_default & PSMOVE_BTN_CIRCLE) == 0
+        assert (btn_mask_default & PSMOVE_BTN_START) == 0
+
+        # Explicit full 1:1 mode still maps face/system buttons when requested
         btn_mask = buttons_dict_to_psmove_mask(
             {"cross": True, "circle": True, "options": True, "r2": True},
             trigger_analog=240,
+            include_menu_face_buttons=True,
         )
         assert btn_mask & PSMOVE_BTN_CROSS
         assert btn_mask & PSMOVE_BTN_MOVE
