@@ -1102,6 +1102,13 @@ class DS4Controller:
         gyro_bias_samples: List[Tuple[int, int, int]] = []
         gyro_bias_locked = False
 
+        # Anti-aliasing filter (35 Hz LPF) for 500+ Hz DS4 -> 100 Hz PS Move ZCM2 bridge
+        imu_lpf = DS4ImuAntiAliasFilter(cutoff_hz=35.0)
+        last_psmove_pub = 0.0
+        last_psmove_btn_mask = -1
+        last_psmove_trig = -1
+        last_psmove_batt = -1
+
         self.state.connected = True
         self.state.is_usb = self.is_usb
 
@@ -1289,23 +1296,40 @@ class DS4Controller:
             batt_level = min(100, (batt_byte & 0x0F) * 10)
             is_charging = bool(batt_byte & 0x10)
 
-            # Stream 6-axis IMU + buttons to PlayStation Move ZCM2 Shared Memory when active
+            # Stream anti-aliased 6-axis IMU + buttons to PlayStation Move ZCM2 Shared Memory
             if self._psmove_streaming:
-                acc_counts, gyro_counts = ds4_to_psmove_imu(
-                    (accel_ax, accel_ay, accel_az),
+                filt_accel, filt_gyro = imu_lpf.update(
+                    (raw_ax, raw_ay, raw_az),
                     (gx_rad, gy_rad, gz_rad),
-                    grip=self.psmove_grip,
+                    now,
                 )
                 btn_mask = buttons_dict_to_psmove_mask(curr_buttons, trigger_analog=trigger_val)
                 batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
-                psmove_bridge.write_state(
-                    active=True,
-                    accel_counts=acc_counts,
-                    gyro_counts=gyro_counts,
-                    buttons_mask=btn_mask,
-                    trigger_analog=trigger_val,
-                    battery_code=batt_code,
+                # Publish at 200 Hz (2x oversampled vs LegacyMove's 100 Hz pacer) OR immediately
+                # on any button/trigger/battery edge for 0 ms input latency and lower seqlock contention.
+                state_edge = (
+                    btn_mask != last_psmove_btn_mask
+                    or abs(trigger_val - last_psmove_trig) >= 4
+                    or batt_code != last_psmove_batt
                 )
+                if state_edge or (now - last_psmove_pub) >= 0.005:
+                    last_psmove_pub = now
+                    last_psmove_btn_mask = btn_mask
+                    last_psmove_trig = trigger_val
+                    last_psmove_batt = batt_code
+                    acc_counts, gyro_counts = ds4_to_psmove_imu(
+                        filt_accel,
+                        filt_gyro,
+                        grip=self.psmove_grip,
+                    )
+                    psmove_bridge.write_state(
+                        active=True,
+                        accel_counts=acc_counts,
+                        gyro_counts=gyro_counts,
+                        buttons_mask=btn_mask,
+                        trigger_analog=trigger_val,
+                        battery_code=batt_code,
+                    )
 
                 # Poll Game -> Sensor feedback (~30 Hz) to sync PS Move sphere RGB & rumble to DS4
                 if (now - last_fb_poll) >= 0.033:
@@ -1383,11 +1407,70 @@ class DS4Controller:
         if self.on_button_press is not None:
             self.on_button_press(btn)
 
+        # Suppress accidental palm/finger touchpad clicks from flooding session.log
+        # while dancing in PS Move mode (touchpad is unmapped in ZCM2).
+        if self._psmove_streaming and btn == "touchpad":
+            return
+
         try:
             from sensor.session_logger import get_session_logger
             get_session_logger().log_controller_button(btn.upper(), coach_id=0, action="press")
         except Exception:
             pass
+
+
+class DS4ImuAntiAliasFilter:
+    """
+    Continuous-time 1st-order anti-aliasing low-pass filter (fc = 35 Hz, tau ~= 4.55 ms)
+    for 500+ Hz DualShock 4 MEMS IMU streams before 100 Hz PS Move ZCM2 sampling.
+
+    Passes 0..15 Hz dance energy with >92% amplitude and <4.5 ms group delay while
+    attenuating 100..250 Hz mechanical/wrist-tremor noise that would otherwise alias
+    below the 50 Hz Nyquist frequency of the 100 Hz ZCM2 stream.
+    """
+
+    def __init__(self, cutoff_hz: float = 35.0) -> None:
+        self.cutoff_hz = max(5.0, float(cutoff_hz))
+        self.tau = 1.0 / (2.0 * math.pi * self.cutoff_hz)
+        self._ax: float = 0.0
+        self._ay: float = 0.0
+        self._az: float = 0.0
+        self._gx: float = 0.0
+        self._gy: float = 0.0
+        self._gz: float = 0.0
+        self._initialized: bool = False
+        self._last_ts: float = 0.0
+
+    def reset(self) -> None:
+        self._initialized = False
+        self._last_ts = 0.0
+
+    def update(
+        self,
+        accel_g: Tuple[float, float, float],
+        gyro_rad_s: Tuple[float, float, float],
+        now_s: float,
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+        ax, ay, az = float(accel_g[0]), float(accel_g[1]), float(accel_g[2])
+        gx, gy, gz = float(gyro_rad_s[0]), float(gyro_rad_s[1]), float(gyro_rad_s[2])
+        if not self._initialized or (now_s - self._last_ts) > 0.05 or now_s <= self._last_ts:
+            self._ax, self._ay, self._az = ax, ay, az
+            self._gx, self._gy, self._gz = gx, gy, gz
+            self._initialized = True
+            self._last_ts = now_s
+            return (ax, ay, az), (gx, gy, gz)
+
+        dt = max(0.0005, min(0.05, now_s - self._last_ts))
+        self._last_ts = now_s
+        alpha = dt / (self.tau + dt)
+        inv = 1.0 - alpha
+        self._ax = alpha * ax + inv * self._ax
+        self._ay = alpha * ay + inv * self._ay
+        self._az = alpha * az + inv * self._az
+        self._gx = alpha * gx + inv * self._gx
+        self._gy = alpha * gy + inv * self._gy
+        self._gz = alpha * gz + inv * self._gz
+        return (self._ax, self._ay, self._az), (self._gx, self._gy, self._gz)
 
 
 _global_ds4_controller: Optional[DS4Controller] = None

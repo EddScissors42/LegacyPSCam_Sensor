@@ -727,6 +727,34 @@ class TestTrackingMath(unittest.TestCase):
         dot = (ew[0] * hw[0] + ew[1] * hw[1] + ew[2] * hw[2]) / (math.dist(out[10][:3], out[9][:3]) * hw_len)
         self.assertGreater(dot, -0.20, f"Hand folded backward against forearm (cos={dot:.2f})")
 
+    def test_ds4_imu_antialias_filter_preserves_dance_band_and_rejects_hf_noise(self):
+        import math
+        from sensor.ds4_controller import DS4ImuAntiAliasFilter
+
+        lpf = DS4ImuAntiAliasFilter(cutoff_hz=35.0)
+        # 500 Hz stream (dt = 2 ms)
+        dt = 0.002
+        # 1) 5 Hz dance wave must pass with >95% amplitude after settling
+        peaks_5hz = []
+        for i in range(400):
+            t = i * dt
+            val = math.sin(2.0 * math.pi * 5.0 * t)
+            acc, gyro = lpf.update((val, 1.0, 0.0), (val, 0.0, 0.0), t)
+            if i >= 150:
+                peaks_5hz.append(abs(acc[0]))
+        self.assertGreater(max(peaks_5hz), 0.95, f"5 Hz dance signal attenuated too much: {max(peaks_5hz):.3f}")
+
+        # 2) 150 Hz mechanical vibration above 50 Hz Nyquist must be strongly attenuated (<0.30)
+        lpf.reset()
+        peaks_150hz = []
+        for i in range(400):
+            t = i * dt
+            val = math.sin(2.0 * math.pi * 150.0 * t)
+            acc, _ = lpf.update((val, 1.0, 0.0), (0.0, 0.0, 0.0), t)
+            if i >= 100:
+                peaks_150hz.append(abs(acc[0]))
+        self.assertLess(max(peaks_150hz), 0.30, f"150 Hz aliasing noise not attenuated enough: {max(peaks_150hz):.3f}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -277,15 +277,37 @@ struct VirtualHandleSlot {
     DWORD        lastCompletedBytes;
     DWORD        lastError;
 
-    // Report sequencing
+    // Report sequencing & QPC drift-free 100.0 Hz (10.000 ms) pacing
     uint8_t      seq4;
     uint16_t     ts16;
-    DWORD        lastReportTickMs;
+    LONGLONG     qpcFreq;
+    LONGLONG     periodQpc;
+    LONGLONG     startQpc;
+    LONGLONG     nextReportQpc;
 
     // 100 Hz pacer thread (active only while streaming handle is open)
     HANDLE       hStopEvent;
     HANDLE       hPacerThread;
 };
+
+static inline LONGLONG QueryQpcNow() {
+    LARGE_INTEGER li = {};
+    QueryPerformanceCounter(&li);
+    return li.QuadPart;
+}
+
+static inline LONGLONG QueryQpcFreq() {
+    LARGE_INTEGER li = {};
+    QueryPerformanceFrequency(&li);
+    return (li.QuadPart > 0) ? li.QuadPart : 10000000LL;
+}
+
+static inline uint16_t ComputeZcm2Ts16(LONGLONG nowQpc, LONGLONG startQpc, LONGLONG qpcFreq) {
+    LONGLONG elapsed = nowQpc - startQpc;
+    if (elapsed < 0) elapsed = 0;
+    uint64_t ms = (uint64_t)((elapsed * 1000LL) / qpcFreq);
+    return (uint16_t)(ms & 0xFFFFu);
+}
 
 static constexpr int kMaxVirtHandles = 8;
 static VirtualHandleSlot g_virtHandles[kMaxVirtHandles] = {};
@@ -518,11 +540,11 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         hStop = g_virtHandles[slotIdx].hStopEvent;
         LeaveCriticalSection(&g_lock);
 
-        if (!hStop || WaitForSingleObject(hStop, 2) == WAIT_OBJECT_0) {
+        if (!hStop || WaitForSingleObject(hStop, 1) == WAIT_OBJECT_0) {
             break;
         }
 
-        DWORD nowMs = GetTickCount();
+        LONGLONG nowQpc = QueryQpcNow();
         bool needService = false;
         EnterCriticalSection(&g_lock);
         if (slotIdx < 0 || slotIdx >= kMaxVirtHandles || !g_virtHandles[slotIdx].inUse) {
@@ -532,7 +554,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         {
             VirtualHandleSlot& slotCheck = g_virtHandles[slotIdx];
             if (slotCheck.readPending && slotCheck.readOv != nullptr &&
-                (nowMs - slotCheck.lastReportTickMs) >= 10u) {
+                nowQpc >= slotCheck.nextReportQpc) {
                 needService = true;
             }
         }
@@ -564,9 +586,14 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
                 slot.readOv->InternalHigh = 0;
                 eventToSignal = slot.readOv->hEvent;
             } else {
-                slot.lastReportTickMs = nowMs;
+                LONGLONG deliverQpc = QueryQpcNow();
+                slot.nextReportQpc += slot.periodQpc;
+                // Guard against burst catch-up if game stalled > 50 ms
+                if (deliverQpc - slot.nextReportQpc > slot.periodQpc * 5LL) {
+                    slot.nextReportQpc = deliverQpc + slot.periodQpc;
+                }
                 slot.seq4 = (uint8_t)((slot.seq4 + 1u) & 0x0Fu);
-                slot.ts16 = (uint16_t)(slot.ts16 + 10u);
+                slot.ts16 = ComputeZcm2Ts16(deliverQpc, slot.startQpc, slot.qpcFreq);
                 PackZcm2InputReport(slot.readBuf, slot.readBufLen, snap, slot.seq4, slot.ts16);
                 slot.readPending = false;
                 slot.lastCompletedBytes = (slot.readBufLen >= kReportLen) ? kReportLen : slot.readBufLen;
@@ -861,7 +888,11 @@ static HANDLE WINAPI Hook_CreateFileW(
                 slot.hToken = hToken;
                 slot.isStreaming = isStreaming;
                 slot.isOverlapped = isOverlapped;
-                slot.lastReportTickMs = GetTickCount() - 20u; // First report ready immediately
+                slot.qpcFreq = QueryQpcFreq();
+                slot.periodQpc = slot.qpcFreq / 100LL; // Exact 10.000 ms (100.0 Hz)
+                if (slot.periodQpc < 1LL) slot.periodQpc = 1LL;
+                slot.startQpc = QueryQpcNow();
+                slot.nextReportQpc = slot.startQpc; // First report ready immediately
                 slot.hStopEvent = hStop;
                 break;
             }
@@ -918,7 +949,7 @@ static BOOL WINAPI Hook_ReadFile(
         return FALSE;
     }
 
-    DWORD nowMs = GetTickCount();
+    LONGLONG nowQpc = QueryQpcNow();
     EnterCriticalSection(&g_lock);
     slot = FindVirtHandleLocked(hFile);
     if (!slot) {
@@ -933,11 +964,14 @@ static BOOL WINAPI Hook_ReadFile(
         return FALSE;
     }
 
-    // Immediate completion if >= 10 ms elapsed since previous report
-    if ((nowMs - slot->lastReportTickMs) >= 10u || lpOverlapped == nullptr) {
-        slot->lastReportTickMs = nowMs;
+    // Immediate completion if >= 10.000 ms QPC schedule reached (or synchronous read)
+    if (nowQpc >= slot->nextReportQpc || lpOverlapped == nullptr) {
+        slot->nextReportQpc += slot->periodQpc;
+        if (nowQpc - slot->nextReportQpc > slot->periodQpc * 5LL) {
+            slot->nextReportQpc = nowQpc + slot->periodQpc;
+        }
         slot->seq4 = (uint8_t)((slot->seq4 + 1u) & 0x0Fu);
-        slot->ts16 = (uint16_t)(slot->ts16 + 10u);
+        slot->ts16 = ComputeZcm2Ts16(nowQpc, slot->startQpc, slot->qpcFreq);
         PackZcm2InputReport(reinterpret_cast<uint8_t*>(lpBuffer), nNumberOfBytesToRead, snap, slot->seq4, slot->ts16);
         slot->readPending = false;
         slot->readOv = lpOverlapped;
