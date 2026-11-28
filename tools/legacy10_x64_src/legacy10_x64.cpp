@@ -474,9 +474,15 @@ static bool isDepthStreamType(NUI_IMAGE_TYPE t) {
 }
 
 static inline NUI_SKELETON_POSITION_TRACKING_STATE confToState(float conf) {
-    if (conf >= 0.50f) return NUI_SKELETON_POSITION_TRACKED;
-    if (conf >= 0.20f) return NUI_SKELETON_POSITION_INFERRED;
+    // >= 0.38 keeps real MediaPipe wrists/hands TRACKED during slow close-to-body poses
+    // without promoting synthesized occluded legs (conf=0.35) above INFERRED.
+    if (conf >= 0.38f) return NUI_SKELETON_POSITION_TRACKED;
+    if (conf >= 0.15f) return NUI_SKELETON_POSITION_INFERRED;
     return NUI_SKELETON_POSITION_NOT_TRACKED;
+}
+
+static inline float clampf(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
 // ============================================================================
@@ -498,7 +504,12 @@ class LegacyKinectSensor final : public INuiSensor {
 public:
     LegacyKinectSensor() : m_refCount(1) {
         InitializeCriticalSection(&m_cs);
-        m_startTickMs = GetTickCount64();
+        QueryPerformanceFrequency(&m_qpcFreq);
+        if (m_qpcFreq.QuadPart <= 0) {
+            m_qpcFreq.QuadPart = 10000000LL;
+        }
+        QueryPerformanceCounter(&m_qpcStart);
+        m_skelInternalEvent = CreateEventW(nullptr, FALSE, TRUE, nullptr);  // auto-reset, signaled for first frame
         m_connId   = SysAllocString(L"USB\\VID_045E&PID_02AE\\LEGACYPSCAM001");
         m_uniqueId = SysAllocString(L"LEGACYPSCAM001");
         m_audioId  = SysAllocString(L"LEGACYPSCAM_AUDIO001");
@@ -515,6 +526,10 @@ public:
 
     ~LegacyKinectSensor() {
         NuiShutdown();
+        if (m_skelInternalEvent) {
+            CloseHandle(m_skelInternalEvent);
+            m_skelInternalEvent = nullptr;
+        }
         if (m_tmpBgra) VirtualFree(m_tmpBgra, 0, MEM_RELEASE);
         if (m_tmpMask) VirtualFree(m_tmpMask, 0, MEM_RELEASE);
         if (m_connId) SysFreeString(m_connId);
@@ -697,7 +712,7 @@ public:
         fillStreamTexture(st, tex);
 
         memset(pImageFrame, 0, sizeof(NUI_IMAGE_FRAME));
-        pImageFrame->liTimeStamp.QuadPart  = static_cast<LONGLONG>(GetTickCount64() - m_startTickMs);
+        pImageFrame->liTimeStamp.QuadPart  = getElapsedMsQpc();
         pImageFrame->dwFrameNumber         = frameNum;
         pImageFrame->eImageType            = st.type;
         pImageFrame->eResolution           = st.resolution;
@@ -812,10 +827,24 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE NuiSkeletonGetNextFrame(
-        DWORD /*dwMillisecondsToWait*/,
+        DWORD dwMillisecondsToWait,
         NUI_SKELETON_FRAME* pSkeletonFrame
     ) override {
         if (!pSkeletonFrame) return E_POINTER;
+
+        // Enforce strict 30 Hz Kinect v1 frame pacing for both event-driven and polling callers:
+        // If no new 33.333ms pacer tick is ready yet, wait up to dwMillisecondsToWait (or return
+        // E_NUI_FRAME_NO_DATA when dwMillisecondsToWait == 0) so 60 FPS polling never sees duplicate v=0 frames.
+        if (InterlockedCompareExchange(&m_skelFrameReady, 0, 1) == 0) {
+            if (dwMillisecondsToWait == 0 || !m_skelInternalEvent) {
+                return E_NUI_FRAME_NO_DATA;
+            }
+            DWORD wr = WaitForSingleObject(m_skelInternalEvent, dwMillisecondsToWait);
+            if (wr != WAIT_OBJECT_0) {
+                return E_NUI_FRAME_NO_DATA;
+            }
+            InterlockedExchange(&m_skelFrameReady, 0);
+        }
 
         // Reset manual-reset skeleton event (CRITICAL: UbiArt waits on hNextSkeletonEvent;
         // without ResetEvent the game thread busy-spins at 1000 Hz and destroys move timing/scoring)
@@ -828,9 +857,10 @@ public:
         }
 
         DWORD frameNum = static_cast<DWORD>(InterlockedIncrement(&m_skelFrameNumber));
+        LONGLONG nowMs = nextMonotonicSkelTsMs();
 
         memset(pSkeletonFrame, 0, sizeof(NUI_SKELETON_FRAME));
-        pSkeletonFrame->liTimeStamp.QuadPart = static_cast<LONGLONG>(GetTickCount64() - m_startTickMs);
+        pSkeletonFrame->liTimeStamp.QuadPart = nowMs;
         pSkeletonFrame->dwFrameNumber        = frameNum;
         pSkeletonFrame->dwFlags              = 0;
         // Exact Kinect v1.8 & Legacy10.dll convention: floor plane normal +Y (D=0), gravity vector -Y
@@ -848,9 +878,12 @@ public:
         PoseBufferV2 v2{};
         if (readSeqlock(m_shmPoseV2, MAGIC_JDP2, v2)) {
             uint32_t mask = v2.hdr.tracked;
+            SharedJoint resolved[2][20];
+            bool activeSlots[2] = { (mask & 1u) != 0, (mask & 2u) != 0 };
+            resolveCoherentPoses(v2.hdr.seq, nowMs, activeSlots, v2.players, resolved);
             for (int p = 0; p < 2; ++p) {
-                if (mask & (1u << p)) {
-                    populateSkeletonSlot(pSkeletonFrame->SkeletonData[p], p, v2.players[p], coachOffsetX);
+                if (activeSlots[p]) {
+                    populateSkeletonSlot(pSkeletonFrame->SkeletonData[p], p, resolved[p], coachOffsetX);
                 }
             }
             return S_OK;
@@ -858,10 +891,17 @@ public:
 
         PoseBufferV1 v1{};
         if (readSeqlock(m_shmPoseV1, MAGIC_JDP1, v1) && v1.hdr.tracked != 0) {
-            populateSkeletonSlot(pSkeletonFrame->SkeletonData[0], 0, v1.joints, coachOffsetX);
+            SharedJoint src2[2][20] = {};
+            SharedJoint resolved[2][20] = {};
+            memcpy(src2[0], v1.joints, sizeof(SharedJoint) * 20);
+            bool activeSlots[2] = { true, false };
+            resolveCoherentPoses(v1.hdr.seq, nowMs, activeSlots, src2, resolved);
+            populateSkeletonSlot(pSkeletonFrame->SkeletonData[0], 0, resolved[0], coachOffsetX);
             return S_OK;
         }
 
+        m_hasLastPose[0] = false;
+        m_hasLastPose[1] = false;
         return S_OK;
     }
 
@@ -1054,14 +1094,122 @@ private:
         }
     }
 
+    LONGLONG getElapsedMsQpc() const {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        LONGLONG delta = now.QuadPart - m_qpcStart.QuadPart;
+        if (delta < 0) delta = 0;
+        return (delta * 1000LL) / m_qpcFreq.QuadPart;
+    }
+
+    LONGLONG nextMonotonicSkelTsMs() {
+        LONGLONG ts = getElapsedMsQpc();
+        EnterCriticalSection(&m_cs);
+        if (m_lastSkelTsMs >= 0 && ts <= m_lastSkelTsMs) {
+            ts = m_lastSkelTsMs + 1;
+        }
+        m_lastSkelTsMs = ts;
+        LeaveCriticalSection(&m_cs);
+        return ts;
+    }
+
+    // Smooth 1-tick micro-extrapolation bridge when the Python producer briefly slips below 30 FPS:
+    // prevents Just Dance 2021 from seeing alternating v=0 frozen ticks followed by 2x velocity spikes.
+    void resolveCoherentPoses(
+        uint32_t seq,
+        LONGLONG nowMs,
+        const bool activeSlots[2],
+        const SharedJoint src[2][20],
+        SharedJoint dst[2][20]
+    ) {
+        EnterCriticalSection(&m_cs);
+        bool isNewSeq = (!m_hasPoseSeq || seq != m_lastPoseSeq);
+        if (isNewSeq) {
+            float dtS = (m_hasPoseSeq && nowMs > m_lastPoseTsMs)
+                ? clampf(static_cast<float>(nowMs - m_lastPoseTsMs) * 0.001f, 0.015f, 0.100f)
+                : (1.0f / 30.0f);
+            float invDt = 1.0f / dtS;
+            for (int p = 0; p < 2; ++p) {
+                if (!activeSlots[p]) {
+                    m_hasLastPose[p] = false;
+                    continue;
+                }
+                for (int j = 0; j < 20; ++j) {
+                    dst[p][j] = src[p][j];
+                    if (m_hasLastPose[p]) {
+                        float vx = clampf((src[p][j].x - m_lastRawPose[p][j].x) * invDt, -3.0f, 3.0f);
+                        float vy = clampf((src[p][j].y - m_lastRawPose[p][j].y) * invDt, -3.0f, 3.0f);
+                        float vz = clampf((src[p][j].z - m_lastRawPose[p][j].z) * invDt, -2.0f, 2.0f);
+                        m_lastVel[p][j].x = 0.45f * m_lastVel[p][j].x + 0.55f * vx;
+                        m_lastVel[p][j].y = 0.45f * m_lastVel[p][j].y + 0.55f * vy;
+                        m_lastVel[p][j].z = 0.45f * m_lastVel[p][j].z + 0.55f * vz;
+                    } else {
+                        m_lastVel[p][j] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    }
+                    m_lastRawPose[p][j] = src[p][j];
+                }
+                m_hasLastPose[p] = true;
+            }
+            m_lastPoseSeq = seq;
+            m_lastPoseTsMs = nowMs;
+            m_hasPoseSeq = true;
+            m_repeatTicks = 0;
+        } else {
+            // Producer did not publish a fresh frame before this 33.33ms tick.
+            // Apply at most 1 gently damped micro-step (0.55 * vel * 33ms, capped at 2.5cm) to eliminate v=0 holes.
+            bool doBridge = (m_repeatTicks == 0);
+            m_repeatTicks++;
+            constexpr float kStepDt = 0.033333f;
+            for (int p = 0; p < 2; ++p) {
+                if (!activeSlots[p]) continue;
+                for (int j = 0; j < 20; ++j) {
+                    dst[p][j] = src[p][j];
+                    if (doBridge && m_hasLastPose[p]) {
+                        dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * 0.55f, -0.025f, 0.025f);
+                        dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * 0.55f, -0.025f, 0.025f);
+                        dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * 0.45f, -0.015f, 0.015f);
+                    }
+                }
+            }
+        }
+        LeaveCriticalSection(&m_cs);
+    }
+
     static DWORD WINAPI pacerThreadProc(LPVOID param) {
         LegacyKinectSensor* self = static_cast<LegacyKinectSensor*>(param);
-        // 30 FPS standard Kinect v1 pacer (33 ms) — required by Just Dance scoring engine
+        // Drift-free 30.000 FPS Kinect v1 pacer (33.333 ms exact via QueryPerformanceCounter)
         timeBeginPeriod(1);
+        LARGE_INTEGER freq = self->m_qpcFreq;
+        const LONGLONG frameTicks = freq.QuadPart / 30LL;
+        LARGE_INTEGER nextTick{};
+        QueryPerformanceCounter(&nextTick);
+
         while (self->m_pacerRunning) {
-            Sleep(33);
+            nextTick.QuadPart += frameTicks;
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            LONGLONG remTicks = nextTick.QuadPart - now.QuadPart;
+            if (remTicks > 0) {
+                DWORD sleepMs = static_cast<DWORD>((remTicks * 1000LL) / freq.QuadPart);
+                if (sleepMs > 1u) {
+                    Sleep(sleepMs - 1u);
+                }
+                // Sub-millisecond spin finish for jitter-free 33.333ms cadence
+                while (self->m_pacerRunning) {
+                    QueryPerformanceCounter(&now);
+                    if (now.QuadPart >= nextTick.QuadPart) break;
+                    SwitchToThread();
+                }
+            } else if (-remTicks > frameTicks * 3LL) {
+                // Resync cleanly after OS sleep / debugger pause
+                nextTick.QuadPart = now.QuadPart;
+            }
             if (!self->m_pacerRunning) break;
             InterlockedIncrement(&self->m_frameCounter);
+            InterlockedExchange(&self->m_skelFrameReady, 1);
+            if (self->m_skelInternalEvent) {
+                SetEvent(self->m_skelInternalEvent);
+            }
 
             EnterCriticalSection(&self->m_cs);
             for (int i = 0; i < MAX_STREAMS; ++i) {
@@ -1083,17 +1231,30 @@ private:
 
     volatile LONG     m_refCount;
     CRITICAL_SECTION  m_cs;
-    volatile bool     m_initialized     = false;
-    volatile bool     m_pacerRunning    = false;
-    HANDLE            m_pacerThread     = nullptr;
-    HANDLE            m_skelEvent       = nullptr;
-    HANDLE            m_frameEndEvent   = nullptr;
-    DWORD             m_initFlags       = 0;
-    DWORD             m_skelFlags       = 0;
-    LONG              m_elevation       = 0;
-    volatile LONG     m_frameCounter    = 0;
-    volatile LONG     m_skelFrameNumber = 0;
-    ULONGLONG         m_startTickMs     = 0;
+    volatile bool     m_initialized       = false;
+    volatile bool     m_pacerRunning      = false;
+    HANDLE            m_pacerThread       = nullptr;
+    HANDLE            m_skelEvent         = nullptr;
+    HANDLE            m_skelInternalEvent = nullptr;
+    HANDLE            m_frameEndEvent     = nullptr;
+    DWORD             m_initFlags         = 0;
+    DWORD             m_skelFlags         = 0;
+    LONG              m_elevation         = 0;
+    volatile LONG     m_frameCounter      = 0;
+    volatile LONG     m_skelFrameNumber   = 0;
+    volatile LONG     m_skelFrameReady    = 1;
+    LARGE_INTEGER     m_qpcFreq           = {};
+    LARGE_INTEGER     m_qpcStart          = {};
+    LONGLONG          m_lastSkelTsMs      = -1;
+
+    // Anti-stutter 1-tick velocity bridge state
+    bool              m_hasPoseSeq        = false;
+    uint32_t          m_lastPoseSeq       = 0;
+    LONGLONG          m_lastPoseTsMs      = 0;
+    int               m_repeatTicks       = 0;
+    bool              m_hasLastPose[2]    = {false, false};
+    SharedJoint       m_lastRawPose[2][20] = {};
+    SharedJoint       m_lastVel[2][20]     = {};
 
     BSTR m_connId   = nullptr;
     BSTR m_uniqueId = nullptr;

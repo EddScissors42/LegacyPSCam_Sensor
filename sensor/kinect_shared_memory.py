@@ -164,7 +164,6 @@ class KinectSharedMemory:
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
                 odd_written = False
-                self.mm.flush()
                 return True
             except Exception as e:
                 if odd_written and self.mm is not None:
@@ -263,7 +262,6 @@ class KinectMultiPoseSharedMemory:
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
                 odd_written = False
-                self.mm.flush()
                 return True
             except Exception as e:
                 if odd_written and self.mm is not None:
@@ -293,7 +291,6 @@ class KinectMultiPoseSharedMemory:
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
                 odd_written = False
-                self.mm.flush()
                 return True
             except Exception:
                 if odd_written and self.mm is not None:
@@ -460,7 +457,6 @@ class KinectImageSharedMemory:
                     self.mm_v1.seek(8)
                     self.mm_v1.write(struct.pack('<I', self.seq_v1))
                     v1_odd = False
-                    self.mm_v1.flush()
                     self.seq = self.seq_v1
 
                 # 4. Write JMI2 channel
@@ -484,7 +480,6 @@ class KinectImageSharedMemory:
                     self.mm_v2.seek(8)
                     self.mm_v2.write(struct.pack('<I', self.seq_v2))
                     v2_odd = False
-                    self.mm_v2.flush()
 
                 return True
             except Exception as e:
@@ -577,7 +572,6 @@ class KinectCoachXSharedMemory:
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
                 odd_written = False
-                self.mm.flush()
                 return True
             except Exception as e:
                 if odd_written and self.mm is not None:

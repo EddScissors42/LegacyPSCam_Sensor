@@ -357,7 +357,7 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        _step_down_thresholds = (34.0, 42.0, 52.0)
+        _step_down_thresholds = (31.0, 38.0, 48.0)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
             self._slow_streak += 1
@@ -617,11 +617,6 @@ class PoseTracker:
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp()
 
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
-        if self._adaptive_infer_enabled and self.max_players == 1:
-            # Measure strictly MediaPipe CPU inference latency (NEVER dt_infer / camera arrival wait),
-            # so 15-24 FPS Phone Camera or low-light webcams never falsely trigger 320p downscaling on fast CPUs.
-            infer_ms = (time.perf_counter() - t_infer_start) * 1000.0
-            self._update_adaptive_infer_width(infer_ms)
         valid_dets, raw_pose_count, norm_list = self._extract_valid_candidates(result, w, h)
 
         active_slots = self.slots[: self.max_players]
@@ -674,6 +669,13 @@ class PoseTracker:
         index_mask = compose_player_index_mask(
             players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
         )
+
+        if self._adaptive_infer_enabled and self.max_players == 1:
+            # Measure full per-frame tracker CPU cost (inference + stereo + filters + mask),
+            # strictly excluding camera arrival wait so 15-24 FPS cameras never falsely downscale
+            # while heavy Full AI sessions reliably step down to sustain >= 30 FPS.
+            total_cpu_ms = (time.perf_counter() - t_infer_start) * 1000.0
+            self._update_adaptive_infer_width(total_cpu_ms)
 
         return MultiPoseFrame(
             players=players_out,
