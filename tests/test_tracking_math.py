@@ -755,6 +755,45 @@ class TestTrackingMath(unittest.TestCase):
                 peaks_150hz.append(abs(acc[0]))
         self.assertLess(max(peaks_150hz), 0.30, f"150 Hz aliasing noise not attenuated enough: {max(peaks_150hz):.3f}")
 
+    def test_adaptive_smoother_2nd_order_holt_slow_move_direction_stability(self):
+        import math
+        import random
+        import statistics
+
+        random.seed(42)
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
+        dt = 1.0 / 30.0
+        # Noisy slow precise ramp (0.35 m/s X + 0.15 m/s Y, realistic MediaPipe Lite jitter: 8mm XY / 16mm Z)
+        outs = []
+        trues = []
+        for k in range(100):
+            tx, ty, tz = 0.35 * k * dt, 1.20 + 0.15 * k * dt, 1.80
+            trues.append((tx, ty, tz))
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[9] = (tx - 0.25, ty + 0.15, tz, 0.95)
+            pose[10] = (tx - 0.10, ty, tz, 0.95)
+            pose[11] = (tx + random.gauss(0, 0.008), ty + random.gauss(0, 0.008), tz + random.gauss(0, 0.016), 0.95)
+            out = s.apply(pose, dt=dt)
+            outs.append(out[11][:3])
+
+        ux, uy = 0.35 / math.hypot(0.35, 0.15), 0.15 / math.hypot(0.35, 0.15)
+        lags_ms = []
+        angs_xy = []
+        prev_v = None
+        for k in range(25, 98):
+            err = (trues[k][0] - outs[k][0]) * ux + (trues[k][1] - outs[k][1]) * uy
+            lags_ms.append(err / math.hypot(0.35, 0.15) * 1000.0)
+            vx = (outs[k][0] - outs[k - 1][0]) / dt
+            vy = (outs[k][1] - outs[k - 1][1]) / dt
+            vxy = math.hypot(vx, vy)
+            if prev_v is not None and vxy > 0.05 and prev_v[2] > 0.05:
+                d = max(-1.0, min(1.0, (vx * prev_v[0] + vy * prev_v[1]) / (vxy * prev_v[2])))
+                angs_xy.append(math.degrees(math.acos(d)))
+            prev_v = (vx, vy, vxy)
+
+        self.assertLess(statistics.mean(lags_ms), 18.0, f"Slow-ramp phase lag too high: {statistics.mean(lags_ms):.1f}ms")
+        self.assertLess(statistics.median(angs_xy), 24.0, f"Slow-ramp XY direction jitter too high: {statistics.median(angs_xy):.1f}deg")
+
 
 if __name__ == "__main__":
     unittest.main()

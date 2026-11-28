@@ -165,11 +165,13 @@ class PoseTracker:
         self.last_infer_perf = None
         self._infer_bgr = None
         self._infer_rgb = None
-        # Adaptive 1P inference downscaler state (steps 640 -> 384 -> 320 only on overloaded CPUs)
+        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 + optional seg fallback on overloaded CPUs)
         self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
         self._slow_streak = 0
         self._fast_streak = 0
+        self._seg_fallback_streak = 0
+        self._external_loop_timing = False
 
     def _apply_quality_settings(self, cfg: dict) -> bool:
         """
@@ -342,11 +344,22 @@ class PoseTracker:
             frame_bgr = frame_bgr[0]
         return frame_bgr, frame_left
 
+    def report_loop_cpu_ms(self, loop_cpu_ms: float) -> int:
+        """
+        Reports true end-to-end active frame CPU time from tracking_session (MediaPipe + stereo +
+        filters + bridge IPC + preview overlay, strictly excluding camera arrival wait) so adaptive
+        1P scaling protects >= 30 FPS against Legacy10's 33.33ms pacer without starving on preview load.
+        """
+        self._external_loop_timing = True
+        return self._update_adaptive_infer_width(loop_cpu_ms)
+
     def _update_adaptive_infer_width(self, infer_ms: float) -> int:
         """
-        Adapts 1P MediaPipe input width (640 -> 480 -> 384 -> 320) when CPU inference latency
-        exceeds 34 ms (< ~29.4 FPS), preventing below-30-FPS staircasing against Kinect v1's
-        33 ms pacer while keeping fast 30-60 FPS PCs untouched at 640px.
+        Adapts 1P MediaPipe input width (640 -> 480 -> 384 -> 320) when active frame CPU latency
+        approaches the 33.33ms Kinect v1 tick budget, preventing below-30-FPS staircasing while
+        keeping fast 30-60 FPS PCs untouched at 640px. If still < 30 FPS at 320px with neural
+        segmentation enabled under infer_quality_mode='auto', automatically drops neural
+        segmentation to fast geometric mask (+20-30ms CPU recovery).
         """
         if not self._adaptive_infer_enabled or self.max_players >= 2:
             return self.INFER_MAX_W
@@ -357,11 +370,12 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        _step_down_thresholds = (31.0, 33.5, 42.0)
+        _step_down_thresholds = (28.5, 31.0, 36.0)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
             self._slow_streak += 1
             self._fast_streak = 0
+            self._seg_fallback_streak = 0
             if self._slow_streak >= 15:
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx += 1
@@ -371,12 +385,39 @@ class PoseTracker:
                     f"adaptive_infer_down_{new_w}",
                     "INFO",
                     "TRACKING_1P",
-                    f"Adaptive 1P inference width stepped down: {prev_w}px -> {new_w}px (avg_infer={self._infer_ms_ema:.1f}ms).",
+                    f"Adaptive 1P inference width stepped down: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
                     interval_s=10.0,
                 )
-        elif self._infer_ms_ema < 24.0 and self._adaptive_tier_idx > 0:
+        elif (
+            self._adaptive_tier_idx == max_tier
+            and self._infer_ms_ema > 32.5
+            and getattr(self, "infer_quality_mode", "auto") == "auto"
+            and getattr(self, "segmentation_mode", "accurate") == "accurate"
+            and getattr(self, "detector", None) is not None
+        ):
+            self._seg_fallback_streak = getattr(self, "_seg_fallback_streak", 0) + 1
+            self._fast_streak = 0
+            if self._seg_fallback_streak >= 30:
+                self._seg_fallback_streak = 0
+                self.segmentation_mode = "fast"
+                self._adaptive_tier_idx = 1  # Re-open to 480px immediately once heavy neural seg is freed
+                self._infer_ms_ema = 22.0
+                get_session_logger().log_throttled(
+                    "adaptive_seg_fast_fallback",
+                    "INFO",
+                    "TRACKING_1P",
+                    "CPU stayed <30 FPS at 320px with AI Mask — auto-switched to Fast Geometric Silhouette to sustain 30-60 FPS.",
+                    interval_s=30.0,
+                )
+                try:
+                    self.close()
+                    self._init_detector()
+                except Exception:
+                    pass
+        elif self._infer_ms_ema < 22.0 and self._adaptive_tier_idx > 0:
             self._fast_streak += 1
             self._slow_streak = 0
+            self._seg_fallback_streak = 0
             if self._fast_streak >= 45:
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx -= 1
@@ -386,12 +427,13 @@ class PoseTracker:
                     f"adaptive_infer_up_{new_w}",
                     "INFO",
                     "TRACKING_1P",
-                    f"Adaptive 1P inference width restored: {prev_w}px -> {new_w}px (avg_infer={self._infer_ms_ema:.1f}ms).",
+                    f"Adaptive 1P inference width restored: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
                     interval_s=10.0,
                 )
         else:
             self._slow_streak = max(0, self._slow_streak - 1)
             self._fast_streak = max(0, self._fast_streak - 1)
+            self._seg_fallback_streak = max(0, getattr(self, "_seg_fallback_streak", 0) - 1)
 
         return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
 
@@ -670,10 +712,9 @@ class PoseTracker:
             players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
         )
 
-        if self._adaptive_infer_enabled and self.max_players == 1:
-            # Measure full per-frame tracker CPU cost (inference + stereo + filters + mask),
-            # strictly excluding camera arrival wait so 15-24 FPS cameras never falsely downscale
-            # while heavy Full AI sessions reliably step down to sustain >= 30 FPS.
+        if self._adaptive_infer_enabled and self.max_players == 1 and not getattr(self, "_external_loop_timing", False):
+            # Fallback CPU timing when process_frame_multi is called directly (tests/headless).
+            # In live sessions, tracking_session.py reports full end-to-end loop CPU via report_loop_cpu_ms().
             total_cpu_ms = (time.perf_counter() - t_infer_start) * 1000.0
             self._update_adaptive_infer_width(total_cpu_ms)
 

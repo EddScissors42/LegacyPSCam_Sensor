@@ -880,7 +880,7 @@ public:
             uint32_t mask = v2.hdr.tracked;
             SharedJoint resolved[2][20];
             bool activeSlots[2] = { (mask & 1u) != 0, (mask & 2u) != 0 };
-            resolveCoherentPoses(v2.hdr.seq, nowMs, activeSlots, v2.players, resolved);
+            resolveCoherentPoses(v2.hdr.seq, v2.hdr.timestamp_ms, nowMs, activeSlots, v2.players, resolved);
             for (int p = 0; p < 2; ++p) {
                 if (activeSlots[p]) {
                     populateSkeletonSlot(pSkeletonFrame->SkeletonData[p], p, resolved[p], coachOffsetX);
@@ -895,7 +895,7 @@ public:
             SharedJoint resolved[2][20] = {};
             memcpy(src2[0], v1.joints, sizeof(SharedJoint) * 20);
             bool activeSlots[2] = { true, false };
-            resolveCoherentPoses(v1.hdr.seq, nowMs, activeSlots, src2, resolved);
+            resolveCoherentPoses(v1.hdr.seq, v1.hdr.timestamp_ms, nowMs, activeSlots, src2, resolved);
             populateSkeletonSlot(pSkeletonFrame->SkeletonData[0], 0, resolved[0], coachOffsetX);
             return S_OK;
         }
@@ -1114,9 +1114,11 @@ private:
     }
 
     // Smooth 1-tick micro-extrapolation bridge when the Python producer briefly slips below 30 FPS:
+    // uses the producer's actual shared-memory timestamp for accurate velocity estimation and
     // prevents Just Dance 2021 from seeing alternating v=0 frozen ticks followed by 2x velocity spikes.
     void resolveCoherentPoses(
         uint32_t seq,
+        uint64_t producerTsMs,
         LONGLONG nowMs,
         const bool activeSlots[2],
         const SharedJoint src[2][20],
@@ -1125,9 +1127,14 @@ private:
         EnterCriticalSection(&m_cs);
         bool isNewSeq = (!m_hasPoseSeq || seq != m_lastPoseSeq);
         if (isNewSeq) {
-            float dtS = (m_hasPoseSeq && nowMs > m_lastPoseTsMs)
-                ? clampf(static_cast<float>(nowMs - m_lastPoseTsMs) * 0.001f, 0.015f, 0.100f)
-                : (1.0f / 30.0f);
+            float dtS = (1.0f / 30.0f);
+            if (m_hasPoseSeq) {
+                if (producerTsMs > m_lastProducerTsMs && (producerTsMs - m_lastProducerTsMs) <= 250u) {
+                    dtS = clampf(static_cast<float>(producerTsMs - m_lastProducerTsMs) * 0.001f, 0.012f, 0.100f);
+                } else if (nowMs > m_lastPoseTsMs) {
+                    dtS = clampf(static_cast<float>(nowMs - m_lastPoseTsMs) * 0.001f, 0.015f, 0.100f);
+                }
+            }
             float invDt = 1.0f / dtS;
             for (int p = 0; p < 2; ++p) {
                 if (!activeSlots[p]) {
@@ -1151,12 +1158,14 @@ private:
                 m_hasLastPose[p] = true;
             }
             m_lastPoseSeq = seq;
+            m_lastProducerTsMs = producerTsMs;
             m_lastPoseTsMs = nowMs;
             m_hasPoseSeq = true;
             m_repeatTicks = 0;
         } else {
             // Producer did not publish a fresh frame before this 33.33ms tick.
-            // Apply at most 1 gently damped micro-step (0.55 * vel * 33ms, capped at 2.5cm) to eliminate v=0 holes.
+            // Apply at most 1 gently damped micro-step (0.45 * vel * 33ms, capped at 2.0cm) to eliminate v=0 holes
+            // without overshooting slow precise reversals.
             bool doBridge = (m_repeatTicks == 0);
             m_repeatTicks++;
             constexpr float kStepDt = 0.033333f;
@@ -1165,9 +1174,9 @@ private:
                 for (int j = 0; j < 20; ++j) {
                     dst[p][j] = src[p][j];
                     if (doBridge && m_hasLastPose[p]) {
-                        dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * 0.55f, -0.025f, 0.025f);
-                        dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * 0.55f, -0.025f, 0.025f);
-                        dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * 0.45f, -0.015f, 0.015f);
+                        dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * 0.45f, -0.020f, 0.020f);
+                        dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * 0.45f, -0.020f, 0.020f);
+                        dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * 0.35f, -0.012f, 0.012f);
                     }
                 }
             }
@@ -1250,6 +1259,7 @@ private:
     // Anti-stutter 1-tick velocity bridge state
     bool              m_hasPoseSeq        = false;
     uint32_t          m_lastPoseSeq       = 0;
+    uint64_t          m_lastProducerTsMs  = 0;
     LONGLONG          m_lastPoseTsMs      = 0;
     int               m_repeatTicks       = 0;
     bool              m_hasLastPose[2]    = {false, false};

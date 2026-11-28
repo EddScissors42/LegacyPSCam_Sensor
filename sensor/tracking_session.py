@@ -468,6 +468,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 time.sleep(0.0015)
                 continue
 
+            t_loop_cpu_start = time.perf_counter()
             frame_secondary = None
             if getattr(tracker, "stereo_mode", "disabled") != "disabled":
                 if ps4_eye == "left":
@@ -667,6 +668,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     )
 
                 cv2.imshow(window_name, display_frame)
+
+            # Report full active loop CPU (MediaPipe + stereo + filters + IPC + preview, excluding camera wait)
+            # so adaptive 1P resolution/silhouette protection reliably holds >= 30 FPS above Legacy10's 33ms pacer.
+            loop_cpu_ms = (time.perf_counter() - t_loop_cpu_start) * 1000.0
+            tracker.report_loop_cpu_ms(loop_cpu_ms)
 
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord('q'), ord('Q')):  # ESC or Q

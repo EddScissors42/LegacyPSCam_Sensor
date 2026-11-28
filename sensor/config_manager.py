@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
     "target_height_m": 1.75,
     "hip_height_m": 1.0,
     "baseline_z_m": 2.2,
-    "depth_gain": 0.80,
+    "depth_gain": 0.68,
     "auto_calibrate": True,
     "launch_pscam_tray": True,
     "show_hud": True,
@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     "slot_snap_enabled": False,
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
-    "tracking_tuning_version": 2,
+    "tracking_tuning_version": 3,
     "face_follow_enabled": True,
     "face_follow_zoom": 1.22,
     "face_follow_smoothing": 0.20,
@@ -251,33 +251,36 @@ class ConfigManager:
 
     def _migrate_legacy_tracking_defaults(self, loaded_data: dict) -> bool:
         """
-        One-time migration for existing AppData config.json files from v1 defaults
-        so users automatically receive true 1:1 Kinect lateral scale, depth_gain=0.80,
+        One-time migration for existing AppData config.json files so users automatically
+        receive true 1:1 Kinect lateral scale, calibrated monocular depth_gain=0.68,
         and 30+ FPS High preset without overwriting custom user overrides.
         """
-        if int(loaded_data.get("tracking_tuning_version", 1)) >= 2:
+        ver = int(loaded_data.get("tracking_tuning_version", 1))
+        if ver >= 3:
             return False
-        if abs(float(self.config.get("depth_gain", 0.80)) - 0.65) < 1e-4:
-            self.config["depth_gain"] = 0.80
-        if (
-            bool(self.config.get("coach_assist_enabled", False))
-            and abs(float(self.config.get("coach_assist_multiplier", 1.0)) - 1.25) < 1e-4
-        ):
-            self.config["coach_assist_enabled"] = False
-            self.config["coach_assist_multiplier"] = 1.0
-        if (
-            bool(self.config.get("slot_snap_enabled", False))
-            and abs(float(self.config.get("slot_snap_gain", 1.0)) - 1.25) < 1e-4
-        ):
-            self.config["slot_snap_enabled"] = False
-            self.config["slot_snap_gain"] = 1.0
-        if str(self.config.get("tracking_preset", "")).strip().lower() == "high":
-            if abs(float(self.config.get("smoothing_alpha", 0.65)) - 0.55) < 1e-4:
-                self.config["smoothing_alpha"] = 0.65
-            if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
-                self.config["infer_quality_mode"] = "auto"
-                self.config["adaptive_infer_scale"] = True
-        self.config["tracking_tuning_version"] = 2
+        if ver < 2:
+            if (
+                bool(self.config.get("coach_assist_enabled", False))
+                and abs(float(self.config.get("coach_assist_multiplier", 1.0)) - 1.25) < 1e-4
+            ):
+                self.config["coach_assist_enabled"] = False
+                self.config["coach_assist_multiplier"] = 1.0
+            if (
+                bool(self.config.get("slot_snap_enabled", False))
+                and abs(float(self.config.get("slot_snap_gain", 1.0)) - 1.25) < 1e-4
+            ):
+                self.config["slot_snap_enabled"] = False
+                self.config["slot_snap_gain"] = 1.0
+            if str(self.config.get("tracking_preset", "")).strip().lower() == "high":
+                if abs(float(self.config.get("smoothing_alpha", 0.65)) - 0.55) < 1e-4:
+                    self.config["smoothing_alpha"] = 0.65
+                if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
+                    self.config["infer_quality_mode"] = "auto"
+                    self.config["adaptive_infer_scale"] = True
+        # v3: Calm monocular Z depth_gain (0.80 -> 0.68) to cut slow-move 3D direction jitter
+        if abs(float(self.config.get("depth_gain", 0.68)) - 0.80) < 1e-4 or abs(float(self.config.get("depth_gain", 0.68)) - 0.65) < 1e-4:
+            self.config["depth_gain"] = 0.68
+        self.config["tracking_tuning_version"] = 3
         return True
 
     def save(self):
