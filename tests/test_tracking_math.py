@@ -1010,12 +1010,15 @@ class TestTrackingMath(unittest.TestCase):
         pt._apply_low_light_gamma(bright)
         self.assertEqual(int(bright[0, 0, 1]), 140, "Well-lit frame must remain untouched")
 
-        # 4) Spatial Debug Overlay ([D] key) renders cleanly without mutating when off
+        # 4) Spatial Debug Overlay ([D] key) renders gloves, EnergyFactor bar & radar cleanly
         from sensor.tracking_overlay import TrackingOverlay
         ov = TrackingOverlay(show_hud=True)
         self.assertFalse(ov.debug_overlay)
         self.assertTrue(ov.toggle_debug())
         canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        px_mock = [(320, 240, 0.95) for _ in range(20)]
+        px_mock[6], px_mock[7] = (220, 250, 0.90), (200, 270, 0.90)
+        px_mock[10], px_mock[11] = (420, 250, 0.95), (440, 270, 0.95)
         out_dbg = ov.draw_spatial_debug(
             canvas,
             kinect_joints=clean,
@@ -1023,9 +1026,13 @@ class TestTrackingMath(unittest.TestCase):
             depth_source="STEREO",
             stereo_lean_m=-0.06,
             low_light_gamma=0.72,
+            pixel_joints=px_mock,
+            camera_pitch_deg=-5.5,
         )
         self.assertEqual(out_dbg.shape, (480, 640, 3))
         self.assertGreater(int(out_dbg.sum()), 0)
+        # Verify hand glove region around Right hand (440, 270) was visibly rendered
+        self.assertGreater(int(out_dbg[255:285, 425:455].sum()), 0)
 
     def test_camera_pitch_floor_plane_leveling(self):
         import math

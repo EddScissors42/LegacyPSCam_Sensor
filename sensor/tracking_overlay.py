@@ -126,6 +126,13 @@ class TrackingOverlay:
         self._warned_silhouette_err = False
         self._last_mode_switch_time = 0.0
         self._mode_switch_text = ""
+        # Live CurrentEnergyFactor / force telemetry state for [D] debug overlay
+        self._dbg_prev_hr = None
+        self._dbg_prev_vr = None
+        self._dbg_prev_t = None
+        self._dbg_speed_ema = 0.0
+        self._dbg_energy_ema = 0.0
+        self._dbg_accel_g_ema = 0.0
 
     def toggle_debug(self) -> bool:
         """Toggles the spatial debug overlay ([D] key: floor grid, top-down X/Z radar, body cache)."""
@@ -166,14 +173,19 @@ class TrackingOverlay:
         depth_source: str = "MONO-SCALE",
         stereo_lean_m: float = 0.0,
         low_light_gamma: float = 1.0,
+        pixel_joints: Optional[List[Tuple[float, float, float]]] = None,
+        camera_pitch_deg: float = 0.0,
     ) -> np.ndarray:
         """
-        Renders lightweight (< 0.2 ms) spatial debug guides strictly on the preview window ([D] key):
+        Renders lightweight (< 0.3 ms) spatial debug guides strictly on the preview window ([D] key):
           1. Safe framing margin (4% inset) & subtle 4-slot lateral dividers.
           2. Detected floor horizon line (`floor_y_norm`) with perspective play-zone trapezoid.
-          3. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
+          3. Just Dance-style glowing Hand Gloves ("Luvas") on Left & Right hands (color-coded for
+             TRACKED vs INFERRED state and pulsing with live hand energy).
+          4. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
              ideal Kinect play-zone [1.75m..3.40m], torso position, and frontal hand reach.
-          4. Compact SessionBodyCache bone lengths & low-light gamma badge.
+          5. Live CurrentEnergyFactor / Force bar (`m/s`, `E`, `g`, `CLEAN`/`PUNCH`/`MALUS!`) +
+             SessionBodyCache bone lengths (`Arm`, `Hand`, `Leg`), `Pitch`, and low-light gamma badge.
         """
         if not self.debug_overlay or frame is None:
             return frame
@@ -251,18 +263,128 @@ class TrackingOverlay:
 
         cv2.putText(frame, z_readout, (rx + 8, ry + rh - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
 
-        # 4. Compact SessionBodyCache & Low-Light badge (bottom-left above shortcut bar)
+        # 3.5 Compute live CurrentEnergyFactor / Hand Force metrics (Right Hand relative to ShoulderRight)
+        now_dbg = time.perf_counter()
+        if kinect_joints and len(kinect_joints) >= 12:
+            sr = kinect_joints[8]
+            hr = kinect_joints[11]
+            rel_hr = (hr[0] - sr[0], hr[1] - sr[1], hr[2] - sr[2])
+            if self._dbg_prev_hr is not None and self._dbg_prev_t is not None:
+                dt_dbg = now_dbg - self._dbg_prev_t
+                if 0.008 <= dt_dbg <= 0.15:
+                    vr = (
+                        (rel_hr[0] - self._dbg_prev_hr[0]) / dt_dbg,
+                        (rel_hr[1] - self._dbg_prev_hr[1]) / dt_dbg,
+                        (rel_hr[2] - self._dbg_prev_hr[2]) / dt_dbg,
+                    )
+                    spd = math.sqrt(vr[0] * vr[0] + vr[1] * vr[1] + vr[2] * vr[2])
+                    ke = 0.5 * spd * spd
+                    acc_g = 0.0
+                    if self._dbg_prev_vr is not None:
+                        dv = math.sqrt(
+                            (vr[0] - self._dbg_prev_vr[0]) ** 2
+                            + (vr[1] - self._dbg_prev_vr[1]) ** 2
+                            + (vr[2] - self._dbg_prev_vr[2]) ** 2
+                        )
+                        acc_g = min(25.0, (dv / dt_dbg) / 9.81)
+                    self._dbg_speed_ema = 0.60 * self._dbg_speed_ema + 0.40 * spd
+                    self._dbg_energy_ema = 0.60 * self._dbg_energy_ema + 0.40 * ke
+                    self._dbg_accel_g_ema = 0.55 * self._dbg_accel_g_ema + 0.45 * acc_g
+                    self._dbg_prev_vr = vr
+                else:
+                    self._dbg_prev_vr = None
+            self._dbg_prev_hr = rel_hr
+            self._dbg_prev_t = now_dbg
+        else:
+            self._dbg_speed_ema *= 0.80
+            self._dbg_energy_ema *= 0.80
+            self._dbg_accel_g_ema *= 0.80
+
+        # 3.6 Just Dance-style glowing Hand Gloves ("Luvas") on the silhouette (Left=Cyan, Right=Magenta)
+        if pixel_joints and len(pixel_joints) >= 12:
+            glove_specs = (
+                (6, 7, "L", (255, 225, 45)),    # Left hand: Neon Cyan (BGR)
+                (10, 11, "R", (220, 65, 255)),  # Right scoring hand: Just Dance Hot-Pink/Magenta (BGR)
+            )
+            pulse_r = int(min(10.0, self._dbg_speed_ema * 3.5))
+            for wi, hi, tag, base_col in glove_specs:
+                wr = pixel_joints[wi]
+                hd = pixel_joints[hi]
+                wx, wy = int(round(wr[0])), int(round(wr[1]))
+                hx, hy = int(round(hd[0])), int(round(hd[1]))
+                if not (0 <= hx < fw and 0 <= hy < fh):
+                    continue
+                conf_h = float(kinect_joints[hi][3]) if (kinect_joints and len(kinect_joints) > hi) else float(hd[2])
+                is_inferred = conf_h < 0.38
+                col = (40, 195, 255) if is_inferred else base_col  # Amber if INFERRED
+
+                # Glove size scales naturally with observed 2D wrist->hand length
+                hand_px = math.hypot(hx - wx, hy - wy)
+                rad = max(12, min(28, int(round(max(14.0, hand_px * 0.72)))))
+                gx = int(round(0.35 * wx + 0.65 * hx))
+                gy = int(round(0.35 * wy + 0.65 * hy))
+
+                # Translucent glowing glove fill on tight local ROI (< 0.08 ms)
+                pad = rad + 14
+                x0, y0 = max(0, gx - pad), max(0, gy - pad)
+                x1, y1 = min(fw, gx + pad), min(fh, gy + pad)
+                if x1 > x0 and y1 > y0:
+                    sub = frame[y0:y1, x0:x1]
+                    glow = sub.copy()
+                    # Cuff (wrist) + palm capsule forming a distinct glove silhouette
+                    cv2.line(glow, (wx - x0, wy - y0), (hx - x0, hy - y0), col, max(10, int(rad * 1.15)), cv2.LINE_AA)
+                    cv2.circle(glow, (hx - x0, hy - y0), rad, col, -1, cv2.LINE_AA)
+                    cv2.addWeighted(glow, 0.38 if is_inferred else 0.52, sub, 0.62 if is_inferred else 0.48, 0, dst=sub)
+
+                # Crisp neon glove outline + energy aura ring
+                cv2.circle(frame, (hx, hy), rad, COLOR_TEXT_WHITE if not is_inferred else col, 2, cv2.LINE_AA)
+                if not is_inferred:
+                    cv2.circle(frame, (hx, hy), rad + 4 + pulse_r, col, 1, cv2.LINE_AA)
+                lbl = f"{tag}:INF" if is_inferred else tag
+                cv2.putText(frame, lbl, (hx - 8, hy - rad - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.36, col, 1, cv2.LINE_AA)
+
+        # 4. Compact SessionBodyCache + CurrentEnergyFactor & Low-Light badge (bottom-left above shortcut bar)
         bones = summ.get("bones_cm") or {}
-        bw, bh = 250, 56
+        bw, bh = 286, 92
         bx, by = 16, max(120, fh - bh - 54)
-        draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.80, border_color=(95, 130, 160))
-        arm_s = f"Arm:{bones['upper_arm']:.0f}/{bones['forearm']:.0f}cm" if ("upper_arm" in bones and "forearm" in bones) else "Arm: learning..."
-        leg_s = f"Leg:{bones['thigh']:.0f}/{bones['calf']:.0f}cm" if ("thigh" in bones and "calf" in bones) else "Leg: learning..."
-        gamma_s = f"Gamma:{low_light_gamma:.2f}" if low_light_gamma < 0.96 else "Light: OK"
-        lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean: 0cm"
-        cv2.putText(frame, "SPATIAL DEBUG [D]  (Session Cache)", (bx + 8, by + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"{arm_s}  |  {leg_s}", (bx + 8, by + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"{gamma_s}  |  {lean_s}", (bx + 8, by + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+        draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
+
+        # Live CurrentEnergyFactor status + force bar
+        acc_g = self._dbg_accel_g_ema
+        if acc_g > 9.5:
+            ef_tag, ef_col = "MALUS!", (75, 85, 255)      # Red warning
+        elif acc_g >= 4.5:
+            ef_tag, ef_col = "PUNCH", (50, 220, 255)      # Gold/Cyan
+        else:
+            ef_tag, ef_col = "CLEAN", COLOR_STATUS_OK     # Green
+
+        cv2.putText(
+            frame,
+            f"ENERGY FACTOR: {self._dbg_speed_ema:.2f}m/s | {acc_g:.1f}g [{ef_tag}]",
+            (bx + 8, by + 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.33,
+            ef_col,
+            1,
+            cv2.LINE_AA,
+        )
+        # Compact horizontal force bar (0..12g)
+        bar_x, bar_y, bar_w, bar_h = bx + 8, by + 22, bw - 16, 6
+        cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
+        fill_w = int(bar_w * min(1.0, acc_g / 12.0))
+        if fill_w > 0:
+            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
+
+        arm_s = f"Arm:{bones['upper_arm']:.0f}/{bones['forearm']:.0f}" if ("upper_arm" in bones and "forearm" in bones) else "Arm:..."
+        hand_s = f"Hand:{bones['hand']:.1f}cm" if "hand" in bones else "Hand:..."
+        leg_s = f"Leg:{bones['thigh']:.0f}/{bones['calf']:.0f}" if ("thigh" in bones and "calf" in bones) else "Leg:..."
+        gamma_s = f"Gam:{low_light_gamma:.2f}" if low_light_gamma < 0.96 else "Light:OK"
+        pitch_s = f"Pitch:{camera_pitch_deg:+.1f}d" if abs(camera_pitch_deg) >= 0.5 else "Pitch:0d"
+        lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean:0"
+
+        cv2.putText(frame, f"{arm_s} | {hand_s} | {leg_s}", (bx + 8, by + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}", (bx + 8, by + 63), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
 
         return frame
 

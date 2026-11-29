@@ -700,6 +700,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     if overlay.debug_overlay:
                         p0_slot = tracker.slots[0]
                         d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
+                        p0_px = display_players_px[0] if display_players_px else None
                         display_frame = overlay.draw_spatial_debug(
                             display_frame,
                             kinect_joints=kinect_joints,
@@ -707,6 +708,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             depth_source=d_src,
                             stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
                             low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
+                            pixel_joints=p0_px,
+                            camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
                         )
 
                 cv2.imshow(window_name, display_frame)
