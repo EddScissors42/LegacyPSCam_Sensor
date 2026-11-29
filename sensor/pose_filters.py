@@ -334,7 +334,7 @@ class AdaptiveSmoother:
 
         if self._entangled_arm is not None and self._entangled_anchor is not None:
             # Hysteresis unlock: stay anchored until elbows AND wrists cleanly separate
-            double_still_collapsed = (el_sep < 0.24 and wr_sep < 0.24)
+            double_still_collapsed = (el_sep < 0.28 and wr_sep < 0.26)
             weak_conf = conf_l if self._entangled_arm == "left" else conf_r
             low_conf_still_glued = (wr_sep < 0.18 or el_sep < 0.18) and weak_conf < 0.72
             if double_still_collapsed or low_conf_still_glued:
@@ -344,11 +344,11 @@ class AdaptiveSmoother:
             self._entangled_anchor = None
             self._entangled_px_anchor = None
 
-        # Trigger A: Geometric Double-Overlap (BOTH elbows < 22cm AND wrists < 22cm on same arm!)
+        # Trigger A: Geometric Double-Overlap (BOTH elbows < 26cm AND wrists < 24cm on same arm!)
         # Works even when MediaPipe outputs fooled high confidence (0.85+) for the stolen arm!
         # Never triggers on real claps / fist-to-palm because real claps keep elbows 40-55cm apart.
         weak_side = None
-        if el_sep < 0.22 and wr_sep < 0.22:
+        if el_sep < 0.26 and wr_sep < 0.24:
             sh_l, sh_r = out[4], out[8]
             # Higher score = farther from own shoulder & closer to opposite shoulder = impostor!
             imp_l = (_d3(out[5], sh_l) - _d3(out[5], sh_r)) + 0.15 * (conf_r - conf_l)

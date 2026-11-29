@@ -168,11 +168,9 @@ def _evaluate_plausibility(
     if hip_vis >= 0.30:
         hip_y = (float(hip_l.y) + float(hip_r.y)) * 0.5
         nose_y = float(norm_landmarks[NOSE].y) if len(norm_landmarks) > NOSE else sh_y
-        wrist_max = max(
-            float(getattr(norm_landmarks[LEFT_WRIST], "visibility", 0.0)),
-            float(getattr(norm_landmarks[RIGHT_WRIST], "visibility", 0.0)),
-        )
-        is_floor_bend = (sh_y >= 0.45 and sh_min >= 0.30 and sh_w >= 0.05 and wrist_max >= 0.30)
+        # Any dancer with clear shoulders in the lower half of the frame (sh_y >= 0.42) is
+        # crouching, kneeling, or sweeping the floor — NEVER reject them as an upside-down artifact!
+        is_floor_bend = (sh_y >= 0.42 and sh_max >= 0.35 and sh_w >= 0.04)
         if not is_floor_bend and hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
             return False, 0.0, f"inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
 

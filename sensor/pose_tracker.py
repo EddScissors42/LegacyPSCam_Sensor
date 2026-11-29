@@ -513,15 +513,17 @@ class PoseTracker:
         rx0 = max(0.0, min(1.0 - target_w, cx - 0.5 * target_w))
         ry0 = max(0.0, min(1.0 - target_h, cy - 0.5 * target_h))
         rx1 = min(1.0, rx0 + target_w)
-        ry1 = min(1.0, ry0 + target_h)
+        # Never clip the floor edge when the dancer crouches, kneels, or sweeps the floor
+        ry1 = 1.0 if max_y >= 0.68 else min(1.0, ry0 + target_h)
 
         prev = getattr(self, "_roi_box", None)
         if prev is not None:
-            a = 0.25
-            rx0 = prev[0] + a * (rx0 - prev[0])
-            ry0 = prev[1] + a * (ry0 - prev[1])
-            rx1 = prev[2] + a * (rx1 - prev[2])
-            ry1 = prev[3] + a * (ry1 - prev[3])
+            # Asymmetric fast-expand (0.55) / calm-shrink (0.20) so sudden drops to the floor
+            # or wide arm swings expand the crop immediately without clipping hands!
+            rx0 = prev[0] + (0.55 if rx0 < prev[0] else 0.20) * (rx0 - prev[0])
+            ry0 = prev[1] + (0.55 if ry0 < prev[1] else 0.20) * (ry0 - prev[1])
+            rx1 = prev[2] + (0.55 if rx1 > prev[2] else 0.20) * (rx1 - prev[2])
+            ry1 = prev[3] + (0.65 if ry1 > prev[3] else 0.20) * (ry1 - prev[3])
         self._roi_box = (rx0, ry0, rx1, ry1)
 
         # Skip cropping if ROI already covers >= 88% of the frame area
