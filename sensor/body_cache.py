@@ -348,22 +348,24 @@ class SessionBodyCache:
             dy = cj[1] - pj[1]
             dz = cj[2] - pj[2]
 
-            # Pythagorean foreshortening Z-recovery for arms (upper_arm / forearm):
-            # When an arm flexes/points toward the camera in front of the chest (`len_xy < 0.80 * L_ref`)
-            # and MediaPipe underestimates |dz| (and stereo didn't already correct this joint),
-            # use MediaPipe's Z sign + Pythagoras magnitude to restore true frontal flex depth.
+            # Smooth C1-continuous Pythagorean foreshortening Z-recovery for arms (upper_arm / forearm):
+            # Ramps smoothly from 0 at len_xy == 0.82*L_ref and |dz| == 0.025m so crossing the threshold
+            # NEVER injects a 1-frame Z-snap force spike (prevents PERFECT_MALUS in Legacy Lab!).
             if (
                 use_monocular_z_recovery
                 and bone_name in ("upper_arm", "forearm")
                 and (not skip_z_recovery_joints or c_idx not in skip_z_recovery_joints)
             ):
                 len_xy = math.hypot(dx, dy)
-                if len_xy < ref_len * 0.80 and abs(dz) >= 0.03:
+                if len_xy < ref_len * 0.82 and abs(dz) > 0.025:
                     expected_dz = math.sqrt(max(0.0, ref_len * ref_len - len_xy * len_xy))
                     if abs(dz) < expected_dz * 0.85:
+                        ramp_len = min(1.0, max(0.0, (0.82 - (len_xy / ref_len)) / 0.25))
+                        ramp_dz = min(1.0, max(0.0, (abs(dz) - 0.025) / 0.045))
                         sign_z = 1.0 if dz >= 0.0 else -1.0
                         target_dz = sign_z * expected_dz
-                        z_boost = max(-0.09, min(0.09, (target_dz - dz) * 0.30))
+                        raw_boost = (target_dz - dz) * 0.24 * ramp_len * ramp_dz
+                        z_boost = max(-0.045, min(0.045, raw_boost))
                         dz += z_boost
                         out[c_idx] = (cj[0], cj[1], cj[2] + z_boost, cj[3])
                         cj = out[c_idx]

@@ -221,16 +221,16 @@ class AdaptiveSmoother:
     VEL_DEADZONE_XY = 0.085    # m/s on filtered XY velocity (absorbs residual stationary jitter)
     VEL_DEADZONE_Z = 0.105     # m/s on filtered Z velocity (monocular Z has higher variance)
     D_CUTOFF_XY = 1.05         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
-    D_CUTOFF_Z = 1.05          # Hz: derivative LPF for Z (passes 2.5-3.5 Hz arm pumps & scissor kicks, rejects 15 Hz noise)
+    D_CUTOFF_Z = 0.90          # Hz: derivative LPF for Z (suppresses monocular Z force spikes -> prevents PERFECT_MALUS)
     BETA_XY = 3.6              # Hz / (m/s): calm slow-move slope (Holt trend cancels phase lag)
-    BETA_Z = 2.0               # Hz / (m/s): preserves frontal arm flex & scissor kick Z while calming slow drift
+    BETA_Z = 1.85              # Hz / (m/s): calm Z slope keeps CurrentEnergyFactor coherent
     TREND_GAIN_XY = 0.72       # Holt velocity-trend lead gain for slow/medium XY trajectories
     TREND_GAIN_Z = 0.40        # Conservative Holt trend gain for Z depth
     FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for body/elbow swings
-    HAND_PERCUSSIVE_XY_MPS = 1.20  # m/s: crisp fist-into-palm & hammer-curl XY attack threshold
-    HAND_PERCUSSIVE_Z_MPS = 0.95   # m/s: crisp frontal 3x arm-flex / hammer-pump Z attack threshold
-    FOOT_PERCUSSIVE_XY_MPS = 1.35  # m/s: rapid scissor-kick XY attack threshold
-    FOOT_PERCUSSIVE_Z_MPS = 1.05   # m/s: rapid scissor-kick Z attack threshold
+    HAND_PERCUSSIVE_XY_MPS = 1.75  # m/s: crisp punch attack without leaking raw Lite jitter into normal moves
+    HAND_PERCUSSIVE_Z_MPS = 1.30   # m/s: frontal jab attack without triggering PERFECT_MALUS on 365/Last Friday Night
+    FOOT_PERCUSSIVE_XY_MPS = 1.85  # m/s: rapid scissor-kick XY attack threshold
+    FOOT_PERCUSSIVE_Z_MPS = 1.35   # m/s: rapid scissor-kick Z attack threshold
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
     ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
     LEAD_SEC_DEFAULT = 0.000   # Default 0ms: 2nd-order Holt trend already cancels lag without force spikes
@@ -444,9 +444,9 @@ class AdaptiveSmoother:
 
         # dt-scaled physical teleport guard (~10.5 m/s at 30 FPS = 0.35m/frame)
         glitch_disp = max(0.32, 0.35 * (dt_sec / self.REF_DT))
-        max_alpha_xy = min(0.98, max(self.alpha_fast, 0.50))
-        max_alpha_ext_xy = min(0.96, self.alpha_fast + 0.04)
-        max_alpha_ext_z = min(0.94, self.alpha_fast + 0.02)
+        max_alpha_xy = min(0.96, max(self.alpha_fast, 0.50))
+        max_alpha_ext_xy = min(0.92, self.alpha_fast)
+        max_alpha_ext_z = min(0.88, self.alpha_fast - 0.02)
 
         # Measure torso (HipCenter) displacement to distinguish genuine whole-body motion
         # from physically impossible 1-frame MediaPipe limb-swap teleport spikes.
@@ -539,22 +539,22 @@ class AdaptiveSmoother:
                 raw_speed_xy = math.hypot(rvx, rvy)
                 raw_speed_z = abs(rvz)
 
-                # 2-frame coherent rhythmic velocity gated strictly above slow-move band (> 0.58 m/s):
-                # keeps slow smooth hand moves (0.15-0.55 m/s, e.g. No Control) silk-smooth with low |dv|/v
-                # force variance, while preventing beats 2..N of 3 Hz rhythmic taps/punches from cancelling.
+                # 2-frame coherent rhythmic velocity gated strictly to genuine fast beats (> 0.85 m/s):
+                # keeps slow & medium precision moves (0.15-0.85 m/s, e.g. No Control / 365 / Last Friday Night)
+                # at pure 2nd-order Holt-One-Euro force smoothness (|dv|/v ~0.25) while preserving fast punches.
                 coh_speed_xy = 0.0
                 prev_rs_xy = math.hypot(prvel[0], prvel[1])
-                if raw_speed_xy > 0.58 and prev_rs_xy > 0.58:
+                if raw_speed_xy > 0.85 and prev_rs_xy > 0.85:
                     dot_rv = (rvx * prvel[0] + rvy * prvel[1]) / (raw_speed_xy * prev_rs_xy)
-                    if dot_rv > 0.45:
-                        coh_speed_xy = min(raw_speed_xy, prev_rs_xy) * min(1.0, (dot_rv - 0.45) / 0.40)
+                    if dot_rv > 0.50:
+                        coh_speed_xy = max(0.0, min(raw_speed_xy, prev_rs_xy) - 0.45) * min(1.0, (dot_rv - 0.50) / 0.35)
 
                 coh_speed_z = 0.0
-                if raw_speed_z > 0.65 and abs(prvel[2]) > 0.65 and (rvz * prvel[2]) > 0.0:
-                    coh_speed_z = min(raw_speed_z, abs(prvel[2]))
+                if raw_speed_z > 0.95 and abs(prvel[2]) > 0.95 and (rvz * prvel[2]) > 0.0:
+                    coh_speed_z = max(0.0, min(raw_speed_z, abs(prvel[2])) - 0.50)
 
-                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.85) - self.VEL_DEADZONE_XY)
-                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.80) - self.VEL_DEADZONE_Z)
+                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.70) - self.VEL_DEADZONE_XY)
+                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.65) - self.VEL_DEADZONE_Z)
 
                 # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body),
                 # rapid fist-to-palm / 3x frontal hammer flexes (> 1.20 m/s XY, > 0.95 m/s Z on wrists/hands),
@@ -1249,13 +1249,13 @@ class CameraSpaceXTracker:
                 centered = (abs(centered) - dz) * sign
 
             # Pinhole camera room unprojection: X_m = (u - 0.5) * 2 * Z * tan(HFOV / 2)
-            # Scales lateral steps 1:1 to real meters across PS4 Camera (~85 deg), Webcams (~65 deg),
-            # and varying standing distances Z (falls back to fixed camera_x_range_m when room_z_m is None).
+            # Capped cleanly to Kinect v1's true play-zone span [1.80..2.75m] so wide-angle 85deg PS4 Camera
+            # never over-amplifies hip sway into 5 m/s lateral whole-body jumps (preventing PERFECT_MALUS).
             if room_z_m is not None and self.cfg.get('camera_pinhole_unprojection', True):
                 z_clamped = max(1.40, min(3.80, float(room_z_m)))
-                default_hfov = 85.0 if str(self.cfg.get('camera_mode', '')).lower() == 'pscam' else 65.0
-                hfov_deg = max(45.0, min(110.0, float(self.cfg.get('camera_hfov_deg', default_hfov))))
-                span_x_m = 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))
+                default_hfov = 72.0 if str(self.cfg.get('camera_mode', '')).lower() == 'pscam' else 62.0
+                hfov_deg = max(45.0, min(90.0, float(self.cfg.get('camera_hfov_deg', default_hfov))))
+                span_x_m = max(1.80, min(2.75, 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))))
                 target = centered * span_x_m
             else:
                 target = centered * float(self.cfg.get('camera_x_range_m', 2.2))
