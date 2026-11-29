@@ -25,6 +25,7 @@ from .person_lock import (
     DancerIdentityLock,
     PersonLockController,
 )
+from .body_cache import SessionBodyCache
 from .player_slot import (
     AppearanceSignature,
     LongTermIdentityProfile,
@@ -179,6 +180,7 @@ __all__ = [
     "InertialCoastingFilter",
     "DancerIdentityLock",
     "PersonLockController",
+    "SessionBodyCache",
     "AppearanceSignature",
     "LongTermIdentityProfile",
     "PlayerFrame",

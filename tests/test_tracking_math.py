@@ -830,6 +830,85 @@ class TestTrackingMath(unittest.TestCase):
         # Input is scaled by depth_gain=0.78 (ceiling=0.780); >= 0.75 proves >96% filter pass-through
         self.assertGreaterEqual(e_ratio, 0.75, f"Frontal Z energy ratio too low for EnergyFactor: {e_ratio:.3f}")
 
+    def test_session_body_cache_passive_learning_rigid_limb_and_ephemeral_reset(self):
+        import math
+        import time
+        from sensor.body_cache import SessionBodyCache
+        from sensor.player_slot import PlayerSlotState
+
+        cache = SessionBodyCache()
+        # Clean standing pose in Kinect meters:
+        # UpperArm = 0.30m, Forearm = 0.26m, Thigh = 0.42m, Calf = 0.40m
+        def make_clean_pose():
+            j = [(0.0, 1.0, 2.10, 0.95) for _ in range(20)]
+            j[2] = (0.0, 1.50, 2.10, 0.95)     # ShoulderCenter (torso=0.50m)
+            j[4] = (-0.20, 1.48, 2.10, 0.95)   # ShoulderLeft
+            j[5] = (-0.20, 1.18, 2.10, 0.95)   # ElbowLeft (0.30m)
+            j[6] = (-0.20, 0.92, 2.10, 0.95)   # WristLeft (0.26m)
+            j[7] = (-0.20, 0.82, 2.10, 0.95)   # HandLeft
+            j[8] = (0.20, 1.48, 2.10, 0.95)    # ShoulderRight
+            j[9] = (0.20, 1.18, 2.10, 0.95)    # ElbowRight (0.30m)
+            j[10] = (0.20, 0.92, 2.10, 0.95)   # WristRight (0.26m)
+            j[11] = (0.20, 0.82, 2.10, 0.95)   # HandRight
+            j[12] = (-0.10, 0.98, 2.10, 0.95)  # HipLeft
+            j[13] = (-0.10, 0.56, 2.10, 0.95)  # KneeLeft (0.42m)
+            j[14] = (-0.10, 0.16, 2.10, 0.95)  # AnkleLeft (0.40m)
+            j[15] = (-0.10, 0.10, 2.00, 0.95)  # FootLeft
+            j[16] = (0.10, 0.98, 2.10, 0.95)   # HipRight
+            j[17] = (0.10, 0.56, 2.10, 0.95)   # KneeRight (0.42m)
+            j[18] = (0.10, 0.16, 2.10, 0.95)   # AnkleRight (0.40m)
+            j[19] = (0.10, 0.10, 2.00, 0.95)   # FootRight
+            return j
+
+        norm_in = _make_standing_pose(0.50)
+        # 1) Low-confidence & edge-clipped outliers must be ignored
+        bad_pose = make_clean_pose()
+        bad_pose[6] = (-0.20, 0.50, 2.10, 0.40)   # low conf stretched left forearm
+        bad_pose[10] = (0.20, 0.50, 2.10, 0.40)   # low conf stretched right forearm
+        for _ in range(15):
+            cache.observe(bad_pose, norm_in)
+        self.assertIsNone(cache.get_bone_length("forearm"))
+
+        # 2) Clean observations converge accurately to true bone lengths
+        clean = make_clean_pose()
+        for _ in range(12):
+            cache.observe(clean, norm_in)
+        self.assertAlmostEqual(cache.get_bone_length("upper_arm"), 0.30, delta=0.005)
+        self.assertAlmostEqual(cache.get_bone_length("forearm"), 0.26, delta=0.005)
+        self.assertAlmostEqual(cache.get_bone_length("thigh"), 0.42, delta=0.005)
+        self.assertAlmostEqual(cache.get_bone_length("calf"), 0.40, delta=0.005)
+
+        # 3) Foreshortened right forearm (collapsed to 0.13m along +X ray, low conf) is pulled back
+        #    toward 0.234m (90% of 0.26m) while preserving exact +X unit direction & translating HandRight!
+        collapsed = make_clean_pose()
+        collapsed[10] = (0.20 + 0.13, 1.18, 2.10, 0.45)  # WristRight collapsed to 13cm along +X
+        collapsed[11] = (0.20 + 0.23, 1.18, 2.10, 0.45)  # HandRight 10cm past wrist
+        fixed = cache.constrain(collapsed)
+        new_fa = math.dist(fixed[9][:3], fixed[10][:3])
+        self.assertGreater(new_fa, 0.20, f"Collapsed forearm should be restored toward 26cm, got {new_fa*100:.1f}cm")
+        self.assertAlmostEqual(fixed[10][1], 1.18, delta=1e-5, msg="Limb ray direction Y must be preserved")
+        self.assertAlmostEqual(fixed[10][2], 2.10, delta=1e-5, msg="Limb ray direction Z must be preserved")
+        self.assertAlmostEqual(math.dist(fixed[10][:3], fixed[11][:3]), 0.10, delta=1e-4, msg="Hand offset must propagate")
+
+        # 4) Ephemeral lifecycle on PlayerSlotState:
+        #    reset_transient() preserves session body cache; reset() wipes it completely.
+        slot = PlayerSlotState(slot_index=0)
+        for _ in range(12):
+            slot.body_cache.observe(clean, norm_in)
+        self.assertIsNotNone(slot.body_cache.get_bone_length("upper_arm"))
+        slot.reset_transient()
+        self.assertIsNotNone(slot.body_cache.get_bone_length("upper_arm"), "Transient dropout must preserve session cache")
+        slot.reset(reset_identity=True)
+        self.assertIsNone(slot.body_cache.get_bone_length("upper_arm"), "Recalibrate/new session must wipe cache")
+
+        # 5) CPU budget check: observe + constrain must run in < 0.5 ms/frame
+        t0 = time.perf_counter()
+        for _ in range(200):
+            cache.observe(clean, norm_in)
+            cache.constrain(collapsed)
+        avg_ms = ((time.perf_counter() - t0) * 1000.0) / 200.0
+        self.assertLess(avg_ms, 0.5, f"SessionBodyCache exceeded CPU budget: {avg_ms:.3f}ms/frame")
+
 
 if __name__ == "__main__":
     unittest.main()

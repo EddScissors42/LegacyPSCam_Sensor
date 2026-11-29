@@ -25,6 +25,7 @@ from sensor.pose_filters import (
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
 )
 from sensor.person_lock import PersonLockController
+from sensor.body_cache import SessionBodyCache
 from sensor.stereo_matcher import STEREO_MODE_DISABLED
 from sensor.player_reid import (
     AppearanceSignature,
@@ -99,6 +100,7 @@ class PlayerSlotState:
         self.hand_filter = HandAnchorFilter(hand_length=0.12)
         self.smoother = AdaptiveSmoother(base_alpha=smoothing_alpha)
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
+        self.body_cache = SessionBodyCache()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
         self.camera_y_tracker = CameraSpaceYTracker(cfg=self.cfg)
         self.person_lock = PersonLockController(cfg=self.cfg)
@@ -110,6 +112,7 @@ class PlayerSlotState:
 
     def reset(self, reset_identity: bool = True) -> None:
         self.calibrator.reset()
+        self.body_cache.reset()
         self.smoother.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
@@ -308,8 +311,9 @@ class PlayerSlotState:
         right_leg_visible = raw_ank_r[3] >= 0.25
         legs_visible = left_leg_visible and right_leg_visible
 
-        thigh_len = torso_len * 1.05
-        calf_len = torso_len * 1.00
+        thigh_len, calf_len = self.body_cache.get_leg_lengths(
+            torso_len, scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0
+        )
         syn_leg_conf = 0.35
 
         # Independent per-leg & per-segment synthesis: a single occluded ankle (e.g., kick or turn)
@@ -405,6 +409,10 @@ class PlayerSlotState:
 
         # 4. Transform to Kinect v1 camera coordinate space
         kinect_space = self.calibrator.transform(anchored, stereo_depths=stereo_depths)
+
+        # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
+        self.body_cache.observe(kinect_space, norm_lm)
+        kinect_space = self.body_cache.constrain(kinect_space)
 
         # 4.1 Smooth anatomical gestures
         smoothed_kinect = self.smoother.apply(kinect_space, dt=dt_infer)

@@ -710,6 +710,18 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         try:
             from sensor.session_logger import get_session_logger
             dur = round(time.time() - t_start_session, 2)
+            # Log ephemeral per-session body cache summary before discarding on session close
+            for s_idx, slot in enumerate(tracker.slots[:max_players]):
+                bc = getattr(slot, "body_cache", None)
+                if bc is not None:
+                    summ = bc.get_summary()
+                    if summ.get("bones_cm"):
+                        get_session_logger().log_event(
+                            "INFO",
+                            "TRACKING",
+                            f"SessionBodyCache P{s_idx + 1} (ephemeral, cleared on close): "
+                            f"bones_cm={summ['bones_cm']}, room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
+                        )
             get_session_logger().stop_telemetry_tracking({
                 "duration_s": dur,
                 "total_frames": total_frames,
