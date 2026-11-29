@@ -1141,6 +1141,43 @@ class TestTrackingMath(unittest.TestCase):
         out_k = cache.constrain(frontal)
         self.assertLess(out_k[13][2], 2.15, f"Hyperextended knee Z must be pulled forward, got {out_k[13][2]:.3f}")
 
+    def test_camera_y_tracker_floor_seated_and_occluded_hips(self):
+        from sensor.pose_filters import CameraSpaceYTracker
+
+        class _LM:
+            def __init__(self, x, y, visibility=0.95):
+                self.x, self.y, self.visibility = x, y, visibility
+
+        def _make_norm(sh_y, hip_y, hip_vis=0.95):
+            lms = [_LM(0.5, 0.5, 0.95) for _ in range(33)]
+            lms[11] = _LM(0.58, sh_y, 0.95)
+            lms[12] = _LM(0.42, sh_y, 0.95)
+            lms[23] = _LM(0.56, hip_y, hip_vis)
+            lms[24] = _LM(0.44, hip_y, hip_vis)
+            return lms
+
+        tracker = CameraSpaceYTracker()
+        dt = 1.0 / 30.0
+        # 1) Establish standing baseline: shoulders=0.25, hips=0.45 (torso_h=0.20 -> 2.5 m/norm)
+        standing = _make_norm(0.25, 0.45, hip_vis=0.95)
+        for _ in range(5):
+            tracker.update(standing, dt=dt)
+
+        # 2) Dancer sits on the floor (Bloody Mary): drop ~0.70m (sh_y=0.53, hip_y=0.73)
+        seated = _make_norm(0.53, 0.73, hip_vis=0.90)
+        dy_seated = 0.0
+        for _ in range(25):
+            dy_seated = tracker.update(seated, dt=dt)
+        self.assertLess(dy_seated, -0.60, f"Floor-seated drop must exceed old -0.42m cap, got {dy_seated:.2f}m")
+        self.assertGreaterEqual(dy_seated, -0.82)
+
+        # 3) Hips become occluded on the floor (hip_vis=0.10): must stay down via shoulder fallback!
+        seated_occ = _make_norm(0.53, 0.73, hip_vis=0.10)
+        dy_occ = 0.0
+        for _ in range(20):
+            dy_occ = tracker.update(seated_occ, dt=dt)
+        self.assertLess(dy_occ, -0.60, f"Occluded hips on floor must NOT levitate back to standing, got {dy_occ:.2f}m")
+
 
 if __name__ == "__main__":
     unittest.main()

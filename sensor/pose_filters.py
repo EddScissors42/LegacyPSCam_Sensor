@@ -1094,6 +1094,7 @@ class CameraSpaceYTracker:
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
         self.base_hip_y = None
+        self.base_sh_y = None
         self.base_torso_h = None
         self.offset = 0.0
         self.valid = False
@@ -1102,6 +1103,7 @@ class CameraSpaceYTracker:
 
     def reset(self):
         self.base_hip_y = None
+        self.base_sh_y = None
         self.base_torso_h = None
         self.offset = 0.0
         self.valid = False
@@ -1119,24 +1121,26 @@ class CameraSpaceYTracker:
             hip_l, hip_r = norm[LEFT_HIP], norm[RIGHT_HIP]
             sh_vis = min(float(getattr(sh_l, 'visibility', 1.0)), float(getattr(sh_r, 'visibility', 1.0)))
             hip_vis = min(float(getattr(hip_l, 'visibility', 1.0)), float(getattr(hip_r, 'visibility', 1.0)))
-            if sh_vis < 0.30 or hip_vis < 0.30:
-                # Decay gently back to 0 when hips leave frame (e.g., desk framing)
+
+            if sh_vis < 0.30:
+                # Decay gently back to 0 only when the upper body itself is lost
                 self.offset *= 0.85
                 return self.offset
 
             sh_y = 0.5 * (float(sh_l.y) + float(sh_r.y))
             hip_y = 0.5 * (float(hip_l.y) + float(hip_r.y))
             torso_h = hip_y - sh_y
-            if torso_h < 0.07:
-                return self.offset if self.valid else 0.0
 
             if dt is not None and dt > 0.0005:
                 dt_sec = min(0.10, max(0.004, float(dt)))
             else:
                 dt_sec = self.REF_DT
 
-            if not self.valid or self.base_hip_y is None or self.base_torso_h is None:
+            if not self.valid or self.base_hip_y is None or self.base_sh_y is None or self.base_torso_h is None:
+                if hip_vis < 0.30 or torso_h < 0.07:
+                    return 0.0
                 self.base_hip_y = hip_y
+                self.base_sh_y = sh_y
                 self.base_torso_h = torso_h
                 self.offset = 0.0
                 self._prev_target = 0.0
@@ -1144,16 +1148,23 @@ class CameraSpaceYTracker:
                 self.valid = True
                 return 0.0
 
-            # Positive dy_m = jump UP (hip_y < base_hip_y); negative dy_m = squat/crouch DOWN
+            # Positive dy_m = jump UP (hip_y < base_hip_y); negative dy_m = squat/kneel/floor-sit DOWN
             meters_per_norm = self.NOMINAL_TORSO_M / max(0.08, self.base_torso_h)
-            raw_dy = (self.base_hip_y - hip_y) * meters_per_norm
 
-            # Slowly adapt standing baseline only when near neutral upright stance
-            # (allows walking closer/farther without drifting out of a held crouch/squat)
-            if abs(raw_dy) < 0.11:
-                base_alpha = AdaptiveSmoother._dt_adjusted_alpha(0.015, dt_sec)
-                self.base_hip_y = (1.0 - base_alpha) * self.base_hip_y + base_alpha * hip_y
-                self.base_torso_h = (1.0 - base_alpha) * self.base_torso_h + base_alpha * torso_h
+            if hip_vis >= 0.30 and torso_h >= 0.07:
+                raw_dy = (self.base_hip_y - hip_y) * meters_per_norm
+                # Slowly adapt standing baseline only when near neutral upright stance
+                # (allows walking closer/farther without drifting out of a held squat or floor sit)
+                if abs(raw_dy) < 0.11:
+                    base_alpha = AdaptiveSmoother._dt_adjusted_alpha(0.015, dt_sec)
+                    self.base_hip_y = (1.0 - base_alpha) * self.base_hip_y + base_alpha * hip_y
+                    self.base_sh_y = (1.0 - base_alpha) * self.base_sh_y + base_alpha * sh_y
+                    self.base_torso_h = (1.0 - base_alpha) * self.base_torso_h + base_alpha * torso_h
+            else:
+                # Floor / seated / deep-lean fallback: when hips are occluded by arms/legs or near the
+                # bottom frame edge (e.g. Bloody Mary floor routine), track true drop via shoulders
+                # instead of floating the skeleton back to standing height!
+                raw_dy = (self.base_sh_y - sh_y) * meters_per_norm
 
             deadzone = float(self.cfg.get('camera_y_deadzone_m', 0.025))
             if abs(raw_dy) <= deadzone:
@@ -1162,8 +1173,9 @@ class CameraSpaceYTracker:
                 sign = 1.0 if raw_dy > 0.0 else -1.0
                 target = sign * (abs(raw_dy) - deadzone)
 
-            min_dy = float(self.cfg.get('camera_y_min_m', -0.42))
-            max_dy = float(self.cfg.get('camera_y_max_m', 0.30))
+            # Allow full floor-seated / kneeling routines (-0.82m) as well as jumps (+0.32m)
+            min_dy = float(self.cfg.get('camera_y_min_m', -0.82))
+            max_dy = float(self.cfg.get('camera_y_max_m', 0.32))
             target = float(np.clip(target, min_dy, max_dy))
 
             # 1D One-Euro filter: suppresses tiny 2D hip-pixel micro-bobbing during slow hand moves
