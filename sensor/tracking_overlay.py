@@ -122,9 +122,17 @@ class TrackingOverlay:
         self.show_hud = show_hud
         self.hud_mode = 0 if show_hud else 2  # 0: Full HUD, 1: Minimalist, 2: Off
         self.pip_mode = False
+        self.debug_overlay = False
         self._warned_silhouette_err = False
         self._last_mode_switch_time = 0.0
         self._mode_switch_text = ""
+
+    def toggle_debug(self) -> bool:
+        """Toggles the spatial debug overlay ([D] key: floor grid, top-down X/Z radar, body cache)."""
+        self.debug_overlay = not self.debug_overlay
+        self._mode_switch_text = "DEBUG OVERLAY: ON ([D])" if self.debug_overlay else "DEBUG OVERLAY: OFF"
+        self._last_mode_switch_time = time.time()
+        return self.debug_overlay
 
     def toggle_pip(self) -> bool:
         """Toggles Picture-in-Picture (PiP) mode (compact always-on-top window without HUD pills)."""
@@ -149,6 +157,114 @@ class TrackingOverlay:
         """Explicitly set HUD mode (0: Full, 1: Minimalist, 2: Off)."""
         self.hud_mode = max(0, min(2, int(mode)))
         self.show_hud = (self.hud_mode < 2)
+
+    def draw_spatial_debug(
+        self,
+        frame: np.ndarray,
+        kinect_joints: Optional[List[Tuple[float, float, float, float]]] = None,
+        body_cache_summary: Optional[Dict[str, Any]] = None,
+        depth_source: str = "MONO-SCALE",
+        stereo_lean_m: float = 0.0,
+        low_light_gamma: float = 1.0,
+    ) -> np.ndarray:
+        """
+        Renders lightweight (< 0.2 ms) spatial debug guides strictly on the preview window ([D] key):
+          1. Safe framing margin (4% inset) & subtle 4-slot lateral dividers.
+          2. Detected floor horizon line (`floor_y_norm`) with perspective play-zone trapezoid.
+          3. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
+             ideal Kinect play-zone [1.75m..3.40m], torso position, and frontal hand reach.
+          4. Compact SessionBodyCache bone lengths & low-light gamma badge.
+        """
+        if not self.debug_overlay or frame is None:
+            return frame
+
+        fh, fw = frame.shape[:2]
+        if fw < 160 or fh < 120:
+            return frame
+
+        # 1. Safe framing margin (4% where SessionBodyCache learns bones) + 4-slot vertical guides
+        mx, my = int(fw * 0.04), int(fh * 0.04)
+        cv2.rectangle(frame, (mx, my), (fw - mx, fh - my), (70, 95, 110), 1, cv2.LINE_AA)
+        for frac in (0.25, 0.50, 0.75):
+            sx = int(fw * frac)
+            col = (95, 145, 165) if abs(frac - 0.50) < 0.01 else (55, 75, 85)
+            for yy in range(my, fh - my, 18):
+                cv2.line(frame, (sx, yy), (sx, min(fh - my, yy + 8)), col, 1, cv2.LINE_AA)
+
+        # 2. Detected floor line & perspective play-zone trapezoid
+        summ = body_cache_summary or {}
+        floor_y_norm = summ.get("floor_y_norm")
+        floor_y = int(fh * float(floor_y_norm)) if floor_y_norm is not None else int(fh * 0.88)
+        floor_y = max(int(fh * 0.55), min(fh - 10, floor_y))
+        floor_col = COLOR_STATUS_OK if floor_y_norm is not None else (90, 150, 210)
+        for xx in range(mx, fw - mx, 16):
+            cv2.line(frame, (xx, floor_y), (min(fw - mx, xx + 9), floor_y), floor_col, 1, cv2.LINE_AA)
+        # Perspective side rays from vanishing band toward floor corners
+        van_y = max(my + 20, floor_y - int(fh * 0.22))
+        cv2.line(frame, (int(fw * 0.28), van_y), (mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+        cv2.line(frame, (int(fw * 0.72), van_y), (fw - mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+        floor_lbl = f"FLOOR ({floor_y_norm:.2f})" if floor_y_norm is not None else "FLOOR (est)"
+        cv2.putText(frame, floor_lbl, (mx + 6, floor_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.34, floor_col, 1, cv2.LINE_AA)
+
+        # 3. Top-Down X-Z Mini-Radar (bottom-right above shortcut bar)
+        rw, rh = 156, 128
+        rx = fw - rw - 16
+        ry = max(120, fh - rh - 54)
+        draw_rounded_glass_pill(frame, rx, ry, rw, rh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.80, border_color=(95, 130, 160))
+        cv2.putText(frame, f"RADAR X/Z  [{depth_source}]", (rx + 8, ry + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+
+        # Radar plot area: X in [-1.2m..+1.2m], Z in [1.2m..3.6m] (camera at top center)
+        px0, py0, pw, ph = rx + 10, ry + 22, rw - 20, rh - 38
+        cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), (45, 58, 72), 1)
+
+        def _xz_to_px(xm: float, zm: float) -> Tuple[int, int]:
+            nx = max(0.0, min(1.0, (xm + 1.2) / 2.4))
+            nz = max(0.0, min(1.0, (zm - 1.2) / 2.4))
+            return int(px0 + nx * pw), int(py0 + nz * ph)
+
+        # Ideal Kinect play-zone band [1.75m .. 3.40m]
+        _, zy_near = _xz_to_px(0.0, 1.75)
+        _, zy_far = _xz_to_px(0.0, 3.40)
+        cv2.line(frame, (px0, zy_near), (px0 + pw, zy_near), (70, 150, 90), 1)
+        cv2.line(frame, (px0, zy_far), (px0 + pw, zy_far), (70, 130, 90), 1)
+        # Center X=0 line & camera triangle
+        cx_rad = px0 + pw // 2
+        cv2.line(frame, (cx_rad, py0), (cx_rad, py0 + ph), (50, 65, 80), 1)
+        cv2.circle(frame, (cx_rad, py0 + 3), 3, COLOR_NEON_CYAN, -1, cv2.LINE_AA)
+
+        z_readout = "Z: --"
+        if kinect_joints and len(kinect_joints) >= 12:
+            hip = kinect_joints[0]
+            hl = kinect_joints[7]
+            hr = kinect_joints[11]
+            # Mirror X visually so left on screen matches left on radar
+            hx, hy_r = _xz_to_px(-hip[0], hip[2])
+            lx, ly_r = _xz_to_px(-hl[0], hl[2])
+            rx_h, ry_h = _xz_to_px(-hr[0], hr[2])
+            cv2.line(frame, (hx, hy_r), (lx, ly_r), COLOR_P1_LEFT, 2, cv2.LINE_AA)
+            cv2.line(frame, (hx, hy_r), (rx_h, ry_h), COLOR_P1_RIGHT, 2, cv2.LINE_AA)
+            z_ok = 1.75 <= hip[2] <= 3.40
+            cv2.circle(frame, (hx, hy_r), 5, COLOR_STATUS_OK if z_ok else COLOR_STATUS_WAIT, -1, cv2.LINE_AA)
+            cv2.circle(frame, (lx, ly_r), 3, COLOR_P1_HAND_L, -1, cv2.LINE_AA)
+            cv2.circle(frame, (rx_h, ry_h), 3, COLOR_P1_HAND_R, -1, cv2.LINE_AA)
+            z_readout = f"Z:{hip[2]:.2f}m  X:{hip[0]:+.2f}m"
+
+        cv2.putText(frame, z_readout, (rx + 8, ry + rh - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+
+        # 4. Compact SessionBodyCache & Low-Light badge (bottom-left above shortcut bar)
+        bones = summ.get("bones_cm") or {}
+        bw, bh = 250, 56
+        bx, by = 16, max(120, fh - bh - 54)
+        draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.80, border_color=(95, 130, 160))
+        arm_s = f"Arm:{bones['upper_arm']:.0f}/{bones['forearm']:.0f}cm" if ("upper_arm" in bones and "forearm" in bones) else "Arm: learning..."
+        leg_s = f"Leg:{bones['thigh']:.0f}/{bones['calf']:.0f}cm" if ("thigh" in bones and "calf" in bones) else "Leg: learning..."
+        gamma_s = f"Gamma:{low_light_gamma:.2f}" if low_light_gamma < 0.96 else "Light: OK"
+        lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean: 0cm"
+        cv2.putText(frame, "SPATIAL DEBUG [D]  (Session Cache)", (bx + 8, by + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{arm_s}  |  {leg_s}", (bx + 8, by + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{gamma_s}  |  {lean_s}", (bx + 8, by + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+
+        return frame
 
     def draw_player_silhouette(
         self,

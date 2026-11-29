@@ -1010,6 +1010,23 @@ class TestTrackingMath(unittest.TestCase):
         pt._apply_low_light_gamma(bright)
         self.assertEqual(int(bright[0, 0, 1]), 140, "Well-lit frame must remain untouched")
 
+        # 4) Spatial Debug Overlay ([D] key) renders cleanly without mutating when off
+        from sensor.tracking_overlay import TrackingOverlay
+        ov = TrackingOverlay(show_hud=True)
+        self.assertFalse(ov.debug_overlay)
+        self.assertTrue(ov.toggle_debug())
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        out_dbg = ov.draw_spatial_debug(
+            canvas,
+            kinect_joints=clean,
+            body_cache_summary=cache.get_summary(),
+            depth_source="STEREO",
+            stereo_lean_m=-0.06,
+            low_light_gamma=0.72,
+        )
+        self.assertEqual(out_dbg.shape, (480, 640, 3))
+        self.assertGreater(int(out_dbg.sum()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

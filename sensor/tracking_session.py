@@ -455,6 +455,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     print("[INFO] Height/skeleton & identity memory recalibration triggered!")
                 elif key in (ord('h'), ord('H')):
                     overlay.toggle_hud()
+                elif key in (ord('d'), ord('D')):
+                    overlay.toggle_debug()
                 elif key in (ord('p'), ord('P')):
                     pip_on = overlay.toggle_pip()
                     apply_pip_window_state(window_name, pip_on, camera.actual_w or w, camera.actual_h or h, normal_win_size)
@@ -667,6 +669,19 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         max_players=max_players,
                     )
 
+                    # Optional preview-only spatial debug overlay ([D] key)
+                    if overlay.debug_overlay:
+                        p0_slot = tracker.slots[0]
+                        d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
+                        display_frame = overlay.draw_spatial_debug(
+                            display_frame,
+                            kinect_joints=kinect_joints,
+                            body_cache_summary=p0_slot.body_cache.get_summary(),
+                            depth_source=d_src,
+                            stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
+                            low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
+                        )
+
                 cv2.imshow(window_name, display_frame)
 
             # Report full active loop CPU (MediaPipe + stereo + filters + IPC + preview, excluding camera wait)
@@ -683,6 +698,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 print("[INFO] Height/skeleton & identity memory recalibration triggered!")
             elif key in (ord('h'), ord('H')):
                 overlay.toggle_hud()
+            elif key in (ord('d'), ord('D')):
+                dbg_on = overlay.toggle_debug()
+                print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
             elif key in (ord('p'), ord('P')):
                 pip_on = overlay.toggle_pip()
                 apply_pip_window_state(window_name, pip_on, fw, fh, normal_win_size)
@@ -903,6 +921,9 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                 break
             elif key in (ord('h'), ord('H')):
                 overlay.toggle_hud()
+            elif key in (ord('d'), ord('D')):
+                dbg_on = overlay.toggle_debug()
+                print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
             elif key in (ord('r'), ord('R')):
                 print("[INFO] Reconnecting DualShock 4 controller ([R] key)...")
                 action_toast = "Reconnecting DualShock 4..."
