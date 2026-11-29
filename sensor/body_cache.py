@@ -26,9 +26,11 @@ _KINECT_TO_MP_NORM = {
     4: 11,   # ShoulderLeft  -> LEFT_SHOULDER
     5: 13,   # ElbowLeft     -> LEFT_ELBOW
     6: 15,   # WristLeft     -> LEFT_WRIST
+    7: 19,   # HandLeft      -> LEFT_INDEX
     8: 12,   # ShoulderRight -> RIGHT_SHOULDER
     9: 14,   # ElbowRight    -> RIGHT_ELBOW
     10: 16,  # WristRight    -> RIGHT_WRIST
+    11: 20,  # HandRight     -> RIGHT_INDEX
     12: 23,  # HipLeft       -> LEFT_HIP
     13: 25,  # KneeLeft      -> LEFT_KNEE
     14: 27,  # AnkleLeft     -> LEFT_ANKLE
@@ -41,6 +43,7 @@ _KINECT_TO_MP_NORM = {
 _BONE_BOUNDS: Dict[str, Tuple[float, float]] = {
     "upper_arm": (0.20, 0.42),
     "forearm": (0.18, 0.38),
+    "hand": (0.055, 0.145),
     "thigh": (0.30, 0.56),
     "calf": (0.28, 0.54),
     "torso": (0.36, 0.65),
@@ -53,6 +56,8 @@ _OBSERVED_SEGMENTS: Tuple[Tuple[str, int, int], ...] = (
     ("upper_arm", 8, 9),
     ("forearm", 5, 6),
     ("forearm", 9, 10),
+    ("hand", 6, 7),
+    ("hand", 10, 11),
     ("thigh", 12, 13),
     ("thigh", 16, 17),
     ("calf", 13, 14),
@@ -64,12 +69,14 @@ _OBSERVED_SEGMENTS: Tuple[Tuple[str, int, int], ...] = (
 # Hierarchical limb chains for soft rigid-limb constraint:
 # (bone_name, parent_idx, child_idx, downstream_indices_to_translate)
 _KINEMATIC_CHAINS: Tuple[Tuple[str, int, int, Tuple[int, ...]], ...] = (
-    # Left arm: ShoulderLeft -> ElbowLeft -> (WristLeft, HandLeft)
+    # Left arm: ShoulderLeft -> ElbowLeft -> WristLeft -> HandLeft
     ("upper_arm", 4, 5, (6, 7)),
     ("forearm", 5, 6, (7,)),
-    # Right arm: ShoulderRight -> ElbowRight -> (WristRight, HandRight)
+    ("hand", 6, 7, ()),
+    # Right arm: ShoulderRight -> ElbowRight -> WristRight -> HandRight
     ("upper_arm", 8, 9, (10, 11)),
     ("forearm", 9, 10, (11,)),
+    ("hand", 10, 11, ()),
     # Left leg: HipLeft -> KneeLeft -> (AnkleLeft, FootLeft)
     ("thigh", 12, 13, (14, 15)),
     ("calf", 13, 14, (15,)),
@@ -410,6 +417,16 @@ class SessionBodyCache:
         if est is None or est.value is None or est.count < self.MIN_SAMPLES_ACTIVE:
             return None
         return est.value
+
+    def get_hand_length(self, scale: float = 1.0, in_world_units: bool = False) -> Optional[float]:
+        """Returns learned palm-center length (Wrist->Hand) in calibrated meters or raw world units."""
+        hl = self.get_bone_length("hand")
+        if hl is None:
+            return None
+        if in_world_units:
+            safe_scale = max(0.75, min(1.50, float(scale)))
+            return hl / safe_scale
+        return hl
 
     def get_leg_lengths(self, fallback_torso: float, scale: float = 1.0) -> Tuple[float, float]:
         """

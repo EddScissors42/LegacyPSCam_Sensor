@@ -91,15 +91,21 @@ class HandAnchorFilter:
     def __init__(self, hand_length=0.12):
         self.hand_length = float(hand_length)
 
-    def apply(self, joints):
+    def apply(self, joints, learned_hand_length=None):
         # joints is list of 20 elements: (x, y, z, conf)
         out = list(joints)
         sides = [
             (5, 6, 7),   # Left: ElbowLeft, WristLeft, HandLeft
             (9, 10, 11)  # Right: ElbowRight, WristRight, HandRight
         ]
-        min_len = max(0.04, self.hand_length * 0.40)
-        max_len = max(0.16, self.hand_length * 1.35)
+        if learned_hand_length is not None and 0.045 <= float(learned_hand_length) <= 0.16:
+            eff_hand_len = float(learned_hand_length)
+            min_len = max(0.04, eff_hand_len * 0.68)
+            max_len = max(0.09, eff_hand_len * 1.28)
+        else:
+            eff_hand_len = self.hand_length
+            min_len = max(0.04, eff_hand_len * 0.40)
+            max_len = max(0.16, eff_hand_len * 1.35)
 
         for ei, wi, hi in sides:
             el = out[ei]
@@ -117,9 +123,9 @@ class HandAnchorFilter:
                 uy = dy / dist
                 uz = dz / dist
                 extrapolated = (
-                    wr[0] + ux * self.hand_length,
-                    wr[1] + uy * self.hand_length,
-                    wr[2] + uz * self.hand_length,
+                    wr[0] + ux * eff_hand_len,
+                    wr[1] + uy * eff_hand_len,
+                    wr[2] + uz * eff_hand_len,
                     max(hd[3], wr[3]),
                 )
 
@@ -152,6 +158,10 @@ class HandAnchorFilter:
                         if align < -0.15:
                             pull = min(1.0, (-0.15 - align) / 0.70)
                             clamped_hd = lerp(clamped_hd, extrapolated, pull)
+                        elif align < 0.35 and hand_conf < 0.78:
+                            # Soft off-axis finger-overlap stabilizer (fist-into-palm / close hands)
+                            soft_pull = ((0.35 - align) / 0.50) * ((0.78 - hand_conf) / 0.33) * 0.35
+                            clamped_hd = lerp(clamped_hd, extrapolated, min(0.35, max(0.0, soft_pull)))
 
                     blend = min(1.0, max(0.0, (hand_conf - 0.45) / 0.35))
                     blended = lerp(extrapolated, clamped_hd, blend)
@@ -213,7 +223,10 @@ class AdaptiveSmoother:
     BETA_Z = 1.8               # Hz / (m/s): suppresses monocular Z noise spikes on slow lateral/vertical moves
     TREND_GAIN_XY = 0.72       # Holt velocity-trend lead gain for slow/medium XY trajectories
     TREND_GAIN_Z = 0.40        # Conservative Holt trend gain for Z depth
-    FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for genuine fast punches/swings
+    FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for body/elbow swings
+    HAND_PERCUSSIVE_XY_MPS = 1.30  # m/s: crisp fist-into-palm / rapid wrist punch attack threshold
+    HAND_PERCUSSIVE_Z_MPS = 1.15   # m/s: crisp frontal hand jab attack threshold
+    HAND_WRIST_JOINTS = {6, 7, 10, 11}
     LEAD_SEC_DEFAULT = 0.020   # 20ms feedforward latency lead (neutralizes USB + MediaPipe delta vs Kinect v1)
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
@@ -274,7 +287,7 @@ class AdaptiveSmoother:
         min_fc_z = min_fc_xy * 0.62
         return min_fc_xy, min_fc_z
 
-    def apply(self, joints, dt=None):
+    def apply(self, joints, dt=None, learned_hand_length=None):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
             self.prev_joints = [tuple(j) for j in joints]
@@ -400,11 +413,13 @@ class AdaptiveSmoother:
                 eff_v_xy = max(0.0, speed_hat_xy - self.VEL_DEADZONE_XY)
                 eff_v_z = max(0.0, speed_hat_z - self.VEL_DEADZONE_Z)
 
-                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s XY) and intentional
-                # frontal Z thrusts (> 1.35 m/s Z, preserving Legacy Lab EnergyFactor / preventing PERFECT_MALUS)
-                # without triggering on slow moves or ±2.5cm stationary jitter.
-                fast_boost_xy = max(0.0, raw_speed_xy - self.FAST_ATTACK_MPS) * 4.0
-                fast_boost_z = max(0.0, raw_speed_z - 1.35) * 3.5
+                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body, > 1.30 m/s
+                # wrists/hands for rapid alternating fist-into-palm punches) and frontal Z thrusts
+                # (> 1.15 m/s hands / 1.35 m/s body) without triggering on ±2.5cm stationary jitter.
+                atk_xy = self.HAND_PERCUSSIVE_XY_MPS if i in self.HAND_WRIST_JOINTS else self.FAST_ATTACK_MPS
+                atk_z = self.HAND_PERCUSSIVE_Z_MPS if i in self.HAND_WRIST_JOINTS else 1.35
+                fast_boost_xy = max(0.0, raw_speed_xy - atk_xy) * (3.6 if i in self.HAND_WRIST_JOINTS else 4.0)
+                fast_boost_z = max(0.0, raw_speed_z - atk_z) * 3.5
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
                 fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
@@ -480,7 +495,15 @@ class AdaptiveSmoother:
             next_trend.append((tvx, tvy, tvz))
 
         # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
-        # damping from ever stretching a hand >16.5cm, folding >98deg backward, or detaching a foot >24cm.
+        # damping from ever collapsing/stretching a hand beyond the dancer's learned palm length or detaching a foot.
+        if learned_hand_length is not None and 0.05 <= float(learned_hand_length) <= 0.15:
+            lh = float(learned_hand_length)
+            min_hand_tether = max(0.045, lh * 0.76)
+            max_hand_tether = max(0.095, lh * 1.24)
+        else:
+            min_hand_tether = 0.0
+            max_hand_tether = 0.165
+
         for target_list in (smoothed, output_joints):
             if len(target_list) >= 12:
                 for ei, wi, hi in ((5, 6, 7), (9, 10, 11)):
@@ -493,18 +516,31 @@ class AdaptiveSmoother:
                         ux, uy, uz = fdx / f_len, fdy / f_len, fdz / f_len
                         changed = False
                         nhx, nhy, nhz = hd[0], hd[1], hd[2]
-                        if h_len > 0.165:
-                            scale_h = 0.165 / h_len
+                        if h_len > max_hand_tether:
+                            scale_h = max_hand_tether / h_len
                             nhx = wr[0] + hdx * scale_h
                             nhy = wr[1] + hdy * scale_h
                             nhz = wr[2] + hdz * scale_h
                             hdx, hdy, hdz = nhx - wr[0], nhy - wr[1], nhz - wr[2]
-                            h_len = 0.165
+                            h_len = max_hand_tether
+                            changed = True
+                        elif min_hand_tether > 0.0 and h_len < min_hand_tether:
+                            if h_len > 1e-4:
+                                scale_h = min_hand_tether / h_len
+                                nhx = wr[0] + hdx * scale_h
+                                nhy = wr[1] + hdy * scale_h
+                                nhz = wr[2] + hdz * scale_h
+                            else:
+                                nhx = wr[0] + ux * min_hand_tether
+                                nhy = wr[1] + uy * min_hand_tether
+                                nhz = wr[2] + uz * min_hand_tether
+                            hdx, hdy, hdz = nhx - wr[0], nhy - wr[1], nhz - wr[2]
+                            h_len = min_hand_tether
                             changed = True
                         if h_len > 1e-4:
                             align = (hdx * ux + hdy * uy + hdz * uz) / h_len
                             if align < -0.15:
-                                target_len = max(0.06, min(0.14, h_len))
+                                target_len = max(0.06, min(max_hand_tether, h_len))
                                 ex_x = wr[0] + ux * target_len
                                 ex_y = wr[1] + uy * target_len
                                 ex_z = wr[2] + uz * target_len

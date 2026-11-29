@@ -1268,6 +1268,58 @@ class TestTrackingMath(unittest.TestCase):
         pt.max_players = 2
         self.assertIsNone(pt._compute_dynamic_body_roi())
 
+    def test_learned_hand_length_and_percussive_fist_to_palm_punch(self):
+        import math
+        from sensor.body_cache import SessionBodyCache
+        from sensor.pose_filters import HandAnchorFilter, AdaptiveSmoother
+
+        # 1) SessionBodyCache learns personal 8.2cm palm-center length and prevents 2cm collapse / 16cm stretch
+        cache = SessionBodyCache()
+        clean = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        clean[9] = (0.20, 1.25, 2.0, 0.95)    # ElbowRight
+        clean[10] = (0.20, 1.00, 2.0, 0.95)   # WristRight
+        clean[11] = (0.20, 0.918, 2.0, 0.95)  # HandRight (8.2 cm!)
+        for _ in range(12):
+            cache.observe(clean)
+        learned_h = cache.get_hand_length()
+        self.assertIsNotNone(learned_h)
+        self.assertAlmostEqual(learned_h, 0.082, delta=0.005)
+
+        collapsed = list(clean)
+        collapsed[11] = (0.20, 0.98, 2.0, 0.55)  # Collapsed to 2.0cm during fist-into-palm overlap
+        out_c = cache.constrain(collapsed)
+        self.assertGreater(math.dist(out_c[10][:3], out_c[11][:3]), 0.055, "BodyCache must restore collapsed hand")
+
+        # 2) HandAnchorFilter & AdaptiveSmoother use learned 8.2cm hand length (not hardcoded 12cm)
+        haf = HandAnchorFilter(hand_length=0.12)
+        low_conf = list(clean)
+        low_conf[11] = (0.20, 0.98, 2.0, 0.30)  # Low conf triggers extrapolation
+        out_h = haf.apply(low_conf, learned_hand_length=learned_h)
+        self.assertAlmostEqual(math.dist(out_h[10][:3], out_h[11][:3]), 0.082, delta=0.005)
+
+        # 3) Percussive rapid alternating fist-into-palm punches (3.5 Hz, 16cm peak-to-peak, ~1.7 m/s)
+        #    must retain >= 80% peak amplitude without low-pass velocity cancellation!
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        peaks_gt, peaks_out = [], []
+        for k in range(45):
+            # 3.5 Hz triangle/sine punch into opposite palm (amplitude 0.08m -> peak speed ~1.76 m/s)
+            px = 0.08 * math.sin(2.0 * math.pi * 3.5 * k * dt)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[9] = (0.25, 1.25, 2.0, 0.95)
+            pose[10] = (px + 0.08, 1.10, 1.90, 0.95)
+            pose[11] = (px, 1.10, 1.90, 0.95)
+            out_s = s.apply(pose, dt=dt, learned_hand_length=learned_h)
+            if k >= 10:
+                peaks_gt.append(abs(px))
+                peaks_out.append(abs(out_s[11][0]))
+                # Hand length stays tightly bounded around learned 8.2cm
+                hl_live = math.dist(out_s[10][:3], out_s[11][:3])
+                self.assertGreaterEqual(hl_live, 0.060)
+                self.assertLessEqual(hl_live, 0.110)
+        ratio = max(peaks_out) / max(peaks_gt)
+        self.assertGreaterEqual(ratio, 0.80, f"Percussive fist-into-palm punch attenuated too much: {ratio:.2f}")
+
 
 if __name__ == "__main__":
     unittest.main()

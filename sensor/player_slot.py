@@ -367,8 +367,12 @@ class PlayerSlotState:
             foot_r,
         ]
 
-        # 2. Hand Anchor Filter
-        anchored = self.hand_filter.apply(raw_kinect)
+        # 2. Hand Anchor Filter (adapts to dancer's learned palm length from SessionBodyCache)
+        learned_hand_world = self.body_cache.get_hand_length(
+            scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0,
+            in_world_units=True,
+        )
+        anchored = self.hand_filter.apply(raw_kinect, learned_hand_length=learned_hand_world)
 
         # 3. Auto-calibrate height and origin (+ gentle upright scale refinement over first ~30 frames)
         ankles_in_frame = (
@@ -423,8 +427,10 @@ class PlayerSlotState:
             kinect_space, use_monocular_z_recovery=(stereo_depths is None)
         )
 
-        # 4.1 Smooth anatomical gestures
-        smoothed_kinect = self.smoother.apply(kinect_space, dt=dt_infer)
+        # 4.1 Smooth anatomical gestures (with learned palm-length tether & percussive punch response)
+        smoothed_kinect = self.smoother.apply(
+            kinect_space, dt=dt_infer, learned_hand_length=self.body_cache.get_hand_length()
+        )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
