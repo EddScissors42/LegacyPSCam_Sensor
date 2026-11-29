@@ -254,6 +254,8 @@ class AdaptiveSmoother:
         self.last_pixel_time = None
         self._entangled_arm = None
         self._entangled_anchor = None
+        self._entangled_px_anchor = None
+        self._last_tick_swapped = False
 
     def reset(self):
         self.prev_joints = None
@@ -265,17 +267,23 @@ class AdaptiveSmoother:
         self.last_pixel_time = None
         self._entangled_arm = None
         self._entangled_anchor = None
+        self._entangled_px_anchor = None
+        self._last_tick_swapped = False
 
     def _guard_arm_entanglement(self, joints):
         """
         Prevents MediaPipe Left/Right arm entanglement when one arm is hidden behind the back
         while the other arm moves actively in front of the chest (e.g. Buscando hammer curls):
           1. Un-swaps sudden 1-frame Left<->Right arm cross-assignments.
-          2. Detects when a low-confidence occluded arm snaps onto the high-confidence visible arm
-             (distinct from legitimate claps/fist-to-palm where both hands have high confidence
-             and converge smoothly), holding the occluded arm cleanly on its own shoulder anchor
-             as Kinect INFERRED (`conf = 0.28`) while keeping the visible front arm 100% crisp.
+          2. Geometric Double-Overlap Guard: when BOTH elbows (< 22cm) AND wrists (< 22cm)
+             collapse onto the same visible arm (never happens in a real clap/fist-to-palm where
+             elbows stay 40-55cm apart!), identifies the impostor arm by shoulder ownership even
+             if MediaPipe's confidence head is fooled to 0.85+.
+          3. Confidence/Jump Theft Guard: catches 1-frame low-conf wrist theft as well.
+          Holds the occluded arm cleanly anchored to its own shoulder as Kinect INFERRED (`0.28`)
+          while keeping the visible front arm 100% crisp and TRACKED.
         """
+        self._last_tick_swapped = False
         prev = self.prev_joints
         if prev is None or len(joints) < 12 or len(prev) < 12:
             return joints
@@ -292,8 +300,9 @@ class AdaptiveSmoother:
             out[5], out[9] = out[9], out[5]
             out[6], out[10] = out[10], out[6]
             out[7], out[11] = out[11], out[7]
+            self._last_tick_swapped = True
 
-        # 2) Hidden-arm theft / collapse onto the visible front arm
+        # 2) Hidden-arm collapse / theft onto the visible front arm
         wr_sep = _d3(out[6], out[10])
         el_sep = _d3(out[5], out[9])
         conf_l = min(out[5][3], out[6][3])
@@ -306,33 +315,63 @@ class AdaptiveSmoother:
             for j_id, off in zip(ids, self._entangled_anchor):
                 out[j_id] = (sh[0] + off[0], sh[1] + off[1], sh[2] + off[2], 0.28)
 
-        if self._entangled_arm is not None and self._entangled_anchor is not None:
-            weak_conf = conf_l if self._entangled_arm == "left" else conf_r
-            if (wr_sep < 0.16 or el_sep < 0.15) and weak_conf < 0.70:
-                _apply_anchor(self._entangled_arm)
-                return out
-            # Arms separated cleanly or occluded arm re-emerged with high confidence -> unlock
-            self._entangled_arm = None
-            self._entangled_anchor = None
-
-        prev_wr_sep = _d3(prev[6], prev[10])
-        if (wr_sep < 0.14 or el_sep < 0.14) and prev_wr_sep >= 0.18:
-            disp_l = _d3(out[6], prev[6])
-            disp_r = _d3(out[10], prev[10])
-            left_stole = conf_l < 0.62 and ((conf_r - conf_l) >= 0.14 or (disp_l > 0.22 and disp_r < 0.14))
-            right_stole = conf_r < 0.62 and ((conf_l - conf_r) >= 0.14 or (disp_r > 0.22 and disp_l < 0.14))
-            weak_side = "left" if (left_stole and not right_stole) else ("right" if (right_stole and not left_stole) else None)
-            if weak_side is not None:
-                sh_i = 4 if weak_side == "left" else 8
-                ids = (5, 6, 7) if weak_side == "left" else (9, 10, 11)
-                psh = prev[sh_i]
-                self._entangled_arm = weak_side
-                self._entangled_anchor = tuple(
+        def _make_anchor(side: str):
+            sh_i = 4 if side == "left" else 8
+            ids = (5, 6, 7) if side == "left" else (9, 10, 11)
+            psh = prev[sh_i]
+            # Only reuse prev arm pose if prev arms were cleanly separated; else use natural behind-back anchor
+            if _d3(prev[5], prev[9]) >= 0.22 and _d3(prev[6], prev[10]) >= 0.18:
+                return tuple(
                     (prev[j_id][0] - psh[0], prev[j_id][1] - psh[1], prev[j_id][2] - psh[2])
                     for j_id in ids
                 )
-                _apply_anchor(weak_side)
+            sx = -1.0 if side == "left" else 1.0
+            return (
+                (sx * 0.08, -0.26, 0.10),   # Elbow behind/beside own shoulder
+                (sx * 0.02, -0.40, 0.16),   # Wrist behind lower back
+                (-sx * 0.03, -0.44, 0.18),  # Hand behind lower back
+            )
+
+        if self._entangled_arm is not None and self._entangled_anchor is not None:
+            # Hysteresis unlock: stay anchored until elbows AND wrists cleanly separate
+            double_still_collapsed = (el_sep < 0.24 and wr_sep < 0.24)
+            weak_conf = conf_l if self._entangled_arm == "left" else conf_r
+            low_conf_still_glued = (wr_sep < 0.18 or el_sep < 0.18) and weak_conf < 0.72
+            if double_still_collapsed or low_conf_still_glued:
+                _apply_anchor(self._entangled_arm)
                 return out
+            self._entangled_arm = None
+            self._entangled_anchor = None
+            self._entangled_px_anchor = None
+
+        # Trigger A: Geometric Double-Overlap (BOTH elbows < 22cm AND wrists < 22cm on same arm!)
+        # Works even when MediaPipe outputs fooled high confidence (0.85+) for the stolen arm!
+        # Never triggers on real claps / fist-to-palm because real claps keep elbows 40-55cm apart.
+        weak_side = None
+        if el_sep < 0.22 and wr_sep < 0.22:
+            sh_l, sh_r = out[4], out[8]
+            # Higher score = farther from own shoulder & closer to opposite shoulder = impostor!
+            imp_l = (_d3(out[5], sh_l) - _d3(out[5], sh_r)) + 0.15 * (conf_r - conf_l)
+            imp_r = (_d3(out[9], sh_r) - _d3(out[9], sh_l)) + 0.15 * (conf_l - conf_r)
+            weak_side = "left" if imp_l >= imp_r else "right"
+        else:
+            # Trigger B: Sudden 1-frame low-conf wrist theft (even if elbow hasn't fully collapsed yet)
+            prev_wr_sep = _d3(prev[6], prev[10])
+            if (wr_sep < 0.14 or el_sep < 0.14) and prev_wr_sep >= 0.18:
+                disp_l = _d3(out[6], prev[6])
+                disp_r = _d3(out[10], prev[10])
+                left_stole = conf_l < 0.62 and ((conf_r - conf_l) >= 0.14 or (disp_l > 0.22 and disp_r < 0.14))
+                right_stole = conf_r < 0.62 and ((conf_l - conf_r) >= 0.14 or (disp_r > 0.22 and disp_l < 0.14))
+                if left_stole and not right_stole:
+                    weak_side = "left"
+                elif right_stole and not left_stole:
+                    weak_side = "right"
+
+        if weak_side is not None:
+            self._entangled_arm = weak_side
+            self._entangled_anchor = _make_anchor(weak_side)
+            _apply_anchor(weak_side)
+            return out
 
         return out
 
@@ -672,11 +711,35 @@ class AdaptiveSmoother:
         if not pixel_joints:
             return pixel_joints
 
+        # Mirror 3D arm anti-entanglement into the 2D preview skeleton so occluded back arms
+        # stay visually distinct in the OpenCV tracking window as well.
+        px_in = list(pixel_joints)
+        if len(px_in) >= 12:
+            if self._last_tick_swapped:
+                px_in[5], px_in[9] = px_in[9], px_in[5]
+                px_in[6], px_in[10] = px_in[10], px_in[6]
+                px_in[7], px_in[11] = px_in[11], px_in[7]
+            if self._entangled_arm in ("left", "right"):
+                sh_i = 4 if self._entangled_arm == "left" else 8
+                ids = (5, 6, 7) if self._entangled_arm == "left" else (9, 10, 11)
+                if self._entangled_px_anchor is None and self.prev_pixel_joints is not None and len(self.prev_pixel_joints) >= 12:
+                    psh = self.prev_pixel_joints[sh_i]
+                    self._entangled_px_anchor = tuple(
+                        (self.prev_pixel_joints[j_id][0] - psh[0], self.prev_pixel_joints[j_id][1] - psh[1])
+                        for j_id in ids
+                    )
+                if self._entangled_px_anchor is not None:
+                    sh = px_in[sh_i]
+                    for j_id, (ox, oy) in zip(ids, self._entangled_px_anchor):
+                        px_in[j_id] = (int(round(sh[0] + ox)), int(round(sh[1] + oy)), 0.28)
+            else:
+                self._entangled_px_anchor = None
+
         now = time.perf_counter()
-        if self.prev_pixel_joints is None or len(self.prev_pixel_joints) != len(pixel_joints):
-            self.prev_pixel_joints = [(float(p[0]), float(p[1]), float(p[2])) for p in pixel_joints]
+        if self.prev_pixel_joints is None or len(self.prev_pixel_joints) != len(px_in):
+            self.prev_pixel_joints = [(float(p[0]), float(p[1]), float(p[2])) for p in px_in]
             self.last_pixel_time = now
-            return [(int(round(p[0])), int(round(p[1])), float(p[2])) for p in pixel_joints]
+            return [(int(round(p[0])), int(round(p[1])), float(p[2])) for p in px_in]
 
         if dt is None:
             if self.last_pixel_time is not None:
@@ -695,7 +758,7 @@ class AdaptiveSmoother:
 
         smoothed_float = []
         smoothed_int = []
-        for i, (curr, prev) in enumerate(zip(pixel_joints, self.prev_pixel_joints)):
+        for i, (curr, prev) in enumerate(zip(px_in, self.prev_pixel_joints)):
             dx = (curr[0] - prev[0]) / diag
             dy = (curr[1] - prev[1]) / diag
             norm_speed = math.hypot(dx, dy) * dt_scale

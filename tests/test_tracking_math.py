@@ -1461,6 +1461,28 @@ class TestTrackingMath(unittest.TestCase):
         out3 = s3.apply(p_clap, dt=dt)
         self.assertLess(math.dist(out3[6][:3], out3[10][:3]), 0.14, "Legitimate high-conf clap must NOT be blocked")
 
+        # 4) Fooled high-conf (0.88) double-overlap (BOTH elbow & wrist collapsed onto Right arm!)
+        #    must STILL be caught geometrically by shoulder ownership + mirrored to 2D preview!
+        s4 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        s4.apply(p0, dt=dt)
+        px0 = [(320, 240, 0.95) for _ in range(20)]
+        px0[4], px0[5], px0[6], px0[7] = (380, 160, 0.95), (410, 220, 0.90), (400, 270, 0.90), (395, 290, 0.90)
+        px0[8], px0[9], px0[10], px0[11] = (260, 160, 0.95), (250, 220, 0.95), (275, 230, 0.95), (285, 235, 0.95)
+        s4.apply_pixel(px0, frame_w=640, frame_h=480, dt=dt)
+
+        p_fooled = list(p0)
+        p_fooled[5] = (0.19, 1.25, 1.91, 0.88)  # Fooled high conf! Collapsed onto Right elbow
+        p_fooled[6] = (0.13, 1.22, 1.79, 0.88)  # Fooled high conf! Collapsed onto Right wrist
+        p_fooled[7] = (0.11, 1.20, 1.73, 0.88)
+        out4 = s4.apply(p_fooled, dt=dt)
+        self.assertLess(out4[6][0], -0.15, "Geometric double-overlap must catch fooled high-conf theft!")
+        self.assertLessEqual(out4[6][3], 0.30)
+
+        px_fooled = list(px0)
+        px_fooled[5], px_fooled[6], px_fooled[7] = (252, 220, 0.88), (276, 230, 0.88), (286, 235, 0.88)
+        out_px = s4.apply_pixel(px_fooled, frame_w=640, frame_h=480, dt=dt)
+        self.assertGreater(out_px[6][0], 350, f"2D preview Left wrist must stay separated on left side: px={out_px[6][0]}")
+
 
 if __name__ == "__main__":
     unittest.main()
