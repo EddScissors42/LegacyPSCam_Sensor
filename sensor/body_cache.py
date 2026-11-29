@@ -135,7 +135,7 @@ class SessionBodyCache:
     MIN_CONF_OBSERVE = 0.72
     FRAME_MARGIN = 0.04
     MIN_SAMPLES_ACTIVE = 8
-    TOLERANCE_RATIO = 0.10  # +-10% natural bone tolerance untouched
+    TOLERANCE_RATIO = 0.08  # +-8% natural bone tolerance untouched
 
     def __init__(self) -> None:
         self._bones: Dict[str, _RunningBoneEstimator] = {
@@ -365,11 +365,11 @@ class SessionBodyCache:
             # Stronger pull when child confidence drops (partial occlusion / foreshortening)
             c_conf = cj[3]
             if c_conf < 0.55:
-                pull = 0.85
+                pull = 0.88
             elif c_conf < 0.72:
-                pull = 0.68
+                pull = 0.75
             else:
-                pull = 0.50
+                pull = 0.62
 
             new_len = cur_len + (clamped_len - cur_len) * pull
             scale = new_len / cur_len

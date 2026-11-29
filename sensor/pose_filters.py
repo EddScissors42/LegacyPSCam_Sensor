@@ -428,7 +428,7 @@ class AdaptiveSmoother:
                 el, wr, hd = smoothed[ei], smoothed[wi], smoothed[hi]
                 fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
                 f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
-                if 0.12 <= f_len <= 0.50:
+                if 0.06 <= f_len <= 0.65:
                     hdx, hdy, hdz = hd[0] - wr[0], hd[1] - wr[1], hd[2] - wr[2]
                     h_len = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)
                     ux, uy, uz = fdx / f_len, fdy / f_len, fdz / f_len
