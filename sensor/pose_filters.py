@@ -233,14 +233,14 @@ class AdaptiveSmoother:
     FOOT_PERCUSSIVE_Z_MPS = 1.05   # m/s: rapid scissor-kick Z attack threshold
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
     ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
-    LEAD_SEC_DEFAULT = 0.020   # 20ms feedforward latency lead (neutralizes USB + MediaPipe delta vs Kinect v1)
+    LEAD_SEC_DEFAULT = 0.000   # Default 0ms: 2nd-order Holt trend already cancels lag without force spikes
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
     LEAD_MAX_DISP_XY = 0.045   # m: hard cap on XY feedforward projection
     LEAD_MAX_DISP_Z = 0.028    # m: hard cap on Z feedforward projection
     OCCLUDABLE_LIMB_JOINTS = {5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19}
 
-    def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15, latency_lead_ms=20.0):
+    def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15, latency_lead_ms=0.0):
         self.base_alpha = float(base_alpha)
         self.alpha_fast = float(alpha_fast)
         self.speed_threshold = float(speed_threshold)
@@ -539,22 +539,22 @@ class AdaptiveSmoother:
                 raw_speed_xy = math.hypot(rvx, rvy)
                 raw_speed_z = abs(rvz)
 
-                # 2-frame coherent rhythmic velocity: distinguishes genuine 2-4 Hz repeated dance beats
-                # (punches, hammer curls, body taps: + + + - - -) from 15 Hz stationary jitter (+ - + -).
-                # Prevents the 1.05 Hz signed velocity LPF from cancelling beats 2, 3, 4 into GOOD!
+                # 2-frame coherent rhythmic velocity gated strictly above slow-move band (> 0.58 m/s):
+                # keeps slow smooth hand moves (0.15-0.55 m/s, e.g. No Control) silk-smooth with low |dv|/v
+                # force variance, while preventing beats 2..N of 3 Hz rhythmic taps/punches from cancelling.
                 coh_speed_xy = 0.0
                 prev_rs_xy = math.hypot(prvel[0], prvel[1])
-                if raw_speed_xy > 0.15 and prev_rs_xy > 0.15:
+                if raw_speed_xy > 0.58 and prev_rs_xy > 0.58:
                     dot_rv = (rvx * prvel[0] + rvy * prvel[1]) / (raw_speed_xy * prev_rs_xy)
-                    if dot_rv > 0.35:
-                        coh_speed_xy = min(raw_speed_xy, prev_rs_xy) * min(1.0, (dot_rv - 0.35) / 0.45)
+                    if dot_rv > 0.45:
+                        coh_speed_xy = min(raw_speed_xy, prev_rs_xy) * min(1.0, (dot_rv - 0.45) / 0.40)
 
                 coh_speed_z = 0.0
-                if (rvz * prvel[2]) > 0.0:
+                if raw_speed_z > 0.65 and abs(prvel[2]) > 0.65 and (rvz * prvel[2]) > 0.0:
                     coh_speed_z = min(raw_speed_z, abs(prvel[2]))
 
-                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.90) - self.VEL_DEADZONE_XY)
-                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.85) - self.VEL_DEADZONE_Z)
+                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.85) - self.VEL_DEADZONE_XY)
+                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.80) - self.VEL_DEADZONE_Z)
 
                 # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body),
                 # rapid fist-to-palm / 3x frontal hammer flexes (> 1.20 m/s XY, > 0.95 m/s Z on wrists/hands),

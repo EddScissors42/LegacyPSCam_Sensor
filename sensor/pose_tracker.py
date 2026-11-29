@@ -473,7 +473,7 @@ class PoseTracker:
         more neural pixels on wrists/elbows/hands instead of empty side walls at zero extra CPU cost.
         Returns None (full frame) in 2P mode, when disabled, or immediately on any tracking miss.
         """
-        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", True):
+        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", False):
             self._roi_box = None
             return None
         if getattr(self, "_roi_miss_streak", 0) > 0:
