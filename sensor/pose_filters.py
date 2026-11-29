@@ -248,6 +248,7 @@ class AdaptiveSmoother:
         self.prev_joints = None
         self.prev_raw_joints = None
         self.prev_vel = None
+        self.prev_raw_vel = None
         self.trend_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
@@ -261,6 +262,7 @@ class AdaptiveSmoother:
         self.prev_joints = None
         self.prev_raw_joints = None
         self.prev_vel = None
+        self.prev_raw_vel = None
         self.trend_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
@@ -412,6 +414,7 @@ class AdaptiveSmoother:
             self.prev_joints = [tuple(j) for j in joints]
             self.prev_raw_joints = [tuple(j) for j in joints]
             self.prev_vel = [(0.0, 0.0, 0.0) for _ in joints]
+            self.prev_raw_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.trend_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.last_time = now
             return self.prev_joints
@@ -454,6 +457,7 @@ class AdaptiveSmoother:
 
         prev_raw_list = self.prev_raw_joints if (self.prev_raw_joints and len(self.prev_raw_joints) == len(joints)) else self.prev_joints
         prev_vel_list = self.prev_vel if (self.prev_vel and len(self.prev_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+        prev_rvel_list = self.prev_raw_vel if (self.prev_raw_vel and len(self.prev_raw_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         trend_vel_list = self.trend_vel if (self.trend_vel and len(self.trend_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
 
         # Detect torso side-profile / 360-spin state to guard occluded far-side limbs as Kinect INFERRED
@@ -473,9 +477,10 @@ class AdaptiveSmoother:
         smoothed = []
         output_joints = []
         next_vel = []
+        next_raw_vel = []
         next_trend = []
         lead_sec = self.latency_lead_sec
-        for i, (curr, prev, prev_raw, pvel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, trend_vel_list)):
+        for i, (curr, prev, prev_raw, pvel, prvel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, trend_vel_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
@@ -534,8 +539,22 @@ class AdaptiveSmoother:
                 raw_speed_xy = math.hypot(rvx, rvy)
                 raw_speed_z = abs(rvz)
 
-                eff_v_xy = max(0.0, speed_hat_xy - self.VEL_DEADZONE_XY)
-                eff_v_z = max(0.0, speed_hat_z - self.VEL_DEADZONE_Z)
+                # 2-frame coherent rhythmic velocity: distinguishes genuine 2-4 Hz repeated dance beats
+                # (punches, hammer curls, body taps: + + + - - -) from 15 Hz stationary jitter (+ - + -).
+                # Prevents the 1.05 Hz signed velocity LPF from cancelling beats 2, 3, 4 into GOOD!
+                coh_speed_xy = 0.0
+                prev_rs_xy = math.hypot(prvel[0], prvel[1])
+                if raw_speed_xy > 0.15 and prev_rs_xy > 0.15:
+                    dot_rv = (rvx * prvel[0] + rvy * prvel[1]) / (raw_speed_xy * prev_rs_xy)
+                    if dot_rv > 0.35:
+                        coh_speed_xy = min(raw_speed_xy, prev_rs_xy) * min(1.0, (dot_rv - 0.35) / 0.45)
+
+                coh_speed_z = 0.0
+                if (rvz * prvel[2]) > 0.0:
+                    coh_speed_z = min(raw_speed_z, abs(prvel[2]))
+
+                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.90) - self.VEL_DEADZONE_XY)
+                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.85) - self.VEL_DEADZONE_Z)
 
                 # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body),
                 # rapid fist-to-palm / 3x frontal hammer flexes (> 1.20 m/s XY, > 0.95 m/s Z on wrists/hands),
@@ -623,6 +642,7 @@ class AdaptiveSmoother:
             smoothed.append((new_x, new_y, new_z, new_conf))
             output_joints.append((new_x + lx, new_y + ly, new_z + lz, new_conf))
             next_vel.append((vx_hat, vy_hat, vz_hat))
+            next_raw_vel.append((0.0, 0.0, 0.0) if (is_glitch or is_occluded) else (rvx, rvy, rvz))
             next_trend.append((tvx, tvy, tvz))
 
         # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
@@ -699,6 +719,7 @@ class AdaptiveSmoother:
         self.prev_joints = smoothed
         self.prev_raw_joints = [tuple(j) for j in joints]
         self.prev_vel = next_vel
+        self.prev_raw_vel = next_raw_vel
         self.trend_vel = next_trend
         return output_joints
 
@@ -829,12 +850,13 @@ class SkeletonCalibrator:
 
     def observe_camera_pitch(self, joints) -> bool:
         """
-        Passively estimates camera tilt angle (pitch around X) from clean upright standing frames
+        Continuously estimates camera tilt angle (pitch around X) from clean upright standing frames
         so a high TV-mounted or low desk-mounted camera produces a gravity-level Kinect skeleton
         aligned with `vFloorClipPlane = (0, 1, 0, 0)`.
-        Activates after >= 8 clean upright samples (median-filtered, +-2.5 deg deadzone, +-22 deg cap).
+        Converges via median over the first 40 upright samples, then refines continuously (alpha=0.01)
+        on clean full-body standing frames so minor mount shifts self-correct mid-session.
         """
-        if len(self._pitch_samples) >= 40 or not joints or len(joints) < 20:
+        if not joints or len(joints) < 20:
             return False
         hip = joints[0]
         sh_c = joints[2]
@@ -862,6 +884,8 @@ class SkeletonCalibrator:
                 return False
             dz_k = (sh_c[2] - base_z) * depth_gain
         else:
+            if len(self._pitch_samples) >= 40:
+                return False
             dy_k = -(sh_c[1] - hip[1])
             if dy_k < 0.35:
                 return False
@@ -872,17 +896,21 @@ class SkeletonCalibrator:
         if abs(raw_pitch) > 0.454:
             return False
         clamped_pitch = max(-0.384, min(0.384, raw_pitch))
-        self._pitch_samples.append(clamped_pitch)
 
-        if len(self._pitch_samples) >= 8:
-            ordered = sorted(self._pitch_samples)
-            med = ordered[len(ordered) // 2]
-            # +-2.5 deg (0.0436 rad) deadzone keeps already-level cameras at exact 0.0
-            if abs(med) < 0.0436:
-                target = 0.0
-            else:
-                target = med
-            self.camera_pitch_rad = 0.82 * self.camera_pitch_rad + 0.18 * target
+        if len(self._pitch_samples) < 40:
+            self._pitch_samples.append(clamped_pitch)
+            if len(self._pitch_samples) >= 8:
+                ordered = sorted(self._pitch_samples)
+                med = ordered[len(ordered) // 2]
+                target = 0.0 if abs(med) < 0.0436 else med
+                self.camera_pitch_rad = 0.82 * self.camera_pitch_rad + 0.18 * target
+                return True
+            return False
+
+        # Continuous ultra-calm pitch adaptation on clean upright full-body frames
+        target = 0.0 if abs(clamped_pitch) < 0.0436 else clamped_pitch
+        if abs(target - self.camera_pitch_rad) <= 0.18:
+            self.camera_pitch_rad = 0.99 * self.camera_pitch_rad + 0.01 * target
             return True
         return False
 
@@ -1107,8 +1135,8 @@ class SkeletonCalibrator:
 
         lean_corr = self._stereo_lean_z_ema * 0.30
 
-        # Passive camera pitch & floor-plane leveling (aligns tilted TV/desk cameras to vFloorClipPlane +Y)
-        if self.cfg.get('camera_pitch_compensation', True) and len(self._pitch_samples) < 40:
+        # Continuous camera pitch & floor-plane leveling (aligns tilted TV/desk cameras to vFloorClipPlane +Y)
+        if self.cfg.get('camera_pitch_compensation', True):
             self.observe_camera_pitch(joints)
         pitch_rad = self.camera_pitch_rad if self.cfg.get('camera_pitch_compensation', True) else 0.0
         apply_pitch = abs(pitch_rad) > 1e-4

@@ -111,8 +111,6 @@ class _RunningBoneEstimator:
     def observe(self, length: float) -> None:
         if length < self.lo or length > self.hi:
             return
-        if self.count >= self.max_samples:
-            return
 
         if len(self.buf) < self.median_window:
             self.buf.append(length)
@@ -124,12 +122,20 @@ class _RunningBoneEstimator:
                 self.value = sum(self.buf) / len(self.buf)
             return
 
-        # Trimmed EMA phase: reject foreshortened/stretched outliers outside +-22% of locked median
+        # Continuous online trimmed EMA refinement throughout the entire session:
+        # fast convergence (alpha=0.02, +-22% band) up to max_samples, then continuous ultra-calm
+        # online adaptation (alpha=0.004, +-16% band) so bone lengths sharpen continuously without drift.
         if self.value is not None:
-            if abs(length - self.value) > self.value * 0.22:
-                return
-            self.value = 0.98 * self.value + 0.02 * length
-            self.count += 1
+            if self.count < self.max_samples:
+                if abs(length - self.value) > self.value * 0.22:
+                    return
+                self.value = 0.98 * self.value + 0.02 * length
+                self.count += 1
+            else:
+                if abs(length - self.value) > self.value * 0.16:
+                    return
+                self.value = 0.996 * self.value + 0.004 * length
+                self.count += 1
 
 
 class SessionBodyCache:
@@ -214,17 +220,18 @@ class SessionBodyCache:
             seg_len = math.sqrt(dx * dx + dy * dy + dz * dz)
             self._bones[bone_name].observe(seg_len)
 
-        # Passively cache natural room standing distance (HipCenter Z)
+        # Continuously cache natural room standing distance (HipCenter Z)
         hip = kinect_joints[0]
-        if hip[3] >= min_conf and 1.20 <= hip[2] <= 4.20 and self._room_samples < 200:
+        if hip[3] >= min_conf and 1.20 <= hip[2] <= 4.20:
             if self.room_baseline_z is None:
                 self.room_baseline_z = hip[2]
             else:
-                self.room_baseline_z = 0.96 * self.room_baseline_z + 0.04 * hip[2]
+                alpha_z = 0.04 if self._room_samples < 200 else 0.005
+                self.room_baseline_z = (1.0 - alpha_z) * self.room_baseline_z + alpha_z * hip[2]
             self._room_samples += 1
 
-        # Passively cache floor level (normalized 2D ankle Y when both ankles are visible and upright)
-        if norm_lm is not None and len(norm_lm) > 28 and self._floor_samples < 150:
+        # Continuously cache floor level (normalized 2D ankle Y when both ankles are visible and upright)
+        if norm_lm is not None and len(norm_lm) > 28:
             al = kinect_joints[14]
             ar = kinect_joints[18]
             if al[3] >= min_conf and ar[3] >= min_conf:
@@ -235,7 +242,8 @@ class SessionBodyCache:
                     if self.floor_y_norm is None:
                         self.floor_y_norm = mid_y
                     else:
-                        self.floor_y_norm = 0.96 * self.floor_y_norm + 0.04 * mid_y
+                        alpha_f = 0.04 if self._floor_samples < 150 else 0.005
+                        self.floor_y_norm = (1.0 - alpha_f) * self.floor_y_norm + alpha_f * mid_y
                     self._floor_samples += 1
 
     def estimate_monocular_room_z(

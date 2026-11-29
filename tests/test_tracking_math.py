@@ -1483,6 +1483,58 @@ class TestTrackingMath(unittest.TestCase):
         out_px = s4.apply_pixel(px_fooled, frame_w=640, frame_h=480, dt=dt)
         self.assertGreater(out_px[6][0], 350, f"2D preview Left wrist must stay separated on left side: px={out_px[6][0]}")
 
+    def test_coherent_rhythmic_taps_and_continuous_online_learning(self):
+        import math
+        from sensor.body_cache import SessionBodyCache
+        from sensor.pose_filters import AdaptiveSmoother
+
+        # 1) 2-frame coherent rhythmic velocity: repeated 3 Hz body-tap oscillation (0.85 m/s peak,
+        #    below 1.20 m/s fast-attack!) must retain >= 80% amplitude across beats 2..6 (no GOOD decay!),
+        #    while 15 Hz alternating stationary jitter (+-1.5cm) stays strongly damped!
+        s_tap = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        beat_peaks_out = []
+        for k in range(60):
+            # 3 Hz rhythmic body-tap (amplitude 4.5cm -> peak ~0.85 m/s, 5 frames up / 5 frames down)
+            dy = 0.045 * math.sin(2.0 * math.pi * 3.0 * k * dt)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[9] = (0.20, 1.25, 2.0, 0.95)
+            pose[10] = (0.15, 1.10 + dy, 1.90, 0.95)
+            pose[11] = (0.10, 1.05 + dy, 1.88, 0.95)
+            o = s_tap.apply(pose, dt=dt)
+            if k >= 20:
+                beat_peaks_out.append(abs(o[11][1] - 1.05))
+        self.assertGreaterEqual(max(beat_peaks_out) / 0.045, 0.80, "Repeated rhythmic body taps must not decay on beats 2..6")
+
+        # 15 Hz alternating stationary jitter (+-1.5cm every frame) must be heavily damped (< 55% amplitude)
+        s_jit = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        jit_out = []
+        for k in range(30):
+            jx = 0.015 if (k % 2 == 0) else -0.015
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[9] = (0.25, 1.25, 1.92, 0.95)
+            pose[10] = (0.15, 1.10, 1.90, 0.95)
+            pose[11] = (0.10 + jx, 1.05, 1.88, 0.95)
+            o = s_jit.apply(pose, dt=dt)
+            if k >= 10:
+                jit_out.append(abs(o[11][0] - 0.10))
+        self.assertLess(max(jit_out), 0.009, f"15 Hz alternating jitter leaked through: {max(jit_out)*100:.2f}cm")
+
+        # 2) Continuous online learning: SessionBodyCache keeps refining gently past 200 samples
+        cache = SessionBodyCache()
+        p_init = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p_init[9] = (0.20, 1.25, 2.0, 0.95)
+        p_init[10] = (0.20, 1.00, 2.0, 0.95)  # 0.25m forearm
+        for _ in range(210):
+            cache.observe(p_init)
+        val_210 = cache.get_bone_length("forearm")
+        p_refined = list(p_init)
+        p_refined[10] = (0.20, 0.98, 2.0, 0.95)  # 0.27m forearm (+8%, within +-16% continuous band)
+        for _ in range(150):
+            cache.observe(p_refined)
+        val_360 = cache.get_bone_length("forearm")
+        self.assertGreater(val_360, val_210 + 0.005, "Continuous online learning must keep refining past 200 samples")
+
 
 if __name__ == "__main__":
     unittest.main()
