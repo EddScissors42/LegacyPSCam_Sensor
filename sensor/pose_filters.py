@@ -681,7 +681,7 @@ class SkeletonCalibrator:
 
         return False
 
-    def transform(self, joints, stereo_depths=None):
+    def transform(self, joints, stereo_depths=None, monocular_baseline_z=None):
         out = []
         hip = joints[0]
         if self.is_calibrated:
@@ -772,6 +772,8 @@ class SkeletonCalibrator:
         # (fixes ±0.70m single-frame Z teleports back to default baseline_z_m=2.2m!)
         if self.stereo_baseline_z is not None:
             baseline_z = self.stereo_baseline_z
+        elif monocular_baseline_z is not None:
+            baseline_z = float(np.clip(float(monocular_baseline_z), 1.75, 3.40))
 
         lean_corr = self._stereo_lean_z_ema * 0.30
 

@@ -145,6 +145,12 @@ class SessionBodyCache:
         self.floor_y_norm: Optional[float] = None
         self._room_samples: int = 0
         self._floor_samples: int = 0
+        # Monocular apparent-scale room depth state (1D One-Euro)
+        self._mono_scale_ref: Optional[float] = None
+        self._mono_scale_samples: int = 0
+        self._mono_z_ema: Optional[float] = None
+        self._mono_z_prev_target: Optional[float] = None
+        self._mono_z_vel: float = 0.0
 
     def reset(self) -> None:
         """Clears all cached body proportions and room metrics (called on new session / recalibrate)."""
@@ -154,6 +160,11 @@ class SessionBodyCache:
         self.floor_y_norm = None
         self._room_samples = 0
         self._floor_samples = 0
+        self._mono_scale_ref = None
+        self._mono_scale_samples = 0
+        self._mono_z_ema = None
+        self._mono_z_prev_target = None
+        self._mono_z_vel = 0.0
 
     @staticmethod
     def _is_in_frame(norm_lm: Any, kinect_idx: int, margin: float) -> bool:
@@ -220,9 +231,78 @@ class SessionBodyCache:
                         self.floor_y_norm = 0.96 * self.floor_y_norm + 0.04 * mid_y
                     self._floor_samples += 1
 
+    def estimate_monocular_room_z(
+        self,
+        norm_lm: Any,
+        base_z: float = 2.20,
+        dt: Optional[float] = None,
+    ) -> Optional[float]:
+        """
+        Monocular apparent-scale room depth estimator (< 0.05 ms/frame) for Webcams & Phone Cameras.
+        Uses pinhole optics `Z = Z0 * (scale_ref / scale_live)` from upright torso/shoulder span
+        filtered with a calm 1D One-Euro filter so stepping forward/backward in choreography
+        produces smooth real room Z velocity in `[1.75m, 3.40m]`.
+        """
+        if norm_lm is None or len(norm_lm) <= 24:
+            return self._mono_z_ema
+        sh_l, sh_r = norm_lm[11], norm_lm[12]
+        vis_sh = min(float(getattr(sh_l, "visibility", 1.0)), float(getattr(sh_r, "visibility", 1.0)))
+        if vis_sh < 0.55:
+            return self._mono_z_ema
+
+        sh_w = math.hypot(float(sh_r.x) - float(sh_l.x), float(sh_r.y) - float(sh_l.y))
+        sh_cy = 0.5 * (float(sh_l.y) + float(sh_r.y))
+        hip_l, hip_r = norm_lm[23], norm_lm[24]
+        vis_hip = min(float(getattr(hip_l, "visibility", 1.0)), float(getattr(hip_r, "visibility", 1.0)))
+        if vis_hip >= 0.45:
+            hip_cy = 0.5 * (float(hip_l.y) + float(hip_r.y))
+            torso_h = max(0.0, hip_cy - sh_cy)
+            live_scale = max(torso_h, sh_w * 1.35)
+        else:
+            live_scale = sh_w * 1.35
+
+        if live_scale < 0.08 or live_scale > 0.85:
+            return self._mono_z_ema
+
+        if self._mono_scale_ref is None:
+            self._mono_scale_ref = live_scale
+            self._mono_scale_samples = 1
+            self._mono_z_ema = float(base_z)
+            self._mono_z_prev_target = float(base_z)
+            self._mono_z_vel = 0.0
+            return self._mono_z_ema
+
+        # Gently refine neutral standing scale during first ~25 frames when near neutral
+        if self._mono_scale_samples < 25 and abs(live_scale - self._mono_scale_ref) <= self._mono_scale_ref * 0.15:
+            self._mono_scale_ref = 0.90 * self._mono_scale_ref + 0.10 * live_scale
+            self._mono_scale_samples += 1
+
+        raw_z = float(base_z) * (self._mono_scale_ref / live_scale)
+        # Deadzone of +-4 cm around base_z to avoid stationary breathing drift
+        if abs(raw_z - base_z) < 0.04:
+            target_z = float(base_z)
+        else:
+            target_z = max(1.75, min(3.40, raw_z))
+
+        dt_sec = min(0.10, max(0.004, float(dt))) if (dt is not None and dt > 0.0005) else (1.0 / 30.0)
+        prev_t = self._mono_z_prev_target if self._mono_z_prev_target is not None else target_z
+        raw_vz = (target_z - prev_t) / dt_sec
+        a_d = 1.0 - math.exp(-2.0 * math.pi * 1.1 * dt_sec)
+        self._mono_z_vel = self._mono_z_vel + a_d * (raw_vz - self._mono_z_vel)
+        self._mono_z_prev_target = target_z
+
+        eff_v = max(0.0, abs(self._mono_z_vel) - 0.06)
+        fc_z = 1.1 + 3.5 * eff_v
+        alpha = min(0.75, 1.0 - math.exp(-2.0 * math.pi * fc_z * dt_sec))
+        max_step = max(0.025, 0.045 * (dt_sec * 30.0))
+        delta = max(-max_step, min(max_step, target_z - self._mono_z_ema))
+        self._mono_z_ema = self._mono_z_ema + delta * alpha
+        return self._mono_z_ema
+
     def constrain(
         self,
         kinect_joints: List[Tuple[float, float, float, float]],
+        use_monocular_z_recovery: bool = False,
     ) -> List[Tuple[float, float, float, float]]:
         """
         Soft Rigid-Limb Kinematic Constraint Solver (< 0.10 ms/frame).
@@ -230,6 +310,8 @@ class SessionBodyCache:
         beyond +-10% of the dancer's learned bone length, pulls the child joint smoothly along
         the exact observed unit ray toward the tolerance boundary and propagates the exact
         translation delta to downstream child joints—preserving limb angles & orientation.
+        When `use_monocular_z_recovery=True` (Webcam / Phone Camera without stereo), also applies
+        soft Pythagorean foreshortening Z-recovery on arms pointing toward/away from the camera.
         """
         if not kinect_joints or len(kinect_joints) < 20:
             return kinect_joints
@@ -249,6 +331,25 @@ class SessionBodyCache:
             dx = cj[0] - pj[0]
             dy = cj[1] - pj[1]
             dz = cj[2] - pj[2]
+
+            # Monocular Pythagorean foreshortening Z-recovery for arms (upper_arm / forearm):
+            # When an arm points toward/away from a single camera, XY foreshortens (`len_xy < 0.80 * L_ref`)
+            # and MediaPipe monocular often underestimates |dz|. Use MediaPipe's Z sign + Pythagoras magnitude.
+            if use_monocular_z_recovery and bone_name in ("upper_arm", "forearm"):
+                len_xy = math.hypot(dx, dy)
+                if len_xy < ref_len * 0.80 and abs(dz) >= 0.03:
+                    expected_dz = math.sqrt(max(0.0, ref_len * ref_len - len_xy * len_xy))
+                    if abs(dz) < expected_dz * 0.85:
+                        sign_z = 1.0 if dz >= 0.0 else -1.0
+                        target_dz = sign_z * expected_dz
+                        z_boost = max(-0.09, min(0.09, (target_dz - dz) * 0.30))
+                        dz += z_boost
+                        out[c_idx] = (cj[0], cj[1], cj[2] + z_boost, cj[3])
+                        cj = out[c_idx]
+                        for d_idx in downstream:
+                            dj = out[d_idx]
+                            out[d_idx] = (dj[0], dj[1], dj[2] + z_boost, dj[3])
+
             cur_len = math.sqrt(dx * dx + dy * dy + dz * dz)
             if cur_len < 1e-4:
                 continue

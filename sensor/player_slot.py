@@ -408,11 +408,20 @@ class PlayerSlotState:
                 stereo_depths = None
 
         # 4. Transform to Kinect v1 camera coordinate space
-        kinect_space = self.calibrator.transform(anchored, stereo_depths=stereo_depths)
+        # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
+        mono_room_z = None
+        if stereo_depths is None:
+            base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
+            mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer)
+        kinect_space = self.calibrator.transform(
+            anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z
+        )
 
         # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
         self.body_cache.observe(kinect_space, norm_lm)
-        kinect_space = self.body_cache.constrain(kinect_space)
+        kinect_space = self.body_cache.constrain(
+            kinect_space, use_monocular_z_recovery=(stereo_depths is None)
+        )
 
         # 4.1 Smooth anatomical gestures
         smoothed_kinect = self.smoother.apply(kinect_space, dt=dt_infer)

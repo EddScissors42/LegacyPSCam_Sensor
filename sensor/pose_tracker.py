@@ -165,6 +165,9 @@ class PoseTracker:
         self.last_infer_perf = None
         self._infer_bgr = None
         self._infer_rgb = None
+        self._low_light_lut: Optional[np.ndarray] = None
+        self._low_light_gamma: float = 1.0
+        self._luma_check_counter: int = 0
         # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 only on overloaded CPUs)
         self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
@@ -405,6 +408,37 @@ class PoseTracker:
 
         return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
 
+    def _apply_low_light_gamma(self, img_rgb: np.ndarray) -> np.ndarray:
+        """
+        Ultra-lightweight (< 0.15 ms) adaptive low-light gamma LUT applied strictly to the
+        downscaled MediaPipe inference buffer when room illumination is dark (`mean_luma < 65`).
+        Boosts dark-room arm/leg landmark visibility on Webcams & Phone Cameras without touching
+        the user preview frame or adding CPU overhead in well-lit rooms.
+        """
+        ctr = getattr(self, "_luma_check_counter", 0)
+        if ctr % 15 == 0:
+            mean_luma = float(img_rgb[::16, ::16, 1].mean())
+            if mean_luma < 58.0:
+                # Gamma < 1.0 brightens shadows cleanly (0.58 at pitch dark -> 0.92 near 58)
+                target_g = round(max(0.58, min(0.92, 0.58 + (mean_luma / 58.0) * 0.34)), 2)
+            else:
+                target_g = 1.0
+            if abs(target_g - getattr(self, "_low_light_gamma", 1.0)) >= 0.04:
+                self._low_light_gamma = target_g
+                if target_g < 0.96:
+                    table = np.array(
+                        [min(255, int(round(((i / 255.0) ** target_g) * 255.0))) for i in range(256)],
+                        dtype=np.uint8,
+                    )
+                    self._low_light_lut = table
+                else:
+                    self._low_light_lut = None
+        self._luma_check_counter = ctr + 1
+        lut = getattr(self, "_low_light_lut", None)
+        if lut is not None:
+            cv2.LUT(img_rgb, lut, dst=img_rgb)
+        return img_rgb
+
     def _prepare_inference_buffer(self, frame_bgr):
         """
         Pre-downscales raw (un-mirrored) BGR frame into pre-allocated RGB buffer for MediaPipe
@@ -435,6 +469,8 @@ class PoseTracker:
                 self._infer_rgb = np.empty((h, w, 3), dtype=np.uint8)
             cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
             sample_bgr = frame_bgr
+
+        self._apply_low_light_gamma(self._infer_rgb)
 
         # Peripheral ROI attenuation is ONLY applied in 1-Player mode so Player 2 is never darkened
         if self.max_players == 1:

@@ -956,6 +956,60 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(out_t[11][2], out_base[11][2] - 0.02, "Wrist Z stereo fusion must propagate to Hand Z")
         self.assertLess(out_t[8][2], base_sh_z - 0.02, "Stereo torso lean must bring Shoulder Z closer")
 
+    def test_monocular_room_z_pythagorean_z_recovery_and_low_light_gamma(self):
+        import numpy as np
+        from sensor.body_cache import SessionBodyCache
+        from sensor.pose_tracker import PoseTracker
+
+        cache = SessionBodyCache()
+        # 1) Apparent-scale monocular room Z: stepping closer (+20% torso scale) decreases Z smoothly
+        p_ref = _make_standing_pose(0.50)
+        for _ in range(10):
+            z0 = cache.estimate_monocular_room_z(p_ref, base_z=2.20, dt=1.0 / 30.0)
+        self.assertAlmostEqual(z0, 2.20, delta=0.03)
+
+        p_close = _make_standing_pose(0.50)
+        # Increase torso height by ~25% (hips lower, shoulders higher -> dancer stepped closer)
+        p_close[11] = _LM(0.60, 0.30)
+        p_close[12] = _LM(0.40, 0.30)
+        p_close[23] = _LM(0.58, 0.62)
+        p_close[24] = _LM(0.42, 0.62)
+        for _ in range(15):
+            z_close = cache.estimate_monocular_room_z(p_close, base_z=2.20, dt=1.0 / 30.0)
+        self.assertLess(z_close, 2.00, f"Stepping closer on webcam must decrease monocular room Z, got {z_close:.2f}m")
+        self.assertGreaterEqual(z_close, 1.75)
+
+        # 2) Pythagorean foreshortening Z-recovery: learn 0.26m forearm, then point straight at camera
+        #    (XY foreshortened to 0.10m, MediaPipe underestimates dz=-0.10m while Pythagoras expects -0.24m)
+        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(20)]
+        clean[8] = (0.20, 1.48, 2.20, 0.95)
+        clean[9] = (0.20, 1.18, 2.20, 0.95)
+        clean[10] = (0.20, 0.92, 2.20, 0.95)  # 0.26m forearm
+        clean[11] = (0.20, 0.82, 2.20, 0.95)
+        for _ in range(12):
+            cache.observe(clean, p_ref)
+
+        point = list(clean)
+        point[10] = (0.20, 1.08, 2.10, 0.90)  # len_xy=0.10m, dz=-0.10m (underestimated!)
+        point[11] = (0.20, 1.04, 2.02, 0.90)
+        out_mono = cache.constrain(point, use_monocular_z_recovery=True)
+        self.assertLess(out_mono[10][2], 2.08, "Pythagorean Z-recovery must boost underestimated frontal thrust")
+        self.assertLess(out_mono[11][2], 2.00, "Pythagorean Z-recovery must propagate to Hand Z")
+
+        # 3) Low-light adaptive gamma LUT brightens dark frames (<65 luma) and skips bright frames
+        pt = PoseTracker.__new__(PoseTracker)
+        pt._low_light_lut = None
+        pt._low_light_gamma = 1.0
+        pt._luma_check_counter = 0
+        dark = np.full((64, 64, 3), 30, dtype=np.uint8)
+        pt._apply_low_light_gamma(dark)
+        self.assertGreaterEqual(int(dark[0, 0, 1]), 48, "Dark inference frame must be brightened by low-light gamma LUT")
+
+        pt._luma_check_counter = 15
+        bright = np.full((64, 64, 3), 140, dtype=np.uint8)
+        pt._apply_low_light_gamma(bright)
+        self.assertEqual(int(bright[0, 0, 1]), 140, "Well-lit frame must remain untouched")
+
 
 if __name__ == "__main__":
     unittest.main()
