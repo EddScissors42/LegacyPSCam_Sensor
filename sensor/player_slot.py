@@ -426,17 +426,20 @@ class PlayerSlotState:
         # 4.1 Smooth anatomical gestures
         smoothed_kinect = self.smoother.apply(kinect_space, dt=dt_infer)
 
-        # 4.2 Apply lateral camera-space translation for dancer slot selection
+        # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
+        live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
+        live_ar = (float(w) / float(h)) if (w > 0 and h > 0) else (4.0 / 3.0)
         translated = apply_camera_space_translation(
-            smoothed_kinect, norm_lm, self.camera_x_tracker, self.cfg, dt=dt_infer
+            smoothed_kinect, norm_lm, self.camera_x_tracker, self.cfg, dt=dt_infer, room_z_m=live_room_z
         )
 
         # 4.3 Apply C0-continuous slot snap
         snapped = apply_slot_snap(translated, self.cfg)
 
-        # 4.4 Apply vertical squat/bounce/jump camera-space translation
+        # 4.4 Apply vertical squat/floor-sit/bounce/jump pinhole camera-space translation
         snapped = apply_camera_space_y_translation(
-            snapped, norm_lm, self.camera_y_tracker, self.cfg, dt=dt_infer
+            snapped, norm_lm, self.camera_y_tracker, self.cfg, dt=dt_infer,
+            room_z_m=live_room_z, aspect_ratio=live_ar,
         )
 
         # 5. Build 2D pixel coordinates for preview drawing

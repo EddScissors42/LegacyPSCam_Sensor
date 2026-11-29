@@ -87,6 +87,29 @@ def _resolve_model_path(model_variant: str = "lite", auto_download: bool = True)
 DEFAULT_MODEL_PATH = ModelManager.locate_model("lite") or ModelManager.get_cached_model_path("lite")
 
 
+class _RemappedLandmark:
+    """Lightweight normalized landmark remapped from Dynamic Body ROI crop back to full-frame [0..1]."""
+    __slots__ = ("x", "y", "z", "visibility", "presence")
+
+    def __init__(self, x: float, y: float, z: float, visibility: float, presence: float) -> None:
+        self.x = x
+        self.y = y
+        self.z = z
+        self.visibility = visibility
+        self.presence = presence
+
+
+class _RemappedSegMask:
+    """Lightweight wrapper presenting a full-frame pasted float32 segmentation map with `.numpy_view()`."""
+    __slots__ = ("_arr",)
+
+    def __init__(self, arr: np.ndarray) -> None:
+        self._arr = arr
+
+    def numpy_view(self) -> np.ndarray:
+        return self._arr
+
+
 class PoseTracker:
     """
     High-level Pose Tracking Engine wrapping MediaPipe Pose Tasks API,
@@ -168,6 +191,10 @@ class PoseTracker:
         self._low_light_lut: Optional[np.ndarray] = None
         self._low_light_gamma: float = 1.0
         self._luma_check_counter: int = 0
+        # Dynamic 1P Body ROI inference crop state (focuses neural pixels on dancer, remapped to full-frame)
+        self._roi_box: Optional[Tuple[float, float, float, float]] = None
+        self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
+        self._roi_miss_streak: int = 0
         # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 only on overloaded CPUs)
         self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
@@ -439,10 +466,110 @@ class PoseTracker:
             cv2.LUT(img_rgb, lut, dst=img_rgb)
         return img_rgb
 
+    def _compute_dynamic_body_roi(self) -> Optional[Tuple[float, float, float, float]]:
+        """
+        Computes a smoothed, generous athletic ROI crop box `(rx0, ry0, rx1, ry1)` in full-frame
+        normalized `[0..1]` coordinates around the tracked 1P dancer so MediaPipe spends ~1.7-1.9x
+        more neural pixels on wrists/elbows/hands instead of empty side walls at zero extra CPU cost.
+        Returns None (full frame) in 2P mode, when disabled, or immediately on any tracking miss.
+        """
+        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", True):
+            self._roi_box = None
+            return None
+        if getattr(self, "_roi_miss_streak", 0) > 0:
+            self._roi_box = None
+            return None
+        slot0 = self.slots[0] if getattr(self, "slots", None) else None
+        norm_lm = getattr(slot0, "last_norm_landmarks", None) if slot0 is not None else None
+        if not norm_lm or len(norm_lm) < 25:
+            self._roi_box = None
+            return None
+
+        xs = []
+        ys = []
+        for lm in norm_lm:
+            vis = float(getattr(lm, "visibility", 1.0))
+            pres = float(getattr(lm, "presence", 1.0))
+            if min(vis, pres) >= 0.30:
+                xs.append(max(0.0, min(1.0, float(lm.x))))
+                ys.append(max(0.0, min(1.0, float(lm.y))))
+        if len(xs) < 6:
+            self._roi_box = None
+            return None
+
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        bw = max(0.08, max_x - min_x)
+        bh = max(0.15, max_y - min_y)
+
+        # Generous athletic padding so fast arm swings, kicks, and jumps never clip the crop edge
+        pad_x = max(0.20, bw * 0.55)
+        pad_y = max(0.14, bh * 0.30)
+        cx = 0.5 * (min_x + max_x)
+        cy = 0.5 * (min_y + max_y)
+        target_w = min(1.0, max(0.52, bw + 2.0 * pad_x))
+        target_h = min(1.0, max(0.60, bh + 2.0 * pad_y))
+
+        rx0 = max(0.0, min(1.0 - target_w, cx - 0.5 * target_w))
+        ry0 = max(0.0, min(1.0 - target_h, cy - 0.5 * target_h))
+        rx1 = min(1.0, rx0 + target_w)
+        ry1 = min(1.0, ry0 + target_h)
+
+        prev = getattr(self, "_roi_box", None)
+        if prev is not None:
+            a = 0.25
+            rx0 = prev[0] + a * (rx0 - prev[0])
+            ry0 = prev[1] + a * (ry0 - prev[1])
+            rx1 = prev[2] + a * (rx1 - prev[2])
+            ry1 = prev[3] + a * (ry1 - prev[3])
+        self._roi_box = (rx0, ry0, rx1, ry1)
+
+        # Skip cropping if ROI already covers >= 88% of the frame area
+        if (rx1 - rx0) * (ry1 - ry0) >= 0.88:
+            return None
+        return self._roi_box
+
+    def _remap_crop_detection(self, norm_lm, seg_obj, roi_box: Tuple[float, float, float, float]):
+        """Remaps cropped MediaPipe 2D landmarks & neural segmentation mask back to full-frame coords."""
+        rx0, ry0, rx1, ry1 = roi_box
+        rw = max(1e-4, rx1 - rx0)
+        rh = max(1e-4, ry1 - ry0)
+        remapped_lm = [
+            _RemappedLandmark(
+                x=rx0 + float(lm.x) * rw,
+                y=ry0 + float(lm.y) * rh,
+                z=float(lm.z),
+                visibility=float(getattr(lm, "visibility", 1.0)),
+                presence=float(getattr(lm, "presence", 1.0)),
+            )
+            for lm in norm_lm
+        ]
+
+        remapped_seg = seg_obj
+        if seg_obj is not None:
+            try:
+                seg_view = seg_obj.numpy_view()
+                if seg_view.ndim == 3:
+                    seg_view = seg_view[:, :, 0]
+                mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
+                full_prob = np.zeros((mh, mw), dtype=np.float32)
+                x0 = max(0, min(mw - 1, int(round(rx0 * mw))))
+                x1 = max(x0 + 1, min(mw, int(round(rx1 * mw))))
+                y0 = max(0, min(mh - 1, int(round(ry0 * mh))))
+                y1 = max(y0 + 1, min(mh, int(round(ry1 * mh))))
+                patch = cv2.resize(seg_view, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+                full_prob[y0:y1, x0:x1] = patch
+                remapped_seg = _RemappedSegMask(full_prob)
+            except Exception:
+                remapped_seg = seg_obj
+
+        return remapped_lm, remapped_seg
+
     def _prepare_inference_buffer(self, frame_bgr):
         """
-        Pre-downscales raw (un-mirrored) BGR frame into pre-allocated RGB buffer for MediaPipe
-        and applies peripheral ROI attenuation in 1P mode. Returns sample_bgr for appearance sampling.
+        Pre-downscales raw (un-mirrored) BGR frame into pre-allocated RGB buffer for MediaPipe,
+        applying Dynamic Body ROI cropping (1P) or peripheral ROI attenuation. Returns full-frame
+        `sample_bgr` for appearance sampling.
         """
         h, w = frame_bgr.shape[:2]
         if self.max_players >= 2:
@@ -455,25 +582,40 @@ class PoseTracker:
         else:
             max_infer_w = int(getattr(self, "_fixed_infer_max_w", self.cfg.get("infer_max_w", self.INFER_MAX_W)))
 
-        if w > max_infer_w:
+        roi_box = self._compute_dynamic_body_roi()
+        self._active_roi_box = roi_box
+        if roi_box is not None:
+            rx0, ry0, rx1, ry1 = roi_box
+            px0 = max(0, min(w - 2, int(round(rx0 * w))))
+            py0 = max(0, min(h - 2, int(round(ry0 * h))))
+            px1 = max(px0 + 2, min(w, int(round(rx1 * w))))
+            py1 = max(py0 + 2, min(h, int(round(ry1 * h))))
+            # Snap roi_box to exact integer crop boundaries for pixel-exact landmark/mask remap
+            self._active_roi_box = (px0 / float(w), py0 / float(h), px1 / float(w), py1 / float(h))
+            src_bgr = frame_bgr[py0:py1, px0:px1]
+        else:
+            src_bgr = frame_bgr
+
+        sh, sw = src_bgr.shape[:2]
+        if sw > max_infer_w:
             infer_w = max_infer_w
-            infer_h = max(180, (int(round(h * (infer_w / float(w)))) // 2) * 2)
+            infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
             if self._infer_bgr is None or self._infer_bgr.shape[:2] != (infer_h, infer_w):
                 self._infer_bgr = np.empty((infer_h, infer_w, 3), dtype=np.uint8)
                 self._infer_rgb = np.empty((infer_h, infer_w, 3), dtype=np.uint8)
-            cv2.resize(frame_bgr, (infer_w, infer_h), dst=self._infer_bgr, interpolation=cv2.INTER_LINEAR)
+            cv2.resize(src_bgr, (infer_w, infer_h), dst=self._infer_bgr, interpolation=cv2.INTER_LINEAR)
             cv2.cvtColor(self._infer_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
-            sample_bgr = self._infer_bgr
+            sample_bgr = frame_bgr if roi_box is not None else self._infer_bgr
         else:
-            if self._infer_rgb is None or self._infer_rgb.shape[:2] != (h, w):
-                self._infer_rgb = np.empty((h, w, 3), dtype=np.uint8)
-            cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
+            if self._infer_rgb is None or self._infer_rgb.shape[:2] != (sh, sw):
+                self._infer_rgb = np.empty((sh, sw, 3), dtype=np.uint8)
+            cv2.cvtColor(src_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
             sample_bgr = frame_bgr
 
         self._apply_low_light_gamma(self._infer_rgb)
 
-        # Peripheral ROI attenuation is ONLY applied in 1-Player mode so Player 2 is never darkened
-        if self.max_players == 1:
+        # Peripheral ROI attenuation is ONLY applied in 1-Player full-frame mode (crop already removes walls)
+        if self.max_players == 1 and roi_box is None:
             self.slots[0].person_lock.apply_pre_inference_roi(self._infer_rgb)
 
         return sample_bgr
@@ -492,8 +634,8 @@ class PoseTracker:
         self.last_timestamp_ms = timestamp_ms
         return timestamp_ms, dt_infer, now_perf
 
-    def _extract_valid_candidates(self, result, w: int, h: int):
-        """Filters MediaPipe detections through plausibility gate and 2P Pose NMS."""
+    def _extract_valid_candidates(self, result, w: int, h: int, roi_box: Optional[Tuple[float, float, float, float]] = None):
+        """Filters MediaPipe detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame)."""
         world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
         norm_list = list(result.pose_landmarks) if getattr(result, "pose_landmarks", None) else []
         seg_list = list(result.segmentation_masks) if getattr(result, "segmentation_masks", None) else []
@@ -507,6 +649,9 @@ class PoseTracker:
                 # Never fall back to another player's segmentation mask (seg_list[0]); use None to
                 # trigger clean per-player anatomical mask fallback if MediaPipe omitted a mask.
                 seg_obj = seg_list[idx] if idx < len(seg_list) else None
+                if roi_box is not None:
+                    n_lm, seg_obj = self._remap_crop_detection(n_lm, seg_obj, roi_box)
+                    norm_list[idx] = n_lm
                 is_plausible, score = is_plausible_human_dancer(n_lm, w, h)
                 if is_plausible:
                     candidates.append((score, (w_lm, n_lm, seg_obj)))
@@ -663,12 +808,17 @@ class PoseTracker:
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp()
 
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
-        valid_dets, raw_pose_count, norm_list = self._extract_valid_candidates(result, w, h)
+        valid_dets, raw_pose_count, norm_list = self._extract_valid_candidates(
+            result, w, h, roi_box=self._active_roi_box
+        )
 
         active_slots = self.slots[: self.max_players]
         if not valid_dets:
+            self._roi_miss_streak += 1
+            self._roi_box = None
             players_out = self._handle_no_detections(active_slots, raw_pose_count, norm_list, dt_infer, w, h)
         elif self.max_players == 1:
+            self._roi_miss_streak = 0
             w_lm, n_lm, seg_obj = valid_dets[0]
             pf0 = active_slots[0].process_detection(
                 world_lm=w_lm,

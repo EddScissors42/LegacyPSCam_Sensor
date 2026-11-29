@@ -995,7 +995,7 @@ class CameraSpaceXTracker:
         self._prev_target = 0.0
         self._vel_x = 0.0
 
-    def update(self, norm, dt=None):
+    def update(self, norm, dt=None, room_z_m=None):
         if not self.cfg.get('camera_x_slot_tracking', True):
             return 0.0
         try:
@@ -1029,7 +1029,17 @@ class CameraSpaceXTracker:
                 sign = 1.0 if centered > 0 else -1.0
                 centered = (abs(centered) - dz) * sign
 
-            target = centered * float(self.cfg.get('camera_x_range_m', 2.2))
+            # Pinhole camera room unprojection: X_m = (u - 0.5) * 2 * Z * tan(HFOV / 2)
+            # Scales lateral steps 1:1 to real meters across PS4 Camera (~85 deg), Webcams (~65 deg),
+            # and varying standing distances Z (falls back to fixed camera_x_range_m when room_z_m is None).
+            if room_z_m is not None and self.cfg.get('camera_pinhole_unprojection', True):
+                z_clamped = max(1.40, min(3.80, float(room_z_m)))
+                default_hfov = 85.0 if str(self.cfg.get('camera_mode', '')).lower() == 'pscam' else 65.0
+                hfov_deg = max(45.0, min(110.0, float(self.cfg.get('camera_hfov_deg', default_hfov))))
+                span_x_m = 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))
+                target = centered * span_x_m
+            else:
+                target = centered * float(self.cfg.get('camera_x_range_m', 2.2))
 
             if self.cfg.get('coach_assist_enabled', False):
                 target = target * float(self.cfg.get('coach_assist_multiplier', 1.0))
@@ -1065,14 +1075,14 @@ class CameraSpaceXTracker:
             return self.offset if self.valid else 0.0
 
 
-def apply_camera_space_translation(joints, norm, tracker, cfg=None, dt=None):
+def apply_camera_space_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None):
     """
     Translates all 20 joints in Kinect space by the lateral camera-space offset dx.
     Preserves relative internal skeleton geometry while shifting the player horizontally.
     """
     if not joints or tracker is None:
         return joints
-    dx = tracker.update(norm, dt=dt)
+    dx = tracker.update(norm, dt=dt, room_z_m=room_z_m)
     if abs(dx) < 1e-5:
         return joints
     arr = np.array(joints, dtype=np.float32)
@@ -1110,7 +1120,7 @@ class CameraSpaceYTracker:
         self._prev_target = 0.0
         self._vel_y = 0.0
 
-    def update(self, norm, dt=None):
+    def update(self, norm, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0):
         if not self.cfg.get('camera_y_bounce_tracking', True):
             return 0.0
         try:
@@ -1150,6 +1160,14 @@ class CameraSpaceYTracker:
 
             # Positive dy_m = jump UP (hip_y < base_hip_y); negative dy_m = squat/kneel/floor-sit DOWN
             meters_per_norm = self.NOMINAL_TORSO_M / max(0.08, self.base_torso_h)
+            if room_z_m is not None and self.cfg.get('camera_pinhole_unprojection', True):
+                z_clamped = max(1.40, min(3.80, float(room_z_m)))
+                default_hfov = 85.0 if str(self.cfg.get('camera_mode', '')).lower() == 'pscam' else 65.0
+                hfov_deg = max(45.0, min(110.0, float(self.cfg.get('camera_hfov_deg', default_hfov))))
+                ar = max(1.0, min(2.2, float(aspect_ratio or (4.0 / 3.0))))
+                pinhole_y_span = (2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))) / ar
+                # Blend 50/50 with torso-scale so vertical jumps/squats stay 1:1 even when stepping closer/farther
+                meters_per_norm = 0.50 * meters_per_norm + 0.50 * pinhole_y_span
 
             if hip_vis >= 0.30 and torso_h >= 0.07:
                 raw_dy = (self.base_hip_y - hip_y) * meters_per_norm
@@ -1196,14 +1214,14 @@ class CameraSpaceYTracker:
             return self.offset if self.valid else 0.0
 
 
-def apply_camera_space_y_translation(joints, norm, tracker, cfg=None, dt=None):
+def apply_camera_space_y_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0):
     """
     Translates all 20 joints vertically in Kinect space by the live squat/bounce/jump offset dy.
     Preserves internal skeleton geometry while giving Just Dance true vertical body velocity.
     """
     if not joints or tracker is None:
         return joints
-    dy = tracker.update(norm, dt=dt)
+    dy = tracker.update(norm, dt=dt, room_z_m=room_z_m, aspect_ratio=aspect_ratio)
     if abs(dy) < 1e-5:
         return joints
     arr = np.array(joints, dtype=np.float32)

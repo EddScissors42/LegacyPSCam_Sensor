@@ -1178,6 +1178,96 @@ class TestTrackingMath(unittest.TestCase):
             dy_occ = tracker.update(seated_occ, dt=dt)
         self.assertLess(dy_occ, -0.60, f"Occluded hips on floor must NOT levitate back to standing, got {dy_occ:.2f}m")
 
+    def test_pinhole_room_unprojection_scales_with_fov_and_distance(self):
+        from sensor.pose_filters import CameraSpaceXTracker, CameraSpaceYTracker
+
+        class _LM:
+            def __init__(self, x, y, visibility=0.95):
+                self.x, self.y, self.visibility = x, y, visibility
+
+        def _make_norm(cx, sh_y=0.25, hip_y=0.45):
+            lms = [_LM(cx, 0.5, 0.95) for _ in range(33)]
+            lms[11] = _LM(cx + 0.06, sh_y, 0.95)
+            lms[12] = _LM(cx - 0.06, sh_y, 0.95)
+            lms[23] = _LM(cx + 0.05, hip_y, 0.95)
+            lms[24] = _LM(cx - 0.05, hip_y, 0.95)
+            return lms
+
+        # 1) Wider PS4 Camera FOV (85 deg) vs Webcam FOV (65 deg) at same pixel offset (cx=0.35) & Z=2.2m
+        tx_ps = CameraSpaceXTracker(cfg={"camera_mode": "pscam"})
+        tx_wc = CameraSpaceXTracker(cfg={"camera_mode": "webcam"})
+        step_norm = _make_norm(0.35)
+        dx_ps = tx_ps.update(step_norm, dt=1.0 / 30.0, room_z_m=2.2)
+        dx_wc = tx_wc.update(step_norm, dt=1.0 / 30.0, room_z_m=2.2)
+        self.assertGreater(dx_ps, dx_wc * 1.30, f"PS4 85deg HFOV must map wider meter span than Webcam 65deg: ps={dx_ps:.3f}, wc={dx_wc:.3f}")
+
+        # 2) Same angular step at farther distance Z=3.0m produces larger real meter displacement than at Z=1.8m
+        tx_near = CameraSpaceXTracker(cfg={"camera_mode": "webcam"})
+        tx_far = CameraSpaceXTracker(cfg={"camera_mode": "webcam"})
+        dx_near = tx_near.update(step_norm, dt=1.0 / 30.0, room_z_m=1.8)
+        dx_far = tx_far.update(step_norm, dt=1.0 / 30.0, room_z_m=3.0)
+        self.assertGreater(dx_far, dx_near * 1.50, f"Farther Z must scale pinhole X linearly: near={dx_near:.3f}, far={dx_far:.3f}")
+
+        # 3) Vertical pinhole fusion responds cleanly to jumps with room_z_m
+        ty = CameraSpaceYTracker(cfg={"camera_mode": "pscam"})
+        ty.update(_make_norm(0.50, 0.25, 0.45), dt=1.0 / 30.0, room_z_m=2.2, aspect_ratio=16.0 / 10.0)
+        dy_jump = 0.0
+        for _ in range(10):
+            dy_jump = ty.update(_make_norm(0.50, 0.15, 0.35), dt=1.0 / 30.0, room_z_m=2.2, aspect_ratio=16.0 / 10.0)
+        self.assertGreater(dy_jump, 0.15, f"Pinhole Y jump must register clearly, got {dy_jump:.3f}m")
+
+    def test_dynamic_body_roi_crop_and_full_frame_remap(self):
+        import numpy as np
+        from sensor.pose_tracker import PoseTracker, _RemappedLandmark
+
+        class _MockSlot:
+            def __init__(self, lms):
+                self.last_norm_landmarks = lms
+
+        class _MockSeg:
+            def __init__(self, arr):
+                self._arr = arr
+            def numpy_view(self):
+                return self._arr
+
+        # Create centered narrow dancer occupying x=[0.42..0.58], y=[0.20..0.80]
+        lms = [_RemappedLandmark(0.50, 0.50, 0.0, 0.95, 0.95) for _ in range(33)]
+        lms[11] = _RemappedLandmark(0.42, 0.28, 0.0, 0.95, 0.95)
+        lms[12] = _RemappedLandmark(0.58, 0.28, 0.0, 0.95, 0.95)
+        lms[27] = _RemappedLandmark(0.45, 0.80, 0.0, 0.95, 0.95)
+        lms[28] = _RemappedLandmark(0.55, 0.80, 0.0, 0.95, 0.95)
+        lms[0] = _RemappedLandmark(0.50, 0.20, 0.0, 0.95, 0.95)
+
+        pt = PoseTracker.__new__(PoseTracker)
+        pt.max_players = 1
+        pt.cfg = {"dynamic_body_roi_enabled": True}
+        pt.slots = [_MockSlot(lms)]
+        pt._roi_box = None
+        pt._roi_miss_streak = 0
+
+        roi = pt._compute_dynamic_body_roi()
+        self.assertIsNotNone(roi, "Centered dancer with wide empty walls must activate Dynamic Body ROI")
+        rx0, ry0, rx1, ry1 = roi
+        self.assertGreaterEqual(rx1 - rx0, 0.51)
+        self.assertLess((rx1 - rx0) * (ry1 - ry0), 0.88)
+
+        # Remapping crop center (0.5, 0.5) must land at exact ROI center in full-frame coords
+        crop_lms = [_RemappedLandmark(0.5, 0.5, -0.1, 0.9, 0.9) for _ in range(33)]
+        crop_seg = _MockSeg(np.ones((64, 64), dtype=np.float32))
+        remapped_lms, remapped_seg = pt._remap_crop_detection(crop_lms, crop_seg, roi)
+        self.assertAlmostEqual(remapped_lms[0].x, 0.5 * (rx0 + rx1), delta=1e-4)
+        self.assertAlmostEqual(remapped_lms[0].y, 0.5 * (ry0 + ry1), delta=1e-4)
+
+        full_mask = remapped_seg.numpy_view()
+        self.assertEqual(full_mask.shape, (pt.MASK_INTERNAL_H, pt.MASK_INTERNAL_W))
+        # Outside the ROI crop (left edge x=0), pasted full-frame mask must be 0.0; inside center must be 1.0
+        self.assertEqual(float(full_mask[pt.MASK_INTERNAL_H // 2, 0]), 0.0)
+        self.assertGreater(float(full_mask[pt.MASK_INTERNAL_H // 2, pt.MASK_INTERNAL_W // 2]), 0.9)
+
+        # 2P mode must NEVER crop
+        pt.max_players = 2
+        self.assertIsNone(pt._compute_dynamic_body_roi())
+
 
 if __name__ == "__main__":
     unittest.main()
