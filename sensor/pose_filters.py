@@ -129,9 +129,11 @@ class HandAnchorFilter:
                     max(hd[3], wr[3]),
                 )
 
-                # If original hand confidence is weak, prefer extrapolated forearm anchor
+                # If original hand confidence is very weak (< 0.30), prefer extrapolated forearm anchor.
+                # Between 0.30..0.65 (e.g. hand pressed against dark hair/head or shirt/waist), smoothly
+                # blend real hand position instead of blindly shooting past the head/hip!
                 hand_conf = hd[3]
-                if hand_conf < 0.45:
+                if hand_conf < 0.30:
                     out[hi] = extrapolated
                 else:
                     # Guard raw hand vector against anatomical stretch/collapse or backward Z-fold
@@ -158,12 +160,13 @@ class HandAnchorFilter:
                         if align < -0.15:
                             pull = min(1.0, (-0.15 - align) / 0.70)
                             clamped_hd = lerp(clamped_hd, extrapolated, pull)
-                        elif align < 0.35 and hand_conf < 0.78:
-                            # Soft off-axis finger-overlap stabilizer (fist-into-palm / close hands)
-                            soft_pull = ((0.35 - align) / 0.50) * ((0.78 - hand_conf) / 0.33) * 0.35
-                            clamped_hd = lerp(clamped_hd, extrapolated, min(0.35, max(0.0, soft_pull)))
+                        elif align < 0.20 and hand_conf < 0.60:
+                            # Soft off-axis finger-overlap stabilizer (only when hand_conf is genuinely weak,
+                            # preserving intentional bent-wrist poses on head/waist!)
+                            soft_pull = ((0.20 - align) / 0.35) * ((0.60 - hand_conf) / 0.30) * 0.28
+                            clamped_hd = lerp(clamped_hd, extrapolated, min(0.28, max(0.0, soft_pull)))
 
-                    blend = min(1.0, max(0.0, (hand_conf - 0.45) / 0.35))
+                    blend = min(1.0, max(0.0, (hand_conf - 0.30) / 0.35))
                     blended = lerp(extrapolated, clamped_hd, blend)
                     out[hi] = (blended[0], blended[1], blended[2], max(blended[3], wr[3] * 0.90))
         return out
@@ -377,12 +380,14 @@ class AdaptiveSmoother:
                 if hw_curr <= 0.18 and w_disp <= glitch_disp and w_disp >= 0.15:
                     is_glitch = False
 
-            # Occlusion / spin guard: far-side limb behind torso during a turn or low-visibility jump
-            # coasts softly and reports conf <= 0.30 -> Kinect NUI_SKELETON_POSITION_INFERRED (no fake X!)
+            # Occlusion / spin guard: far-side limb behind torso during a turn or severe blind jump
+            # coasts softly and reports conf <= 0.30 -> Kinect NUI_SKELETON_POSITION_INFERRED (no fake X!).
+            # Uses strict conf < 0.22 & disp > 0.22m on frontal poses so fast close-to-body transitions
+            # (e.g. hand on head <-> waist where conf briefly dips to 0.25-0.35) are NEVER stalled in mud!
             is_occluded = False
             if i in self.OCCLUDABLE_LIMB_JOINTS:
                 behind_torso_spin = is_side_profile and (curr[2] > torso_z + 0.08) and (curr[3] < 0.58)
-                low_vis_jump = (curr[3] < 0.36) and (disp > 0.14)
+                low_vis_jump = (curr[3] < 0.22) and (disp > 0.22)
                 if behind_torso_spin or low_vis_jump:
                     is_occluded = True
 

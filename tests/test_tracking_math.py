@@ -1320,6 +1320,44 @@ class TestTrackingMath(unittest.TestCase):
         ratio = max(peaks_out) / max(peaks_gt)
         self.assertGreaterEqual(ratio, 0.80, f"Percussive fist-into-palm punch attenuated too much: {ratio:.2f}")
 
+    def test_floor_sweep_bend_plausibility_and_close_to_body_head_waist_swap(self):
+        from sensor.player_reid import is_plausible_human_dancer
+        from sensor.pose_filters import AdaptiveSmoother
+
+        class _LM:
+            def __init__(self, x, y, visibility=0.90, presence=0.90):
+                self.x, self.y, self.visibility, self.presence = x, y, visibility, presence
+
+        # 1) Deep floor-sweep bend (Bloody Mary: hips at y=0.26, shoulders down at y=0.71, wrists on floor)
+        #    must PASS plausibility instead of dropping as inverted!
+        floor_bend = [_LM(0.50, 0.65, 0.80, 0.80) for _ in range(33)]
+        floor_bend[0] = _LM(0.50, 0.74, 0.75, 0.75)   # Nose down near floor
+        floor_bend[11] = _LM(0.42, 0.71, 0.80, 0.80)  # Left shoulder
+        floor_bend[12] = _LM(0.58, 0.71, 0.80, 0.80)  # Right shoulder
+        floor_bend[15] = _LM(0.38, 0.90, 0.85, 0.85)  # Left wrist sweeping floor
+        floor_bend[16] = _LM(0.62, 0.90, 0.85, 0.85)  # Right wrist sweeping floor
+        floor_bend[23] = _LM(0.45, 0.26, 0.65, 0.65)  # Left hip higher than shoulders
+        floor_bend[24] = _LM(0.55, 0.26, 0.65, 0.65)  # Right hip higher than shoulders
+        ok, _ = is_plausible_human_dancer(floor_bend, w=640, h=480)
+        self.assertTrue(ok, "Deep floor-sweep bend (hips above shoulders) must NOT be rejected as inverted")
+
+        # 2) Close-to-body fast Head <-> Waist swap with brief conf dip (0.30) must NOT be stalled in mud
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0[4] = (-0.18, 1.45, 2.0, 0.95)
+        p0[8] = (0.18, 1.45, 2.0, 0.95)
+        p0[9] = (0.28, 1.45, 1.95, 0.90)
+        p0[10] = (0.15, 1.65, 1.92, 0.32)  # Hand pressed against head/hair (conf dipped to 0.32)
+        p0[11] = (0.10, 1.72, 1.92, 0.32)
+        s.apply(p0, dt=1.0 / 30.0)
+
+        p1 = list(p0)
+        p1[10] = (0.15, 1.45, 1.92, 0.32)  # Fast 20cm downward transition toward waist
+        p1[11] = (0.10, 1.52, 1.92, 0.32)
+        out = s.apply(p1, dt=1.0 / 30.0)
+        # Must move promptly (> 10cm, NOT stalled at 4cm by alpha=0.20)
+        self.assertLess(out[11][1], 1.62, f"Head->Waist swap stalled when hand conf=0.32: y={out[11][1]:.3f}")
+
 
 if __name__ == "__main__":
     unittest.main()

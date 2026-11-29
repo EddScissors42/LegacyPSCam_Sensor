@@ -162,12 +162,18 @@ def _evaluate_plausibility(
     if sh_w > 0.80:
         return False, 0.0, f"sh_w={sh_w:.2f}>0.80"
 
-    # Allow deep crouches & forward torso bends where shoulders approach hip level;
-    # only reject clearly inverted non-human artifacts where hips are far above shoulders AND head.
+    # Allow deep crouches, floor sweeps & forward torso bends where shoulders drop below hip level
+    # (e.g. Bloody Mary floor choreography: hip_y=0.26, sh_y=0.71). Only reject clearly inverted
+    # non-human background artifacts (weak/ambiguous upper body or upper-frame upside-down clutter).
     if hip_vis >= 0.30:
         hip_y = (float(hip_l.y) + float(hip_r.y)) * 0.5
         nose_y = float(norm_landmarks[NOSE].y) if len(norm_landmarks) > NOSE else sh_y
-        if hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
+        wrist_max = max(
+            float(getattr(norm_landmarks[LEFT_WRIST], "visibility", 0.0)),
+            float(getattr(norm_landmarks[RIGHT_WRIST], "visibility", 0.0)),
+        )
+        is_floor_bend = (sh_y >= 0.45 and sh_min >= 0.30 and sh_w >= 0.05 and wrist_max >= 0.30)
+        if not is_floor_bend and hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
             return False, 0.0, f"inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
 
     # Check bounding box
