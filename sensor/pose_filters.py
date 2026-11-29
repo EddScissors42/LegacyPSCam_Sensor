@@ -252,6 +252,8 @@ class AdaptiveSmoother:
         self.last_time = None
         self.prev_pixel_joints = None
         self.last_pixel_time = None
+        self._entangled_arm = None
+        self._entangled_anchor = None
 
     def reset(self):
         self.prev_joints = None
@@ -261,6 +263,78 @@ class AdaptiveSmoother:
         self.last_time = None
         self.prev_pixel_joints = None
         self.last_pixel_time = None
+        self._entangled_arm = None
+        self._entangled_anchor = None
+
+    def _guard_arm_entanglement(self, joints):
+        """
+        Prevents MediaPipe Left/Right arm entanglement when one arm is hidden behind the back
+        while the other arm moves actively in front of the chest (e.g. Buscando hammer curls):
+          1. Un-swaps sudden 1-frame Left<->Right arm cross-assignments.
+          2. Detects when a low-confidence occluded arm snaps onto the high-confidence visible arm
+             (distinct from legitimate claps/fist-to-palm where both hands have high confidence
+             and converge smoothly), holding the occluded arm cleanly on its own shoulder anchor
+             as Kinect INFERRED (`conf = 0.28`) while keeping the visible front arm 100% crisp.
+        """
+        prev = self.prev_joints
+        if prev is None or len(joints) < 12 or len(prev) < 12:
+            return joints
+
+        def _d3(a, b):
+            return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+        out = list(joints)
+
+        # 1) Sudden 1-frame Left<->Right cross-assignment un-swap
+        straight_cost = _d3(out[5], prev[5]) + _d3(out[6], prev[6]) + _d3(out[9], prev[9]) + _d3(out[10], prev[10])
+        swapped_cost = _d3(out[5], prev[9]) + _d3(out[6], prev[10]) + _d3(out[9], prev[5]) + _d3(out[10], prev[6])
+        if straight_cost > 0.55 and swapped_cost < straight_cost * 0.45:
+            out[5], out[9] = out[9], out[5]
+            out[6], out[10] = out[10], out[6]
+            out[7], out[11] = out[11], out[7]
+
+        # 2) Hidden-arm theft / collapse onto the visible front arm
+        wr_sep = _d3(out[6], out[10])
+        el_sep = _d3(out[5], out[9])
+        conf_l = min(out[5][3], out[6][3])
+        conf_r = min(out[9][3], out[10][3])
+
+        def _apply_anchor(side: str):
+            sh_i = 4 if side == "left" else 8
+            ids = (5, 6, 7) if side == "left" else (9, 10, 11)
+            sh = out[sh_i]
+            for j_id, off in zip(ids, self._entangled_anchor):
+                out[j_id] = (sh[0] + off[0], sh[1] + off[1], sh[2] + off[2], 0.28)
+
+        if self._entangled_arm is not None and self._entangled_anchor is not None:
+            weak_conf = conf_l if self._entangled_arm == "left" else conf_r
+            if (wr_sep < 0.16 or el_sep < 0.15) and weak_conf < 0.70:
+                _apply_anchor(self._entangled_arm)
+                return out
+            # Arms separated cleanly or occluded arm re-emerged with high confidence -> unlock
+            self._entangled_arm = None
+            self._entangled_anchor = None
+
+        prev_wr_sep = _d3(prev[6], prev[10])
+        if (wr_sep < 0.14 or el_sep < 0.14) and prev_wr_sep >= 0.18:
+            disp_l = _d3(out[6], prev[6])
+            disp_r = _d3(out[10], prev[10])
+            left_stole = conf_l < 0.62 and ((conf_r - conf_l) >= 0.14 or (disp_l > 0.22 and disp_r < 0.14))
+            right_stole = conf_r < 0.62 and ((conf_l - conf_r) >= 0.14 or (disp_r > 0.22 and disp_l < 0.14))
+            weak_side = "left" if (left_stole and not right_stole) else ("right" if (right_stole and not left_stole) else None)
+            if weak_side is not None:
+                sh_i = 4 if weak_side == "left" else 8
+                ids = (5, 6, 7) if weak_side == "left" else (9, 10, 11)
+                psh = prev[sh_i]
+                self._entangled_arm = weak_side
+                self._entangled_anchor = tuple(
+                    (prev[j_id][0] - psh[0], prev[j_id][1] - psh[1], prev[j_id][2] - psh[2])
+                    for j_id in ids
+                )
+                _apply_anchor(weak_side)
+                return out
+
+        return out
 
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)
@@ -313,6 +387,9 @@ class AdaptiveSmoother:
         else:
             dt_sec = min(0.10, max(0.004, float(dt)))
         self.last_time = now
+
+        # Guard against MediaPipe Left<->Right arm swaps and hidden-arm theft onto the visible front arm
+        joints = self._guard_arm_entanglement(joints)
 
         inv_dt = 1.0 / dt_sec
         # Derivative low-pass factors (continuous-time exact)

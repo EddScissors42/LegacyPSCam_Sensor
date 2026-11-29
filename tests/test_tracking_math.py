@@ -1403,6 +1403,64 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreaterEqual(max(out_h) / max(gt_h), 0.75, "Frontal 3x hammer flex Z attenuated too much")
         self.assertGreaterEqual(max(out_f) / max(gt_f), 0.75, "Scissor-kick ankle Z attenuated too much")
 
+    def test_arm_anti_entanglement_prevents_back_arm_theft_and_unswaps(self):
+        import math
+        from sensor.pose_filters import AdaptiveSmoother
+
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        # Frame 0: Left arm behind back (-0.25, 1.15, 2.25), Right arm hammering in front (+0.15, 1.25, 1.80)
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0[4] = (-0.18, 1.45, 2.00, 0.95)
+        p0[5] = (-0.24, 1.20, 2.18, 0.70)
+        p0[6] = (-0.22, 1.12, 2.25, 0.65)
+        p0[7] = (-0.20, 1.08, 2.26, 0.65)
+        p0[8] = (0.18, 1.45, 2.00, 0.95)
+        p0[9] = (0.20, 1.25, 1.90, 0.95)
+        p0[10] = (0.12, 1.22, 1.78, 0.95)
+        p0[11] = (0.10, 1.20, 1.72, 0.95)
+        s.apply(p0, dt=dt)
+
+        # 1) Hidden Left arm loses conf (0.40) and MediaPipe snaps it right onto Right arm!
+        p_entangled = list(p0)
+        p_entangled[5] = (0.18, 1.25, 1.90, 0.42)
+        p_entangled[6] = (0.13, 1.22, 1.79, 0.40)  # Snapped 1cm from Right wrist!
+        p_entangled[7] = (0.11, 1.20, 1.73, 0.40)
+        out = s.apply(p_entangled, dt=dt)
+        # Left arm must stay distinct on its own left anchor (x < -0.15) as INFERRED (conf <= 0.30)
+        self.assertLess(out[6][0], -0.15, f"Occluded Left wrist snapped onto Right arm: x={out[6][0]:.3f}")
+        self.assertLessEqual(out[6][3], 0.30, "Entangled occluded arm must be marked INFERRED")
+        # Right arm must remain crisp & TRACKED
+        self.assertGreater(out[10][0], 0.08)
+        self.assertGreaterEqual(out[10][3], 0.90)
+
+        # 2) Sudden 1-frame Left<->Right arm swap on fresh smoother must be un-swapped
+        s2 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        s2.apply(p0, dt=dt)
+        p_swapped = list(p0)
+        p_swapped[5], p_swapped[9] = p0[9], p0[5]
+        p_swapped[6], p_swapped[10] = p0[10], p0[6]
+        p_swapped[7], p_swapped[11] = p0[11], p0[7]
+        out2 = s2.apply(p_swapped, dt=dt)
+        self.assertLess(out2[6][0], -0.10, "Swapped Left wrist must be restored to left side")
+        self.assertGreater(out2[10][0], 0.05, "Swapped Right wrist must be restored to right side")
+
+        # 3) Legitimate clap (both hands high-conf 0.92 converging smoothly) must NOT be blocked
+        s3 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        p_pre = list(p0)
+        p_pre[5] = (-0.22, 1.22, 1.85, 0.92)
+        p_pre[6] = (-0.11, 1.22, 1.78, 0.92)
+        p_pre[7] = (-0.08, 1.22, 1.75, 0.92)
+        p_pre[9] = (0.22, 1.22, 1.85, 0.92)
+        p_pre[10] = (0.11, 1.22, 1.78, 0.92)
+        p_pre[11] = (0.08, 1.22, 1.75, 0.92)
+        s3.apply(p_pre, dt=dt)
+        p_clap = list(p_pre)
+        p_clap[6] = (-0.02, 1.22, 1.78, 0.92)
+        p_clap[10] = (0.02, 1.22, 1.78, 0.92)
+        out3 = s3.apply(p_clap, dt=dt)
+        self.assertLess(math.dist(out3[6][:3], out3[10][:3]), 0.14, "Legitimate high-conf clap must NOT be blocked")
+
 
 if __name__ == "__main__":
     unittest.main()
