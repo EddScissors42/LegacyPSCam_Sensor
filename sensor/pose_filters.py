@@ -221,15 +221,18 @@ class AdaptiveSmoother:
     VEL_DEADZONE_XY = 0.085    # m/s on filtered XY velocity (absorbs residual stationary jitter)
     VEL_DEADZONE_Z = 0.105     # m/s on filtered Z velocity (monocular Z has higher variance)
     D_CUTOFF_XY = 1.05         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
-    D_CUTOFF_Z = 0.85          # Hz: derivative low-pass cutoff for Z (calms monocular Z breathing)
+    D_CUTOFF_Z = 1.05          # Hz: derivative LPF for Z (passes 2.5-3.5 Hz arm pumps & scissor kicks, rejects 15 Hz noise)
     BETA_XY = 3.6              # Hz / (m/s): calm slow-move slope (Holt trend cancels phase lag)
-    BETA_Z = 1.8               # Hz / (m/s): suppresses monocular Z noise spikes on slow lateral/vertical moves
+    BETA_Z = 2.0               # Hz / (m/s): preserves frontal arm flex & scissor kick Z while calming slow drift
     TREND_GAIN_XY = 0.72       # Holt velocity-trend lead gain for slow/medium XY trajectories
     TREND_GAIN_Z = 0.40        # Conservative Holt trend gain for Z depth
     FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for body/elbow swings
-    HAND_PERCUSSIVE_XY_MPS = 1.30  # m/s: crisp fist-into-palm / rapid wrist punch attack threshold
-    HAND_PERCUSSIVE_Z_MPS = 1.15   # m/s: crisp frontal hand jab attack threshold
+    HAND_PERCUSSIVE_XY_MPS = 1.20  # m/s: crisp fist-into-palm & hammer-curl XY attack threshold
+    HAND_PERCUSSIVE_Z_MPS = 0.95   # m/s: crisp frontal 3x arm-flex / hammer-pump Z attack threshold
+    FOOT_PERCUSSIVE_XY_MPS = 1.35  # m/s: rapid scissor-kick XY attack threshold
+    FOOT_PERCUSSIVE_Z_MPS = 1.05   # m/s: rapid scissor-kick Z attack threshold
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
+    ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
     LEAD_SEC_DEFAULT = 0.020   # 20ms feedforward latency lead (neutralizes USB + MediaPipe delta vs Kinect v1)
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
@@ -418,13 +421,20 @@ class AdaptiveSmoother:
                 eff_v_xy = max(0.0, speed_hat_xy - self.VEL_DEADZONE_XY)
                 eff_v_z = max(0.0, speed_hat_z - self.VEL_DEADZONE_Z)
 
-                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body, > 1.30 m/s
-                # wrists/hands for rapid alternating fist-into-palm punches) and frontal Z thrusts
-                # (> 1.15 m/s hands / 1.35 m/s body) without triggering on ±2.5cm stationary jitter.
-                atk_xy = self.HAND_PERCUSSIVE_XY_MPS if i in self.HAND_WRIST_JOINTS else self.FAST_ATTACK_MPS
-                atk_z = self.HAND_PERCUSSIVE_Z_MPS if i in self.HAND_WRIST_JOINTS else 1.35
-                fast_boost_xy = max(0.0, raw_speed_xy - atk_xy) * (3.6 if i in self.HAND_WRIST_JOINTS else 4.0)
-                fast_boost_z = max(0.0, raw_speed_z - atk_z) * 3.5
+                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body),
+                # rapid fist-to-palm / 3x frontal hammer flexes (> 1.20 m/s XY, > 0.95 m/s Z on wrists/hands),
+                # and rapid scissor kicks (> 1.35 m/s XY, > 1.05 m/s Z on ankles/feet) without touching rest jitter.
+                if i in self.HAND_WRIST_JOINTS:
+                    atk_xy, atk_z = self.HAND_PERCUSSIVE_XY_MPS, self.HAND_PERCUSSIVE_Z_MPS
+                    slope_xy, slope_z = 3.6, 3.8
+                elif i in self.ANKLE_FOOT_JOINTS:
+                    atk_xy, atk_z = self.FOOT_PERCUSSIVE_XY_MPS, self.FOOT_PERCUSSIVE_Z_MPS
+                    slope_xy, slope_z = 3.6, 3.6
+                else:
+                    atk_xy, atk_z = self.FAST_ATTACK_MPS, 1.35
+                    slope_xy, slope_z = 4.0, 3.5
+                fast_boost_xy = max(0.0, raw_speed_xy - atk_xy) * slope_xy
+                fast_boost_z = max(0.0, raw_speed_z - atk_z) * slope_z
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
                 fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z

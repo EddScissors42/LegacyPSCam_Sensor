@@ -1358,6 +1358,51 @@ class TestTrackingMath(unittest.TestCase):
         # Must move promptly (> 10cm, NOT stalled at 4cm by alpha=0.20)
         self.assertLess(out[11][1], 1.62, f"Head->Waist swap stalled when hand conf=0.32: y={out[11][1]:.3f}")
 
+    def test_frontal_hammer_flex_scissor_kicks_and_hybrid_z_recovery(self):
+        import math
+        from sensor.body_cache import SessionBodyCache
+        from sensor.pose_filters import AdaptiveSmoother
+
+        # 1) Hybrid Z-recovery skips arms actively corrected by stereo (skip_z_recovery_joints={10})
+        #    while rescuing occluded arms not corrected by stereo!
+        cache = SessionBodyCache()
+        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(20)]
+        clean[8] = (0.20, 1.48, 2.20, 0.95)
+        clean[9] = (0.20, 1.18, 2.20, 0.95)
+        clean[10] = (0.20, 0.92, 2.20, 0.95)  # 0.26m forearm
+        clean[11] = (0.20, 0.84, 2.20, 0.95)
+        for _ in range(12):
+            cache.observe(clean)
+        flex = list(clean)
+        flex[10] = (0.20, 1.08, 2.10, 0.90)  # Foreshortened frontal flex
+        flex[11] = (0.20, 1.04, 2.02, 0.90)
+        out_rescued = cache.constrain(flex, use_monocular_z_recovery=True, skip_z_recovery_joints=set())
+        out_skipped = cache.constrain(flex, use_monocular_z_recovery=True, skip_z_recovery_joints={10})
+        self.assertLess(out_rescued[10][2], out_skipped[10][2] - 0.015, "Hybrid fallback must boost un-corrected frontal arm flex")
+
+        # 2) 3x frontal hammer flex (2.8 Hz Z pump, 18cm p2p) + scissor kicks (3.0 Hz Z ankle crossover)
+        #    must both retain >= 75% peak Z amplitude without LPF velocity cancellation!
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        gt_h, out_h, gt_f, out_f = [], [], [], []
+        for k in range(50):
+            hz = 2.0 - 0.09 * math.sin(2.0 * math.pi * 2.8 * k * dt)
+            fz = 2.0 + 0.12 * math.sin(2.0 * math.pi * 3.0 * k * dt)
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[9] = (0.20, 1.25, 2.0, 0.95)
+            pose[10] = (0.20, 1.15, hz + 0.06, 0.95)
+            pose[11] = (0.20, 1.15, hz, 0.95)
+            pose[14] = (-0.12, 0.15, fz, 0.95)  # AnkleLeft scissor kick
+            pose[15] = (-0.12, 0.10, fz - 0.08, 0.95)
+            o = s.apply(pose, dt=dt)
+            if k >= 12:
+                gt_h.append(abs(hz - 2.0))
+                out_h.append(abs(o[11][2] - 2.0))
+                gt_f.append(abs(fz - 2.0))
+                out_f.append(abs(o[14][2] - 2.0))
+        self.assertGreaterEqual(max(out_h) / max(gt_h), 0.75, "Frontal 3x hammer flex Z attenuated too much")
+        self.assertGreaterEqual(max(out_f) / max(gt_f), 0.75, "Scissor-kick ankle Z attenuated too much")
+
 
 if __name__ == "__main__":
     unittest.main()

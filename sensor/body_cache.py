@@ -310,6 +310,7 @@ class SessionBodyCache:
         self,
         kinect_joints: List[Tuple[float, float, float, float]],
         use_monocular_z_recovery: bool = False,
+        skip_z_recovery_joints: Optional[Any] = None,
     ) -> List[Tuple[float, float, float, float]]:
         """
         Soft Rigid-Limb Kinematic Constraint Solver (< 0.10 ms/frame).
@@ -339,10 +340,15 @@ class SessionBodyCache:
             dy = cj[1] - pj[1]
             dz = cj[2] - pj[2]
 
-            # Monocular Pythagorean foreshortening Z-recovery for arms (upper_arm / forearm):
-            # When an arm points toward/away from a single camera, XY foreshortens (`len_xy < 0.80 * L_ref`)
-            # and MediaPipe monocular often underestimates |dz|. Use MediaPipe's Z sign + Pythagoras magnitude.
-            if use_monocular_z_recovery and bone_name in ("upper_arm", "forearm"):
+            # Pythagorean foreshortening Z-recovery for arms (upper_arm / forearm):
+            # When an arm flexes/points toward the camera in front of the chest (`len_xy < 0.80 * L_ref`)
+            # and MediaPipe underestimates |dz| (and stereo didn't already correct this joint),
+            # use MediaPipe's Z sign + Pythagoras magnitude to restore true frontal flex depth.
+            if (
+                use_monocular_z_recovery
+                and bone_name in ("upper_arm", "forearm")
+                and (not skip_z_recovery_joints or c_idx not in skip_z_recovery_joints)
+            ):
                 len_xy = math.hypot(dx, dy)
                 if len_xy < ref_len * 0.80 and abs(dz) >= 0.03:
                     expected_dz = math.sqrt(max(0.0, ref_len * ref_len - len_xy * len_xy))

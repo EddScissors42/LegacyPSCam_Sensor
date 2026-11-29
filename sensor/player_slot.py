@@ -422,9 +422,18 @@ class PlayerSlotState:
         )
 
         # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
+        # Apply Pythagorean foreshortening Z-recovery on monocular cameras AND as a per-arm
+        # hybrid fallback on PS4 Camera whenever stereo didn't actively correct that arm (e.g.
+        # frontal arm flexes / hammer curls overlapping a plain shirt in front of the chest).
         self.body_cache.observe(kinect_space, norm_lm)
+        stereo_active_arms = {
+            j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
+            if abs(corr) >= 0.015
+        } if stereo_depths is not None else set()
         kinect_space = self.body_cache.constrain(
-            kinect_space, use_monocular_z_recovery=(stereo_depths is None)
+            kinect_space,
+            use_monocular_z_recovery=True,
+            skip_z_recovery_joints=stereo_active_arms,
         )
 
         # 4.1 Smooth anatomical gestures (with learned palm-length tether & percussive punch response)
