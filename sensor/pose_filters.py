@@ -214,11 +214,18 @@ class AdaptiveSmoother:
     TREND_GAIN_XY = 0.72       # Holt velocity-trend lead gain for slow/medium XY trajectories
     TREND_GAIN_Z = 0.40        # Conservative Holt trend gain for Z depth
     FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for genuine fast punches/swings
+    LEAD_SEC_DEFAULT = 0.020   # 20ms feedforward latency lead (neutralizes USB + MediaPipe delta vs Kinect v1)
+    LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
+    LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
+    LEAD_MAX_DISP_XY = 0.045   # m: hard cap on XY feedforward projection
+    LEAD_MAX_DISP_Z = 0.028    # m: hard cap on Z feedforward projection
+    OCCLUDABLE_LIMB_JOINTS = {5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19}
 
-    def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15):
+    def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15, latency_lead_ms=20.0):
         self.base_alpha = float(base_alpha)
         self.alpha_fast = float(alpha_fast)
         self.speed_threshold = float(speed_threshold)
+        self.latency_lead_sec = max(0.0, min(0.030, float(latency_lead_ms) / 1000.0))
         self.prev_joints = None
         self.prev_raw_joints = None
         self.prev_vel = None
@@ -314,9 +321,25 @@ class AdaptiveSmoother:
         prev_vel_list = self.prev_vel if (self.prev_vel and len(self.prev_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         trend_vel_list = self.trend_vel if (self.trend_vel and len(self.trend_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
 
+        # Detect torso side-profile / 360-spin state to guard occluded far-side limbs as Kinect INFERRED
+        is_side_profile = False
+        torso_z = 2.0
+        if len(joints) >= 20:
+            torso_z = joints[0][2]
+            sh_l, sh_r = joints[4], joints[8]
+            sh_dx = sh_r[0] - sh_l[0]
+            sh_dy = sh_r[1] - sh_l[1]
+            sh_dz = sh_r[2] - sh_l[2]
+            sh_3d = math.sqrt(sh_dx * sh_dx + sh_dy * sh_dy + sh_dz * sh_dz)
+            # True side-profile: shoulders have real 3D span (>= 0.18m) but collapsed horizontally (< 0.15m)
+            if sh_3d >= 0.18 and abs(sh_dx) < 0.15:
+                is_side_profile = True
+
         smoothed = []
+        output_joints = []
         next_vel = []
         next_trend = []
+        lead_sec = self.latency_lead_sec
         for i, (curr, prev, prev_raw, pvel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, trend_vel_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
@@ -341,15 +364,29 @@ class AdaptiveSmoother:
                 if hw_curr <= 0.18 and w_disp <= glitch_disp and w_disp >= 0.15:
                     is_glitch = False
 
-            if is_glitch:
-                # Do not let a 1-frame teleport spike poison the velocity or trend estimators
-                vx_hat, vy_hat, vz_hat = pvel
+            # Occlusion / spin guard: far-side limb behind torso during a turn or low-visibility jump
+            # coasts softly and reports conf <= 0.30 -> Kinect NUI_SKELETON_POSITION_INFERRED (no fake X!)
+            is_occluded = False
+            if i in self.OCCLUDABLE_LIMB_JOINTS:
+                behind_torso_spin = is_side_profile and (curr[2] > torso_z + 0.08) and (curr[3] < 0.58)
+                low_vis_jump = (curr[3] < 0.36) and (disp > 0.14)
+                if behind_torso_spin or low_vis_jump:
+                    is_occluded = True
+
+            lx = ly = lz = 0.0
+            new_conf = curr[3]
+
+            if is_glitch or is_occluded:
+                # Do not let a 1-frame teleport spike or occluded spin hallucination poison velocity/trend
+                vx_hat, vy_hat, vz_hat = pvel[0] * 0.6, pvel[1] * 0.6, pvel[2] * 0.6
                 tvx, tvy, tvz = tvel[0] * 0.5, tvel[1] * 0.5, tvel[2] * 0.5
-                eff_alpha_xy = self._dt_adjusted_alpha(0.22, dt_sec)
-                eff_alpha_z = self._dt_adjusted_alpha(0.18, dt_sec)
+                eff_alpha_xy = self._dt_adjusted_alpha(0.20 if is_occluded else 0.22, dt_sec)
+                eff_alpha_z = self._dt_adjusted_alpha(0.16 if is_occluded else 0.18, dt_sec)
                 new_x = prev[0] + eff_alpha_xy * dx
                 new_y = prev[1] + eff_alpha_xy * dy
                 new_z = prev[2] + eff_alpha_z * dz
+                if is_occluded:
+                    new_conf = min(curr[3], 0.30)
             else:
                 vx_hat = pvel[0] + a_d_xy * (rvx - pvel[0])
                 vy_hat = pvel[1] + a_d_xy * (rvy - pvel[1])
@@ -416,52 +453,87 @@ class AdaptiveSmoother:
                 tvy = tvel[1] + a_t_xy * (inst_vy - tvel[1])
                 tvz = tvel[2] + a_t_z * (inst_vz - tvel[2])
 
-            new_conf = curr[3]
+                # Feedforward Zero-Lag Kinematic Lead (+20ms default, strictly outside feedback state):
+                # neutralizes USB camera + MediaPipe latency delta vs hardware Kinect v1 during
+                # coherent continuous motion, with instant brake on reversals and 0 lead at rest.
+                if lead_sec > 1e-4 and new_conf >= 0.40:
+                    tv_new_xy = math.hypot(tvx, tvy)
+                    inst_xy = math.hypot(inst_vx, inst_vy)
+                    if tv_new_xy > self.LEAD_MIN_SPEED_XY and tv_xy_mag > 0.12 and inst_xy > 0.12:
+                        coh_xy = (inst_vx * tvel[0] + inst_vy * tvel[1]) / (inst_xy * tv_xy_mag)
+                        if coh_xy > 0.45:
+                            ramp_xy = min(1.0, (tv_new_xy - self.LEAD_MIN_SPEED_XY) / 0.50) * min(1.0, (coh_xy - 0.45) / 0.55)
+                            lx = tvx * lead_sec * ramp_xy
+                            ly = tvy * lead_sec * ramp_xy
+                            l_mag = math.hypot(lx, ly)
+                            if l_mag > self.LEAD_MAX_DISP_XY:
+                                sc_l = self.LEAD_MAX_DISP_XY / l_mag
+                                lx *= sc_l
+                                ly *= sc_l
+                    if abs(tvz) > self.LEAD_MIN_SPEED_Z and abs(tvel[2]) > 0.12 and (inst_vz * tvel[2]) > 0.0:
+                        ramp_z = min(1.0, (abs(tvz) - self.LEAD_MIN_SPEED_Z) / 0.55)
+                        lz = max(-self.LEAD_MAX_DISP_Z, min(self.LEAD_MAX_DISP_Z, tvz * lead_sec * 0.75 * ramp_z))
+
             smoothed.append((new_x, new_y, new_z, new_conf))
+            output_joints.append((new_x + lx, new_y + ly, new_z + lz, new_conf))
             next_vel.append((vx_hat, vy_hat, vz_hat))
             next_trend.append((tvx, tvy, tvz))
 
-        # Post-smoothing anatomical Wrist->Hand tether: prevents decoupled EMA/glitch damping
-        # between Wrist(6/10) and Hand(7/11) from ever stretching the hand >16cm or folding >98deg backward.
-        if len(smoothed) >= 12:
-            for ei, wi, hi in ((5, 6, 7), (9, 10, 11)):
-                el, wr, hd = smoothed[ei], smoothed[wi], smoothed[hi]
-                fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
-                f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
-                if 0.06 <= f_len <= 0.65:
-                    hdx, hdy, hdz = hd[0] - wr[0], hd[1] - wr[1], hd[2] - wr[2]
-                    h_len = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)
-                    ux, uy, uz = fdx / f_len, fdy / f_len, fdz / f_len
-                    changed = False
-                    nhx, nhy, nhz = hd[0], hd[1], hd[2]
-                    if h_len > 0.165:
-                        scale_h = 0.165 / h_len
-                        nhx = wr[0] + hdx * scale_h
-                        nhy = wr[1] + hdy * scale_h
-                        nhz = wr[2] + hdz * scale_h
-                        hdx, hdy, hdz = nhx - wr[0], nhy - wr[1], nhz - wr[2]
-                        h_len = 0.165
-                        changed = True
-                    if h_len > 1e-4:
-                        align = (hdx * ux + hdy * uy + hdz * uz) / h_len
-                        if align < -0.15:
-                            target_len = max(0.06, min(0.14, h_len))
-                            ex_x = wr[0] + ux * target_len
-                            ex_y = wr[1] + uy * target_len
-                            ex_z = wr[2] + uz * target_len
-                            pull = min(1.0, (-0.15 - align) / 0.65)
-                            nhx = nhx + (ex_x - nhx) * pull
-                            nhy = nhy + (ex_y - nhy) * pull
-                            nhz = nhz + (ex_z - nhz) * pull
+        # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
+        # damping from ever stretching a hand >16.5cm, folding >98deg backward, or detaching a foot >24cm.
+        for target_list in (smoothed, output_joints):
+            if len(target_list) >= 12:
+                for ei, wi, hi in ((5, 6, 7), (9, 10, 11)):
+                    el, wr, hd = target_list[ei], target_list[wi], target_list[hi]
+                    fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
+                    f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
+                    if 0.06 <= f_len <= 0.65:
+                        hdx, hdy, hdz = hd[0] - wr[0], hd[1] - wr[1], hd[2] - wr[2]
+                        h_len = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)
+                        ux, uy, uz = fdx / f_len, fdy / f_len, fdz / f_len
+                        changed = False
+                        nhx, nhy, nhz = hd[0], hd[1], hd[2]
+                        if h_len > 0.165:
+                            scale_h = 0.165 / h_len
+                            nhx = wr[0] + hdx * scale_h
+                            nhy = wr[1] + hdy * scale_h
+                            nhz = wr[2] + hdz * scale_h
+                            hdx, hdy, hdz = nhx - wr[0], nhy - wr[1], nhz - wr[2]
+                            h_len = 0.165
                             changed = True
-                    if changed:
-                        smoothed[hi] = (nhx, nhy, nhz, hd[3])
+                        if h_len > 1e-4:
+                            align = (hdx * ux + hdy * uy + hdz * uz) / h_len
+                            if align < -0.15:
+                                target_len = max(0.06, min(0.14, h_len))
+                                ex_x = wr[0] + ux * target_len
+                                ex_y = wr[1] + uy * target_len
+                                ex_z = wr[2] + uz * target_len
+                                pull = min(1.0, (-0.15 - align) / 0.65)
+                                nhx = nhx + (ex_x - nhx) * pull
+                                nhy = nhy + (ex_y - nhy) * pull
+                                nhz = nhz + (ex_z - nhz) * pull
+                                changed = True
+                        if changed:
+                            target_list[hi] = (nhx, nhy, nhz, hd[3])
+            if len(target_list) >= 20:
+                for ai, fi in ((14, 15), (18, 19)):
+                    ank, ft = target_list[ai], target_list[fi]
+                    ftdx, ftdy, ftdz = ft[0] - ank[0], ft[1] - ank[1], ft[2] - ank[2]
+                    ft_len = math.sqrt(ftdx * ftdx + ftdy * ftdy + ftdz * ftdz)
+                    if ft_len > 0.24:
+                        scale_f = 0.24 / ft_len
+                        target_list[fi] = (
+                            ank[0] + ftdx * scale_f,
+                            ank[1] + ftdy * scale_f,
+                            ank[2] + ftdz * scale_f,
+                            ft[3],
+                        )
 
         self.prev_joints = smoothed
         self.prev_raw_joints = [tuple(j) for j in joints]
         self.prev_vel = next_vel
         self.trend_vel = next_trend
-        return smoothed
+        return output_joints
 
     def apply_pixel(self, pixel_joints, frame_w=640, frame_h=480, dt=None):
         """
@@ -543,6 +615,12 @@ class SkeletonCalibrator:
         self._stereo_lean_z_ema = 0.0   # Smoothed forward/backward torso lean (shoulders Z - hips Z)
         self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}  # Soft temporal Z correction for elbows/wrists
         self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}        # 2-frame consistency gate against single-frame pops
+        self.camera_pitch_rad = 0.0     # Auto-estimated camera tilt angle (rad) for gravity/floor leveling
+        self._pitch_samples = []        # Upright standing pitch buffer (median-filtered, locked after ~40 frames)
+
+    @property
+    def camera_pitch_deg(self) -> float:
+        return math.degrees(self.camera_pitch_rad)
 
     def reset(self):
         self.is_calibrated = False
@@ -555,6 +633,67 @@ class SkeletonCalibrator:
         self._stereo_lean_z_ema = 0.0
         self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}
         self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}
+        self.camera_pitch_rad = 0.0
+        self._pitch_samples = []
+
+    def observe_camera_pitch(self, joints) -> bool:
+        """
+        Passively estimates camera tilt angle (pitch around X) from clean upright standing frames
+        so a high TV-mounted or low desk-mounted camera produces a gravity-level Kinect skeleton
+        aligned with `vFloorClipPlane = (0, 1, 0, 0)`.
+        Activates after >= 8 clean upright samples (median-filtered, +-2.5 deg deadzone, +-22 deg cap).
+        """
+        if len(self._pitch_samples) >= 40 or not joints or len(joints) < 20:
+            return False
+        hip = joints[0]
+        sh_c = joints[2]
+        head = joints[3]
+        sh_l = joints[4]
+        sh_r = joints[8]
+        if min(hip[3], sh_c[3], head[3], sh_l[3], sh_r[3]) < 0.55:
+            return False
+        # Require level shoulders and frontal stance (reject sideways turns / deep side bends)
+        if abs(sh_l[1] - sh_r[1]) > 0.10 or abs(sh_r[0] - sh_l[0]) < 0.18:
+            return False
+
+        depth_gain = float(self.cfg.get('depth_gain', 0.78))
+        ank_l = joints[14]
+        ank_r = joints[18]
+        use_full = (
+            ank_l[3] >= 0.55 and ank_r[3] >= 0.55
+            and abs(ank_l[1] - ank_r[1]) <= 0.12
+        )
+        if use_full:
+            base_y = (ank_l[1] + ank_r[1]) * 0.5
+            base_z = (ank_l[2] + ank_r[2]) * 0.5
+            dy_k = -(sh_c[1] - base_y)
+            if dy_k < 0.85:
+                return False
+            dz_k = (sh_c[2] - base_z) * depth_gain
+        else:
+            dy_k = -(sh_c[1] - hip[1])
+            if dy_k < 0.35:
+                return False
+            dz_k = (sh_c[2] - hip[2]) * depth_gain
+
+        raw_pitch = math.atan2(dz_k, dy_k)
+        # Reject extreme bends/squats (> 26 deg); clamp accepted camera tilt to +-22 deg
+        if abs(raw_pitch) > 0.454:
+            return False
+        clamped_pitch = max(-0.384, min(0.384, raw_pitch))
+        self._pitch_samples.append(clamped_pitch)
+
+        if len(self._pitch_samples) >= 8:
+            ordered = sorted(self._pitch_samples)
+            med = ordered[len(ordered) // 2]
+            # +-2.5 deg (0.0436 rad) deadzone keeps already-level cameras at exact 0.0
+            if abs(med) < 0.0436:
+                target = 0.0
+            else:
+                target = med
+            self.camera_pitch_rad = 0.82 * self.camera_pitch_rad + 0.18 * target
+            return True
+        return False
 
     def refine_full_body_scale(self, joints) -> bool:
         """
@@ -777,6 +916,15 @@ class SkeletonCalibrator:
 
         lean_corr = self._stereo_lean_z_ema * 0.30
 
+        # Passive camera pitch & floor-plane leveling (aligns tilted TV/desk cameras to vFloorClipPlane +Y)
+        if self.cfg.get('camera_pitch_compensation', True) and len(self._pitch_samples) < 40:
+            self.observe_camera_pitch(joints)
+        pitch_rad = self.camera_pitch_rad if self.cfg.get('camera_pitch_compensation', True) else 0.0
+        apply_pitch = abs(pitch_rad) > 1e-4
+        if apply_pitch:
+            cos_p = math.cos(pitch_rad)
+            sin_p = math.sin(pitch_rad)
+
         for idx, j in enumerate(joints):
             x, y, z, conf = j
             # Invert X: MediaPipe world X (positive to person's left) -> Kinect camera X (positive to sensor right)
@@ -798,6 +946,13 @@ class SkeletonCalibrator:
                 k_z += self._stereo_limb_corr[6]
             elif idx == 11:
                 k_z += self._stereo_limb_corr[10]
+
+            # Orthonormal X-axis rotation around hip anchor (0, hip_h, baseline_z) preserves 100% of bone lengths
+            if apply_pitch:
+                rel_y = k_y - hip_h
+                rel_z = k_z - baseline_z
+                k_y = hip_h + (rel_y * cos_p + rel_z * sin_p)
+                k_z = baseline_z + (-rel_y * sin_p + rel_z * cos_p)
 
             # ALWAYS stabilize Head(3) Z depth (both monocular AND Stereo Vision):
             # Just Dance PC sizes its built-in face-framing avatar box inversely to Head.z.

@@ -1027,6 +1027,120 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(out_dbg.shape, (480, 640, 3))
         self.assertGreater(int(out_dbg.sum()), 0)
 
+    def test_camera_pitch_floor_plane_leveling(self):
+        import math
+        from sensor.pose_filters import SkeletonCalibrator
+
+        # Simulate a TV-mounted camera tilted 12 deg downward: standing vertical body appears tilted
+        # toward camera in Z (shoulders closer than ankles/hips)
+        tilt = math.radians(12.0)
+        calib = SkeletonCalibrator(
+            target_height_m=1.75,
+            cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 1.0},
+        )
+        calib.is_calibrated = True
+        calib.scale = 1.0
+
+        def _make_tilted_body(pitch_rad):
+            # MediaPipe world coords: Y down, Z away; hip at origin (0, 0, 0)
+            # Upright body rotated by +pitch_rad (camera tilted down -> shoulders have negative Z)
+            j = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+            sh_y, sh_z = -0.50 * math.cos(pitch_rad), -0.50 * math.sin(pitch_rad)
+            ank_y, ank_z = 0.85 * math.cos(pitch_rad), 0.85 * math.sin(pitch_rad)
+            j[2] = (0.0, sh_y, sh_z, 0.95)         # ShoulderCenter
+            j[3] = (0.0, sh_y - 0.22, sh_z, 0.95)  # Head
+            j[4] = (0.20, sh_y, sh_z, 0.95)        # ShoulderLeft
+            j[8] = (-0.20, sh_y, sh_z, 0.95)       # ShoulderRight
+            j[14] = (0.10, ank_y, ank_z, 0.95)     # AnkleLeft
+            j[18] = (-0.10, ank_y, ank_z, 0.95)    # AnkleRight
+            # Forearm extended straight horizontally forward in world -> angled in tilted camera coords
+            j[9] = (-0.20, sh_y, sh_z, 0.95)
+            j[10] = (-0.20, sh_y + 0.30 * math.sin(pitch_rad), sh_z - 0.30 * math.cos(pitch_rad), 0.95)
+            return j
+
+        tilted = _make_tilted_body(tilt)
+        # Feed 25 upright frames so median pitch converges
+        out = None
+        for _ in range(25):
+            out = calib.transform(tilted)
+
+        self.assertLess(abs(calib.camera_pitch_deg + 12.0), 2.5, f"Expected ~-12 deg pitch, got {calib.camera_pitch_deg:.1f}")
+        # After leveling, ShoulderCenter and Ankles must be nearly vertical (|dz| < 5cm vs ~28cm raw!)
+        ank_z = 0.5 * (out[14][2] + out[18][2])
+        self.assertLess(abs(out[2][2] - ank_z), 0.05, f"Body not leveled: sh_z={out[2][2]:.3f}, ank_z={ank_z:.3f}")
+        # Orthonormal rotation must preserve exact forearm bone length (0.30m) and level Y elevation
+        arm_len = math.dist(out[9][:3], out[10][:3])
+        self.assertAlmostEqual(arm_len, 0.30, delta=0.005)
+        self.assertLess(abs(out[10][1] - out[9][1]), 0.025, "Forward arm must be leveled horizontally")
+
+    def test_zero_lag_kinematic_lead_and_reversal_brake(self):
+        import math
+
+        dt = 1.0 / 30.0
+        s_lead = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=20.0)
+        s_base = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+
+        # 1) Continuous 1.2 m/s sweep: lead filter must track strictly ahead of 0ms baseline
+        lead_x = base_x = 0.0
+        for k in range(20):
+            x = 1.2 * k * dt
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[8] = (0.20, 1.45, 2.0, 0.95)
+            pose[9] = (x - 0.25, 1.20, 2.0, 0.95)
+            pose[10] = (x - 0.10, 1.10, 2.0, 0.95)
+            pose[11] = (x, 1.10, 2.0, 0.95)
+            out_l = s_lead.apply(pose, dt=dt)
+            out_b = s_base.apply(pose, dt=dt)
+            lead_x = out_l[11][0]
+            base_x = out_b[11][0]
+        self.assertGreater(lead_x, base_x + 0.010, f"Lead must advance fast sweep: lead={lead_x:.3f}, base={base_x:.3f}")
+
+        # 2) Instant reversal: lead must brake immediately with no wild overshoot
+        rev_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        peak_x = 1.2 * 19 * dt
+        rev_pose[8] = (0.20, 1.45, 2.0, 0.95)
+        rev_pose[9] = (peak_x - 0.30, 1.20, 2.0, 0.95)
+        rev_pose[10] = (peak_x - 0.15, 1.10, 2.0, 0.95)
+        rev_pose[11] = (peak_x - 0.05, 1.10, 2.0, 0.95)
+        out_rev = s_lead.apply(rev_pose, dt=dt)
+        self.assertLessEqual(out_rev[11][0], peak_x + 0.005, "Lead must brake immediately on reversal without overshoot")
+
+    def test_spin_occlusion_inferred_and_leg_guards(self):
+        import math
+        from sensor.body_cache import SessionBodyCache
+
+        # 1) Side-profile 360-spin: far-side wrist behind torso with low conf must demote to INFERRED (<=0.30)
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0[4] = (-0.04, 1.45, 1.85, 0.90)   # Near shoulder
+        p0[8] = (0.04, 1.45, 2.15, 0.80)    # Far shoulder (3D span=0.31m, X span=0.08m -> side-profile!)
+        p0[10] = (0.05, 1.20, 2.15, 0.50)   # Far wrist
+        s.apply(p0, dt=1.0 / 30.0)
+
+        p1 = list(p0)
+        p1[10] = (0.45, 1.20, 2.25, 0.48)   # Occluded hallucinated jump behind torso (z > 2.08)
+        out = s.apply(p1, dt=1.0 / 30.0)
+        self.assertLessEqual(out[10][3], 0.31, f"Occluded far-side wrist must be demoted to INFERRED, got conf={out[10][3]}")
+        self.assertLess(out[10][0], 0.20, "Occluded far-side wrist must coast gently instead of snapping")
+
+        # 2) Post-smoothing Foot Tether clamps detached foot <= 0.24m from ankle
+        p2 = list(p0)
+        p2[14] = (-0.10, 0.15, 2.0, 0.90)   # AnkleLeft
+        p2[15] = (-0.10, 0.15, 2.60, 0.90)  # Detached foot 60cm away
+        out_f = s.apply(p2, dt=1.0 / 30.0)
+        self.assertLessEqual(math.dist(out_f[14][:3], out_f[15][:3]), 0.245, "Foot tether must clamp ankle->foot <= 24cm")
+
+        # 3) Anatomical Knee Hyperextension Guard pulls backward-bent frontal knee forward
+        cache = SessionBodyCache()
+        frontal = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        frontal[4] = (-0.18, 1.45, 2.0, 0.95)   # ShoulderLeft
+        frontal[8] = (0.18, 1.45, 2.0, 0.95)    # ShoulderRight (facing camera: sh_r.x - sh_l.x = 0.36)
+        frontal[12] = (-0.10, 1.00, 2.00, 0.95) # HipLeft
+        frontal[13] = (-0.10, 0.55, 2.22, 0.80) # KneeLeft hyperextended +22cm backward (+Z)!
+        frontal[14] = (-0.10, 0.10, 2.00, 0.95) # AnkleLeft
+        out_k = cache.constrain(frontal)
+        self.assertLess(out_k[13][2], 2.15, f"Hyperextended knee Z must be pulled forward, got {out_k[13][2]:.3f}")
+
 
 if __name__ == "__main__":
     unittest.main()

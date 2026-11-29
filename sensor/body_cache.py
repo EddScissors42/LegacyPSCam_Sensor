@@ -387,6 +387,21 @@ class SessionBodyCache:
                 dj = out[d_idx]
                 out[d_idx] = (dj[0] + shift_x, dj[1] + shift_y, dj[2] + shift_z, dj[3])
 
+        # Anatomical Knee Hyperextension Guard (only when facing camera so back-turned spins are untouched):
+        # In Kinect space (-Z = toward camera, +Z = away), a frontal dancer's knee bends forward (-Z),
+        # never >8cm backward behind the hip-ankle line.
+        sh_l, sh_r = out[4], out[8]
+        is_facing_camera = (sh_l[3] >= 0.45 and sh_r[3] >= 0.45 and (sh_r[0] - sh_l[0]) >= 0.14)
+        if is_facing_camera:
+            for hip_i, knee_i, ank_i in ((12, 13, 14), (16, 17, 18)):
+                hp, kn, ak = out[hip_i], out[knee_i], out[ank_i]
+                if hp[3] >= 0.45 and ak[3] >= 0.45 and kn[3] >= 0.25:
+                    mid_z = 0.5 * (hp[2] + ak[2])
+                    if kn[2] > mid_z + 0.08:
+                        target_z = mid_z + 0.04
+                        new_kz = kn[2] + (target_z - kn[2]) * 0.65
+                        out[knee_i] = (kn[0], kn[1], new_kz, kn[3])
+
         return out
 
     def get_bone_length(self, bone_name: str) -> Optional[float]:
