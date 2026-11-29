@@ -540,6 +540,9 @@ class SkeletonCalibrator:
         self.stereo_baseline_z = None   # Smoothed metric baseline Z from stereo triangulation
         self._head_z_ema = None         # Stabilized monocular Head Z (prevents Just Dance face box zoom breathing)
         self._scale_samples = 0         # Progressive upright full-body scale refinement count
+        self._stereo_lean_z_ema = 0.0   # Smoothed forward/backward torso lean (shoulders Z - hips Z)
+        self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}  # Soft temporal Z correction for elbows/wrists
+        self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}        # 2-frame consistency gate against single-frame pops
 
     def reset(self):
         self.is_calibrated = False
@@ -549,6 +552,9 @@ class SkeletonCalibrator:
         self.stereo_baseline_z = None
         self._head_z_ema = None
         self._scale_samples = 0
+        self._stereo_lean_z_ema = 0.0
+        self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}
+        self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}
 
     def refine_full_body_scale(self, joints) -> bool:
         """
@@ -698,18 +704,28 @@ class SkeletonCalibrator:
 
         # Ground baseline Z to true physical stereo depth using robust torso median + slew-rate clamp
         # Prevents single-joint stereo outliers (walls/plain shirts) from causing whole-body Z jumps.
+        raw_torso_z = None
         if stereo_depths:
             torso_zs = []
+            upper_zs = []
+            lower_zs = []
             for j_cand in (0, 1, 2, 3, 4, 8, 12, 16):
                 if j_cand in stereo_depths:
                     _, _, cand_z, cand_conf = stereo_depths[j_cand]
                     if cand_conf >= 0.55 and 0.8 <= cand_z <= 4.5:
-                        torso_zs.append(float(cand_z))
+                        cz_f = float(cand_z)
+                        torso_zs.append(cz_f)
+                        if cand_conf >= 0.65:
+                            if j_cand in (2, 4, 8):
+                                upper_zs.append(cz_f)
+                            elif j_cand in (0, 12, 16):
+                                lower_zs.append(cz_f)
             if torso_zs:
+                raw_torso_z = float(np.median(torso_zs))
                 # Clamp stereo baseline into Kinect v1's valid Just Dance play-zone [1.75m, 3.40m]:
                 # Real Kinect v1 rejects/delays lobby recognition below ~1.65m, while bedrooms with
                 # wide-angle PS4 Camera often measure 1.1m-1.6m physically.
-                ref_z = float(np.clip(float(np.median(torso_zs)), 1.75, 3.40))
+                ref_z = float(np.clip(raw_torso_z, 1.75, 3.40))
                 if self.stereo_baseline_z is None:
                     self.stereo_baseline_z = ref_z
                 else:
@@ -717,21 +733,69 @@ class SkeletonCalibrator:
                     dz = max(-0.035, min(0.035, ref_z - self.stereo_baseline_z))
                     self.stereo_baseline_z = self.stereo_baseline_z + 0.12 * dz
 
+                # Soft stereo forward/backward torso lean (shoulders Z minus hips Z)
+                if upper_zs and lower_zs:
+                    raw_lean = float(np.clip(float(np.median(upper_zs)) - float(np.median(lower_zs)), -0.22, 0.22))
+                    d_lean = max(-0.025, min(0.025, raw_lean - self._stereo_lean_z_ema))
+                    self._stereo_lean_z_ema = self._stereo_lean_z_ema + 0.18 * d_lean
+                else:
+                    self._stereo_lean_z_ema *= 0.90
+        else:
+            self._stereo_lean_z_ema *= 0.90
+
+        # Soft temporal stereo Z-fusion for Elbows(5,9) & Wrists(6,10) during frontal arm thrusts:
+        # requires high stereo confidence (>=0.72), anatomical reach bounds [-0.68..+0.45m],
+        # strict coherence against MediaPipe monocular Z (<=0.30m to reject wall locks),
+        # and 2 consecutive coherent frames before nudging (zero popping on single-frame outliers).
+        for j_limb in (5, 6, 9, 10):
+            accepted = False
+            if stereo_depths and raw_torso_z is not None and j_limb in stereo_depths:
+                _, _, lz, lconf = stereo_depths[j_limb]
+                if lconf >= 0.72 and 0.6 <= lz <= 4.5:
+                    rel_stereo_dz = float(lz) - raw_torso_z
+                    if -0.68 <= rel_stereo_dz <= 0.45:
+                        rel_mono_dz = (joints[j_limb][2] - origin_z) * scale * depth_gain
+                        diff_z = rel_stereo_dz - rel_mono_dz
+                        if abs(diff_z) <= 0.30:
+                            accepted = True
+                            self._stereo_limb_streak[j_limb] += 1
+                            if self._stereo_limb_streak[j_limb] >= 2:
+                                target_corr = float(np.clip(diff_z * 0.32, -0.10, 0.10))
+                                prev_c = self._stereo_limb_corr[j_limb]
+                                step_c = max(-0.018, min(0.018, target_corr - prev_c))
+                                self._stereo_limb_corr[j_limb] = prev_c + 0.28 * step_c
+            if not accepted:
+                self._stereo_limb_streak[j_limb] = 0
+                self._stereo_limb_corr[j_limb] *= 0.85
+
         # Persist smoothed stereo baseline even when a frame misses stereo triangulation
         # (fixes ±0.70m single-frame Z teleports back to default baseline_z_m=2.2m!)
         if self.stereo_baseline_z is not None:
             baseline_z = self.stereo_baseline_z
 
+        lean_corr = self._stereo_lean_z_ema * 0.30
+
         for idx, j in enumerate(joints):
             x, y, z, conf = j
             # Invert X: MediaPipe world X (positive to person's left) -> Kinect camera X (positive to sensor right)
             # Invert Y: MediaPipe Y down -> Kinect Y up + human hip height baseline
-            # Relative limb Z stays 100% coherent with MediaPipe's connected 3D skeleton anchored to
-            # the robust torso stereo `baseline_z` (eliminates per-joint stereo patch popping on moving limbs).
+            # Relative limb Z stays coherent with MediaPipe's connected 3D skeleton anchored to
+            # the robust torso stereo `baseline_z`, enhanced by soft stereo torso lean & frontal arm fusion.
             k_x = -(x - origin_x) * scale
             k_y = -(y - origin_y) * scale + hip_h
             eff_dg = (depth_gain * 0.72) if idx in torso_z_joints else depth_gain
             k_z = baseline_z + (z - origin_z) * scale * eff_dg
+
+            if idx == 1:
+                k_z += lean_corr * 0.50
+            elif idx in (2, 4, 8):
+                k_z += lean_corr
+            elif idx in (5, 6, 9, 10):
+                k_z += self._stereo_limb_corr[idx]
+            elif idx == 7:
+                k_z += self._stereo_limb_corr[6]
+            elif idx == 11:
+                k_z += self._stereo_limb_corr[10]
 
             # ALWAYS stabilize Head(3) Z depth (both monocular AND Stereo Vision):
             # Just Dance PC sizes its built-in face-framing avatar box inversely to Head.z.

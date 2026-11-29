@@ -909,6 +909,53 @@ class TestTrackingMath(unittest.TestCase):
         avg_ms = ((time.perf_counter() - t0) * 1000.0) / 200.0
         self.assertLess(avg_ms, 0.5, f"SessionBodyCache exceeded CPU budget: {avg_ms:.3f}ms/frame")
 
+    def test_soft_stereo_depth_fusion_frontal_thrust_lean_and_plain_wall_rejection(self):
+        import numpy as np
+        from sensor.pose_filters import SkeletonCalibrator
+        from sensor.stereo_matcher import StereoDepthEngine
+
+        # 1) Plain untextured wall patch must be rejected by StereoDepthEngine texture gate
+        eng = StereoDepthEngine()
+        flat_l = np.full((240, 320), 120, dtype=np.uint8)
+        flat_r = np.full((240, 320), 120, dtype=np.uint8)
+        res_flat = eng.triangulate_sparse_joints(flat_l, flat_r, {10: (160.0, 120.0, 0.95)})
+        self.assertEqual(res_flat, {}, "Untextured plain wall patch must be rejected by stereo texture gate")
+
+        # 2) Coherent frontal arm thrust + forward torso lean smoothly enhance Z depth without popping
+        calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 0.78})
+        calib.is_calibrated = True
+        calib.scale = 1.0
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints[2] = (0.0, -0.48, 0.0, 0.95)     # ShoulderCenter
+        joints[4] = (0.20, -0.48, 0.0, 0.95)    # ShoulderLeft
+        joints[8] = (-0.20, -0.48, 0.0, 0.95)   # ShoulderRight
+        joints[10] = (-0.20, -0.25, -0.30, 0.95)  # WristRight reaching forward (-0.234m mono)
+        joints[11] = (-0.20, -0.20, -0.38, 0.95)  # HandRight
+
+        # Baseline without stereo arm/lean offset
+        out_base = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 2.20, 0.90), 2: (0.0, 0.48, 2.20, 0.90)})
+        base_wr_z = out_base[10][2]
+        base_sh_z = out_base[8][2]
+
+        # Sustained coherent frontal thrust (stereo measures wrist at 1.75m = -0.45m vs torso 2.20m, diff=-0.216m <= 0.30m)
+        # and forward torso lean (shoulders at 2.04m vs hips at 2.20m -> lean = -0.16m)
+        stereo_thrust = {
+            0: (0.0, 0.0, 2.20, 0.90),
+            12: (0.1, 0.0, 2.20, 0.90),
+            16: (-0.1, 0.0, 2.20, 0.90),
+            2: (0.0, 0.48, 2.04, 0.90),
+            4: (0.2, 0.48, 2.04, 0.90),
+            8: (-0.2, 0.48, 2.04, 0.90),
+            10: (-0.2, 0.25, 1.75, 0.88),
+        }
+        for _ in range(12):
+            out_t = calib.transform(joints, stereo_depths=stereo_thrust)
+
+        # Wrist & Hand must smoothly move closer to camera (smaller Z), and shoulders must reflect forward lean
+        self.assertLess(out_t[10][2], base_wr_z - 0.02, "Coherent frontal stereo thrust must bring Wrist Z closer")
+        self.assertLess(out_t[11][2], out_base[11][2] - 0.02, "Wrist Z stereo fusion must propagate to Hand Z")
+        self.assertLess(out_t[8][2], base_sh_z - 0.02, "Stereo torso lean must bring Shoulder Z closer")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -246,6 +246,10 @@ class StereoDepthEngine:
                 continue
 
             patch = mono_pri[v_p - p_sz : v_p + p_sz + 1, u_p - p_sz : u_p + p_sz + 1]
+            # Texture / contrast gate: reject flat untextured surfaces (plain walls / solid shirts)
+            # where NCC + PyrLK disparity is ambiguous and prone to background-lock popping.
+            if float(patch.std()) < 8.0:
+                continue
 
             # 2D Epipolar Search Band:
             # Right primary -> match in Left eye at u_l >= u_r, v_l = v_r + v_off

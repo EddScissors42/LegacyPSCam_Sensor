@@ -85,8 +85,8 @@ class PlayerSlotState:
     """
     MASK_INTERNAL_W = 320
     MASK_INTERNAL_H = 240
-    # Torso joints used for robust stereo baseline Z grounding (avoids fast-limb patch mismatches & cuts stereo CPU ~75%)
-    _STEREO_TORSO_JOINTS = (0, 1, 2, 3, 4, 8, 12, 16)
+    # Torso joints (room Z + forward/back lean) + Elbows/Wrists (soft frontal arm-thrust Z fusion)
+    _STEREO_TORSO_JOINTS = (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 16)
 
     def __init__(
         self,
