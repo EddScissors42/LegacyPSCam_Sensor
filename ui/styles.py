@@ -85,6 +85,23 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             background-color: {PALETTE["input_bg"]};
             color: {PALETTE["text_muted"]};
         }}
+        QPushButton[class="btn_update_pill"] {{
+            background-color: #E0F2FE;
+            color: {PALETTE["ps_blue"]};
+            font-family: '{font_heading}', sans-serif;
+            font-weight: bold;
+            font-size: 10px;
+            border: 1px solid #7DD3FC;
+            border-radius: 10px;
+            padding: 2px 10px;
+        }}
+        QPushButton[class="btn_update_pill"]:hover {{
+            background-color: #BAE6FD;
+            border-color: {PALETTE["ps_blue"]};
+        }}
+        QPushButton[class="btn_update_pill"]:pressed {{
+            background-color: #7DD3FC;
+        }}
         QPushButton[class="btn_balloon_action"] {{
             background-color: #F8FAFC;
             color: {PALETTE["blue_dark"]};

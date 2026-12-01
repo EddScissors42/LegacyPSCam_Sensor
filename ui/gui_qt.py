@@ -30,7 +30,7 @@ except Exception:
     pass
 
 from PySide6 import QtGui
-from PySide6.QtCore import Qt, QTimer, QSize, Signal
+from PySide6.QtCore import Qt, QTimer, QSize, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QFrame
@@ -175,6 +175,7 @@ class LegacySensorQtGUI(
         self.controller.cameras_refreshed.connect(self._on_cameras_refreshed)
         self.controller.pscam_state_changed.connect(self._apply_pscam_state)
         self.controller.tracking_finished.connect(self._on_tracking_finished)
+        self.controller.update_available.connect(self._on_update_available)
         self.cameras_refreshed_signal.connect(self._on_cameras_refreshed)
         self.tracking_finished_signal.connect(self._on_tracking_finished)
         self.model_download_signal.connect(self._on_model_download_progress)
@@ -196,6 +197,9 @@ class LegacySensorQtGUI(
 
             # Fast background camera pre-warming (400ms after GUI is visible)
             self._schedule_camera_warmup(400)
+
+            # Non-blocking GitHub stable release check after startup settles
+            QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
 
             # Periodic non-blocking check (1000ms)
             self.timer_periodic = QTimer(self)
@@ -478,19 +482,6 @@ class LegacySensorQtGUI(
         self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logs_folder.clicked.connect(self._open_logs_folder)
         sidebar_layout.addWidget(self.btn_logs_folder)
-        sidebar_layout.addSpacing(10)
-
-        lbl_cred1 = QLabel("Original Legacy Sensor by itsVexor", self.sidebar_frame)
-        lbl_cred1.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent;"
-        )
-        lbl_cred3 = QLabel("Made by Edd", self.sidebar_frame)
-        lbl_cred3.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent;"
-        )
-        sidebar_layout.addWidget(lbl_cred1)
-        sidebar_layout.addSpacing(2)
-        sidebar_layout.addWidget(lbl_cred3)
         sidebar_layout.addSpacing(4)
         return self.sidebar_frame
 
@@ -583,13 +574,42 @@ class LegacySensorQtGUI(
 
         footer_layout = QHBoxLayout()
         footer_layout.setContentsMargins(0, 2, 0, 0)
-        lbl_ver = QLabel(VERSION_STRING, parent)
-        lbl_ver.setStyleSheet(
+        footer_layout.setSpacing(8)
+
+        self._pending_update_url: str = ""
+        self.btn_update_available = QPushButton("", parent)
+        self.btn_update_available.setProperty("class", "btn_update_pill")
+        self.btn_update_available.setFixedHeight(22)
+        self.btn_update_available.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update_available.clicked.connect(self._on_open_update_release)
+        self.btn_update_available.setVisible(False)
+
+        self.lbl_version = QLabel(VERSION_STRING, parent)
+        self.lbl_version.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_dim']}; background: transparent;"
         )
         footer_layout.addStretch()
-        footer_layout.addWidget(lbl_ver)
+        footer_layout.addWidget(self.btn_update_available)
+        footer_layout.addWidget(self.lbl_version)
         return self.bottom_action_layout, footer_layout
+
+    @Slot(object)
+    def _on_update_available(self, info):
+        """Reveals the compact GitHub update pill beside the version footer when a newer stable release exists."""
+        if not info or not getattr(info, "available", False) or not getattr(info, "release_url", ""):
+            return
+        self._pending_update_url = str(info.release_url)
+        tag = str(getattr(info, "tag_name", "") or f"v{getattr(info, 'latest_version', '')}")
+        self.btn_update_available.setText(f"Update {tag}")
+        self.btn_update_available.setToolTip(
+            f"New version {tag} available on GitHub Releases — click to download"
+        )
+        self.btn_update_available.setVisible(True)
+
+    def _on_open_update_release(self):
+        """Opens the latest GitHub Release page in the default browser."""
+        if self._pending_update_url:
+            self.controller.open_release_url(self._pending_update_url)
 
     # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE

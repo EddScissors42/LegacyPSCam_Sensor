@@ -123,6 +123,7 @@ a = Analysis(
         'sensor.telemetry_benchmark',
         'sensor.tracking_overlay',
         'sensor.tracking_session',
+        'sensor.update_checker',
         'ui',
         'ui.gui_qt',
         'ui.pages',

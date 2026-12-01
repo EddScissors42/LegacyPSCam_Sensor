@@ -641,6 +641,127 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertGreater(vx, 0)  # pillarboxed
         self.assertEqual(int(canvas[10, 10, 0]), 14)  # matte slate margin
 
+    def test_update_checker_stable_releases_semver_and_url_safety(self):
+        """Update checker compares semver, accepts only stable official GitHub releases, and fails silently offline."""
+        import http.server
+        import json
+        import threading
+        from sensor.update_checker import (
+            ALLOWED_RELEASE_URL_PREFIX,
+            check_latest_release,
+            is_allowed_release_url,
+            is_newer_version,
+            parse_latest_release_payload,
+            parse_version_tuple,
+        )
+
+        self.assertEqual(parse_version_tuple("v0.12.1 (Alpha)"), (0, 12, 1))
+        self.assertTrue(is_newer_version("v0.13.0", "0.12.1"))
+        self.assertTrue(is_newer_version("v0.12.2", "0.12.1"))
+        self.assertFalse(is_newer_version("v0.12.1", "0.12.1"))
+        self.assertFalse(is_newer_version("v0.12.0", "0.12.1"))
+        self.assertFalse(is_newer_version("v0.12", "0.12.0"))
+
+        official_url = f"{ALLOWED_RELEASE_URL_PREFIX}releases/tag/v0.13.0"
+        self.assertTrue(is_allowed_release_url(official_url))
+        self.assertFalse(is_allowed_release_url("https://evil.example.com/releases/tag/v0.13.0"))
+        self.assertFalse(is_allowed_release_url("javascript:alert(1)"))
+
+        # Drafts and pre-releases must be ignored (stable releases only)
+        self.assertIsNone(parse_latest_release_payload(
+            {"tag_name": "v0.13.0", "html_url": official_url, "draft": True, "prerelease": False},
+            "0.12.1",
+        ))
+        self.assertIsNone(parse_latest_release_payload(
+            {"tag_name": "v0.13.0", "html_url": official_url, "draft": False, "prerelease": True},
+            "0.12.1",
+        ))
+        # Untrusted html_url must be rejected
+        self.assertIsNone(parse_latest_release_payload(
+            {"tag_name": "v0.13.0", "html_url": "https://other.example/v0.13.0", "draft": False, "prerelease": False},
+            "0.12.1",
+        ))
+
+        # Local mock HTTP server simulating GitHub /releases/latest
+        payload_bytes = json.dumps({
+            "tag_name": "v0.13.0",
+            "name": "Legacy PSCam Sensor v0.13.0",
+            "html_url": official_url,
+            "draft": False,
+            "prerelease": False,
+        }).encode("utf-8")
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload_bytes)
+            def log_message(self, *_args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            info = check_latest_release("0.12.1", timeout_s=2.0, api_url=f"http://127.0.0.1:{port}/latest")
+            self.assertIsNotNone(info)
+            self.assertTrue(info.available)
+            self.assertEqual(info.tag_name, "v0.13.0")
+            self.assertEqual(info.release_url, official_url)
+
+            same = check_latest_release("0.13.0", timeout_s=2.0, api_url=f"http://127.0.0.1:{port}/latest")
+            self.assertIsNotNone(same)
+            self.assertFalse(same.available)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # Offline / unreachable URL fails silently with None
+        self.assertIsNone(check_latest_release("0.12.1", timeout_s=0.5, api_url="http://127.0.0.1:1/unreachable"))
+
+    def test_qt_ui_credits_removed_and_footer_update_button(self):
+        """Sidebar has no legacy credits; footer update pill starts hidden and appears on update_available signal."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QLabel
+        from sensor.update_checker import ALLOWED_RELEASE_URL_PREFIX, UpdateInfo
+        from ui.gui_qt import LegacySensorQtGUI
+
+        app = QApplication.instance() or QApplication([])
+        win = LegacySensorQtGUI(auto_discover=False)
+        try:
+            # 1) Legacy credits completely removed from the UI
+            all_labels = [lbl.text() for lbl in win.findChildren(QLabel)]
+            for text in all_labels:
+                self.assertNotIn("itsvexor", text.lower(), f"Legacy credit still present in UI: {text}")
+                self.assertNotIn("made by edd", text.lower(), f"Legacy credit still present in UI: {text}")
+
+            # 2) Update pill starts hidden beside version label
+            self.assertTrue(win.btn_update_available.isHidden())
+
+            # 3) Emitting update_available reveals the button with tag and validated GitHub URL
+            release_url = f"{ALLOWED_RELEASE_URL_PREFIX}releases/tag/v0.13.0"
+            info = UpdateInfo(
+                available=True,
+                latest_version="0.13.0",
+                tag_name="v0.13.0",
+                release_url=release_url,
+                release_name="v0.13.0",
+            )
+            win.controller.update_available.emit(info)
+            app.processEvents()
+            self.assertFalse(win.btn_update_available.isHidden())
+            self.assertEqual(win.btn_update_available.text(), "Update v0.13.0")
+            self.assertEqual(win._pending_update_url, release_url)
+
+            # Controller rejects untrusted URLs
+            self.assertFalse(win.controller.open_release_url("https://untrusted.example.com/fake"))
+        finally:
+            win.close()
+            win.deleteLater()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

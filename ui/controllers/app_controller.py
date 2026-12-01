@@ -5,10 +5,13 @@ for the PySide6 / Qt 6 user interface.
 """
 import threading
 import time
+import webbrowser
 from typing import Optional, Callable, Tuple
 from PySide6.QtCore import QObject, Signal, Slot
 
 from sensor.config_manager import ConfigManager
+from sensor.update_checker import check_latest_release, is_allowed_release_url
+from version import __version__
 from .camera_controller import CameraController
 from .device_controller import DeviceController
 from .session_controller import SessionController
@@ -22,6 +25,7 @@ class SensorAppController(QObject):
     cameras_refreshed = Signal(list)
     pscam_state_changed = Signal(dict)
     tracking_finished = Signal(bool, str)
+    update_available = Signal(object)
 
     def __init__(self, config_manager: Optional[ConfigManager] = None, parent=None):
         super().__init__(parent)
@@ -38,6 +42,7 @@ class SensorAppController(QObject):
         self.camera.pscam_state_changed.connect(self._on_sub_pscam_state_changed)
 
         self._is_closing = False
+        self._update_check_started = False
 
     @Slot(list)
     def _on_sub_cameras_refreshed(self, cams):
@@ -218,6 +223,40 @@ class SensorAppController(QObject):
             "mode": mode,
         }
         return res
+
+    def check_for_updates_async(self, current_version: Optional[str] = None) -> bool:
+        """
+        Checks GitHub stable Releases in a background daemon thread without blocking the Qt UI.
+        Emits `update_available(UpdateInfo)` if a strictly newer stable release is found.
+        """
+        if self._is_closing or self._update_check_started:
+            return False
+        self._update_check_started = True
+        cur_ver = str(current_version or __version__)
+
+        def _worker():
+            info = check_latest_release(cur_ver)
+            if info is not None and info.available and not self._is_closing:
+                try:
+                    self.update_available.emit(info)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name="GitHubUpdateCheckThread",
+        ).start()
+        return True
+
+    def open_release_url(self, url: str) -> bool:
+        """Opens a validated official GitHub Release URL in the user's default browser."""
+        if not is_allowed_release_url(url):
+            return False
+        try:
+            return bool(webbrowser.open(url.strip()))
+        except Exception:
+            return False
 
     def cleanup(self):
         """Deterministic, graceful teardown of all application subsystems."""
