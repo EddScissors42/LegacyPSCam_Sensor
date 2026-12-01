@@ -276,11 +276,12 @@ class PoseTracker:
             track_c = max(0.22, min(0.42, det_c * 0.58))
             detector_num_poses = 3
         else:
-            # 1-Player mode: keep detection clean (avoids background hallucinations) and presence/tracking
-            # balanced so low-confidence twisted limb artifacts never corrupt Just Dance beat scoring.
-            det_c = max(0.45, min(0.68, float(self.detection_confidence)))
-            pres_c = max(0.32, min(0.54, det_c * 0.72))
-            track_c = max(0.25, min(0.46, det_c * 0.56))
+            # 1-Player mode: strict detection/presence/tracking floor prevents MediaPipe from
+            # latching onto bedsheets, curtains, or spinning fans in an empty room while remaining
+            # rock-solid on real human dancers.
+            det_c = max(0.50, min(0.72, float(self.detection_confidence)))
+            pres_c = max(0.42, min(0.62, det_c * 0.84))
+            track_c = max(0.35, min(0.55, det_c * 0.70))
             detector_num_poses = 1
         use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "fast")
         options = vision.PoseLandmarkerOptions(
@@ -636,7 +637,14 @@ class PoseTracker:
         self.last_timestamp_ms = timestamp_ms
         return timestamp_ms, dt_infer, now_perf
 
-    def _extract_valid_candidates(self, result, w: int, h: int, roi_box: Optional[Tuple[float, float, float, float]] = None):
+    def _extract_valid_candidates(
+        self,
+        result,
+        w: int,
+        h: int,
+        roi_box: Optional[Tuple[float, float, float, float]] = None,
+        acquiring: bool = False,
+    ):
         """Filters MediaPipe detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame)."""
         world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
         norm_list = list(result.pose_landmarks) if getattr(result, "pose_landmarks", None) else []
@@ -654,7 +662,9 @@ class PoseTracker:
                 if roi_box is not None:
                     n_lm, seg_obj = self._remap_crop_detection(n_lm, seg_obj, roi_box)
                     norm_list[idx] = n_lm
-                is_plausible, score = is_plausible_human_dancer(n_lm, w, h)
+                is_plausible, score = is_plausible_human_dancer(
+                    n_lm, w, h, acquiring=acquiring, seg_mask_obj=seg_obj
+                )
                 if is_plausible:
                     candidates.append((score, (w_lm, n_lm, seg_obj)))
 
@@ -672,15 +682,28 @@ class PoseTracker:
 
         # In 1P mode take top 1; in 2P mode pass ALL NMS-filtered candidates to MultiPlayerAssociator
         valid_dets = [c[1] for c in (candidates[:1] if self.max_players == 1 else candidates)]
-        return valid_dets, raw_pose_count, norm_list
+        return valid_dets, raw_pose_count, norm_list, seg_list
 
     def _handle_no_detections(
-        self, active_slots, raw_pose_count: int, norm_list, dt_infer: Optional[float], w: int, h: int
+        self,
+        active_slots,
+        raw_pose_count: int,
+        norm_list,
+        dt_infer: Optional[float],
+        w: int,
+        h: int,
+        acquiring: bool = False,
+        seg_list=None,
     ) -> List[Optional[PlayerFrame]]:
         """Handles coasting and drop diagnostics when no plausible detections are present."""
         players_out: List[Optional[PlayerFrame]] = [None] * self.max_players
         if self.max_players == 1 and raw_pose_count > 0:
-            reason = explain_plausibility_rejection(norm_list[0], w, h) if norm_list else "empty"
+            seg0 = seg_list[0] if (seg_list and len(seg_list) > 0) else None
+            reason = (
+                explain_plausibility_rejection(norm_list[0], w, h, acquiring=acquiring, seg_mask_obj=seg0)
+                if norm_list
+                else "empty"
+            )
             get_session_logger().log_throttled(
                 "1p_plaus_reject",
                 "INFO",
@@ -811,16 +834,27 @@ class PoseTracker:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._infer_rgb)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp()
 
+        active_slots = self.slots[: self.max_players]
+        is_acquiring_1p = (self.max_players == 1 and not active_slots[0].is_currently_tracked)
+
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
-        valid_dets, raw_pose_count, norm_list = self._extract_valid_candidates(
-            result, w, h, roi_box=self._active_roi_box
+        valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
+            result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_1p
         )
 
-        active_slots = self.slots[: self.max_players]
         if not valid_dets:
             self._roi_miss_streak += 1
             self._roi_box = None
-            players_out = self._handle_no_detections(active_slots, raw_pose_count, norm_list, dt_infer, w, h)
+            players_out = self._handle_no_detections(
+                active_slots,
+                raw_pose_count,
+                norm_list,
+                dt_infer,
+                w,
+                h,
+                acquiring=is_acquiring_1p,
+                seg_list=seg_list,
+            )
         elif self.max_players == 1:
             self._roi_miss_streak = 0
             w_lm, n_lm, seg_obj = valid_dets[0]

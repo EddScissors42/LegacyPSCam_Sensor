@@ -218,27 +218,36 @@ class AdaptiveSmoother:
     """
     REF_DT = 1.0 / 30.0
     VEL_DEADZONE = 0.010       # Backwards-compatible constant
-    VEL_DEADZONE_XY = 0.085    # m/s on filtered XY velocity (absorbs residual stationary jitter)
-    VEL_DEADZONE_Z = 0.105     # m/s on filtered Z velocity (monocular Z has higher variance)
-    D_CUTOFF_XY = 1.05         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
-    D_CUTOFF_Z = 0.90          # Hz: derivative LPF for Z (suppresses monocular Z force spikes -> prevents PERFECT_MALUS)
-    BETA_XY = 3.6              # Hz / (m/s): calm slow-move slope (Holt trend cancels phase lag)
-    BETA_Z = 1.85              # Hz / (m/s): calm Z slope keeps CurrentEnergyFactor coherent
-    TREND_GAIN_XY = 0.72       # Holt velocity-trend lead gain for slow/medium XY trajectories
-    TREND_GAIN_Z = 0.40        # Conservative Holt trend gain for Z depth
-    FAST_ATTACK_MPS = 2.2      # m/s: instantaneous attack threshold for body/elbow swings
-    HAND_PERCUSSIVE_XY_MPS = 1.75  # m/s: crisp punch attack without leaking raw Lite jitter into normal moves
-    HAND_PERCUSSIVE_Z_MPS = 1.30   # m/s: frontal jab attack without triggering PERFECT_MALUS on 365/Last Friday Night
-    FOOT_PERCUSSIVE_XY_MPS = 1.85  # m/s: rapid scissor-kick XY attack threshold
-    FOOT_PERCUSSIVE_Z_MPS = 1.35   # m/s: rapid scissor-kick Z attack threshold
+    VEL_DEADZONE_XY = 0.075    # m/s on filtered XY velocity (firm resting rigidity without hurting slow-ramp lag)
+    VEL_DEADZONE_Z = 0.110     # m/s on filtered Z velocity (strong monocular Z stillness clamp)
+    JITTER_RADIUS_XY = 0.015   # m: soft resting hysteresis radius (Kinect-grade stillness damping)
+    JITTER_RADIUS_Z = 0.020    # m: soft resting hysteresis radius in Z
+    D_CUTOFF_XY = 1.00         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
+    D_CUTOFF_Z = 0.80          # Hz: derivative LPF for Z (suppresses monocular Z force spikes -> prevents PERFECT_MALUS)
+    BETA_XY = 3.00             # Hz / (m/s): responsive continuous tracking with calm light-move energy
+    BETA_Z = 2.05              # Hz / (m/s): preserves coherent frontal Z energy while staying calm on noise
+    TREND_GAIN_XY = 0.71       # Critically damped Holt trend gain for XY (<16ms slow-ramp lag, 0 overshoot)
+    TREND_GAIN_Z = 0.30        # Conservative Holt trend gain for Z depth
+    FAST_ATTACK_MPS = 2.35     # m/s: instantaneous attack threshold for body/elbow swings
+    HAND_PERCUSSIVE_XY_MPS = 1.40  # m/s: coherent rapid fist-to-palm XY punch attack
+    HAND_PERCUSSIVE_XY_UNCONF_MPS = 2.45  # m/s: unconfirmed 1-frame XY attack (blocks light-move twitches)
+    HAND_PERCUSSIVE_Z_MPS = 1.00   # m/s: coherent frontal jab / hammer-flex Z attack (2-frame Z-coherent only!)
+    FOOT_PERCUSSIVE_XY_MPS = 1.45  # m/s: coherent scissor-kick XY attack
+    FOOT_PERCUSSIVE_Z_MPS = 1.05   # m/s: coherent scissor-kick Z attack (2-frame Z-coherent only!)
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
     ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
     # A pose sample can occasionally jump several decimetres when MediaPipe changes
-    # its landmark hypothesis.  At a 15-25 Hz inference cadence that becomes a huge
-    # acceleration in Legacy's CurrentEnergyFactor.  Limit the first implausibly fast
-    # sample, while still admitting the next directionally coherent punch or kick.
-    UNCONFIRMED_LIMB_SPEED_MPS = 6.0
-    CONFIRMED_LIMB_SPEED_MPS = 7.0
+    # its landmark hypothesis (especially along monocular Z when an arm is raised or close to torso).
+    # Keep XY fast swings (6.0 m/s) crisp while strictly clamping unconfirmed 1-frame monocular Z flips.
+    UNCONFIRMED_LIMB_SPEED_MPS = 6.2
+    CONFIRMED_LIMB_SPEED_MPS = 8.2
+    UNCONFIRMED_LIMB_Z_MPS = 2.35
+    CONFIRMED_LIMB_Z_MPS = 5.2
+    # Output acceleration limiter (Kinect-grade physical rigidity for Legacy Lab CurrentEnergyFactor):
+    # caps unconfirmed/noisy 1-frame acceleration bursts while leaving coherent punches, kicks & fast swings untouched.
+    MAX_OUT_ACCEL_XY_UNCONF_MPS2 = 56.0  # ~5.7g cap on unconfirmed light/medium XY twitches
+    MAX_OUT_ACCEL_Z_UNCONF_MPS2 = 33.4   # ~3.4g cap on unconfirmed 1-frame monocular Z snaps
+    MAX_OUT_ACCEL_Z_COH_MPS2 = 66.7      # ~6.8g physical ceiling on sustained coherent Z punches/kicks
     LEAD_SEC_DEFAULT = 0.000   # Default 0ms: 2nd-order Holt trend already cancels lag without force spikes
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
@@ -255,6 +264,7 @@ class AdaptiveSmoother:
         self.prev_raw_joints = None
         self.prev_vel = None
         self.prev_raw_vel = None
+        self.prev_out_vel = None
         self.trend_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
@@ -264,6 +274,7 @@ class AdaptiveSmoother:
         self._entangled_px_anchor = None
         self._last_tick_swapped = False
         self._kinematic_spike_joints = set()
+        self._kinematic_spike_z_joints = set()
         self._spike_probe_vel = {}
 
     def reset(self):
@@ -271,6 +282,7 @@ class AdaptiveSmoother:
         self.prev_raw_joints = None
         self.prev_vel = None
         self.prev_raw_vel = None
+        self.prev_out_vel = None
         self.trend_vel = None
         self.last_time = None
         self.prev_pixel_joints = None
@@ -280,6 +292,7 @@ class AdaptiveSmoother:
         self._entangled_px_anchor = None
         self._last_tick_swapped = False
         self._kinematic_spike_joints = set()
+        self._kinematic_spike_z_joints = set()
         self._spike_probe_vel = {}
 
     def _guard_arm_entanglement(self, joints):
@@ -419,8 +432,9 @@ class AdaptiveSmoother:
         return min_fc_xy, min_fc_z
 
     def _suppress_unconfirmed_kinematic_spikes(self, joints, dt_sec):
-        """Keep one-frame landmark teleports out of the velocity/filter state."""
+        """Keep one-frame landmark teleports out of the velocity/filter state (with separate Z-flip guard)."""
         self._kinematic_spike_joints = set()
+        self._kinematic_spike_z_joints = set()
         prev_probe = self._spike_probe_vel
         self._spike_probe_vel = {}
         if not self.prev_raw_joints or len(self.prev_raw_joints) != len(joints):
@@ -454,10 +468,31 @@ class AdaptiveSmoother:
                 coherent = dot > 0.55
 
             limit = self.CONFIRMED_LIMB_SPEED_MPS if coherent else self.UNCONFIRMED_LIMB_SPEED_MPS
-            if speed > limit:
-                self._kinematic_spike_joints.add(i)
-                scale = (limit * dt_sec) / displacement
-                clamped_dx, clamped_dy, clamped_dz = dx * scale, dy * scale, dz * scale
+            z_coherent = (abs(pv[2]) > 0.85 and (dz * pv[2]) > 0.0)
+            limit_z = self.CONFIRMED_LIMB_Z_MPS if (coherent or z_coherent) else self.UNCONFIRMED_LIMB_Z_MPS
+            speed_z = abs(dz) / max(1e-6, dt_sec)
+
+            clamped_dx, clamped_dy, clamped_dz = dx, dy, dz
+            clamped_z = False
+            clamped_xy = False
+            if speed_z > limit_z and abs(dz) > 1e-6:
+                clamped_dz = math.copysign(limit_z * dt_sec, dz)
+                clamped_z = True
+
+            eff_disp = math.sqrt(clamped_dx * clamped_dx + clamped_dy * clamped_dy + clamped_dz * clamped_dz)
+            eff_speed = eff_disp / max(1e-6, dt_sec)
+            if eff_speed > limit and eff_disp > 1e-6:
+                scale = (limit * dt_sec) / eff_disp
+                clamped_dx *= scale
+                clamped_dy *= scale
+                clamped_dz *= scale
+                clamped_xy = True
+
+            if clamped_xy or clamped_z:
+                if clamped_xy:
+                    self._kinematic_spike_joints.add(i)
+                if clamped_z:
+                    self._kinematic_spike_z_joints.add(i)
                 inv_dt_safe = 1.0 / max(1e-6, dt_sec)
                 self._spike_probe_vel[i] = (
                     clamped_dx * inv_dt_safe,
@@ -468,7 +503,7 @@ class AdaptiveSmoother:
                     prev[0] + clamped_dx,
                     prev[1] + clamped_dy,
                     prev[2] + clamped_dz,
-                    min(curr[3], 0.55),
+                    min(curr[3], 0.55) if clamped_xy else curr[3],
                 )
         return guarded
 
@@ -479,6 +514,7 @@ class AdaptiveSmoother:
             self.prev_raw_joints = [tuple(j) for j in joints]
             self.prev_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.prev_raw_vel = [(0.0, 0.0, 0.0) for _ in joints]
+            self.prev_out_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.trend_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.last_time = now
             return self.prev_joints
@@ -503,15 +539,15 @@ class AdaptiveSmoother:
         a_d_xy = self._cutoff_alpha(self.D_CUTOFF_XY, dt_sec)
         a_d_z = self._cutoff_alpha(self.D_CUTOFF_Z, dt_sec)
         min_fc_xy, min_fc_z = self._base_min_cutoffs()
-        # Firmer resting cutoff on extremities (wrists/hands/feet) to suppress MediaPipe Lite jitter
-        ext_min_fc_xy = min(min_fc_xy, 1.45)
-        ext_min_fc_z = min(min_fc_z, 0.90)
+        # Firmer resting cutoff on extremities (wrists/hands/feet) for Kinect-grade stillness rigidity
+        ext_min_fc_xy = min(min_fc_xy, 1.15)
+        ext_min_fc_z = min(min_fc_z, 0.65)
 
         # dt-scaled physical teleport guard (~10.5 m/s at 30 FPS = 0.35m/frame)
         glitch_disp = max(0.32, 0.35 * (dt_sec / self.REF_DT))
-        max_alpha_xy = min(0.96, max(self.alpha_fast, 0.50))
+        max_alpha_xy = min(0.95, max(self.alpha_fast, 0.50))
         max_alpha_ext_xy = min(0.92, self.alpha_fast)
-        max_alpha_ext_z = min(0.88, self.alpha_fast - 0.02)
+        max_alpha_ext_z = min(0.88, self.alpha_fast - 0.04)
 
         # Measure torso (HipCenter) displacement to distinguish genuine whole-body motion
         # from physically impossible 1-frame MediaPipe limb-swap teleport spikes.
@@ -523,6 +559,7 @@ class AdaptiveSmoother:
         prev_raw_list = self.prev_raw_joints if (self.prev_raw_joints and len(self.prev_raw_joints) == len(joints)) else self.prev_joints
         prev_vel_list = self.prev_vel if (self.prev_vel and len(self.prev_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         prev_rvel_list = self.prev_raw_vel if (self.prev_raw_vel and len(self.prev_raw_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+        prev_ovel_list = self.prev_out_vel if (self.prev_out_vel and len(self.prev_out_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         trend_vel_list = self.trend_vel if (self.trend_vel and len(self.trend_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
 
         # Detect torso side-profile / 360-spin state to guard occluded far-side limbs as Kinect INFERRED
@@ -543,9 +580,10 @@ class AdaptiveSmoother:
         output_joints = []
         next_vel = []
         next_raw_vel = []
+        next_out_vel = []
         next_trend = []
         lead_sec = self.latency_lead_sec
-        for i, (curr, prev, prev_raw, pvel, prvel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, trend_vel_list)):
+        for i, (curr, prev, prev_raw, pvel, prvel, povel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_ovel_list, trend_vel_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
@@ -611,33 +649,41 @@ class AdaptiveSmoother:
                 # keeps slow & medium precision moves (0.15-0.85 m/s, e.g. No Control / 365 / Last Friday Night)
                 # at pure 2nd-order Holt-One-Euro force smoothness (|dv|/v ~0.25) while preserving fast punches.
                 coh_speed_xy = 0.0
+                xy_dir_coherent = False
                 prev_rs_xy = math.hypot(prvel[0], prvel[1])
-                if raw_speed_xy > 0.85 and prev_rs_xy > 0.85:
+                if raw_speed_xy > 0.65 and prev_rs_xy > 0.65:
                     dot_rv = (rvx * prvel[0] + rvy * prvel[1]) / (raw_speed_xy * prev_rs_xy)
                     if dot_rv > 0.50:
-                        coh_speed_xy = max(0.0, min(raw_speed_xy, prev_rs_xy) - 0.45) * min(1.0, (dot_rv - 0.50) / 0.35)
+                        xy_dir_coherent = True
+                        if raw_speed_xy > 0.85 and prev_rs_xy > 0.85:
+                            coh_speed_xy = max(0.0, min(raw_speed_xy, prev_rs_xy) - 0.45) * min(1.0, (dot_rv - 0.50) / 0.35)
 
                 coh_speed_z = 0.0
-                if raw_speed_z > 0.95 and abs(prvel[2]) > 0.95 and (rvz * prvel[2]) > 0.0:
-                    coh_speed_z = max(0.0, min(raw_speed_z, abs(prvel[2])) - 0.50)
+                z_dir_coherent = (raw_speed_z > 0.85 and abs(prvel[2]) > 0.85 and (rvz * prvel[2]) > 0.0)
+                if raw_speed_z > 0.90 and abs(prvel[2]) > 0.90 and (rvz * prvel[2]) > 0.0:
+                    coh_speed_z = max(0.0, min(raw_speed_z, abs(prvel[2])) - 0.45)
 
-                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.70) - self.VEL_DEADZONE_XY)
-                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.65) - self.VEL_DEADZONE_Z)
+                eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.85) - self.VEL_DEADZONE_XY)
+                eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.85) - self.VEL_DEADZONE_Z)
 
-                # Instantaneous fast-attack boost for genuine fast swings (> 2.2 m/s body),
-                # rapid fist-to-palm / 3x frontal hammer flexes (> 1.20 m/s XY, > 0.95 m/s Z on wrists/hands),
-                # and rapid scissor kicks (> 1.35 m/s XY, > 1.05 m/s Z on ankles/feet) without touching rest jitter.
+                # Instantaneous fast-attack boost:
+                # - On XY: opens early (1.40 m/s) for 2-frame coherent rhythmic punches/kicks, or above 2.45 m/s
+                #   for genuine fast swings (e.g. 6.0 m/s whip), while blocking 1-frame light-move twitches.
+                # - On Z: STRICTLY gated by 2-frame Z directional coherence so 1-frame monocular depth flips
+                #   never open alpha_z or spike Legacy Lab's CurrentEnergyFactor!
                 if i in self.HAND_WRIST_JOINTS:
-                    atk_xy, atk_z = self.HAND_PERCUSSIVE_XY_MPS, self.HAND_PERCUSSIVE_Z_MPS
-                    slope_xy, slope_z = 3.6, 3.8
+                    atk_xy = self.HAND_PERCUSSIVE_XY_MPS if xy_dir_coherent else self.HAND_PERCUSSIVE_XY_UNCONF_MPS
+                    atk_z = self.HAND_PERCUSSIVE_Z_MPS
+                    slope_xy, slope_z = 3.4, 3.2
                 elif i in self.ANKLE_FOOT_JOINTS:
-                    atk_xy, atk_z = self.FOOT_PERCUSSIVE_XY_MPS, self.FOOT_PERCUSSIVE_Z_MPS
-                    slope_xy, slope_z = 3.6, 3.6
+                    atk_xy = self.FOOT_PERCUSSIVE_XY_MPS if xy_dir_coherent else self.HAND_PERCUSSIVE_XY_UNCONF_MPS
+                    atk_z = self.FOOT_PERCUSSIVE_Z_MPS
+                    slope_xy, slope_z = 3.2, 3.2
                 else:
-                    atk_xy, atk_z = self.FAST_ATTACK_MPS, 1.35
-                    slope_xy, slope_z = 4.0, 3.5
+                    atk_xy, atk_z = self.FAST_ATTACK_MPS, 1.75
+                    slope_xy, slope_z = 3.2, 2.2
                 fast_boost_xy = max(0.0, raw_speed_xy - atk_xy) * slope_xy
-                fast_boost_z = max(0.0, raw_speed_z - atk_z) * slope_z
+                fast_boost_z = (max(0.0, raw_speed_z - atk_z) * slope_z) if z_dir_coherent else 0.0
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
                 fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
@@ -645,16 +691,31 @@ class AdaptiveSmoother:
                 fc_xy = fc_base_xy + self.BETA_XY * eff_v_xy + fast_boost_xy
                 fc_z = fc_base_z + self.BETA_Z * eff_v_z + fast_boost_z
 
+                # Soft Kinect-style stillness jitter radius: strongly damps tiny micro-tremors (<15mm XY / <20mm Z)
+                # ONLY when stationary so resting hands stay rock-solid without hurting slow-ramp phase lag.
+                if i in EXTREMITY_JOINTS:
+                    d_xy_cur = math.hypot(dx, dy)
+                    if speed_hat_xy < 0.14 and raw_speed_xy < 0.50 and d_xy_cur < self.JITTER_RADIUS_XY:
+                        fc_xy *= 0.40 + 0.60 * (d_xy_cur / self.JITTER_RADIUS_XY)
+                    d_z_cur = abs(dz)
+                    if speed_hat_z < 0.18 and raw_speed_z < 0.55 and d_z_cur < self.JITTER_RADIUS_Z:
+                        fc_z *= 0.38 + 0.62 * (d_z_cur / self.JITTER_RADIUS_Z)
+
                 cap_xy = max_alpha_ext_xy if i in EXTREMITY_JOINTS else max_alpha_xy
                 cap_z = max_alpha_ext_z if i in EXTREMITY_JOINTS else max_alpha_xy
 
                 eff_alpha_xy = min(cap_xy, self._cutoff_alpha(fc_xy, dt_sec))
-                eff_alpha_z = min(cap_z, self._cutoff_alpha(fc_z, dt_sec))
+                if i in self._kinematic_spike_z_joints:
+                    # 1-frame monocular Z depth flip caught: damp Z firmly without stalling XY!
+                    eff_alpha_z = self._dt_adjusted_alpha(0.18, dt_sec)
+                    vz_hat = pvel[2] * 0.6
+                else:
+                    eff_alpha_z = min(cap_z, self._cutoff_alpha(fc_z, dt_sec))
 
                 # 2nd-order Holt velocity-trend prediction with dt-invariant fc taper & reversal guard:
-                # eliminates slow-ramp phase lag (~12ms) without overshoot on sharp corners or punch stops.
-                taper_xy = max(0.0, min(1.0, (12.0 - fc_xy) / 8.0))
-                taper_z = max(0.0, min(1.0, (9.0 - fc_z) / 6.0))
+                # eliminates slow-ramp phase lag (~12-15ms) without overshoot on sharp corners or punch stops.
+                taper_xy = max(0.0, min(1.0, (10.0 - fc_xy) / 7.0))
+                taper_z = 0.0 if (i in self._kinematic_spike_z_joints) else max(0.0, min(1.0, (7.0 - fc_z) / 5.0))
 
                 tv_xy_mag = math.hypot(tvel[0], tvel[1])
                 if tv_xy_mag > 0.08:
@@ -676,15 +737,56 @@ class AdaptiveSmoother:
                 new_y = pred_y + eff_alpha_xy * (curr[1] - pred_y)
                 new_z = pred_z + eff_alpha_z * (curr[2] - pred_z)
 
-                # Critically damped Holt trend update
+                # Physical output acceleration limiter for limbs (Kinect-grade force stability):
+                # - Z: caps unconfirmed 1-frame monocular depth snaps at ~3.4g (and sustained Z at ~6.8g),
+                #   stopping Legacy Lab's CurrentEnergyFactor from hitting red MALUS on light moves.
+                # - XY: caps unconfirmed light/medium twitches (<3.5 m/s) at ~5.7g while leaving genuine
+                #   fast swings (>=3.5 m/s) and coherent rhythmic punches completely untouched.
                 inst_vx = (new_x - prev[0]) * inv_dt
                 inst_vy = (new_y - prev[1]) * inv_dt
                 inst_vz = (new_z - prev[2]) * inv_dt
-                a_t_xy = min(0.85, self._cutoff_alpha(1.8 + 2.8 * eff_v_xy + fast_boost_xy, dt_sec))
-                a_t_z = min(0.75, self._cutoff_alpha(1.1 + 1.5 * eff_v_z + fast_boost_z, dt_sec))
+                if i in self.OCCLUDABLE_LIMB_JOINTS:
+                    # Anti-whiplash catch-up velocity guard: when alpha opens after damped lag,
+                    # never let output speed overshoot the real observed hand speed just to clear backlog.
+                    inst_vxy = math.hypot(inst_vx, inst_vy)
+                    max_catchup_xy = max(raw_speed_xy, math.hypot(povel[0], povel[1])) * 1.12
+                    if inst_vxy > max_catchup_xy and inst_vxy > 0.50:
+                        sc_w = max_catchup_xy / inst_vxy
+                        inst_vx *= sc_w
+                        inst_vy *= sc_w
+                        new_x = prev[0] + inst_vx * dt_sec
+                        new_y = prev[1] + inst_vy * dt_sec
+
+                    max_catchup_z = max(raw_speed_z, abs(povel[2])) * 1.10
+                    if abs(inst_vz) > max_catchup_z and abs(inst_vz) > 0.50:
+                        inst_vz = math.copysign(max_catchup_z, inst_vz)
+                        new_z = prev[2] + inst_vz * dt_sec
+
+                    if (not xy_dir_coherent) and raw_speed_xy < 3.5:
+                        max_dv_xy = self.MAX_OUT_ACCEL_XY_UNCONF_MPS2 * dt_sec
+                        dvx_o = inst_vx - povel[0]
+                        dvy_o = inst_vy - povel[1]
+                        dv_xy_mag = math.hypot(dvx_o, dvy_o)
+                        if dv_xy_mag > max_dv_xy and dv_xy_mag > 1e-6:
+                            sc_a = max_dv_xy / dv_xy_mag
+                            inst_vx = povel[0] + dvx_o * sc_a
+                            inst_vy = povel[1] + dvy_o * sc_a
+                            new_x = prev[0] + inst_vx * dt_sec
+                            new_y = prev[1] + inst_vy * dt_sec
+
+                    max_ax_z = self.MAX_OUT_ACCEL_Z_COH_MPS2 if z_dir_coherent else self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
+                    max_dv_z = max_ax_z * dt_sec
+                    dvz_o = inst_vz - povel[2]
+                    if abs(dvz_o) > max_dv_z:
+                        inst_vz = povel[2] + math.copysign(max_dv_z, dvz_o)
+                        new_z = prev[2] + inst_vz * dt_sec
+
+                # Critically damped Holt trend update
+                a_t_xy = min(0.84, self._cutoff_alpha(1.8 + 2.4 * eff_v_xy + fast_boost_xy, dt_sec))
+                a_t_z = min(0.75, self._cutoff_alpha(1.0 + 1.4 * eff_v_z + fast_boost_z, dt_sec))
                 tvx = tvel[0] + a_t_xy * (inst_vx - tvel[0])
                 tvy = tvel[1] + a_t_xy * (inst_vy - tvel[1])
-                tvz = tvel[2] + a_t_z * (inst_vz - tvel[2])
+                tvz = (tvel[2] * 0.5) if (i in self._kinematic_spike_z_joints) else (tvel[2] + a_t_z * (inst_vz - tvel[2]))
 
                 # Feedforward Zero-Lag Kinematic Lead (+20ms default, strictly outside feedback state):
                 # neutralizes USB camera + MediaPipe latency delta vs hardware Kinect v1 during
@@ -711,6 +813,7 @@ class AdaptiveSmoother:
             output_joints.append((new_x + lx, new_y + ly, new_z + lz, new_conf))
             next_vel.append((vx_hat, vy_hat, vz_hat))
             next_raw_vel.append((0.0, 0.0, 0.0) if (is_glitch or is_occluded) else (rvx, rvy, rvz))
+            next_out_vel.append(((new_x - prev[0]) * inv_dt, (new_y - prev[1]) * inv_dt, (new_z - prev[2]) * inv_dt))
             next_trend.append((tvx, tvy, tvz))
 
         # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
@@ -788,6 +891,7 @@ class AdaptiveSmoother:
         self.prev_raw_joints = [tuple(j) for j in joints]
         self.prev_vel = next_vel
         self.prev_raw_vel = next_raw_vel
+        self.prev_out_vel = next_out_vel
         self.trend_vel = next_trend
         return output_joints
 

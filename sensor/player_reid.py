@@ -121,14 +121,82 @@ def compute_signature_similarity(sig_a: Optional[AppearanceSignature], sig_b: Op
     return float(np.clip(score / total_w, 0.0, 1.0))
 
 
+_HEAD_FACE_INDICES = (0, 2, 5, 7, 8)  # NOSE, LEFT_EYE, RIGHT_EYE, LEFT_EAR, RIGHT_EAR
+
+
+def _torso_segmentation_human_ratio(norm_landmarks: Any, seg_mask_obj: Any) -> Optional[Tuple[float, float]]:
+    """
+    Samples MediaPipe's neural person segmentation mask over the candidate's inner torso box.
+    Real human dancers typically score 0.65-0.98; inanimate hallucinations (bedsheets, spinning
+    fans, curtains, chairs) usually score < 0.20. Returns `(mean_prob, coverage_gt_035)` or None.
+    """
+    if seg_mask_obj is None:
+        return None
+    try:
+        arr = seg_mask_obj.numpy_view() if hasattr(seg_mask_obj, "numpy_view") else np.asarray(seg_mask_obj)
+        if arr is None:
+            return None
+        if arr.ndim == 3:
+            arr = arr[:, :, 0]
+        if arr.ndim != 2 or arr.size == 0:
+            return None
+        mh, mw = arr.shape[:2]
+        sh_l = norm_landmarks[LEFT_SHOULDER]
+        sh_r = norm_landmarks[RIGHT_SHOULDER]
+        hip_l = norm_landmarks[LEFT_HIP]
+        hip_r = norm_landmarks[RIGHT_HIP]
+
+        sh_cx = 0.5 * (float(sh_l.x) + float(sh_r.x))
+        sh_cy = 0.5 * (float(sh_l.y) + float(sh_r.y))
+        sh_w = max(0.05, math.hypot(float(sh_r.x) - float(sh_l.x), float(sh_r.y) - float(sh_l.y)))
+        hip_vis = max(float(getattr(hip_l, "visibility", 0.0)), float(getattr(hip_r, "visibility", 0.0)))
+        if hip_vis >= 0.30:
+            hip_cy = 0.5 * (float(hip_l.y) + float(hip_r.y))
+            hip_cx = 0.5 * (float(hip_l.x) + float(hip_r.x))
+        else:
+            hip_cx = sh_cx
+            hip_cy = min(0.96, sh_cy + sh_w * 1.15)
+
+        cx = 0.5 * (sh_cx + hip_cx)
+        y_top = max(0.0, min(sh_cy, hip_cy))
+        y_bot = min(1.0, max(sh_cy, hip_cy))
+        if (y_bot - y_top) < 0.04:
+            y_bot = min(1.0, y_top + max(0.08, sh_w * 0.9))
+
+        half_w = max(0.03, sh_w * 0.38)
+        x0 = max(0, min(mw - 1, int(round((cx - half_w) * mw))))
+        x1 = max(x0 + 1, min(mw, int(round((cx + half_w) * mw))))
+        y0 = max(0, min(mh - 1, int(round(y_top * mh))))
+        y1 = max(y0 + 1, min(mh, int(round(y_bot * mh))))
+
+        patch = arr[y0:y1, x0:x1]
+        if patch.size == 0:
+            return None
+        # Handle uint8 [0..255] or float [0..1]
+        if patch.dtype == np.uint8:
+            p_f = patch.astype(np.float32) * (1.0 / 255.0)
+        else:
+            p_f = patch
+        mean_prob = float(np.mean(p_f))
+        cov = float(np.mean(p_f >= 0.35))
+        return mean_prob, cov
+    except Exception:
+        return None
+
+
 def _evaluate_plausibility(
     norm_landmarks: Any,
     w: Optional[int] = None,
     h: Optional[int] = None,
+    acquiring: bool = False,
+    seg_mask_obj: Any = None,
 ) -> Tuple[bool, float, str]:
     """
     Unified plausibility validator shared by `is_plausible_human_dancer` and
     `explain_plausibility_rejection` so thresholds and diagnostic reasons never diverge.
+    When `acquiring=True` (empty room -> locking onto a new dancer), enforces stricter human
+    presence, head/face anatomy, body scale, and neural segmentation checks to reject inanimate
+    false positives such as bedsheets, curtains, and spinning fans.
     Returns `(is_valid, score, reason)`.
     """
     if not norm_landmarks or len(norm_landmarks) < 25:
@@ -140,7 +208,7 @@ def _evaluate_plausibility(
     sh_r_vis = float(getattr(sh_r, "visibility", 1.0))
     sh_min = min(sh_l_vis, sh_r_vis)
     sh_max = max(sh_l_vis, sh_r_vis)
-    if sh_max < 0.25:
+    if sh_max < (0.50 if acquiring else 0.25):
         return False, 0.0, f"sh_max={sh_max:.2f}"
 
     hip_l = norm_landmarks[LEFT_HIP]
@@ -149,27 +217,30 @@ def _evaluate_plausibility(
     nose_vis = float(getattr(norm_landmarks[NOSE], "visibility", 1.0)) if len(norm_landmarks) > NOSE else 0.0
 
     # Allow temporary single-shoulder occlusion (e.g., 360° spins, sideways turns, or 2P arm contact)
-    # as long as the other shoulder plus either hips or head remain visible.
-    if sh_min < 0.18:
+    # during active tracking, while requiring clear bilateral shoulders when acquiring from an empty room.
+    if acquiring:
+        if sh_min < 0.36:
+            return False, 0.0, f"acq_sh_min={sh_min:.2f}<0.36"
+    elif sh_min < 0.18:
         if not (sh_min >= 0.04 and (hip_vis >= 0.25 or nose_vis >= 0.25)):
             return False, 0.0, f"sh_min={sh_min:.2f},hip={hip_vis:.2f},nose={nose_vis:.2f}"
 
     sh_y = (float(sh_l.y) + float(sh_r.y)) * 0.5
     sh_w = math.hypot(float(sh_r.x) - float(sh_l.x), float(sh_r.y) - float(sh_l.y))
 
-    # Reject absurdly wide shoulder artifacts; narrow sh_w is allowed during 90° sideways profile spins
-    # as long as the full body height confirms a real upright dancer (checked below).
+    # Reject absurdly wide shoulder artifacts; during acquisition also reject tiny fan/fabric hallucinations
     if sh_w > 0.80:
         return False, 0.0, f"sh_w={sh_w:.2f}>0.80"
+    if acquiring and sh_w < 0.055:
+        return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.055"
 
-    # Allow deep crouches, floor sweeps & forward torso bends where shoulders drop below hip level
-    # (e.g. Bloody Mary floor choreography: hip_y=0.26, sh_y=0.71). Only reject clearly inverted
-    # non-human background artifacts (weak/ambiguous upper body or upper-frame upside-down clutter).
+    # Allow deep crouches, floor sweeps & forward torso bends when already tracking.
+    # During empty-room acquisition, reject upside-down/collapsed torso artifacts strictly.
     if hip_vis >= 0.30:
         hip_y = (float(hip_l.y) + float(hip_r.y)) * 0.5
         nose_y = float(norm_landmarks[NOSE].y) if len(norm_landmarks) > NOSE else sh_y
-        # Any dancer with clear shoulders in the lower half of the frame (sh_y >= 0.42) is
-        # crouching, kneeling, or sweeping the floor — NEVER reject them as an upside-down artifact!
+        if acquiring and hip_y < sh_y - 0.05:
+            return False, 0.0, f"acq_inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
         is_floor_bend = (sh_y >= 0.42 and sh_max >= 0.35 and sh_w >= 0.04)
         if not is_floor_bend and hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
             return False, 0.0, f"inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
@@ -177,22 +248,40 @@ def _evaluate_plausibility(
     # Check bounding box
     xs = [float(lm.x) for lm in norm_landmarks if float(getattr(lm, "visibility", 1.0)) >= 0.15]
     ys = [float(lm.y) for lm in norm_landmarks if float(getattr(lm, "visibility", 1.0)) >= 0.15]
-    if len(xs) < 6:
-        return False, 0.0, f"vis_pts={len(xs)}<6"
+    if len(xs) < (8 if acquiring else 6):
+        return False, 0.0, f"vis_pts={len(xs)}<{8 if acquiring else 6}"
 
     bbox_w = max(xs) - min(xs)
     bbox_h = max(ys) - min(ys)
 
     # A crouching dancer still occupies at least 12% frame height; a tall 90° sideways profile spin
     # (pirouette with arms tucked) can narrow to ~0.8% width while maintaining >= 24% height.
-    min_bbox_w = 0.008 if bbox_h >= 0.24 else 0.05
-    if bbox_h < 0.12:
-        return False, 0.0, f"bbox_h={bbox_h:.2f}<0.12"
+    min_bbox_h = 0.22 if acquiring else 0.12
+    min_bbox_w = 0.06 if acquiring else (0.008 if bbox_h >= 0.24 else 0.05)
+    if bbox_h < min_bbox_h:
+        return False, 0.0, f"bbox_h={bbox_h:.2f}<{min_bbox_h:.2f}"
     if bbox_w < min_bbox_w:
         return False, 0.0, f"bbox_w={bbox_w:.3f}<{min_bbox_w:.3f}"
 
     if sh_w < 0.028 and bbox_h < 0.24:
         return False, 0.0, f"narrow(sh_w={sh_w:.3f},bh={bbox_h:.2f})"
+
+    # During empty-room acquisition, require either a recognizable human head/face above the shoulders
+    # OR a full tall upright silhouette (allowing a dancer entering with their back turned).
+    if acquiring:
+        face_vis_list = [
+            (float(getattr(norm_landmarks[fi], "visibility", 0.0)), float(norm_landmarks[fi].y))
+            for fi in _HEAD_FACE_INDICES
+            if fi < len(norm_landmarks)
+        ]
+        strong_face_pts = [fy for fv, fy in face_vis_list if fv >= 0.45]
+        has_head_above_sh = (
+            len(strong_face_pts) >= 2
+            and (sum(strong_face_pts) / len(strong_face_pts)) <= (sh_y + 0.06)
+        )
+        tall_upright_back = (bbox_h >= 0.42 and sh_w >= 0.08 and hip_vis >= 0.50)
+        if not (has_head_above_sh or tall_upright_back):
+            return False, 0.0, f"acq_no_head(face_pts={len(strong_face_pts)},bh={bbox_h:.2f},sh_w={sh_w:.2f})"
 
     # Aspect ratio check in physical pixels (accounts for 16:10 PS4 Camera 1280x800).
     # Wide arm extensions / desk framing with a clear human upper body can dip to ~0.23..0.28,
@@ -201,14 +290,11 @@ def _evaluate_plausibility(
     px_w = bbox_w * float(w) if (w and h) else bbox_w
     px_h = bbox_h * float(h) if (w and h) else bbox_h
     aspect = px_h / max(1e-3, px_w)
-    min_aspect = 0.22 if strong_upper_body else 0.28
+    min_aspect = (0.35 if acquiring else (0.22 if strong_upper_body else 0.28))
     if aspect < min_aspect:
         return False, 0.0, f"aspect={aspect:.2f}<{min_aspect:.2f}"
 
     # Calculate anatomical completeness score across core joints.
-    # - Desk/half-body framing with unmistakable head + shoulders: allow score >= 1.75 (avoids 2.0-2.2 boundary drops).
-    # - Tall sideways/back-facing 360° spin where face is temporarily occluded: allow score >= 2.6.
-    # - Small/ambiguous candidates: keep strict 3.2 threshold to reject background clutter.
     core_joints = (
         NOSE, LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW,
         LEFT_WRIST, RIGHT_WRIST, LEFT_HIP, RIGHT_HIP, LEFT_KNEE, RIGHT_KNEE,
@@ -223,7 +309,9 @@ def _evaluate_plausibility(
             score += 0.5 * (v + p)
 
     tall_profile_spin = (bbox_h >= 0.35 and sh_w >= 0.045)
-    if strong_upper_body:
+    if acquiring:
+        min_score = 4.6
+    elif strong_upper_body:
         min_score = 1.75
     elif tall_profile_spin:
         min_score = 2.6
@@ -232,24 +320,49 @@ def _evaluate_plausibility(
     if score < min_score:
         return False, score, f"score={score:.2f}<{min_score:.2f}(sh_w={sh_w:.2f},bw={bbox_w:.2f},bh={bbox_h:.2f},asp={aspect:.2f})"
 
+    # Neural person-segmentation cross-check during empty-room acquisition:
+    # rejects bedsheets, curtains, and spinning fans where landmarks hallucinate over non-human pixels.
+    if acquiring and seg_mask_obj is not None:
+        seg_stats = _torso_segmentation_human_ratio(norm_landmarks, seg_mask_obj)
+        if seg_stats is not None:
+            mean_prob, cov = seg_stats
+            if mean_prob < 0.28 and cov < 0.25:
+                return False, score, f"non_human_seg(mean={mean_prob:.2f},cov={cov:.2f})"
+
     return True, score, "ok"
 
 
-def is_plausible_human_dancer(norm_landmarks: Any, w: Optional[int] = None, h: Optional[int] = None) -> Tuple[bool, float]:
+def is_plausible_human_dancer(
+    norm_landmarks: Any,
+    w: Optional[int] = None,
+    h: Optional[int] = None,
+    acquiring: bool = False,
+    seg_mask_obj: Any = None,
+) -> Tuple[bool, float]:
     """
     Validates whether a detected MediaPipe pose corresponds to a plausible human dancer,
-    rejecting inanimate background objects (flat horizontal chairs, coats, cushions, reflections)
+    rejecting inanimate background objects (bedsheets, spinning fans, chairs, cushions, reflections)
     while fully supporting deep crouches, floor drops, forward bends, wide arm extensions,
-    and transient single-shoulder occlusions during 2-player close contact.
+    and transient single-shoulder occlusions during active tracking.
     Returns (is_valid: bool, score: float).
     """
-    ok, score, _ = _evaluate_plausibility(norm_landmarks, w=w, h=h)
+    ok, score, _ = _evaluate_plausibility(
+        norm_landmarks, w=w, h=h, acquiring=acquiring, seg_mask_obj=seg_mask_obj
+    )
     return ok, score
 
 
-def explain_plausibility_rejection(norm_landmarks: Any, w: Optional[int] = None, h: Optional[int] = None) -> str:
+def explain_plausibility_rejection(
+    norm_landmarks: Any,
+    w: Optional[int] = None,
+    h: Optional[int] = None,
+    acquiring: bool = False,
+    seg_mask_obj: Any = None,
+) -> str:
     """Returns a compact diagnostic reason string when `is_plausible_human_dancer` rejects a pose."""
-    _, _, reason = _evaluate_plausibility(norm_landmarks, w=w, h=h)
+    _, _, reason = _evaluate_plausibility(
+        norm_landmarks, w=w, h=h, acquiring=acquiring, seg_mask_obj=seg_mask_obj
+    )
     return reason
 
 

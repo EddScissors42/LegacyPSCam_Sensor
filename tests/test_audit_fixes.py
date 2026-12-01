@@ -304,6 +304,160 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
         self.assertIn("QI_OK", proc.stdout)
 
+    def test_legacy_lab_stillness_rigidity_and_light_move_z_flip_suppression(self):
+        """Legacy Lab energy stability: resting jitter & 1-frame monocular Z flips never burst into red MALUS."""
+        import math
+        import random
+        from sensor.pose_filters import AdaptiveSmoother
+
+        def _measure_accels(positions, dt_sec=1.0 / 32.0):
+            s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
+            outs = []
+            for x, y, z in positions:
+                pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+                pose[8] = (0.20, 1.55, 1.90, 0.95)
+                pose[9] = (x + 0.05, y + 0.30, z + 0.05, 0.95)
+                pose[10] = (x + 0.01, y + 0.08, z + 0.01, 0.95)
+                pose[11] = (x, y, z, 0.95)
+                outs.append(s.apply(pose, dt=dt_sec)[11][:3])
+            a3s, axys, azs = [], [], []
+            pv = None
+            for i in range(1, len(outs)):
+                v = tuple((outs[i][c] - outs[i - 1][c]) / dt_sec for c in range(3))
+                if pv is not None:
+                    ax, ay, az = ((v[c] - pv[c]) / dt_sec / 9.81 for c in range(3))
+                    a3s.append(math.sqrt(ax * ax + ay * ay + az * az))
+                    axys.append(math.hypot(ax, ay))
+                    azs.append(abs(az))
+                pv = v
+            return a3s, axys, azs
+
+        random.seed(42)
+        dt = 1.0 / 32.0
+        # 1) Stationary hand with MediaPipe Lite tremor + 3 sudden -10.5cm 1-frame Z pops
+        pos_still = [
+            (
+                0.25 + random.gauss(0, 0.006),
+                1.00 + random.gauss(0, 0.006),
+                1.80 + random.gauss(0, 0.012) + (-0.105 if k in (60, 120, 180) else 0.0),
+            )
+            for k in range(220)
+        ]
+        a3_s, axy_s, az_s = _measure_accels(pos_still, dt)
+        a3_s_sorted = sorted(a3_s)
+        self.assertLess(a3_s_sorted[int(len(a3_s_sorted) * 0.95)], 1.2, f"Resting p95 too high: {a3_s_sorted[int(len(a3_s_sorted) * 0.95)]:.2f}g")
+        self.assertLess(max(a3_s), 3.6, f"Resting Z-pop leaked too high: {max(a3_s):.2f}g")
+        self.assertLess(max(axy_s), 1.5, f"Resting XY tremor leaked too high: {max(axy_s):.2f}g")
+
+        # 2) Light movement (~0.55 m/s) + real-world -10.6cm monocular Z-flip must stay below 7.2g MALUS
+        pos_light = [
+            (
+                0.25 + 0.14 * math.sin(2.0 * math.pi * 0.6 * k * dt) + random.gauss(0, 0.006),
+                1.00 + 0.10 * math.cos(2.0 * math.pi * 0.6 * k * dt) + random.gauss(0, 0.006),
+                1.80 + random.gauss(0, 0.012) + (-0.106 if k in (70, 140, 210) else 0.0),
+            )
+            for k in range(250)
+        ]
+        a3_l, axy_l, _az_l = _measure_accels(pos_light, dt)
+        a3_l_sorted = sorted(a3_l)
+        self.assertLess(a3_l_sorted[int(len(a3_l_sorted) * 0.95)], 2.0, f"Light-move p95 too high: {a3_l_sorted[int(len(a3_l_sorted) * 0.95)]:.2f}g")
+        self.assertLess(max(a3_l), 7.2, f"Light-move Z-flip entered red MALUS: {max(a3_l):.2f}g")
+        self.assertLess(max(axy_l), 2.5, f"Light-move XY spiked unexpectedly: {max(axy_l):.2f}g")
+
+    def test_empty_room_anti_object_acquisition_gate_and_temporal_confirmation(self):
+        """Empty-room acquisition gate rejects bedsheets, spinning fans & non-human masks while locking real humans."""
+        from types import SimpleNamespace
+        from sensor.player_reid import is_plausible_human_dancer, explain_plausibility_rejection
+        from sensor.player_slot import PlayerSlotState
+
+        def _make_lm(sh_cx=0.50, sh_cy=0.32, sh_w=0.18, vis_face=0.92, vis_body=0.92, bbox_h=0.55):
+            lms = [SimpleNamespace(x=sh_cx, y=sh_cy + 0.15, z=0.0, visibility=0.10, presence=0.10) for _ in range(33)]
+            # Face / head above shoulders
+            for fi, dx, dy in ((0, 0.0, -0.10), (2, -0.02, -0.12), (5, 0.02, -0.12), (7, -0.04, -0.10), (8, 0.04, -0.10)):
+                lms[fi] = SimpleNamespace(x=sh_cx + dx, y=sh_cy + dy, z=0.0, visibility=vis_face, presence=vis_face)
+            # Shoulders, elbows, wrists, hips, knees, ankles
+            half = sh_w * 0.5
+            hip_y = sh_cy + bbox_h * 0.45
+            knee_y = sh_cy + bbox_h * 0.72
+            ank_y = sh_cy + bbox_h * 0.95
+            coords = {
+                11: (sh_cx - half, sh_cy), 12: (sh_cx + half, sh_cy),
+                13: (sh_cx - half * 1.15, sh_cy + bbox_h * 0.22), 14: (sh_cx + half * 1.15, sh_cy + bbox_h * 0.22),
+                15: (sh_cx - half * 1.10, sh_cy + bbox_h * 0.40), 16: (sh_cx + half * 1.10, sh_cy + bbox_h * 0.40),
+                19: (sh_cx - half * 1.10, sh_cy + bbox_h * 0.44), 20: (sh_cx + half * 1.10, sh_cy + bbox_h * 0.44),
+                21: (sh_cx - half * 1.05, sh_cy + bbox_h * 0.44), 22: (sh_cx + half * 1.05, sh_cy + bbox_h * 0.44),
+                23: (sh_cx - half * 0.65, hip_y), 24: (sh_cx + half * 0.65, hip_y),
+                25: (sh_cx - half * 0.65, knee_y), 26: (sh_cx + half * 0.65, knee_y),
+                27: (sh_cx - half * 0.65, ank_y), 28: (sh_cx + half * 0.65, ank_y),
+                31: (sh_cx - half * 0.65, ank_y + 0.03), 32: (sh_cx + half * 0.65, ank_y + 0.03),
+            }
+            for idx, (lx, ly) in coords.items():
+                lms[idx] = SimpleNamespace(x=lx, y=ly, z=0.0, visibility=vis_body, presence=vis_body)
+            return lms
+
+        # 1) Small/narrow spinning fan artifact rejected during acquisition
+        fan_lm = _make_lm(sh_w=0.03, bbox_h=0.16, vis_face=0.30, vis_body=0.65)
+        ok_fan, _ = is_plausible_human_dancer(fan_lm, w=1280, h=800, acquiring=True)
+        self.assertFalse(ok_fan)
+
+        # 2) Headless wrinkled bedsheet hallucination rejected during acquisition
+        sheet_lm = _make_lm(sh_w=0.12, bbox_h=0.30, vis_face=0.08, vis_body=0.72)
+        ok_sheet, _ = is_plausible_human_dancer(sheet_lm, w=1280, h=800, acquiring=True)
+        self.assertFalse(ok_sheet)
+        self.assertIn("acq_no_head", explain_plausibility_rejection(sheet_lm, w=1280, h=800, acquiring=True))
+
+        # 3) Neural segmentation cross-check rejects non-human pixels while passing human torso mask
+        human_lm = _make_lm(sh_w=0.18, bbox_h=0.55, vis_face=0.92, vis_body=0.92)
+        empty_seg = np.zeros((160, 256), dtype=np.float32)
+        ok_non_human, _ = is_plausible_human_dancer(human_lm, w=1280, h=800, acquiring=True, seg_mask_obj=empty_seg)
+        self.assertFalse(ok_non_human)
+        self.assertIn("non_human_seg", explain_plausibility_rejection(human_lm, w=1280, h=800, acquiring=True, seg_mask_obj=empty_seg))
+
+        human_seg = np.full((160, 256), 0.88, dtype=np.float32)
+        ok_human, _ = is_plausible_human_dancer(human_lm, w=1280, h=800, acquiring=True, seg_mask_obj=human_seg)
+        self.assertTrue(ok_human)
+
+        # 4) 4-frame temporal entry confirmation in PlayerSlotState rejects erratic jumping hallucinations
+        #    and cleanly acquires a stable human entering the room on frame 4.
+        slot = PlayerSlotState(slot_index=0, cfg={"entry_confirm_frames": 4, "single_person_lock": False})
+        frame_bgr = np.full((480, 640, 3), 120, dtype=np.uint8)
+        dummy_2d = lambda _lm, _w, _h: {}
+        dummy_mask = lambda *_a, **_kw: np.zeros((240, 320), dtype=np.uint8)
+        human_seg_mp = SimpleNamespace(numpy_view=lambda: human_seg)
+
+        # Erratic fan-like detections jumping 0.25 across frame each tick never acquire
+        for k in range(6):
+            cx = 0.25 if (k % 2 == 0) else 0.72
+            lm = _make_lm(sh_cx=cx, sh_cy=0.35)
+            pf = slot.process_detection(
+                world_lm=lm, norm_lm=lm, seg_mask_obj=human_seg_mp, frame_bgr=frame_bgr,
+                frame_left=None, stereo_engine=None, stereo_mode="disabled",
+                extract_joints_2d_fn=dummy_2d, build_body_mask_fn=dummy_mask,
+                dt_infer=1.0 / 30.0, w=640, h=480, enforce_single_person_gate=True,
+            )
+            self.assertIsNone(pf, f"Erratic jumping hallucination must not lock on tick {k}")
+
+        # Stable human walking in locks cleanly on the 4th consecutive coherent frame
+        stable_lm = _make_lm(sh_cx=0.50, sh_cy=0.32)
+        for k in range(3):
+            pf = slot.process_detection(
+                world_lm=stable_lm, norm_lm=stable_lm, seg_mask_obj=human_seg_mp, frame_bgr=frame_bgr,
+                frame_left=None, stereo_engine=None, stereo_mode="disabled",
+                extract_joints_2d_fn=dummy_2d, build_body_mask_fn=dummy_mask,
+                dt_infer=1.0 / 30.0, w=640, h=480, enforce_single_person_gate=True,
+            )
+            self.assertIsNone(pf, f"Should wait for 4th confirmation frame (tick {k})")
+
+        pf4 = slot.process_detection(
+            world_lm=stable_lm, norm_lm=stable_lm, seg_mask_obj=human_seg_mp, frame_bgr=frame_bgr,
+            frame_left=None, stereo_engine=None, stereo_mode="disabled",
+            extract_joints_2d_fn=dummy_2d, build_body_mask_fn=dummy_mask,
+            dt_infer=1.0 / 30.0, w=640, h=480, enforce_single_person_gate=True,
+        )
+        self.assertIsNotNone(pf4)
+        self.assertTrue(pf4.tracked)
+        self.assertTrue(slot.is_currently_tracked)
+
 
 if __name__ == "__main__":
     unittest.main()

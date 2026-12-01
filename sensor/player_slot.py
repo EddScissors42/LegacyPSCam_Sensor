@@ -109,6 +109,18 @@ class PlayerSlotState:
         self.last_norm_landmarks: Any = None
         self._warned_stereo_err: bool = False
         self._warned_seg_err: bool = False
+        # Empty-room entry confirmation gate (prevents spinning fans/bedsheets from latching on 1-2 noisy frames)
+        self._entry_confirm_streak: int = 0
+        self._entry_prev_anchor: Optional[Tuple[float, float, float]] = None
+
+    @property
+    def is_currently_tracked(self) -> bool:
+        """True when this slot currently holds an active/coasting confirmed human dancer."""
+        return (
+            self.person_lock.coasting.last_joints_3d is not None
+            or self.person_lock.identity.is_locked
+            or self.last_norm_landmarks is not None
+        )
 
     def reset(self, reset_identity: bool = True) -> None:
         self.calibrator.reset()
@@ -119,6 +131,8 @@ class PlayerSlotState:
         self.person_lock.reset()
         self._seg_prob_ema = None
         self.last_norm_landmarks = None
+        self._entry_confirm_streak = 0
+        self._entry_prev_anchor = None
         if reset_identity:
             self.identity_profile.reset()
 
@@ -130,6 +144,8 @@ class PlayerSlotState:
         self.person_lock.reset(preserve_identity=True)
         self._seg_prob_ema = None
         self.last_norm_landmarks = None
+        self._entry_confirm_streak = 0
+        self._entry_prev_anchor = None
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -213,6 +229,33 @@ class PlayerSlotState:
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
+            # Empty-room temporal entry confirmation: require `entry_confirm_frames` (default 4, ~120ms)
+            # of spatially coherent human detections before acquiring from untracked state.
+            # Stops spinning fans & wrinkled bedsheets from flashing a skeleton before the dancer walks in.
+            req_frames = max(1, int(self.cfg.get("entry_confirm_frames", 4)))
+            if not self.is_currently_tracked and req_frames > 1:
+                sh_l_n = norm_lm[LEFT_SHOULDER]
+                sh_r_n = norm_lm[RIGHT_SHOULDER]
+                sh_cx = 0.5 * (float(sh_l_n.x) + float(sh_r_n.x))
+                sh_cy = 0.5 * (float(sh_l_n.y) + float(sh_r_n.y))
+                sh_wn = max(0.01, math.hypot(float(sh_r_n.x) - float(sh_l_n.x), float(sh_r_n.y) - float(sh_l_n.y)))
+                if self._entry_prev_anchor is not None:
+                    px, py, pw = self._entry_prev_anchor
+                    step = math.hypot(sh_cx - px, sh_cy - py)
+                    w_ratio = sh_wn / max(1e-3, pw)
+                    if step <= 0.12 and 0.55 <= w_ratio <= 1.80:
+                        self._entry_confirm_streak += 1
+                    else:
+                        # Chaotic jumping hallucination (e.g. spinning fan blades) -> reset confirmation
+                        self._entry_confirm_streak = 1
+                else:
+                    self._entry_confirm_streak = 1
+                self._entry_prev_anchor = (sh_cx, sh_cy, sh_wn)
+                if self._entry_confirm_streak < req_frames:
+                    return None
+                self._entry_confirm_streak = 0
+                self._entry_prev_anchor = None
+
             gate_img = sample_bgr if sample_bgr is not None else frame_bgr
             if not self.person_lock.validate_candidate(gate_img, norm_lm, dt=dt_infer):
                 return self.handle_missing(dt=dt_infer, frame_w=w, frame_h=h)

@@ -133,6 +133,7 @@ class TrackingOverlay:
         self._dbg_speed_ema = 0.0
         self._dbg_energy_ema = 0.0
         self._dbg_accel_g_ema = 0.0
+        self._dbg_filtered_vr = None
 
     def toggle_debug(self) -> bool:
         """Toggles the spatial debug overlay ([D] key: floor grid, top-down X/Z radar, body cache)."""
@@ -272,27 +273,45 @@ class TrackingOverlay:
             if self._dbg_prev_hr is not None and self._dbg_prev_t is not None:
                 dt_dbg = now_dbg - self._dbg_prev_t
                 if 0.008 <= dt_dbg <= 0.15:
-                    vr = (
+                    raw_vr = (
                         (rel_hr[0] - self._dbg_prev_hr[0]) / dt_dbg,
                         (rel_hr[1] - self._dbg_prev_hr[1]) / dt_dbg,
                         (rel_hr[2] - self._dbg_prev_hr[2]) / dt_dbg,
                     )
-                    spd = math.sqrt(vr[0] * vr[0] + vr[1] * vr[1] + vr[2] * vr[2])
+                    raw_spd = math.sqrt(sum(v * v for v in raw_vr))
+                    # At the observed 15-25 Hz inference cadence, a one-frame
+                    # landmark jump looked like 20-25g.  The debug meter therefore
+                    # uses a bounded, time-based velocity estimate.  This is display
+                    # telemetry only; the smoother above protects the game skeleton.
+                    speed_scale = min(1.0, 5.0 / max(raw_spd, 1e-6))
+                    vr = tuple(v * speed_scale for v in raw_vr)
+                    vel_alpha = 1.0 - math.exp(-dt_dbg / 0.12)
+                    if self._dbg_filtered_vr is None:
+                        filtered_vr = vr
+                    else:
+                        filtered_vr = tuple(
+                            old + vel_alpha * (new - old)
+                            for old, new in zip(self._dbg_filtered_vr, vr)
+                        )
+                    spd = math.sqrt(sum(v * v for v in filtered_vr))
                     ke = 0.5 * spd * spd
                     acc_g = 0.0
                     if self._dbg_prev_vr is not None:
                         dv = math.sqrt(
-                            (vr[0] - self._dbg_prev_vr[0]) ** 2
-                            + (vr[1] - self._dbg_prev_vr[1]) ** 2
-                            + (vr[2] - self._dbg_prev_vr[2]) ** 2
+                            (filtered_vr[0] - self._dbg_prev_vr[0]) ** 2
+                            + (filtered_vr[1] - self._dbg_prev_vr[1]) ** 2
+                            + (filtered_vr[2] - self._dbg_prev_vr[2]) ** 2
                         )
-                        acc_g = min(25.0, (dv / dt_dbg) / 9.81)
-                    self._dbg_speed_ema = 0.60 * self._dbg_speed_ema + 0.40 * spd
-                    self._dbg_energy_ema = 0.60 * self._dbg_energy_ema + 0.40 * ke
-                    self._dbg_accel_g_ema = 0.55 * self._dbg_accel_g_ema + 0.45 * acc_g
-                    self._dbg_prev_vr = vr
+                        acc_g = min(12.0, (dv / dt_dbg) / 9.81)
+                    metric_alpha = 1.0 - math.exp(-dt_dbg / 0.18)
+                    self._dbg_speed_ema += metric_alpha * (spd - self._dbg_speed_ema)
+                    self._dbg_energy_ema += metric_alpha * (ke - self._dbg_energy_ema)
+                    self._dbg_accel_g_ema += metric_alpha * (acc_g - self._dbg_accel_g_ema)
+                    self._dbg_prev_vr = filtered_vr
+                    self._dbg_filtered_vr = filtered_vr
                 else:
                     self._dbg_prev_vr = None
+                    self._dbg_filtered_vr = None
             self._dbg_prev_hr = rel_hr
             self._dbg_prev_t = now_dbg
         else:
@@ -349,14 +368,14 @@ class TrackingOverlay:
         bx, by = 16, max(120, fh - bh - 54)
         draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
 
-        # Live CurrentEnergyFactor status + force bar
+        # Live CurrentEnergyFactor status + force bar (calibrated to Legacy Lab scoring bands)
         acc_g = self._dbg_accel_g_ema
-        if acc_g > 9.5:
-            ef_tag, ef_col = "MALUS!", (75, 85, 255)      # Red warning
-        elif acc_g >= 4.5:
-            ef_tag, ef_col = "PUNCH", (50, 220, 255)      # Gold/Cyan
+        if acc_g > 7.2:
+            ef_tag, ef_col = "MALUS!", (75, 85, 255)      # Red warning (over-energy risk)
+        elif acc_g >= 3.8:
+            ef_tag, ef_col = "PUNCH", (50, 220, 255)      # Gold/Cyan (strong dance punch)
         else:
-            ef_tag, ef_col = "CLEAN", COLOR_STATUS_OK     # Green
+            ef_tag, ef_col = "CLEAN", COLOR_STATUS_OK     # Green (calm/controlled)
 
         cv2.putText(
             frame,
@@ -368,10 +387,10 @@ class TrackingOverlay:
             1,
             cv2.LINE_AA,
         )
-        # Compact horizontal force bar (0..12g)
+        # Compact horizontal force bar (0..10g)
         bar_x, bar_y, bar_w, bar_h = bx + 8, by + 22, bw - 16, 6
         cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
-        fill_w = int(bar_w * min(1.0, acc_g / 12.0))
+        fill_w = int(bar_w * min(1.0, acc_g / 10.0))
         if fill_w > 0:
             cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
 
