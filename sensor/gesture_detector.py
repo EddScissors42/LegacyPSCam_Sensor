@@ -4,10 +4,70 @@ Provides real-time body gesture recognition (such as holding an arm raised)
 to trigger game actions (such as sending an ENTER keystroke).
 Supports both 1-Player and 2-Player modes (any active player raising an arm triggers ENTER).
 """
+import os
 import time
 import threading
 import ctypes
-from typing import List, Tuple, Optional, Dict, Any
+from typing import Callable, List, Tuple, Optional, Dict, Any
+
+# Exact executable names for Just Dance Legacy Lab (64-bit) which has built-in arm-raise ENTER.
+# Kept strictly separate from Legacy 2018 (`legacy.exe`, `justdance2017.exe`, etc.) and launchers
+# (`legacylab-launcher.exe`).
+LEGACY_LAB_PROCESS_NAMES = frozenset({
+    "legacy lab.exe",
+    "legacylab.exe",
+    "legacylab_offline.exe",
+    "legacy lab offline.exe",
+    "legacylaboffline.exe",
+})
+
+
+def is_legacy_lab_running() -> bool:
+    """
+    Fast (< 1 ms) Win32 Toolhelp32 exact-name check for whether Just Dance Legacy Lab is running.
+    Returns False on non-Windows platforms or if only Legacy 2018 / launchers are running.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        h_snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        invalid = ctypes.c_void_p(-1).value
+        if not h_snap or h_snap == -1 or h_snap == invalid:
+            return False
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        try:
+            if k32.Process32FirstW(h_snap, ctypes.byref(pe)):
+                while True:
+                    exe_name = pe.szExeFile.strip().lower()
+                    if exe_name in LEGACY_LAB_PROCESS_NAMES:
+                        return True
+                    if not k32.Process32NextW(h_snap, ctypes.byref(pe)):
+                        break
+        finally:
+            k32.CloseHandle(h_snap)
+    except Exception:
+        return False
+    return False
 
 
 def dispatch_enter_keystroke(dry_run: bool = False):
@@ -95,11 +155,19 @@ class ArmRaiseGestureDetector:
         hold_seconds: float = 2.0,
         cooldown_seconds: float = 2.5,
         dispatch_keystroke: bool = True,
+        auto_disable_on_legacy_lab: bool = False,
+        legacy_lab_check_interval: float = 1.5,
+        legacy_lab_checker: Optional[Callable[[], bool]] = None,
     ):
         self.enabled = bool(enabled)
         self.hold_seconds = max(0.5, float(hold_seconds))
         self.cooldown_seconds = max(1.0, float(cooldown_seconds))
         self.dispatch_keystroke = bool(dispatch_keystroke)
+        self.auto_disable_on_legacy_lab = bool(auto_disable_on_legacy_lab)
+        self._legacy_lab_check_interval = max(0.25, float(legacy_lab_check_interval))
+        self._legacy_lab_checker = legacy_lab_checker or is_legacy_lab_running
+        self._last_lab_check_time: float = -1e9
+        self._legacy_lab_active: bool = False
 
         self.start_time: Optional[float] = None
         self.triggered: bool = False
@@ -107,6 +175,23 @@ class ArmRaiseGestureDetector:
         self.feedback_duration: float = 1.4
         self.active_player_idx: Optional[int] = None
         self.last_hand_pos: Optional[Tuple[int, int]] = None
+
+    def _is_suppressed_by_legacy_lab(self, now: float) -> bool:
+        if not self.auto_disable_on_legacy_lab:
+            return False
+        if (now - self._last_lab_check_time) >= self._legacy_lab_check_interval:
+            self._last_lab_check_time = now
+            try:
+                active = bool(self._legacy_lab_checker())
+            except Exception:
+                active = False
+            if active != self._legacy_lab_active:
+                self._legacy_lab_active = active
+                if active:
+                    print("[GESTURE] Legacy Lab detected — arm-raise ENTER auto-disabled (built-in game feature).")
+                else:
+                    print("[GESTURE] Legacy Lab not running — arm-raise ENTER active (Legacy 2018).")
+        return self._legacy_lab_active
 
     def reset(self):
         self.start_time = None
@@ -143,17 +228,19 @@ class ArmRaiseGestureDetector:
             if px is not None and len(px) >= 12
         ]
 
-        if not self.enabled or not is_tracked or not valid_players:
+        suppressed_lab = self._is_suppressed_by_legacy_lab(now)
+        if not self.enabled or suppressed_lab or not is_tracked or not valid_players:
             self.reset()
             return {
-                "enabled": self.enabled,
+                "enabled": self.enabled and not suppressed_lab,
+                "suppressed_by_legacy_lab": suppressed_lab,
                 "holding": False,
                 "progress": 0.0,
                 "elapsed": 0.0,
                 "target": self.hold_seconds,
                 "triggered": False,
                 "player_idx": None,
-                "feedback_active": (now - self.last_trigger_time < self.feedback_duration),
+                "feedback_active": (not suppressed_lab) and (now - self.last_trigger_time < self.feedback_duration),
                 "hand_pos": None,
             }
 
@@ -215,6 +302,7 @@ class ArmRaiseGestureDetector:
 
         return {
             "enabled": self.enabled,
+            "suppressed_by_legacy_lab": False,
             "holding": holding and not self.triggered,
             "progress": progress,
             "elapsed": elapsed,

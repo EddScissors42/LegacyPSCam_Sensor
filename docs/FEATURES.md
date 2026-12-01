@@ -510,7 +510,7 @@ Este documento descreve detalhadamente o estado atual de todas as funcionalidade
 - **Paleta Visual P1 Azul / P2 Laranja Claro & Gesto `[ENTER]` Dual:**
   - **Jogador 1 (P1):** Silhueta, contorno, esqueleto e badge `P1` em **Azul** (`BGR 255, 150, 30`).
   - **Jogador 2 (P2):** Silhueta, contorno, esqueleto e badge `P2` em **Laranja Claro** (`BGR 95, 185, 255`).
-  - Qualquer um dos jogadores (P1 ou P2) pode erguer o braço por 2 segundos para disparar `[ENTER]`.
+  - Qualquer um dos jogadores (P1 ou P2) pode erguer o braço por 2 segundos para disparar `[ENTER]` no **Just Dance Legacy 2018** (`Legacy.exe`). Quando o **Legacy Lab** (`Legacy Lab.exe` / `LegacyLab_Offline.exe`) está em execução, o gesto de braço levantado do sensor é desabilitado automaticamente (pois o próprio Legacy Lab já possui essa função embutida), reativando-se automaticamente ao fechar o Legacy Lab.
 - **Lite AI como Padrão na Interface & Aviso Automático em 2P:**
   - O perfil **Competitive (Lite AI)** passa a ser o padrão recomendado (`RECOMMENDED`) da interface para garantir máxima fluidez em 1P e 2P.
   - Quando **2 Players [Experimental]** é selecionado na aba **Tracking**, um banner de aviso logo abaixo da seleção de modelo orienta que o **Lite AI** é o modelo ideal para sustentar FPS estável na CPU com 2 jogadores.

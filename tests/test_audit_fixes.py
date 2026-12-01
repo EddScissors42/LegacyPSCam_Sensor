@@ -550,6 +550,50 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertGreaterEqual(out4[6][3], 0.90, "Legitimate X-cross must NOT be flagged as entangled")
         self.assertGreaterEqual(out4[10][3], 0.90)
 
+    def test_arm_raise_gesture_auto_disabled_when_legacy_lab_running(self):
+        """Arm-raise ENTER gesture is auto-suppressed when Legacy Lab runs and stays active for Legacy 2018."""
+        from sensor.gesture_detector import ArmRaiseGestureDetector, LEGACY_LAB_PROCESS_NAMES
+
+        self.assertIn("legacy lab.exe", LEGACY_LAB_PROCESS_NAMES)
+        self.assertIn("legacylab_offline.exe", LEGACY_LAB_PROCESS_NAMES)
+        self.assertNotIn("legacy.exe", LEGACY_LAB_PROCESS_NAMES)
+        self.assertNotIn("legacylab-launcher.exe", LEGACY_LAB_PROCESS_NAMES)
+
+        lab_running = [True]
+        det = ArmRaiseGestureDetector(
+            enabled=True,
+            hold_seconds=1.0,
+            cooldown_seconds=1.5,
+            dispatch_keystroke=False,
+            auto_disable_on_legacy_lab=True,
+            legacy_lab_check_interval=0.25,
+            legacy_lab_checker=lambda: lab_running[0],
+        )
+
+        # Synthetic 20-joint 2D pose with Right hand raised high above head
+        raised_px = [(320.0, 260.0, 0.95) for _ in range(20)]
+        raised_px[3] = (320.0, 140.0, 0.95)   # Head
+        raised_px[4] = (360.0, 190.0, 0.95)   # ShoulderLeft
+        raised_px[8] = (280.0, 190.0, 0.95)   # ShoulderRight
+        raised_px[10] = (275.0, 120.0, 0.95)  # WristRight raised
+        raised_px[11] = (275.0, 90.0, 0.95)   # HandRight above head
+
+        # While Legacy Lab is running, holding arm up for >2s must never hold or trigger
+        for t in (10.0, 10.5, 11.2, 12.5):
+            info = det.update(raised_px, is_tracked=True, now=t)
+            self.assertFalse(info["enabled"])
+            self.assertTrue(info["suppressed_by_legacy_lab"])
+            self.assertFalse(info["holding"])
+            self.assertFalse(info["triggered"])
+
+        # Once Legacy Lab closes (Legacy 2018 active), arm-raise gesture works normally again
+        lab_running[0] = False
+        info0 = det.update(raised_px, is_tracked=True, now=13.0)
+        self.assertTrue(info0["enabled"])
+        self.assertFalse(info0["suppressed_by_legacy_lab"])
+        info1 = det.update(raised_px, is_tracked=True, now=14.1)
+        self.assertTrue(info1["triggered"])
+
 
 if __name__ == "__main__":
     unittest.main()
