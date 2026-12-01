@@ -254,6 +254,13 @@ class AdaptiveSmoother:
     LEAD_MAX_DISP_XY = 0.045   # m: hard cap on XY feedforward projection
     LEAD_MAX_DISP_Z = 0.028    # m: hard cap on Z feedforward projection
     OCCLUDABLE_LIMB_JOINTS = {5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19}
+    # 360° Spin Continuity (shoulder yaw angular-velocity tracker)
+    SPIN_YAW_VEL_RPS = 2.2     # rad/s (~126 deg/s) triggers spin continuity
+    SPIN_HOLD_MAX_S = 0.28     # seconds to hold spin continuity across back-facing phase
+    # Anatomical Jerk Sharp-Attack Boost (XY only — never touches monocular Z!)
+    JERK_ATTACK_XY_MPS3 = 450.0
+    JERK_ATTACK_MIN_CONF = 0.65
+    JERK_ATTACK_MIN_SPEED_XY = 1.50
 
     def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15, latency_lead_ms=0.0):
         self.base_alpha = float(base_alpha)
@@ -264,6 +271,7 @@ class AdaptiveSmoother:
         self.prev_raw_joints = None
         self.prev_vel = None
         self.prev_raw_vel = None
+        self.prev_raw_acc_xy = None
         self.prev_out_vel = None
         self.trend_vel = None
         self.last_time = None
@@ -279,12 +287,17 @@ class AdaptiveSmoother:
         self._kinematic_spike_joints = set()
         self._kinematic_spike_z_joints = set()
         self._spike_probe_vel = {}
+        self._prev_shoulder_yaw = None
+        self._yaw_vel_rps = 0.0
+        self._spin_hold_sec = 0.0
+        self._last_spin_active = False
 
     def reset(self):
         self.prev_joints = None
         self.prev_raw_joints = None
         self.prev_vel = None
         self.prev_raw_vel = None
+        self.prev_raw_acc_xy = None
         self.prev_out_vel = None
         self.trend_vel = None
         self.last_time = None
@@ -300,8 +313,53 @@ class AdaptiveSmoother:
         self._kinematic_spike_joints = set()
         self._kinematic_spike_z_joints = set()
         self._spike_probe_vel = {}
+        self._prev_shoulder_yaw = None
+        self._yaw_vel_rps = 0.0
+        self._spin_hold_sec = 0.0
+        self._last_spin_active = False
 
-    def _guard_arm_entanglement(self, joints):
+    def _update_spin_state(self, joints, dt_sec: float) -> tuple[bool, bool]:
+        """
+        Tracks unwrapped shoulder yaw angular velocity to detect 360-degree spins & side profiles.
+        Returns `(is_side_profile, spin_active)` in < 0.02 ms/frame.
+        """
+        is_side_profile = False
+        if len(joints) >= 9:
+            sh_l, sh_r = joints[4], joints[8]
+            sh_dx = sh_r[0] - sh_l[0]
+            sh_dy = sh_r[1] - sh_l[1]
+            sh_dz = sh_r[2] - sh_l[2]
+            sh_3d = math.sqrt(sh_dx * sh_dx + sh_dy * sh_dy + sh_dz * sh_dz)
+            if sh_3d >= 0.18 and abs(sh_dx) < 0.15:
+                is_side_profile = True
+            if sh_3d >= 0.16 and min(sh_l[3], sh_r[3]) >= 0.35:
+                yaw = math.atan2(sh_dz, sh_dx)
+                if self._prev_shoulder_yaw is not None:
+                    dyaw = yaw - self._prev_shoulder_yaw
+                    # Wrap delta to [-pi, pi]
+                    while dyaw > math.pi:
+                        dyaw -= 2.0 * math.pi
+                    while dyaw < -math.pi:
+                        dyaw += 2.0 * math.pi
+                    raw_omega = dyaw / max(1e-4, dt_sec)
+                    # Reject single-frame 180-deg MediaPipe shoulder flip spikes from poisoning omega
+                    if abs(dyaw) < 1.85:
+                        a_w = self._cutoff_alpha(3.0, dt_sec)
+                        self._yaw_vel_rps = self._yaw_vel_rps + a_w * (raw_omega - self._yaw_vel_rps)
+                self._prev_shoulder_yaw = yaw
+            else:
+                self._yaw_vel_rps *= 0.85
+
+        if abs(self._yaw_vel_rps) >= self.SPIN_YAW_VEL_RPS or (is_side_profile and abs(self._yaw_vel_rps) >= 1.2):
+            self._spin_hold_sec = self.SPIN_HOLD_MAX_S
+        else:
+            self._spin_hold_sec = max(0.0, self._spin_hold_sec - dt_sec)
+
+        spin_active = (self._spin_hold_sec > 0.0) or is_side_profile
+        self._last_spin_active = spin_active
+        return is_side_profile, spin_active
+
+    def _guard_arm_entanglement(self, joints, spin_active: bool = False):
         """
         Prevents MediaPipe Left/Right arm entanglement when one arm goes behind the back
         while the other arm moves actively in front of the torso (frontal or 3/4 view):
@@ -339,10 +397,12 @@ class AdaptiveSmoother:
 
         out = list(joints)
 
-        # 1) Sudden Left<->Right cross-assignment un-swap (catches close-to-torso swaps too)
+        # 1) Sudden Left<->Right cross-assignment un-swap (catches close-to-torso & 360-spin back-turn swaps)
         straight_cost = _d3(out[5], prev[5]) + _d3(out[6], prev[6]) + _d3(out[9], prev[9]) + _d3(out[10], prev[10])
         swapped_cost = _d3(out[5], prev[9]) + _d3(out[6], prev[10]) + _d3(out[9], prev[5]) + _d3(out[10], prev[6])
-        if straight_cost > 0.38 and swapped_cost < straight_cost * 0.48:
+        swap_min_straight = 0.30 if spin_active else 0.38
+        swap_ratio = 0.60 if spin_active else 0.48
+        if straight_cost > swap_min_straight and swapped_cost < straight_cost * swap_ratio:
             out[5], out[9] = out[9], out[5]
             out[6], out[10] = out[10], out[6]
             out[7], out[11] = out[11], out[7]
@@ -589,9 +649,11 @@ class AdaptiveSmoother:
             self.prev_raw_joints = [tuple(j) for j in joints]
             self.prev_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.prev_raw_vel = [(0.0, 0.0, 0.0) for _ in joints]
+            self.prev_raw_acc_xy = [(0.0, 0.0) for _ in joints]
             self.prev_out_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.trend_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.last_time = now
+            self._update_spin_state(joints, self.REF_DT)
             # Seed clean arm-offset cache on initial frame if both arms start cleanly separated
             if len(joints) >= 12:
                 el_xy0 = math.hypot(joints[5][0] - joints[9][0], joints[5][1] - joints[9][1])
@@ -617,8 +679,11 @@ class AdaptiveSmoother:
             dt_sec = min(0.10, max(0.004, float(dt)))
         self.last_time = now
 
+        # Track 360-degree spin phase BEFORE arm un-swap so back-turn flips are caught cleanly
+        is_side_profile, spin_active = self._update_spin_state(joints, dt_sec)
+
         # Guard against MediaPipe Left<->Right arm swaps and hidden-arm theft onto the visible front arm
-        joints = self._guard_arm_entanglement(joints)
+        joints = self._guard_arm_entanglement(joints, spin_active=spin_active)
         joints = self._suppress_unconfirmed_kinematic_spikes(joints, dt_sec)
 
         inv_dt = 1.0 / dt_sec
@@ -646,31 +711,29 @@ class AdaptiveSmoother:
         prev_raw_list = self.prev_raw_joints if (self.prev_raw_joints and len(self.prev_raw_joints) == len(joints)) else self.prev_joints
         prev_vel_list = self.prev_vel if (self.prev_vel and len(self.prev_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         prev_rvel_list = self.prev_raw_vel if (self.prev_raw_vel and len(self.prev_raw_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+        prev_racc_list = self.prev_raw_acc_xy if (self.prev_raw_acc_xy and len(self.prev_raw_acc_xy) == len(joints)) else [(0.0, 0.0)] * len(joints)
         prev_ovel_list = self.prev_out_vel if (self.prev_out_vel and len(self.prev_out_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         trend_vel_list = self.trend_vel if (self.trend_vel and len(self.trend_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
 
-        # Detect torso side-profile / 360-spin state to guard occluded far-side limbs as Kinect INFERRED
-        is_side_profile = False
-        torso_z = 2.0
-        if len(joints) >= 20:
-            torso_z = joints[0][2]
-            sh_l, sh_r = joints[4], joints[8]
-            sh_dx = sh_r[0] - sh_l[0]
-            sh_dy = sh_r[1] - sh_l[1]
-            sh_dz = sh_r[2] - sh_l[2]
-            sh_3d = math.sqrt(sh_dx * sh_dx + sh_dy * sh_dy + sh_dz * sh_dz)
-            # True side-profile: shoulders have real 3D span (>= 0.18m) but collapsed horizontally (< 0.15m)
-            if sh_3d >= 0.18 and abs(sh_dx) < 0.15:
-                is_side_profile = True
+        torso_z = joints[0][2] if len(joints) >= 20 else 2.0
+
+        # Precompute elbow raw XY velocities for anatomical coherence check in Jerk Sharp-Attack
+        elbow_vel_xy = {}
+        if len(joints) >= 12 and len(prev_raw_list) >= 12:
+            for e_idx in (5, 9):
+                evx = (joints[e_idx][0] - prev_raw_list[e_idx][0]) * inv_dt
+                evy = (joints[e_idx][1] - prev_raw_list[e_idx][1]) * inv_dt
+                elbow_vel_xy[e_idx] = (evx, evy, math.hypot(evx, evy), joints[e_idx][3])
 
         smoothed = []
         output_joints = []
         next_vel = []
         next_raw_vel = []
+        next_raw_acc_xy = []
         next_out_vel = []
         next_trend = []
         lead_sec = self.latency_lead_sec
-        for i, (curr, prev, prev_raw, pvel, prvel, povel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_ovel_list, trend_vel_list)):
+        for i, (curr, prev, prev_raw, pvel, prvel, pracc, povel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_racc_list, prev_ovel_list, trend_vel_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
@@ -681,6 +744,8 @@ class AdaptiveSmoother:
             rvx = (curr[0] - prev_raw[0]) * inv_dt
             rvy = (curr[1] - prev_raw[1]) * inv_dt
             rvz = (curr[2] - prev_raw[2]) * inv_dt
+            rax_xy = (rvx - prvel[0]) * inv_dt
+            ray_xy = (rvy - prvel[1]) * inv_dt
 
             is_glitch = (
                 (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
@@ -697,13 +762,11 @@ class AdaptiveSmoother:
                 if hw_curr <= 0.18 and w_disp <= glitch_disp and w_disp >= 0.15:
                     is_glitch = False
 
-            # Occlusion / spin guard: far-side limb behind torso during a turn or severe blind jump
+            # Occlusion / 360-spin guard: far-side limb behind torso during a turn or severe blind jump
             # coasts softly and reports conf <= 0.30 -> Kinect NUI_SKELETON_POSITION_INFERRED (no fake X!).
-            # Uses strict conf < 0.22 & disp > 0.22m on frontal poses so fast close-to-body transitions
-            # (e.g. hand on head <-> waist where conf briefly dips to 0.25-0.35) are NEVER stalled in mud!
             is_occluded = False
             if i in self.OCCLUDABLE_LIMB_JOINTS:
-                behind_torso_spin = is_side_profile and (curr[2] > torso_z + 0.08) and (curr[3] < 0.58)
+                behind_torso_spin = (is_side_profile or spin_active) and (curr[2] > torso_z + 0.08) and (curr[3] < 0.58)
                 low_vis_jump = (curr[3] < 0.22) and (disp > 0.22)
                 if behind_torso_spin or low_vis_jump:
                     is_occluded = True
@@ -771,6 +834,30 @@ class AdaptiveSmoother:
                     slope_xy, slope_z = 3.2, 2.2
                 fast_boost_xy = max(0.0, raw_speed_xy - atk_xy) * slope_xy
                 fast_boost_z = (max(0.0, raw_speed_z - atk_z) * slope_z) if z_dir_coherent else 0.0
+
+                # Anatomical Jerk Sharp-Attack Boost (XY only — never touches monocular Z!):
+                # Opens alpha on the 1st frame of an intentional staccato snap/clap leaving TRUE rest
+                # (prev_rs_xy < 0.25 m/s) ONLY when jerk >= 450 m/s^3, high confidence (>= 0.65),
+                # and elbow moves coherently (never fires on light continuous waves or resting jitter).
+                sharp_attack_xy = False
+                if (
+                    i in self.HAND_WRIST_JOINTS
+                    and not xy_dir_coherent
+                    and prev_rs_xy < 0.25
+                    and raw_speed_xy >= self.JERK_ATTACK_MIN_SPEED_XY
+                    and curr[3] >= self.JERK_ATTACK_MIN_CONF
+                ):
+                    jerk_xy = math.hypot(rax_xy - pracc[0], ray_xy - pracc[1]) * inv_dt
+                    if jerk_xy >= self.JERK_ATTACK_XY_MPS3:
+                        e_idx = 5 if i in (6, 7) else 9
+                        ev_info = elbow_vel_xy.get(e_idx)
+                        elbow_coherent = False
+                        if ev_info is not None and ev_info[3] >= 0.55 and ev_info[2] >= 0.30:
+                            edot = (rvx * ev_info[0] + rvy * ev_info[1]) / (raw_speed_xy * ev_info[2])
+                            elbow_coherent = edot > 0.30
+                        if elbow_coherent or (raw_speed_xy >= 2.00 and curr[3] >= 0.80):
+                            sharp_attack_xy = True
+                            fast_boost_xy += min(8.0, (jerk_xy - self.JERK_ATTACK_XY_MPS3) * 0.015)
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
                 fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
@@ -849,7 +936,7 @@ class AdaptiveSmoother:
                         inst_vz = math.copysign(max_catchup_z, inst_vz)
                         new_z = prev[2] + inst_vz * dt_sec
 
-                    if (not xy_dir_coherent) and raw_speed_xy < 3.5:
+                    if (not xy_dir_coherent) and (not sharp_attack_xy) and raw_speed_xy < 3.5:
                         max_dv_xy = self.MAX_OUT_ACCEL_XY_UNCONF_MPS2 * dt_sec
                         dvx_o = inst_vx - povel[0]
                         dvy_o = inst_vy - povel[1]
@@ -900,6 +987,7 @@ class AdaptiveSmoother:
             output_joints.append((new_x + lx, new_y + ly, new_z + lz, new_conf))
             next_vel.append((vx_hat, vy_hat, vz_hat))
             next_raw_vel.append((0.0, 0.0, 0.0) if (is_glitch or is_occluded) else (rvx, rvy, rvz))
+            next_raw_acc_xy.append((0.0, 0.0) if (is_glitch or is_occluded) else (rax_xy, ray_xy))
             next_out_vel.append(((new_x - prev[0]) * inv_dt, (new_y - prev[1]) * inv_dt, (new_z - prev[2]) * inv_dt))
             next_trend.append((tvx, tvy, tvz))
 
@@ -978,6 +1066,7 @@ class AdaptiveSmoother:
         self.prev_raw_joints = [tuple(j) for j in joints]
         self.prev_vel = next_vel
         self.prev_raw_vel = next_raw_vel
+        self.prev_raw_acc_xy = next_raw_acc_xy
         self.prev_out_vel = next_out_vel
         self.trend_vel = next_trend
         return output_joints
@@ -1629,7 +1718,7 @@ class CameraSpaceYTracker:
         self._prev_target = 0.0
         self._vel_y = 0.0
 
-    def update(self, norm, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0):
+    def update(self, norm, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0, floor_y_norm=None):
         if not self.cfg.get('camera_y_bounce_tracking', True):
             return 0.0
         try:
@@ -1678,15 +1767,47 @@ class CameraSpaceYTracker:
                 # Blend 50/50 with torso-scale so vertical jumps/squats stay 1:1 even when stepping closer/farther
                 meters_per_norm = 0.50 * meters_per_norm + 0.50 * pinhole_y_span
 
+            # Floor-Plane Lock: detect true ankle takeoff above the learned room floor plane
+            # so jumps reach full athletic height (+0.48m) without baseline drift, and squats/bounces
+            # stay anchored cleanly when feet remain planted on the floor.
+            floor_lock_on = bool(self.cfg.get('floor_plane_lock_enabled', True))
+            ankle_lift_m = 0.0
+            is_airborne = False
+            feet_planted = False
+            if floor_lock_on and floor_y_norm is not None and len(norm) > RIGHT_ANKLE:
+                ank_l, ank_r = norm[LEFT_ANKLE], norm[RIGHT_ANKLE]
+                ank_vis = min(
+                    float(getattr(ank_l, 'visibility', 1.0)),
+                    float(getattr(ank_r, 'visibility', 1.0)),
+                )
+                if ank_vis >= 0.45:
+                    ank_l_y = float(ank_l.y)
+                    ank_r_y = float(ank_r.y)
+                    lowest_foot_y = max(ank_l_y, ank_r_y)
+                    mid_foot_y = 0.5 * (ank_l_y + ank_r_y)
+                    lift_norm = float(floor_y_norm) - lowest_foot_y
+                    if lift_norm > 0.0:
+                        ankle_lift_m = lift_norm * meters_per_norm
+                        if ankle_lift_m > 0.045:
+                            is_airborne = True
+                    if abs(mid_foot_y - float(floor_y_norm)) <= 0.035 and abs(ank_l_y - ank_r_y) <= 0.05:
+                        feet_planted = True
+
             if hip_vis >= 0.30 and torso_h >= 0.07:
                 raw_dy = (self.base_hip_y - hip_y) * meters_per_norm
-                # Slowly adapt standing baseline only when near neutral upright stance
-                # (allows walking closer/farther without drifting out of a held squat or floor sit)
-                if abs(raw_dy) < 0.11:
-                    base_alpha = AdaptiveSmoother._dt_adjusted_alpha(0.015, dt_sec)
-                    self.base_hip_y = (1.0 - base_alpha) * self.base_hip_y + base_alpha * hip_y
-                    self.base_sh_y = (1.0 - base_alpha) * self.base_sh_y + base_alpha * sh_y
-                    self.base_torso_h = (1.0 - base_alpha) * self.base_torso_h + base_alpha * torso_h
+                if is_airborne:
+                    # Fuse hip elevation with confirmed ankle takeoff above the floor plane
+                    fused_jump = 0.65 * raw_dy + 0.35 * ankle_lift_m
+                    raw_dy = max(raw_dy, fused_jump)
+                else:
+                    # Slowly adapt standing baseline only when near neutral upright stance
+                    # (never adapt while airborne or mid-bounce!)
+                    adapt_band = 0.07 if feet_planted else 0.11
+                    if abs(raw_dy) < adapt_band:
+                        base_alpha = AdaptiveSmoother._dt_adjusted_alpha(0.015, dt_sec)
+                        self.base_hip_y = (1.0 - base_alpha) * self.base_hip_y + base_alpha * hip_y
+                        self.base_sh_y = (1.0 - base_alpha) * self.base_sh_y + base_alpha * sh_y
+                        self.base_torso_h = (1.0 - base_alpha) * self.base_torso_h + base_alpha * torso_h
             else:
                 # Floor / seated / deep-lean fallback: when hips are occluded by arms/legs or near the
                 # bottom frame edge (e.g. Bloody Mary floor routine), track true drop via shoulders
@@ -1700,13 +1821,16 @@ class CameraSpaceYTracker:
                 sign = 1.0 if raw_dy > 0.0 else -1.0
                 target = sign * (abs(raw_dy) - deadzone)
 
-            # Allow full floor-seated / kneeling routines (-0.82m) as well as jumps (+0.32m)
+            # Allow full floor-seated / kneeling routines (-0.82m) and athletic jumps (+0.48m when airborne)
             min_dy = float(self.cfg.get('camera_y_min_m', -0.82))
-            max_dy = float(self.cfg.get('camera_y_max_m', 0.32))
+            default_max_dy = 0.48 if is_airborne else 0.32
+            max_dy = float(self.cfg.get('camera_y_max_m', default_max_dy))
+            if is_airborne and 'camera_y_max_m' not in self.cfg:
+                max_dy = 0.48
             target = float(np.clip(target, min_dy, max_dy))
 
             # 1D One-Euro filter: suppresses tiny 2D hip-pixel micro-bobbing during slow hand moves
-            # while snapping promptly on real squats, bounces, and jumps.
+            # while snapping promptly on real squats, bounces, and airborne jumps.
             raw_vy = (target - self._prev_target) / dt_sec
             a_d = AdaptiveSmoother._cutoff_alpha(1.2, dt_sec)
             self._vel_y = self._vel_y + a_d * (raw_vy - self._vel_y)
@@ -1714,8 +1838,12 @@ class CameraSpaceYTracker:
 
             eff_v = max(0.0, abs(self._vel_y) - 0.08)
             fc_y = 1.2 + 5.5 * eff_v + max(0.0, abs(raw_vy) - 0.8) * 3.0
-            eff_alpha = min(0.85, AdaptiveSmoother._cutoff_alpha(fc_y, dt_sec))
-            max_step = max(0.05, 0.14 * (dt_sec / self.REF_DT))
+            if is_airborne:
+                fc_y = max(fc_y, 7.5)
+            cap_alpha = 0.92 if is_airborne else 0.85
+            eff_alpha = min(cap_alpha, AdaptiveSmoother._cutoff_alpha(fc_y, dt_sec))
+            step_base = 0.22 if is_airborne else 0.14
+            max_step = max(0.05, step_base * (dt_sec / self.REF_DT))
             delta = float(np.clip(target - self.offset, -max_step, max_step))
             self.offset = self.offset + delta * eff_alpha
             return self.offset
@@ -1723,14 +1851,16 @@ class CameraSpaceYTracker:
             return self.offset if self.valid else 0.0
 
 
-def apply_camera_space_y_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0):
+def apply_camera_space_y_translation(
+    joints, norm, tracker, cfg=None, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0, floor_y_norm=None
+):
     """
     Translates all 20 joints vertically in Kinect space by the live squat/bounce/jump offset dy.
     Preserves internal skeleton geometry while giving Just Dance true vertical body velocity.
     """
     if not joints or tracker is None:
         return joints
-    dy = tracker.update(norm, dt=dt, room_z_m=room_z_m, aspect_ratio=aspect_ratio)
+    dy = tracker.update(norm, dt=dt, room_z_m=room_z_m, aspect_ratio=aspect_ratio, floor_y_norm=floor_y_norm)
     if abs(dy) < 1e-5:
         return joints
     arr = np.array(joints, dtype=np.float32)

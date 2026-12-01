@@ -436,29 +436,102 @@ class PoseTracker:
 
         return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
 
+    def _get_active_body_luma_roi(self, ih: int, iw: int) -> Optional[Tuple[int, int, int, int]]:
+        """
+        Computes a tight pixel bounding box `(x0, y0, x1, y1)` inside the inference buffer
+        covering the active 1P/2P dancer(s) so backlight auto-calibration measures the dancer's
+        actual illumination instead of being fooled by bright windows or TVs in the background.
+        """
+        slots = getattr(self, "slots", None)
+        if not slots:
+            return None
+        xs: List[float] = []
+        ys: List[float] = []
+        for slot in slots[: max(1, int(getattr(self, "max_players", 1)))]:
+            norm_lm = getattr(slot, "last_norm_landmarks", None)
+            if not norm_lm or len(norm_lm) < 25:
+                continue
+            for idx in (0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26):
+                lm = norm_lm[idx]
+                if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.30:
+                    xs.append(max(0.0, min(1.0, float(lm.x))))
+                    ys.append(max(0.0, min(1.0, float(lm.y))))
+        if len(xs) < 4:
+            return None
+
+        rx0, ry0, rx1, ry1 = min(xs), min(ys), max(xs), max(ys)
+        active_crop = getattr(self, "_active_roi_box", None)
+        if active_crop is not None:
+            cx0, cy0, cx1, cy1 = active_crop
+            cw = max(1e-4, cx1 - cx0)
+            ch = max(1e-4, cy1 - cy0)
+            rx0 = max(0.0, min(1.0, (rx0 - cx0) / cw))
+            ry0 = max(0.0, min(1.0, (ry0 - cy0) / ch))
+            rx1 = max(0.0, min(1.0, (rx1 - cx0) / cw))
+            ry1 = max(0.0, min(1.0, (ry1 - cy0) / ch))
+
+        x0 = max(0, min(iw - 8, int(round(rx0 * iw))))
+        y0 = max(0, min(ih - 8, int(round(ry0 * ih))))
+        x1 = max(x0 + 8, min(iw, int(round(rx1 * iw))))
+        y1 = max(y0 + 8, min(ih, int(round(ry1 * ih))))
+        if (x1 - x0) < 16 or (y1 - y0) < 16:
+            return None
+        return (x0, y0, x1, y1)
+
     def _apply_low_light_gamma(self, img_rgb: np.ndarray) -> np.ndarray:
         """
-        Ultra-lightweight (< 0.15 ms) adaptive low-light gamma LUT applied strictly to the
-        downscaled MediaPipe inference buffer when room illumination is dark (`mean_luma < 65`).
-        Boosts dark-room arm/leg landmark visibility on Webcams & Phone Cameras without touching
-        the user preview frame or adding CPU overhead in well-lit rooms.
+        Ultra-lightweight (< 0.15 ms) adaptive low-light & anti-backlight tonal LUT applied
+        strictly to the downscaled MediaPipe inference buffer (never touches the user preview):
+          - Measures both global frame luma and active dancer Body-ROI luma (1P/2P).
+          - Detects both dark rooms (`body_luma < 60`) AND backlit scenes (bright window/TV behind
+            a dark silhouette: `body_luma < 72` and `global_luma - body_luma >= 20`).
+          - Applies shadow lift + soft highlight roll-off above 210 in backlight mode so bright
+            windows do not clip while arms/legs become crisp for MediaPipe.
+          - Zero-cost no-op (`lut is None`) in well-lit, balanced rooms.
         """
         ctr = getattr(self, "_luma_check_counter", 0)
         if ctr % 15 == 0:
-            mean_luma = float(img_rgb[::16, ::16, 1].mean())
-            if mean_luma < 58.0:
-                # Gamma < 1.0 brightens shadows cleanly (0.58 at pitch dark -> 0.92 near 58)
-                target_g = round(max(0.58, min(0.92, 0.58 + (mean_luma / 58.0) * 0.34)), 2)
+            ih, iw = img_rgb.shape[:2]
+            global_luma = float(img_rgb[::16, ::16, 1].mean())
+            body_roi = self._get_active_body_luma_roi(ih, iw)
+            if body_roi is not None:
+                bx0, by0, bx1, by1 = body_roi
+                body_luma = float(img_rgb[by0:by1:8, bx0:bx1:8, 1].mean())
+            else:
+                body_luma = global_luma
+
+            is_backlit = (body_luma < 72.0) and ((global_luma - body_luma) >= 20.0)
+            if is_backlit:
+                # Lift dark backlit dancer shadows cleanly while preserving highlight headroom
+                target_g = max(0.54, min(0.88, 0.54 + (body_luma / 72.0) * 0.34))
+            elif body_luma < 60.0:
+                target_g = max(0.58, min(0.92, 0.58 + (body_luma / 60.0) * 0.34))
+            elif global_luma < 58.0:
+                target_g = max(0.58, min(0.92, 0.58 + (global_luma / 58.0) * 0.34))
             else:
                 target_g = 1.0
-            if abs(target_g - getattr(self, "_low_light_gamma", 1.0)) >= 0.04:
-                self._low_light_gamma = target_g
-                if target_g < 0.96:
-                    table = np.array(
-                        [min(255, int(round(((i / 255.0) ** target_g) * 255.0))) for i in range(256)],
-                        dtype=np.uint8,
-                    )
-                    self._low_light_lut = table
+
+            prev_g = float(getattr(self, "_low_light_gamma", 1.0))
+            prev_bl = bool(getattr(self, "_low_light_backlit", False))
+            # Return immediately to identity (1.0) in well-lit rooms; smooth hysteresis inside dark/backlit regimes
+            if target_g >= 0.99:
+                smooth_g = 1.0
+            elif prev_g < 0.99 and abs(target_g - prev_g) < 0.22:
+                smooth_g = round(prev_g + 0.35 * (target_g - prev_g), 2)
+            else:
+                smooth_g = round(target_g, 2)
+            if abs(smooth_g - prev_g) >= 0.03 or (is_backlit != prev_bl and smooth_g < 0.96):
+                self._low_light_gamma = smooth_g
+                self._low_light_backlit = is_backlit
+                if smooth_g < 0.96:
+                    vals = []
+                    for i in range(256):
+                        v = ((i / 255.0) ** smooth_g) * 255.0
+                        if is_backlit and v > 210.0:
+                            # Soft shoulder roll-off above 210 prevents bright windows from clipping
+                            v = 210.0 + (v - 210.0) * 0.72
+                        vals.append(min(255, int(round(v))))
+                    self._low_light_lut = np.array(vals, dtype=np.uint8)
                 else:
                     self._low_light_lut = None
         self._luma_check_counter = ctr + 1

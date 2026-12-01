@@ -1564,6 +1564,151 @@ class TestTrackingMath(unittest.TestCase):
         # a high-g CurrentEnergyFactor spike.
         self.assertLessEqual(hand_step, 0.24, f"single-frame hand spike leaked {hand_step:.3f}m")
 
+    def test_floor_plane_lock_jump_takeoff_and_baseline_stability(self):
+        """Floor-Plane Lock captures full athletic jumps (>0.35m) via ankle takeoff without baseline drift."""
+        from types import SimpleNamespace
+        from sensor.pose_filters import CameraSpaceYTracker
+
+        def _make_norm(sh_y, hip_y, ank_y):
+            lms = [SimpleNamespace(x=0.5, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+            lms[11].y = sh_y
+            lms[12].y = sh_y
+            lms[23].y = hip_y
+            lms[24].y = hip_y
+            lms[27].y = ank_y
+            lms[28].y = ank_y
+            return lms
+
+        tracker = CameraSpaceYTracker(cfg={"floor_plane_lock_enabled": True})
+        floor_y = 0.88
+        dt = 1.0 / 30.0
+        # Establish neutral standing baseline (torso_h = 0.25 -> ~2.0 m/norm)
+        for _ in range(5):
+            tracker.update(_make_norm(0.30, 0.55, floor_y), dt=dt, floor_y_norm=floor_y)
+        base_before = tracker.base_hip_y
+
+        # Jump UP by 0.21 norm (~0.42m) with both ankles lifting cleanly off floor_y
+        peak_dy = 0.0
+        for _ in range(6):
+            dy = tracker.update(_make_norm(0.09, 0.34, floor_y - 0.21), dt=dt, floor_y_norm=floor_y)
+            peak_dy = max(peak_dy, dy)
+        self.assertGreater(peak_dy, 0.35, f"Floor-Plane Lock must unlock full athletic jump (>0.35m), got {peak_dy:.3f}m")
+        self.assertAlmostEqual(tracker.base_hip_y, base_before, delta=1e-4, msg="Airborne jump must never drift baseline")
+
+    def test_spin_360_continuity_prevents_back_turn_arm_flip(self):
+        """360-degree shoulder yaw spin activates spin_active and prevents sudden Left<->Right arm swap."""
+        import math
+
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+
+        def _pose_at_yaw(yaw_rad, swap_arms=False):
+            p = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+            r_sh = 0.18
+            # Left shoulder at -cos, right shoulder at +cos
+            p[4] = (-r_sh * math.cos(yaw_rad), 0.45, 2.0 - r_sh * math.sin(yaw_rad), 0.95)
+            p[8] = (r_sh * math.cos(yaw_rad), 0.45, 2.0 + r_sh * math.sin(yaw_rad), 0.95)
+            # Arms held cleanly apart on each side
+            l_el = (-0.28 * math.cos(yaw_rad), 0.25, 2.0 - 0.28 * math.sin(yaw_rad), 0.90)
+            l_wr = (-0.34 * math.cos(yaw_rad), 0.10, 2.0 - 0.34 * math.sin(yaw_rad), 0.90)
+            l_hd = (-0.36 * math.cos(yaw_rad), 0.02, 2.0 - 0.36 * math.sin(yaw_rad), 0.90)
+            r_el = (0.28 * math.cos(yaw_rad), 0.25, 2.0 + 0.28 * math.sin(yaw_rad), 0.90)
+            r_wr = (0.34 * math.cos(yaw_rad), 0.10, 2.0 + 0.34 * math.sin(yaw_rad), 0.90)
+            r_hd = (0.36 * math.cos(yaw_rad), 0.02, 2.0 + 0.36 * math.sin(yaw_rad), 0.90)
+            if swap_arms:
+                p[5], p[6], p[7] = r_el, r_wr, r_hd
+                p[9], p[10], p[11] = l_el, l_wr, l_hd
+            else:
+                p[5], p[6], p[7] = l_el, l_wr, l_hd
+                p[9], p[10], p[11] = r_el, r_wr, r_hd
+            return p
+
+        # Spin rapidly through side profile (~5 rad/s)
+        for step in range(8):
+            s.apply(_pose_at_yaw(step * 0.17), dt=dt)
+        self.assertTrue(s._last_spin_active, "Rapid shoulder rotation must activate 360-spin continuity")
+
+        # Inject sudden MediaPipe Left<->Right arm swap right during the spin
+        prev_l_wr = s.prev_joints[6]
+        out = s.apply(_pose_at_yaw(8 * 0.17, swap_arms=True), dt=dt)
+        self.assertTrue(s._last_tick_swapped, "360-spin continuity must catch and un-swap back-turn arm flip")
+        self.assertLess(math.dist(out[6][:3], prev_l_wr[:3]), 0.15, "Un-swapped left wrist must stay continuous")
+
+    def test_roi_body_backlight_lut_lifts_dark_dancer_without_clipping_window(self):
+        """Body-ROI backlight LUT brightens dark dancer against bright window while staying no-op in balanced light."""
+        from types import SimpleNamespace
+        import numpy as np
+        from sensor.pose_tracker import PoseTracker
+
+        tracker = PoseTracker.__new__(PoseTracker)
+        tracker.max_players = 1
+        tracker._active_roi_box = None
+        tracker._luma_check_counter = 0
+        tracker._low_light_gamma = 1.0
+        tracker._low_light_backlit = False
+        tracker._low_light_lut = None
+
+        # Place dancer landmarks in the center box [0.35..0.65, 0.25..0.85]
+        lms = [SimpleNamespace(x=0.50, y=0.55, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+        lms[11].x, lms[11].y = 0.40, 0.35
+        lms[12].x, lms[12].y = 0.60, 0.35
+        lms[23].x, lms[23].y = 0.42, 0.60
+        lms[24].x, lms[24].y = 0.58, 0.60
+        lms[25].x, lms[25].y = 0.42, 0.80
+        lms[26].x, lms[26].y = 0.58, 0.80
+        tracker.slots = [SimpleNamespace(last_norm_landmarks=lms)]
+
+        # 1) Backlit frame: bright 235 window background, dark 34 dancer silhouette in center
+        backlit = np.full((240, 320, 3), 235, dtype=np.uint8)
+        backlit[60:200, 110:210] = 34
+        out = tracker._apply_low_light_gamma(backlit.copy())
+        self.assertIsNotNone(tracker._low_light_lut, "Backlit dancer must activate Body-ROI anti-backlight LUT")
+        self.assertGreater(float(out[100:160, 140:180, 1].mean()), 58.0, "Backlit dancer shadows must be lifted")
+        self.assertLess(float(out[10:40, 10:40, 1].mean()), 252.0, "Highlight roll-off must prevent full white clip")
+
+        # 2) Well-lit balanced room: LUT must reset to None (zero CPU overhead)
+        tracker._luma_check_counter = 0
+        tracker._low_light_gamma = 1.0
+        tracker._low_light_lut = None
+        balanced = np.full((240, 320, 3), 130, dtype=np.uint8)
+        tracker._apply_low_light_gamma(balanced.copy())
+        self.assertIsNone(tracker._low_light_lut, "Well-lit balanced scene must keep LUT disabled (0ms)")
+
+    def test_anatomical_jerk_sharp_attack_boosts_coherent_snap_not_isolated_twitch(self):
+        """Coherent elbow+wrist snap leaving rest gets faster 1st-frame response than an isolated low-conf twitch."""
+        dt = 1.0 / 30.0
+        base_pose = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+        base_pose[8] = (0.20, 0.45, 2.0, 0.95)
+        base_pose[9] = (0.20, 0.20, 2.0, 0.95)
+        base_pose[10] = (0.20, 0.00, 2.0, 0.95)
+        base_pose[11] = (0.20, -0.10, 2.0, 0.95)
+
+        # Case A: Coherent sharp snap (elbow + wrist accelerate together in +X at 1.65 m/s)
+        s_coh = AdaptiveSmoother(base_alpha=0.55, alpha_fast=0.92)
+        for _ in range(6):
+            s_coh.apply(base_pose, dt=dt)
+        snap_pose = list(base_pose)
+        snap_pose[9] = (0.225, 0.20, 2.0, 0.95)   # elbow moves +0.75 m/s in +X
+        snap_pose[10] = (0.255, 0.00, 2.0, 0.95)  # wrist moves +1.65 m/s in +X (jerk ~ 1485 m/s^3)
+        snap_pose[11] = (0.255, -0.10, 2.0, 0.95)
+        out_coh = s_coh.apply(snap_pose, dt=dt)
+
+        # Case B: Isolated noisy twitch (same wrist jump, stationary elbow, weak conf 0.50)
+        s_noise = AdaptiveSmoother(base_alpha=0.55, alpha_fast=0.92)
+        for _ in range(6):
+            s_noise.apply(base_pose, dt=dt)
+        twitch_pose = list(base_pose)
+        twitch_pose[10] = (0.255, 0.00, 2.0, 0.50)
+        twitch_pose[11] = (0.255, -0.10, 2.0, 0.50)
+        out_noise = s_noise.apply(twitch_pose, dt=dt)
+
+        step_coh = out_coh[10][0] - base_pose[10][0]
+        step_noise = out_noise[10][0] - base_pose[10][0]
+        self.assertGreater(
+            step_coh, step_noise * 1.45,
+            f"Coherent anatomical sharp attack ({step_coh:.4f}m) must open far faster than isolated twitch ({step_noise:.4f}m)",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

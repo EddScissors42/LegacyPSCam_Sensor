@@ -494,10 +494,10 @@ class PlayerSlotState:
         # 4.3 Apply C0-continuous slot snap
         snapped = apply_slot_snap(translated, self.cfg)
 
-        # 4.4 Apply vertical squat/floor-sit/bounce/jump pinhole camera-space translation
+        # 4.4 Apply vertical squat/floor-sit/bounce/jump pinhole camera-space translation (with Floor-Plane Lock)
         snapped = apply_camera_space_y_translation(
             snapped, norm_lm, self.camera_y_tracker, self.cfg, dt=dt_infer,
-            room_z_m=live_room_z, aspect_ratio=live_ar,
+            room_z_m=live_room_z, aspect_ratio=live_ar, floor_y_norm=self.body_cache.floor_y_norm,
         )
 
         # 5. Build 2D pixel coordinates for preview drawing
