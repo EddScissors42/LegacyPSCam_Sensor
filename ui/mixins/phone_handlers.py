@@ -5,8 +5,8 @@ URL copying, wireless stream settings, and client disconnection.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Slot
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Slot
+from PySide6.QtWidgets import QMessageBox
 
 from ui.widgets import pil_to_qpixmap
 
@@ -115,21 +115,6 @@ class UIPhoneHandlersMixin:
                 self.lbl_phone_qr_img.setPixmap(pix_qr)
             except Exception as e:
                 print(f"[WARN] Failed to render Phone Camera QR Code: {e}")
-
-    def _on_copy_phone_cam_url(self):
-        url = self.controller.devices.get_phone_cam_url()
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(url)
-        if hasattr(self, "btn_copy_phone_url"):
-            self.btn_copy_phone_url.setText("Copied!")
-            QTimer.singleShot(
-                1500,
-                self,
-                lambda: self.btn_copy_phone_url.setText("Copy URL")
-                if (not getattr(self, "_is_closing", False) and hasattr(self, "btn_copy_phone_url"))
-                else None,
-            )
 
     def _on_phone_cam_settings_changed(self):
         if not hasattr(self, "cb_phone_res") or not hasattr(self, "cb_phone_fps"):

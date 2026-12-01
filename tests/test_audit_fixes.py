@@ -896,6 +896,39 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertIn('msg.type === "pong"', html)
         self.assertIn("camFpsRecoveredOnce", html)
 
+    def test_phone_camera_qr_bar_fits_default_window_without_copy_url(self):
+        """UI: Copy URL button removed; compact IP selector keeps Firewall & Refresh QR buttons inside default window."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QComboBox
+        from ui.gui_qt import LegacySensorQtGUI
+
+        app = QApplication.instance() or QApplication([])
+        win = LegacySensorQtGUI(auto_discover=False)
+        try:
+            self.assertFalse(hasattr(win, "btn_copy_phone_url"))
+            self.assertEqual(
+                win.cb_phone_cam_ip.sizeAdjustPolicy(),
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon,
+            )
+            # Simulate a very long Windows adapter name in the IP selector
+            win.cb_phone_cam_ip.addItem(
+                "192.168.192.1 — Realtek PCIe GbE Family Controller (Hyper-V Virtual Switch) — LAN",
+                "192.168.192.1",
+            )
+            win.show()
+            win._set_mode("phone_cam", animate=False)
+            app.processEvents()
+
+            card_right = win.phone_cam_qr_card.rect().right()
+            fw_right = win.btn_phone_firewall.geometry().right()
+            ref_right = win.btn_refresh_phone_qr.geometry().right()
+            self.assertLessEqual(fw_right, card_right, "Firewall button overflowed QR card")
+            self.assertLessEqual(ref_right, card_right, "Refresh QR button overflowed QR card")
+        finally:
+            win.close()
+            win.deleteLater()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

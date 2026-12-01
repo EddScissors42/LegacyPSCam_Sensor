@@ -6,7 +6,7 @@ and Additional Display Options sections.
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QCheckBox, QFrame
+    QComboBox, QCheckBox, QFrame, QSizePolicy
 )
 
 from ui.theme import PALETTE
@@ -365,10 +365,16 @@ class UIVideoPageMixin:
         instr_col.addStretch()
 
         net_bar = QHBoxLayout()
-        net_bar.setSpacing(8)
+        net_bar.setSpacing(6)
 
         self.cb_phone_cam_ip = QComboBox(self.phone_cam_qr_card)
         self.cb_phone_cam_ip.setFixedHeight(30)
+        self.cb_phone_cam_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb_phone_cam_ip.setMinimumContentsLength(14)
+        self.cb_phone_cam_ip.setMinimumWidth(120)
+        self.cb_phone_cam_ip.setMaximumWidth(215)
+        self.cb_phone_cam_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cb_phone_cam_ip.view().setMinimumWidth(280)
         self.cb_phone_cam_ip.setToolTip("Select the Wi-Fi or Ethernet LAN IP of this PC (avoid VPN/Virtual adapters)")
         self.cb_phone_cam_ip.currentIndexChanged.connect(self._on_phone_cam_ip_changed)
         net_bar.addWidget(self.cb_phone_cam_ip, stretch=1)
@@ -376,6 +382,7 @@ class UIVideoPageMixin:
         self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_qr_card)
         self.btn_phone_firewall.setProperty("class", "btn_secondary")
         self.btn_phone_firewall.setFixedHeight(30)
+        self.btn_phone_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_phone_firewall.setToolTip(
             "Add a Windows Defender Firewall inbound rule for Phone Camera (Private & Public Wi-Fi) to fix ERR_CONNECTION_TIMED_OUT"
         )
@@ -386,22 +393,17 @@ class UIVideoPageMixin:
         instr_col.addLayout(net_bar)
 
         url_bar = QHBoxLayout()
-        url_bar.setSpacing(8)
+        url_bar.setSpacing(6)
 
         self.lbl_phone_cam_url = QLabel("https://127.0.0.1:8443", self.phone_cam_qr_card)
+        self.lbl_phone_cam_url.setMinimumWidth(0)
+        self.lbl_phone_cam_url.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.lbl_phone_cam_url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lbl_phone_cam_url.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['ps_blue']}; "
             f"background-color: {PALETTE['blue_pastel']}; padding: 6px 10px; border-radius: 6px; border: none;"
         )
         url_bar.addWidget(self.lbl_phone_cam_url, stretch=1)
-
-        self.btn_copy_phone_url = QPushButton("Copy URL", self.phone_cam_qr_card)
-        self.btn_copy_phone_url.setProperty("class", "btn_secondary")
-        self.btn_copy_phone_url.setFixedHeight(32)
-        self.btn_copy_phone_url.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_copy_phone_url.clicked.connect(self._on_copy_phone_cam_url)
-        url_bar.addWidget(self.btn_copy_phone_url)
 
         self.btn_refresh_phone_qr = self._create_reload_button(
             self.phone_cam_qr_card,
