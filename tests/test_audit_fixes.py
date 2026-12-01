@@ -464,6 +464,92 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertTrue(pf4.tracked)
         self.assertTrue(slot.is_currently_tracked)
 
+    def test_arm_anti_entanglement_xy_z_split_parallel_gradual_and_clean_claps(self):
+        """Arm entanglement guard catches XY-collapsed Z-split, parallel forearms & gradual drift while preserving claps/X-cross."""
+        import math
+        from sensor.pose_filters import AdaptiveSmoother
+
+        dt = 1.0 / 30.0
+
+        def _base_pose():
+            p = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            p[4] = (-0.18, 1.45, 2.00, 0.95)   # ShoulderLeft
+            p[5] = (-0.26, 1.18, 2.12, 0.85)   # ElbowLeft (cleanly behind/left)
+            p[6] = (-0.22, 1.06, 2.18, 0.85)   # WristLeft
+            p[7] = (-0.20, 1.00, 2.19, 0.85)   # HandLeft
+            p[8] = (0.18, 1.45, 2.00, 0.95)    # ShoulderRight
+            p[9] = (0.22, 1.24, 1.88, 0.95)    # ElbowRight (front)
+            p[10] = (0.14, 1.22, 1.76, 0.95)   # WristRight (front)
+            p[11] = (0.11, 1.21, 1.70, 0.95)   # HandRight (front)
+            return p
+
+        # 1) Camera-plane XY overlap with fabricated 28cm Z separation (el_sep_3d=0.29m > 0.26m!)
+        s1 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        p0 = _base_pose()
+        s1.apply(p0, dt=dt)
+        p_xy_collapse = list(p0)
+        p_xy_collapse[5] = (0.18, 1.23, 2.16, 0.86)  # Glued in XY onto Right elbow, +28cm Z behind
+        p_xy_collapse[6] = (0.12, 1.21, 2.04, 0.86)  # Glued in XY onto Right wrist, +28cm Z behind
+        p_xy_collapse[7] = (0.09, 1.20, 1.98, 0.86)
+        out1 = s1.apply(p_xy_collapse, dt=dt)
+        self.assertLess(out1[6][0], -0.10, f"XY-collapsed Z-split left arm leaked onto right arm: x={out1[6][0]:.3f}")
+        self.assertLessEqual(out1[6][3], 0.30)
+        self.assertGreater(out1[10][0], 0.08)
+
+        # 2) Parallel-forearm fusion (wrists close in XY & pointing same direction, fooled 0.85 conf)
+        s2 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        s2.apply(p0, dt=dt)
+        p_par = list(p0)
+        p_par[5] = (-0.01, 1.24, 2.08, 0.85)  # el_sep_xy = 0.23m (< 0.28m)
+        p_par[6] = (0.02, 1.12, 2.02, 0.85)   # forearm pointing down-right
+        p_par[7] = (0.03, 1.06, 2.00, 0.85)
+        p_par[9] = (0.22, 1.24, 1.88, 0.95)
+        p_par[10] = (0.14, 1.12, 1.78, 0.95)  # wr_sep_xy = 0.12m, nearly parallel downward!
+        p_par[11] = (0.12, 1.06, 1.74, 0.95)
+        out2 = s2.apply(p_par, dt=dt)
+        self.assertLess(out2[6][0], -0.10, f"Parallel-forearm fusion not anchored: x={out2[6][0]:.3f}")
+        self.assertLessEqual(out2[6][3], 0.30)
+
+        # 3) Gradual multi-frame drift with low conf (never triggers single-frame jump threshold)
+        #    Must recall cached clean arm offset in BOTH 3D and 2D preview!
+        s3 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        px0 = [(320, 240, 0.95) for _ in range(20)]
+        px0[4], px0[5], px0[6], px0[7] = (380, 160, 0.95), (415, 225, 0.85), (405, 275, 0.85), (400, 295, 0.85)
+        px0[8], px0[9], px0[10], px0[11] = (260, 160, 0.95), (250, 220, 0.95), (275, 230, 0.95), (285, 235, 0.95)
+        s3.apply(p0, dt=dt)
+        s3.apply_pixel(px0, frame_w=640, frame_h=480, dt=dt)
+        # Drift Left wrist gradually across 4 frames toward Right wrist with dropping confidence
+        out3 = None
+        out3_px = None
+        for step_x, step_px, c in ((-0.10, 360, 0.65), (-0.01, 325, 0.55), (0.05, 295, 0.48), (0.10, 280, 0.42)):
+            pd = list(p0)
+            pd[5] = (step_x - 0.04, 1.22, 2.08, c)
+            pd[6] = (step_x, 1.20, 2.02, c)
+            pd[7] = (step_x + 0.01, 1.18, 2.00, c)
+            out3 = s3.apply(pd, dt=dt)
+            pxd = list(px0)
+            pxd[5] = (step_px + 10, 222, c)
+            pxd[6] = (step_px, 228, c)
+            pxd[7] = (step_px - 5, 234, c)
+            out3_px = s3.apply_pixel(pxd, frame_w=640, frame_h=480, dt=dt)
+        self.assertLess(out3[6][0], -0.05, f"Gradual drift arm must snap back to clean left anchor: x={out3[6][0]:.3f}")
+        self.assertLessEqual(out3[6][3], 0.30)
+        self.assertGreater(out3_px[6][0], 340, f"2D preview must recall clean left anchor, not drifted overlap: px={out3_px[6][0]}")
+
+        # 4) Legitimate X-cross in front of chest (elbows separated 48cm, forearms opposite directions) must NOT lock
+        s4 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        p_pre_x = list(p0)
+        p_pre_x[5], p_pre_x[6], p_pre_x[7] = (-0.24, 1.20, 1.82, 0.92), (-0.06, 1.30, 1.76, 0.92), (-0.02, 1.32, 1.75, 0.92)
+        p_pre_x[9], p_pre_x[10], p_pre_x[11] = (0.24, 1.20, 1.82, 0.92), (0.06, 1.30, 1.76, 0.92), (0.02, 1.32, 1.75, 0.92)
+        s4.apply(p_pre_x, dt=dt)
+        p_xcross = list(p_pre_x)
+        p_xcross[6], p_xcross[7] = (0.04, 1.32, 1.75, 0.92), (0.08, 1.35, 1.74, 0.92)
+        p_xcross[10], p_xcross[11] = (-0.04, 1.32, 1.75, 0.92), (-0.08, 1.35, 1.74, 0.92)
+        out4 = s4.apply(p_xcross, dt=dt)
+        self.assertIsNone(s4._entangled_arm, "Legitimate X-cross must NOT trigger arm entanglement")
+        self.assertGreaterEqual(out4[6][3], 0.90, "Legitimate X-cross must NOT be flagged as entangled")
+        self.assertGreaterEqual(out4[10][3], 0.90)
+
 
 if __name__ == "__main__":
     unittest.main()
