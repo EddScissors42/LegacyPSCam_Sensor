@@ -400,6 +400,12 @@ class TestAuditRegressionFixes(unittest.TestCase):
         ok_fan, _ = is_plausible_human_dancer(fan_lm, w=1280, h=800, acquiring=True)
         self.assertFalse(ok_fan)
 
+        # 1b) Tall narrow pedestal-fan / vertical fabric fold artifact (sh_w=0.064, bh=0.65 -> stick ratio 0.098)
+        tall_fan_lm = _make_lm(sh_w=0.064, bbox_h=0.65, vis_face=0.85, vis_body=0.85)
+        ok_tall_fan, _ = is_plausible_human_dancer(tall_fan_lm, w=1280, h=800, acquiring=True)
+        self.assertFalse(ok_tall_fan)
+        self.assertIn("acq_stick_ratio", explain_plausibility_rejection(tall_fan_lm, w=1280, h=800, acquiring=True))
+
         # 2) Headless wrinkled bedsheet hallucination rejected during acquisition
         sheet_lm = _make_lm(sh_w=0.12, bbox_h=0.30, vis_face=0.08, vis_body=0.72)
         ok_sheet, _ = is_plausible_human_dancer(sheet_lm, w=1280, h=800, acquiring=True)

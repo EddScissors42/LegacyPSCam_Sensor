@@ -418,6 +418,7 @@ class PS4CameraBackend:
         frame_pts = 0
         frame_pts_valid = False
         consecutive_timeouts = 0
+        consecutive_gen_errors = 0
         urb_submitted = [False] * num_urb
 
         try:
@@ -486,12 +487,21 @@ class PS4CameraBackend:
                     h_vs, ctypes.byref(ovs[urb_idx]), ctypes.byref(got_bytes), False
                 )
                 urb_submitted[urb_idx] = False
+                resync_asap = False
                 if not ok_ov:
                     err = api.get_last_error()
-                    # ERROR_DEVICE_NOT_CONNECTED (1167), ERROR_GEN_FAILURE (31), or ERROR_BAD_COMMAND (22)
-                    if err in (31, 1167, 22):
+                    # ERROR_DEVICE_NOT_CONNECTED (1167) or ERROR_BAD_COMMAND (22): truly unplugged/gone.
+                    if err in (1167, 22):
                         break
+                    # ERROR_GEN_FAILURE (31) on a single xHCI isochronous URB can occur transiently under
+                    # CPU/USB bus load without the camera dropping; only reconnect if a full ring fails.
+                    if err == 31:
+                        consecutive_gen_errors += 1
+                        resync_asap = True
+                        if consecutive_gen_errors >= num_urb:
+                            break
                 else:
+                    consecutive_gen_errors = 0
                     base_off = urb_idx * urb_len
                     urb_descs = descs[urb_idx]
 
@@ -544,7 +554,7 @@ class PS4CameraBackend:
                     h_isoch,
                     base_off if ok_ov else (urb_idx * urb_len),
                     urb_len,
-                    True,
+                    False if resync_asap else True,
                     num_pkts,
                     descs[urb_idx],
                     ctypes.byref(ovs[urb_idx]),

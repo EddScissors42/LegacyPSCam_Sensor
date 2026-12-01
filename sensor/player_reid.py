@@ -228,11 +228,11 @@ def _evaluate_plausibility(
     sh_y = (float(sh_l.y) + float(sh_r.y)) * 0.5
     sh_w = math.hypot(float(sh_r.x) - float(sh_l.x), float(sh_r.y) - float(sh_l.y))
 
-    # Reject absurdly wide shoulder artifacts; during acquisition also reject tiny fan/fabric hallucinations
+    # Reject absurdly wide shoulder artifacts; during acquisition also reject narrow fan/fabric hallucinations
     if sh_w > 0.80:
         return False, 0.0, f"sh_w={sh_w:.2f}>0.80"
-    if acquiring and sh_w < 0.055:
-        return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.055"
+    if acquiring and sh_w < 0.062:
+        return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.062"
 
     # Allow deep crouches, floor sweeps & forward torso bends when already tracking.
     # During empty-room acquisition, reject upside-down/collapsed torso artifacts strictly.
@@ -265,6 +265,8 @@ def _evaluate_plausibility(
 
     if sh_w < 0.028 and bbox_h < 0.24:
         return False, 0.0, f"narrow(sh_w={sh_w:.3f},bh={bbox_h:.2f})"
+    if acquiring and (sh_w / max(0.22, bbox_h)) < 0.11:
+        return False, 0.0, f"acq_stick_ratio(sh_w={sh_w:.3f},bh={bbox_h:.2f})"
 
     # During empty-room acquisition, require either a recognizable human head/face above the shoulders
     # OR a full tall upright silhouette (allowing a dancer entering with their back turned).
