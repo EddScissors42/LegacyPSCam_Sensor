@@ -274,7 +274,7 @@ class CameraController(QObject):
 
                 w, h, target_fps = parse_preset(preset_str)
                 camera_orientation = int(self.cfg.get("camera_orientation", 0))
-                ps4_eye = str(self.cfg.get("ps4_eye", "right")).strip().lower()
+                ps4_eye = "right"
                 ps4_backend_mode = str(self.cfg.get("ps4_camera_backend", "native")).strip().lower()
 
                 with self._warmup_lock:

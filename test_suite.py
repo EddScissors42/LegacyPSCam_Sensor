@@ -883,8 +883,8 @@ def test_project_structure():
         assert win.cfg.get("stereo_mode") == "sparse_metric", "Stereo Vision must be enabled by default (sparse_metric)"
         assert hasattr(win, "btn_logs_folder"), "Open Logs Folder button must exist in sidebar"
         assert win.btn_logs_folder.text() == "Open Logs Folder"
-        assert hasattr(win, "block_ps_eye"), "Camera eye sensor block must exist"
-        assert win.block_ps_eye.isEnabled(), "Camera eye block must remain enabled with always-on Stereo Vision"
+        assert not hasattr(win, "block_ps_eye"), "Camera eye sensor block must be removed from UI (Right Eye default)"
+        assert not hasattr(win, "cb_ps4_eye"), "PS4 eye selector combo must be removed from UI"
         assert hasattr(win, "model_dl_box") and not win.model_dl_box.isVisible(), "Model download banner must exist and start hidden"
         import assets as _assets_mod
         assert _assets_mod.ICON_APP_ICO_PATH is not None and _assets_mod.ICON_APP_ICO_PATH.exists(), "Bundled app_icon.ico must exist"

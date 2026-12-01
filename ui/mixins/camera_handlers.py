@@ -523,14 +523,13 @@ class UICameraHandlersMixin:
         elif state == "READY":
             self.lbl_pscam_icon.setPixmap(self.pix_status_ok)
             self.lbl_pscam_conn_title.setText("PlayStation Camera connected")
-            eye_label = "Left Eye" if str(self.cfg.get("ps4_eye", "right")).lower() == "left" else "Right Eye"
             cams = getattr(self, "camera_list", [])
             ps_cams = [c for c in cams if c.is_pscam]
             if ps_cams:
                 cam_idx = ps_cams[0].index
-                txt = f"PlayStation®Camera connected (Index {cam_idx} • {eye_label} • 60 FPS)"
+                txt = f"PlayStation®Camera connected (Index {cam_idx} • 60 FPS • Stereo Vision)"
             else:
-                txt = f"PlayStation®Camera connected ({eye_label} • 60 FPS)"
+                txt = "PlayStation®Camera connected (60 FPS • Stereo Vision)"
             self.lbl_pscam_ready_info.setText(txt)
 
         self._update_video_view_visibility()
@@ -626,12 +625,6 @@ class UICameraHandlersMixin:
         angle = orientations[index] if 0 <= index < len(orientations) else 0
         self.cfg["camera_orientation"] = angle
         self._save_settings()
-        self._schedule_camera_warmup(300)
-
-    def _on_ps4_eye_changed(self, index: int):
-        self.cfg["ps4_eye"] = "left" if index == 1 else "right"
-        self._save_settings()
-        self._update_pscam_status()
         self._schedule_camera_warmup(300)
 
     def _launch_pscam_tray(self):

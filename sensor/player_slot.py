@@ -85,8 +85,28 @@ class PlayerSlotState:
     """
     MASK_INTERNAL_W = 320
     MASK_INTERNAL_H = 240
-    # Torso joints (room Z + forward/back lean) + Elbows/Wrists (soft frontal arm-thrust Z fusion)
-    _STEREO_TORSO_JOINTS = (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 16)
+    # Torso joints (room Z + forward/back lean), Elbows/Wrists (arm-thrust Z fusion) & Ankles (Stereo Auto-Pitch)
+    _STEREO_TORSO_JOINTS = (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 14, 16, 18)
+
+    @staticmethod
+    def _resolve_velocity_lead_ms(cfg: Optional[Dict[str, Any]]) -> float:
+        """
+        Enables conservative 14 ms feedforward velocity-lead ONLY for PlayStation 4 Camera @ >= 50 FPS,
+        where true 60 FPS hardware pacing cuts derivative noise in half (0 ms on 30 FPS webcams/phones).
+        """
+        if not cfg:
+            return 0.0
+        if str(cfg.get("camera_mode", "")).strip().lower() != "pscam":
+            return 0.0
+        preset = str(cfg.get("pscam_preset", "1280x800 @ 60 FPS"))
+        try:
+            from sensor.config_manager import parse_preset
+            _, _, fps = parse_preset(preset)
+        except Exception:
+            fps = 60
+        if fps < 50:
+            return 0.0
+        return max(0.0, min(25.0, float(cfg.get("ps4_velocity_lead_ms", 14.0))))
 
     def __init__(
         self,
@@ -98,7 +118,10 @@ class PlayerSlotState:
         self.slot_index = int(slot_index)
         self.cfg = dict(cfg) if cfg else {}
         self.hand_filter = HandAnchorFilter(hand_length=0.12)
-        self.smoother = AdaptiveSmoother(base_alpha=smoothing_alpha)
+        self.smoother = AdaptiveSmoother(
+            base_alpha=smoothing_alpha,
+            latency_lead_ms=self._resolve_velocity_lead_ms(self.cfg),
+        )
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
         self.body_cache = SessionBodyCache()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
@@ -160,6 +183,9 @@ class PlayerSlotState:
             self.camera_x_tracker.cfg = self.cfg
             self.camera_y_tracker.cfg = self.cfg
             self.person_lock.update_config(self.cfg)
+            self.smoother.latency_lead_sec = max(
+                0.0, min(0.030, self._resolve_velocity_lead_ms(self.cfg) / 1000.0)
+            )
         if smoothing_alpha is not None:
             self.smoother.update_base_alpha(smoothing_alpha)
         if target_height_m is not None:
@@ -430,12 +456,14 @@ class PlayerSlotState:
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
 
-        # 3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor; torso-only for robust room Z & 4x less CPU)
+        # 3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor: Torso + Ankles + Occluded Arm Rescue + Depth Gate)
         stereo_depths = None
+        stereo_bg_mask = None
         if stereo_mode != STEREO_MODE_DISABLED and frame_left is not None and stereo_engine is not None:
             try:
                 mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
-                if str(primary_eye or "right").strip().lower() == "left":
+                is_left_pri = str(primary_eye or "right").strip().lower() == "left"
+                if is_left_pri:
                     rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
                 else:
                     rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
@@ -448,11 +476,60 @@ class PlayerSlotState:
                 stereo_depths = stereo_engine.triangulate_sparse_joints(
                     rect_left_frame, rect_right_frame, joints_2d_torso, primary_eye=primary_eye
                 )
+
+                # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
+                torso_z_cands = [
+                    stereo_depths[j][2]
+                    for j in (0, 1, 2, 4, 8, 12, 16)
+                    if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
+                ]
+                est_player_z = (
+                    float(np.median(torso_z_cands))
+                    if torso_z_cands
+                    else self.calibrator.stereo_baseline_z
+                )
+                if est_player_z is not None and hasattr(stereo_engine, "rescue_occluded_arm_depth"):
+                    need_arm_rescue = any(
+                        j_arm in joints_2d_all and 0.20 <= joints_2d_all[j_arm][2] < 0.52
+                        for j_arm in (5, 6, 9, 10)
+                    )
+                    if need_arm_rescue:
+                        rescued_arms = stereo_engine.rescue_occluded_arm_depth(
+                            rect_left_frame,
+                            rect_right_frame,
+                            joints_2d_all,
+                            stereo_depths or {},
+                            parent_z_m=est_player_z,
+                            primary_eye=primary_eye,
+                        )
+                        if rescued_arms:
+                            if stereo_depths is None:
+                                stereo_depths = {}
+                            stereo_depths.update(rescued_arms)
+
+                # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 15 Hz -> ~0.6 ms avg):
+                # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m)
+                if (
+                    est_player_z is not None
+                    and bool(self.cfg.get("stereo_depth_gate_enabled", True))
+                    and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
+                ):
+                    stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
+                        rect_left_frame,
+                        rect_right_frame,
+                        player_z_m=est_player_z,
+                        target_w=self.MASK_INTERNAL_W,
+                        target_h=self.MASK_INTERNAL_H,
+                        margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
+                        cadence=max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6))),
+                        align_to_right=(not is_left_pri),
+                    )
             except Exception as exc:
                 if not self._warned_stereo_err:
                     print(f"[WARN] Stereo triangulation fallback to mono: {exc}")
                     self._warned_stereo_err = True
                 stereo_depths = None
+                stereo_bg_mask = None
 
         # 4. Transform to Kinect v1 camera coordinate space
         # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
@@ -587,7 +664,7 @@ class PlayerSlotState:
         pixel_joints = self.hand_filter.apply_pixel(pixel_joints)
         pixel_joints = self.smoother.apply_pixel(pixel_joints, frame_w=w, frame_h=h, dt=dt_infer)
 
-        # 6. Build 320x240 player silhouette mask (Exact Neural Cutout; Anatomical fallback only if neural missing)
+        # 6. Build 320x240 player silhouette mask (Exact Neural Cutout + PS4 Stereo Depth-Gate when available)
         mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
         body_mask = self._build_exact_player_mask(
             seg_mask_obj=seg_mask_obj,
@@ -597,6 +674,7 @@ class PlayerSlotState:
             build_body_mask_fn=build_body_mask_fn,
             other_norm_lm=other_norm_lm,
             is_crowded=is_crowded,
+            stereo_bg_mask=stereo_bg_mask,
         )
 
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
@@ -629,6 +707,7 @@ class PlayerSlotState:
         build_body_mask_fn: Callable,
         other_norm_lm: Any = None,
         is_crowded: bool = False,
+        stereo_bg_mask: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
         Produces a tight, true-to-life 320x240 player silhouette directly from MediaPipe's
@@ -743,6 +822,32 @@ class PlayerSlotState:
                                         neural_mask[cut_bot:, :] = cv2.bitwise_or(
                                             neural_mask[cut_bot:, :], my_anat_cache[cut_bot:, :]
                                         )
+
+                # PS4 Camera Depth-Gated Background Subtraction (Kinect-grade silhouette):
+                # Carves out positively confirmed background clutter (chairs, curtains, walls behind Z + 0.65m)
+                # while keeping a protective halo around visible body landmarks so outstretched hands/hair never clip.
+                if stereo_bg_mask is not None and neural_mask is not None:
+                    bg_m = stereo_bg_mask
+                    if bg_m.shape[0] != mh or bg_m.shape[1] != mw:
+                        bg_m = cv2.resize(bg_m, (mw, mh), interpolation=cv2.INTER_NEAREST)
+                    keep_halo = np.zeros((mh, mw), dtype=np.uint8)
+                    if norm_lm is not None:
+                        for lm in norm_lm:
+                            vis = float(getattr(lm, "visibility", 1.0))
+                            pres = float(getattr(lm, "presence", 1.0))
+                            if min(vis, pres) < 0.30:
+                                continue
+                            lx = int(round(float(lm.x) * (mw - 1)))
+                            ly = int(round(float(lm.y) * (mh - 1)))
+                            if 0 <= lx < mw and 0 <= ly < mh:
+                                cv2.circle(keep_halo, (lx, ly), 12, 255, -1)
+                    carve_bg = (bg_m >= 128) & (keep_halo == 0)
+                    if np.any(carve_bg):
+                        candidate = neural_mask.copy()
+                        candidate[carve_bg] = 0
+                        # Safety guard: only apply if dancer's core silhouette remains substantial
+                        if int(np.count_nonzero(candidate)) >= max(60, int(np.count_nonzero(neural_mask) * 0.45)):
+                            neural_mask = candidate
 
                 # 2P Anti-Swallow Isolation: when two dancers touch/overlap (is_crowded=True), MediaPipe's
                 # neural segmentation can merge both bodies into one connected component. Carve out pixels

@@ -929,6 +929,46 @@ class TestAuditRegressionFixes(unittest.TestCase):
             win.deleteLater()
             app.processEvents()
 
+    def test_ps4_ui_eye_selector_removed_and_fast_shutter_uvc_control(self):
+        """UI: PS4 eye selector removed (Right Eye fixed); PS4UsbDevice sends CT_AE_PRIORITY_CONTROL=0."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from ui.gui_qt import LegacySensorQtGUI
+        from sensor.ps4_backend.usb_device import PS4UsbDevice
+        from sensor.ps4_backend.constants import (
+            CT_AE_MODE_CONTROL,
+            CT_AE_PRIORITY_CONTROL,
+            AE_PRIORITY_CONSTANT_FPS,
+            PU_POWER_LINE_FREQUENCY_CONTROL,
+            PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL,
+        )
+
+        # 1) UI check: eye selector block removed cleanly
+        app = QApplication.instance() or QApplication([])
+        win = LegacySensorQtGUI(auto_discover=False)
+        try:
+            self.assertFalse(hasattr(win, "cb_ps4_eye"))
+            self.assertFalse(hasattr(win, "block_ps_eye"))
+            self.assertFalse(hasattr(win, "_on_ps4_eye_changed"))
+        finally:
+            win.close()
+            win.deleteLater()
+            app.processEvents()
+
+        # 2) UVC ISP Fast-Shutter control check (with mocked control transfer)
+        dev = PS4UsbDevice()
+        sent = []
+        dev._uvc_set_vc_control = lambda sel, ent, payload: (sent.append((sel, ent, payload)), True)[1]
+        res = dev.apply_default_isp_controls(fast_shutter=True)
+        self.assertTrue(res["ae_mode"])
+        self.assertTrue(res["ae_priority_fast_shutter"])
+        self.assertTrue(res["powerline_60hz"])
+        self.assertTrue(res["awb"])
+        self.assertIn((CT_AE_MODE_CONTROL, dev.ct_entity_id, bytes([0x02])), sent)
+        self.assertIn((CT_AE_PRIORITY_CONTROL, dev.ct_entity_id, bytes([AE_PRIORITY_CONSTANT_FPS])), sent)
+        self.assertIn((PU_POWER_LINE_FREQUENCY_CONTROL, dev.pu_entity_id, bytes([2])), sent)
+        self.assertIn((PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL, dev.pu_entity_id, bytes([1])), sent)
+
 
 if __name__ == "__main__":
     unittest.main()

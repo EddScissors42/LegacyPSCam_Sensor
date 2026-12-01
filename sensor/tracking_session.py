@@ -296,7 +296,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     target_height = config.get("target_height_m", 1.75)
     show_hud = config.get("show_hud", True)
     camera_orientation = int(config.get("camera_orientation", 0))
-    ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
+    ps4_eye = "right"
     ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
     max_players = max(1, min(2, int(config.get("max_players", 1))))
 

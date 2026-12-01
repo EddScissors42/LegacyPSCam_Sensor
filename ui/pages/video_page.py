@@ -96,36 +96,22 @@ class UIVideoPageMixin:
         spec_badge.setProperty("class", "spec_badge")
         spec_layout = QVBoxLayout(spec_badge)
         spec_layout.setContentsMargins(12, 8, 12, 8)
-        spec_layout.setSpacing(0)
+        spec_layout.setSpacing(2)
         lbl_spec_title = QLabel("Optimized Auto Mode: 1280x800 @ 60 FPS (OV580 Stereo Vision)", spec_badge)
         lbl_spec_title.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
         )
-        spec_layout.addWidget(lbl_spec_title)
-        ps_conn_layout.addWidget(spec_badge)
-
-        # Eye Sensor Selector Block (Right Eye Default / Left Eye)
-        self.block_ps_eye = SettingBlock(
-            "CAMERA SENSOR EYE (OV9713 STEREO)",
-            "Select which lens feeds body tracking (Right Eye is the standard default).",
-            object_name="settingBlockPsEye",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            min_height=92,
-            disabled_style=True,
-            parent=self.pscam_card,
+        lbl_spec_sub = QLabel(
+            "Dual OV9713 stereo depth, fast-shutter anti-blur, depth-gated silhouette & 60 FPS latency lead active automatically.",
+            spec_badge,
         )
-        ps_eye_layout = self.block_ps_eye.content_layout
-
-        self.cb_ps4_eye = QComboBox(self.block_ps_eye)
-        self.cb_ps4_eye.setFixedHeight(32)
-        self.cb_ps4_eye.addItems(["Right Eye (Default)", "Left Eye"])
-        curr_eye = str(self.cfg.get("ps4_eye", "right")).strip().lower()
-        self.cb_ps4_eye.setCurrentIndex(1 if curr_eye == "left" else 0)
-        self.cb_ps4_eye.currentIndexChanged.connect(self._on_ps4_eye_changed)
-        ps_eye_layout.addWidget(self.cb_ps4_eye)
-
-        ps_conn_layout.addWidget(self.block_ps_eye)
+        lbl_spec_sub.setWordWrap(True)
+        lbl_spec_sub.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+        spec_layout.addWidget(lbl_spec_title)
+        spec_layout.addWidget(lbl_spec_sub)
+        ps_conn_layout.addWidget(spec_badge)
 
         layout.addWidget(self.pscam_card)
 

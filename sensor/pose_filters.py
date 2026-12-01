@@ -1227,13 +1227,13 @@ class SkeletonCalibrator:
         self.camera_pitch_rad = 0.0
         self._pitch_samples = []
 
-    def observe_camera_pitch(self, joints) -> bool:
+    def observe_camera_pitch(self, joints, stereo_depths=None) -> bool:
         """
         Continuously estimates camera tilt angle (pitch around X) from clean upright standing frames
         so a high TV-mounted or low desk-mounted camera produces a gravity-level Kinect skeleton
         aligned with `vFloorClipPlane = (0, 1, 0, 0)`.
-        Converges via median over the first 40 upright samples, then refines continuously (alpha=0.01)
-        on clean full-body standing frames so minor mount shifts self-correct mid-session.
+        When PlayStation 4 Camera `stereo_depths` include both shoulders and ankles (or hips),
+        prefers true physical dual-sensor metric Z difference for exact TV-mount pitch leveling.
         """
         if not joints or len(joints) < 20:
             return False
@@ -1255,20 +1255,36 @@ class SkeletonCalibrator:
             ank_l[3] >= 0.55 and ank_r[3] >= 0.55
             and abs(ank_l[1] - ank_r[1]) <= 0.12
         )
-        if use_full:
-            base_y = (ank_l[1] + ank_r[1]) * 0.5
-            base_z = (ank_l[2] + ank_r[2]) * 0.5
-            dy_k = -(sh_c[1] - base_y)
-            if dy_k < 0.85:
-                return False
-            dz_k = (sh_c[2] - base_z) * depth_gain
-        else:
-            if len(self._pitch_samples) >= 40:
-                return False
-            dy_k = -(sh_c[1] - hip[1])
-            if dy_k < 0.35:
-                return False
-            dz_k = (sh_c[2] - hip[2]) * depth_gain
+        used_stereo_pitch = False
+        if stereo_depths and use_full:
+            # Metric Stereo Auto-Pitch (PS4 Camera exclusive): measure true vertical vs depth slope
+            # between triangulated shoulders and ankles in physical meters.
+            sh_zs = [stereo_depths[j][2] for j in (2, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            sh_ys = [stereo_depths[j][1] for j in (2, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            ank_zs = [stereo_depths[j][2] for j in (14, 18) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            ank_ys = [stereo_depths[j][1] for j in (14, 18) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            if sh_zs and len(ank_zs) == 2:
+                dy_s = float(np.median(sh_ys)) - float(np.median(ank_ys))
+                if dy_s >= 0.85:
+                    dy_k = dy_s
+                    dz_k = float(np.median(sh_zs)) - float(np.median(ank_zs))
+                    used_stereo_pitch = True
+
+        if not used_stereo_pitch:
+            if use_full:
+                base_y = (ank_l[1] + ank_r[1]) * 0.5
+                base_z = (ank_l[2] + ank_r[2]) * 0.5
+                dy_k = -(sh_c[1] - base_y)
+                if dy_k < 0.85:
+                    return False
+                dz_k = (sh_c[2] - base_z) * depth_gain
+            else:
+                if len(self._pitch_samples) >= 40:
+                    return False
+                dy_k = -(sh_c[1] - hip[1])
+                if dy_k < 0.35:
+                    return False
+                dz_k = (sh_c[2] - hip[2]) * depth_gain
 
         raw_pitch = math.atan2(dz_k, dy_k)
         # Reject extreme bends/squats (> 26 deg); clamp accepted camera tilt to +-22 deg
@@ -1488,19 +1504,25 @@ class SkeletonCalibrator:
             accepted = False
             if stereo_depths and raw_torso_z is not None and j_limb in stereo_depths:
                 _, _, lz, lconf = stereo_depths[j_limb]
-                if lconf >= 0.72 and 0.6 <= lz <= 4.5:
+                # Allow stereo arm rescue (lconf >= 0.52) when primary-eye visibility is degraded (< 0.52)
+                is_rescued = joints[j_limb][3] < 0.52
+                min_lconf = 0.52 if is_rescued else 0.72
+                if lconf >= min_lconf and 0.6 <= lz <= 4.5:
                     rel_stereo_dz = float(lz) - raw_torso_z
                     if -0.68 <= rel_stereo_dz <= 0.45:
                         rel_mono_dz = (joints[j_limb][2] - origin_z) * scale * depth_gain
                         diff_z = rel_stereo_dz - rel_mono_dz
-                        if abs(diff_z) <= 0.30:
+                        max_diff_z = 0.42 if is_rescued else 0.30
+                        if abs(diff_z) <= max_diff_z:
                             accepted = True
                             self._stereo_limb_streak[j_limb] += 1
-                            if self._stereo_limb_streak[j_limb] >= 2:
-                                target_corr = float(np.clip(diff_z * 0.32, -0.10, 0.10))
+                            req_streak = 1 if is_rescued else 2
+                            if self._stereo_limb_streak[j_limb] >= req_streak:
+                                gain_corr = 0.45 if is_rescued else 0.32
+                                target_corr = float(np.clip(diff_z * gain_corr, -0.14 if is_rescued else -0.10, 0.14 if is_rescued else 0.10))
                                 prev_c = self._stereo_limb_corr[j_limb]
-                                step_c = max(-0.018, min(0.018, target_corr - prev_c))
-                                self._stereo_limb_corr[j_limb] = prev_c + 0.28 * step_c
+                                step_c = max(-0.024, min(0.024, target_corr - prev_c))
+                                self._stereo_limb_corr[j_limb] = prev_c + 0.32 * step_c
             if not accepted:
                 self._stereo_limb_streak[j_limb] = 0
                 self._stereo_limb_corr[j_limb] *= 0.85
@@ -1516,7 +1538,7 @@ class SkeletonCalibrator:
 
         # Continuous camera pitch & floor-plane leveling (aligns tilted TV/desk cameras to vFloorClipPlane +Y)
         if self.cfg.get('camera_pitch_compensation', True):
-            self.observe_camera_pitch(joints)
+            self.observe_camera_pitch(joints, stereo_depths=stereo_depths)
         pitch_rad = self.camera_pitch_rad if self.cfg.get('camera_pitch_compensation', True) else 0.0
         apply_pitch = abs(pitch_rad) > 1e-4
         if apply_pitch:

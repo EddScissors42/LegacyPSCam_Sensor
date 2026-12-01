@@ -24,7 +24,9 @@ from .constants import (
     VS_PROBE_CONTROL,
     VS_COMMIT_CONTROL,
     CT_AE_MODE_CONTROL,
+    CT_AE_PRIORITY_CONTROL,
     AE_MODE_AUTO,
+    AE_PRIORITY_CONSTANT_FPS,
     PU_BRIGHTNESS_CONTROL,
     PU_CONTRAST_CONTROL,
     PU_GAIN_CONTROL,
@@ -389,26 +391,34 @@ class PS4UsbDevice:
                 self._recover_control_pipe()
         return bool(ok)
 
-    def apply_default_isp_controls(self) -> None:
+    def apply_default_isp_controls(self, fast_shutter: bool = True) -> dict:
         """
         Applies hardware-verified ISP controls on Interface 0 (VideoControl):
         - Camera Terminal Auto-Exposure (CT_AE_MODE_CONTROL = 0x02)
+        - Camera Terminal Constant-FPS AE Priority (CT_AE_PRIORITY_CONTROL = 0x00, Fast-Shutter Anti-Blur)
         - Processing Unit 60Hz Powerline Anti-Flicker (PU_POWER_LINE_FREQUENCY_CONTROL = 2)
         - Processing Unit Auto White Balance (PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL = 1)
         """
+        applied = {"ae_mode": False, "ae_priority_fast_shutter": False, "powerline_60hz": False, "awb": False}
         if self.ct_entity_id:
-            self._uvc_set_vc_control(
+            applied["ae_mode"] = self._uvc_set_vc_control(
                 CT_AE_MODE_CONTROL, self.ct_entity_id, bytes([AE_MODE_AUTO])
             )
+            if fast_shutter:
+                # Constant-framerate priority prevents OV580 from dropping shutter below 1/60s in dim rooms
+                applied["ae_priority_fast_shutter"] = self._uvc_set_vc_control(
+                    CT_AE_PRIORITY_CONTROL, self.ct_entity_id, bytes([AE_PRIORITY_CONSTANT_FPS])
+                )
         if self.pu_entity_id:
             # Powerline frequency: 2 = 60 Hz anti-flicker
-            self._uvc_set_vc_control(
+            applied["powerline_60hz"] = self._uvc_set_vc_control(
                 PU_POWER_LINE_FREQUENCY_CONTROL, self.pu_entity_id, bytes([2])
             )
             # Auto White Balance: 1 = enabled
-            self._uvc_set_vc_control(
+            applied["awb"] = self._uvc_set_vc_control(
                 PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL, self.pu_entity_id, bytes([1])
             )
+        return applied
 
     def set_gain(self, gain_0_to_8: int) -> bool:
         """

@@ -1709,6 +1709,81 @@ class TestTrackingMath(unittest.TestCase):
             f"Coherent anatomical sharp attack ({step_coh:.4f}m) must open far faster than isolated twitch ({step_noise:.4f}m)",
         )
 
+    def test_ps4_exclusive_depth_gate_arm_rescue_stereo_pitch_and_velocity_lead(self):
+        """PS4 Camera exclusives: cached depth-gated mask, occluded arm rescue, stereo auto-pitch, and 60 FPS lead."""
+        from types import SimpleNamespace
+        import numpy as np
+        from sensor.stereo_matcher import StereoDepthEngine
+        from sensor.player_slot import PlayerSlotState
+        from sensor.pose_filters import SkeletonCalibrator
+
+        # 1) Velocity-Lead activates ONLY on PS4 Camera @ >= 50 FPS (0 ms on webcam / phone_cam)
+        slot_ps4 = PlayerSlotState(0, cfg={"camera_mode": "pscam", "pscam_preset": "1280x800 @ 60 FPS"})
+        slot_web = PlayerSlotState(0, cfg={"camera_mode": "webcam", "webcam_preset": "640x480 @ 30 FPS"})
+        self.assertAlmostEqual(slot_ps4.smoother.latency_lead_sec, 0.014, delta=1e-4)
+        self.assertAlmostEqual(slot_web.smoother.latency_lead_sec, 0.0, delta=1e-6)
+
+        # 2) Metric Stereo Auto-Pitch tilts camera_pitch_rad toward true dual-sensor slope
+        cal = SkeletonCalibrator(target_height_m=1.75)
+        upright = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+        upright[0] = (0.0, 0.0, 2.0, 0.95)
+        upright[2] = (0.0, -0.50, 2.0, 0.95)
+        upright[3] = (0.0, -0.75, 2.0, 0.95)
+        upright[4] = (-0.20, -0.50, 2.0, 0.95)
+        upright[8] = (0.20, -0.50, 2.0, 0.95)
+        upright[14] = (-0.12, 0.85, 2.0, 0.95)
+        upright[18] = (0.12, 0.85, 2.0, 0.95)
+        # Simulate TV-mounted PS4 Camera tilted downward ~12 deg: ankles farther (+0.28m Z) than shoulders
+        stereo_tilted = {
+            2: (0.0, 0.55, 2.00, 0.90),
+            4: (-0.20, 0.55, 2.00, 0.90),
+            8: (0.20, 0.55, 2.00, 0.90),
+            14: (-0.12, -0.75, 2.28, 0.90),
+            18: (0.12, -0.75, 2.28, 0.90),
+        }
+        for _ in range(16):
+            cal.observe_camera_pitch(upright, stereo_depths=stereo_tilted)
+        self.assertLess(cal.camera_pitch_deg, -4.0, f"Stereo Auto-Pitch must converge to downward tilt, got {cal.camera_pitch_deg:.2f} deg")
+
+        # 3) Dual-Eye Occluded Arm Rescue recovers Z of a degraded-visibility wrist (conf=0.35)
+        eng = StereoDepthEngine()
+        rng = np.random.default_rng(42)
+        tex_r = rng.integers(30, 220, size=(400, 640), dtype=np.uint8)
+        # Shift a textured arm patch at Z=1.8m -> disp = (fx * B) / Z
+        eng.calibrator.update_resolution(640, 400)
+        disp_arm = int(round((eng.calibrator.fx * eng.baseline_m) / 1.80))
+        tex_l = np.zeros_like(tex_r)
+        tex_l[:, disp_arm:] = tex_r[:, :-disp_arm]
+        joints_2d = {10: (300.0, 200.0, 0.35)}  # Degraded primary-eye visibility right wrist
+        rescued = eng.rescue_occluded_arm_depth(tex_l, tex_r, joints_2d, existing_depths={}, parent_z_m=1.95)
+        self.assertIn(10, rescued, "Occluded wrist with conf=0.35 must be rescued via secondary eye")
+        self.assertAlmostEqual(rescued[10][2], 1.80, delta=0.12)
+
+        # 4) Cached Depth-Gated Background Mask reuses cache across cadence ticks and carves far clutter
+        bg1 = eng.compute_confirmed_background_mask_cached(tex_l, tex_r, player_z_m=1.80, cadence=4)
+        bg2 = eng.compute_confirmed_background_mask_cached(tex_l, tex_r, player_z_m=1.80, cadence=4)
+        self.assertIsNotNone(bg1)
+        self.assertIs(bg1, bg2, "Cadenced background mask must reuse cached array on intermediate ticks")
+
+        # Verify _build_exact_player_mask removes confirmed background clutter while keeping dancer core
+        seg_prob = np.zeros((240, 320), dtype=np.float32)
+        seg_prob[40:200, 120:200] = 0.90  # Dancer core
+        seg_prob[60:180, 20:122] = 0.85   # Background chair touching dancer's edge
+        fake_bg = np.zeros((240, 320), dtype=np.uint8)
+        fake_bg[50:190, 15:110] = 255     # Stereo confirmed far background chair
+        lms = [SimpleNamespace(x=0.50, y=0.50, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+        seg_obj = SimpleNamespace(numpy_view=lambda: seg_prob)
+        mask_out = slot_ps4._build_exact_player_mask(
+            seg_mask_obj=seg_obj,
+            norm_lm=lms,
+            mw=320,
+            mh=240,
+            build_body_mask_fn=lambda *a, **k: np.zeros((240, 320), dtype=np.uint8),
+            stereo_bg_mask=fake_bg,
+        )
+        self.assertGreater(int(np.count_nonzero(mask_out[80:160, 130:190])), 2000, "Dancer core must stay intact")
+        self.assertEqual(int(np.count_nonzero(mask_out[80:160, 25:80])), 0, "Confirmed background chair must be carved out")
+
 
 if __name__ == "__main__":
     unittest.main()

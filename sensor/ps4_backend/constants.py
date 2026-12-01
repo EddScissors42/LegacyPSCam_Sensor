@@ -81,7 +81,10 @@ VS_COMMIT_CONTROL = 0x0200
 
 # UVC Camera Terminal & Processing Unit Control Selectors
 CT_AE_MODE_CONTROL = 0x02
+CT_AE_PRIORITY_CONTROL = 0x03
+CT_EXPOSURE_TIME_ABSOLUTE_CONTROL = 0x04
 AE_MODE_AUTO = 0x02
+AE_PRIORITY_CONSTANT_FPS = 0x00  # Locks fast shutter (<= 1/60s at 60 FPS) to prevent hand motion blur
 
 PU_BRIGHTNESS_CONTROL = 0x02
 PU_CONTRAST_CONTROL = 0x03
