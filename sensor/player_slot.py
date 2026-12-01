@@ -824,28 +824,40 @@ class PlayerSlotState:
                                         )
 
                 # PS4 Camera Depth-Gated Background Subtraction (Kinect-grade silhouette):
-                # Carves out positively confirmed background clutter (chairs, curtains, walls behind Z + 0.65m)
-                # while keeping a protective halo around visible body landmarks so outstretched hands/hair never clip.
-                if stereo_bg_mask is not None and neural_mask is not None:
+                # Carves out ONLY external background leaks (chairs/curtains/walls outside the dancer's
+                # full anatomical torso+limbs envelope) so noisy SGBM patches on solid shirts/pants
+                # can NEVER poke empty squares/holes inside the dancer's silhouette.
+                if stereo_bg_mask is not None and neural_mask is not None and norm_lm is not None:
                     bg_m = stereo_bg_mask
                     if bg_m.shape[0] != mh or bg_m.shape[1] != mw:
-                        bg_m = cv2.resize(bg_m, (mw, mh), interpolation=cv2.INTER_NEAREST)
-                    keep_halo = np.zeros((mh, mw), dtype=np.uint8)
-                    if norm_lm is not None:
-                        for lm in norm_lm:
-                            vis = float(getattr(lm, "visibility", 1.0))
-                            pres = float(getattr(lm, "presence", 1.0))
-                            if min(vis, pres) < 0.30:
-                                continue
-                            lx = int(round(float(lm.x) * (mw - 1)))
-                            ly = int(round(float(lm.y) * (mh - 1)))
-                            if 0 <= lx < mw and 0 <= ly < mh:
-                                cv2.circle(keep_halo, (lx, ly), 12, 255, -1)
-                    carve_bg = (bg_m >= 128) & (keep_halo == 0)
+                        bg_m = cv2.resize(bg_m, (mw, mh), interpolation=cv2.INTER_LINEAR)
+                    if my_anat_cache is None:
+                        my_anat_cache = build_body_mask_fn(norm_lm, mw, mh)
+                    keep_body = (
+                        cv2.dilate(my_anat_cache, self._ELLIPSE_15X15, iterations=1)
+                        if my_anat_cache is not None
+                        else np.zeros((mh, mw), dtype=np.uint8)
+                    )
+                    for lm in norm_lm:
+                        vis = float(getattr(lm, "visibility", 1.0))
+                        pres = float(getattr(lm, "presence", 1.0))
+                        if min(vis, pres) < 0.30:
+                            continue
+                        lx = int(round(float(lm.x) * (mw - 1)))
+                        ly = int(round(float(lm.y) * (mh - 1)))
+                        if 0 <= lx < mw and 0 <= ly < mh:
+                            cv2.circle(keep_body, (lx, ly), 12, 255, -1)
+                    carve_bg = (bg_m >= 128) & (keep_body < 64)
                     if np.any(carve_bg):
                         candidate = neural_mask.copy()
                         candidate[carve_bg] = 0
-                        # Safety guard: only apply if dancer's core silhouette remains substantial
+                        # Fill any accidental enclosed internal pockets and keep core intact
+                        contours, _ = cv2.findContours(candidate, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                        if contours:
+                            filled = np.zeros_like(candidate)
+                            cv2.drawContours(filled, contours, -1, 255, thickness=cv2.FILLED)
+                            # Only restore pixels that were originally inside neural_mask (preserves real arm/leg gaps)
+                            candidate = cv2.bitwise_and(filled, neural_mask)
                         if int(np.count_nonzero(candidate)) >= max(60, int(np.count_nonzero(neural_mask) * 0.45)):
                             neural_mask = candidate
 

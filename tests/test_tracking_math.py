@@ -1765,23 +1765,30 @@ class TestTrackingMath(unittest.TestCase):
         self.assertIsNotNone(bg1)
         self.assertIs(bg1, bg2, "Cadenced background mask must reuse cached array on intermediate ticks")
 
-        # Verify _build_exact_player_mask removes confirmed background clutter while keeping dancer core
+        # Verify _build_exact_player_mask removes external background clutter WITHOUT poking holes inside torso
         seg_prob = np.zeros((240, 320), dtype=np.float32)
         seg_prob[40:200, 120:200] = 0.90  # Dancer core
         seg_prob[60:180, 20:122] = 0.85   # Background chair touching dancer's edge
         fake_bg = np.zeros((240, 320), dtype=np.uint8)
-        fake_bg[50:190, 15:110] = 255     # Stereo confirmed far background chair
+        fake_bg[50:190, 15:110] = 255     # Stereo confirmed far background chair (external)
+        fake_bg[100:130, 145:175] = 255   # False SGBM noise square right in the middle of a solid shirt!
         lms = [SimpleNamespace(x=0.50, y=0.50, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
         seg_obj = SimpleNamespace(numpy_view=lambda: seg_prob)
+        anat_torso = np.zeros((240, 320), dtype=np.uint8)
+        anat_torso[45:195, 128:192] = 255
         mask_out = slot_ps4._build_exact_player_mask(
             seg_mask_obj=seg_obj,
             norm_lm=lms,
             mw=320,
             mh=240,
-            build_body_mask_fn=lambda *a, **k: np.zeros((240, 320), dtype=np.uint8),
+            build_body_mask_fn=lambda *a, **k: anat_torso.copy(),
             stereo_bg_mask=fake_bg,
         )
         self.assertGreater(int(np.count_nonzero(mask_out[80:160, 130:190])), 2000, "Dancer core must stay intact")
+        self.assertEqual(
+            int(np.count_nonzero(mask_out[100:130, 145:175])), 30 * 30,
+            "SGBM noise square inside torso must NEVER poke an empty square hole inside the dancer silhouette",
+        )
         self.assertEqual(int(np.count_nonzero(mask_out[80:160, 25:80])), 0, "Confirmed background chair must be carved out")
 
 

@@ -581,10 +581,11 @@ class StereoDepthEngine:
             else:
                 bg_mask = is_bg.astype(np.uint8) * 255
 
-            bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-            bg_mask = cv2.dilate(bg_mask, np.ones((3, 3), np.uint8), iterations=1)
+            # Clean isolated SGBM noise speckles and smooth edges before upscaling (prevents blocky cutouts)
+            bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
             if (inter_w, inter_h) != (target_w, target_h):
-                bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_NEAREST)
+                bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
 
             self._bg_mask_cache = bg_mask
             self._bg_mask_ref_z = pz
