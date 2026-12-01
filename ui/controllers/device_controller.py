@@ -45,10 +45,12 @@ class DeviceController:
         """Starts the local HTTPS/WSS server for smartphone camera if not running."""
         import sensor
         srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
-        if not srv.running:
+        just_started = not srv.running
+        if just_started:
             srv.start()
         w, h, fps = parse_preset(self.cfg.get("phone_cam_preset", "640x480 @ 30 FPS"))
-        lens = str(self.cfg.get("phone_cam_lens", "user")).strip().lower()
+        # Preserve the live lens chosen on the phone while a client is connected
+        lens = str(self.cfg.get("phone_cam_lens", "user")).strip().lower() if (just_started or not srv.is_client_connected) else None
         srv.configure_stream(width=w, height=h, fps=fps, lens=lens)
         return srv
 

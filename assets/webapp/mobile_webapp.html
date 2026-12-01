@@ -56,15 +56,16 @@
   }
   video { width: 100%; height: 100%; object-fit: cover; }
   video.mirrored { transform: scaleX(-1); }
-  /* Shrinks decoder surface behind OLED overlay during Auto-Dim while keeping a compositor-active
-     64x48 surface so Android Chrome / iOS Safari never throttle requestVideoFrameCallback to 12-15 FPS */
+  /* Keeps a tiny compositor-active 64x48 surface above #oledOverlay during Auto-Dim so
+     Chromium/Blink Occlusion Tracker and iOS Safari never throttle requestVideoFrameCallback */
   video.video-eco-hidden {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
     width: 64px !important;
     height: 48px !important;
-    opacity: 0.02 !important;
+    opacity: 0.015 !important;
+    z-index: 10000 !important;
     transform: none !important;
     pointer-events: none !important;
   }
@@ -347,10 +348,12 @@ async function applyStandbyFpsThrottle(isStandby) {
     const track = stream.getVideoTracks()[0];
     if (!track || typeof track.applyConstraints !== "function") return false;
     if (isStandby) {
-      await track.applyConstraints({ frameRate: { ideal: 12, max: targetFps } });
+      // Do NOT throttle hardware frameRate down to 12 FPS on mobile: Android Camera2 HAL
+      // frequently locks its AE FPS range at [10, 15] and refuses to return to 30 FPS on wake.
+      // Standby already stops all canvas/JPEG/Wi-Fi work and powers off the sensor after STANDBY_SLEEP_MS.
       return true;
     } else {
-      // Request full target FPS without strict `min` first (avoids Android Chrome OverconstrainedError)
+      // Ensure full target FPS without strict `min` first (avoids Android Chrome OverconstrainedError)
       try {
         await track.applyConstraints({ frameRate: { ideal: targetFps, max: targetFps } });
       } catch (e1) {
@@ -358,7 +361,7 @@ async function applyStandbyFpsThrottle(isStandby) {
           await track.applyConstraints({ frameRate: { ideal: targetFps } });
         } catch (e2) {}
       }
-      // Verify hardware camera actually left standby FPS; if stuck <= 22 FPS on mobile HAL, reopen track cleanly
+      // Verify hardware camera actually reports full FPS; if stuck below target on mobile HAL, reopen track cleanly
       const s = track.getSettings ? track.getSettings() : {};
       const actualFps = Number(s.frameRate || 0);
       if (actualFps > 0 && actualFps < Math.min(24, targetFps - 4)) {
@@ -439,23 +442,29 @@ async function startCamera() {
   if (manualDisconnect || mySeq !== camStartSeq) return;
 
   // 2. Build progressive constraints:
-  // Strictly cap sensor width/height to targetW x targetH FIRST so Android Camera2 HAL negotiates
-  // native 640x480 VGA instead of burning 3x ISP power capturing 1280x720 HD!
+  // Always negotiate full targetFps (never 15 FPS) so Android Camera2 HAL does not lock AE at 12-15 FPS.
+  // Account for portrait orientation (phone held vertically while scanning QR) so strict maxW/maxH
+  // never trigger OverconstrainedError and fall back to slow 1080p streams without frameRate constraints.
   const candidateConstraints = [];
-  const strictMaxW = Math.max(320, targetW);
-  const strictMaxH = Math.max(240, targetH);
+  const isPortraitView = window.innerHeight > window.innerWidth;
+  const baseMaxW = Math.max(320, targetW);
+  const baseMaxH = Math.max(240, targetH);
+  const strictMaxW = isPortraitView ? Math.max(baseMaxW, baseMaxH) : baseMaxW;
+  const strictMaxH = isPortraitView ? Math.max(baseMaxW, baseMaxH) : baseMaxH;
+  const idealW = isPortraitView ? Math.min(baseMaxW, baseMaxH) : baseMaxW;
+  const idealH = isPortraitView ? Math.max(baseMaxW, baseMaxH) : baseMaxH;
   const relaxedMaxW = Math.max(1280, targetW);
-  const relaxedMaxH = Math.max(720, targetH);
-  const reqFps = streamingActive ? targetFps : Math.min(15, targetFps);
-  const minFps = streamingActive ? Math.min(20, targetFps) : 10;
+  const relaxedMaxH = Math.max(1280, targetH);
+  const reqFps = targetFps;
+  const minFps = Math.min(24, targetFps);
 
   if (targetDeviceId) {
     candidateConstraints.push({
       audio: false,
       video: {
         deviceId: { exact: targetDeviceId },
-        width: { ideal: strictMaxW, max: strictMaxW },
-        height: { ideal: strictMaxH, max: strictMaxH },
+        width: { ideal: idealW, max: strictMaxW },
+        height: { ideal: idealH, max: strictMaxH },
         frameRate: { min: minFps, ideal: reqFps, max: targetFps }
       }
     });
@@ -463,8 +472,8 @@ async function startCamera() {
       audio: false,
       video: {
         deviceId: { exact: targetDeviceId },
-        width: { ideal: strictMaxW, max: strictMaxW },
-        height: { ideal: strictMaxH, max: strictMaxH },
+        width: { ideal: idealW, max: strictMaxW },
+        height: { ideal: idealH, max: strictMaxH },
         frameRate: { ideal: reqFps }
       }
     });
@@ -472,8 +481,15 @@ async function startCamera() {
       audio: false,
       video: {
         deviceId: { exact: targetDeviceId },
-        width: { ideal: targetW, max: relaxedMaxW },
-        height: { ideal: targetH, max: relaxedMaxH },
+        width: { ideal: idealW, max: relaxedMaxW },
+        height: { ideal: idealH, max: relaxedMaxH },
+        frameRate: { ideal: reqFps }
+      }
+    });
+    candidateConstraints.push({
+      audio: false,
+      video: {
+        deviceId: { exact: targetDeviceId },
         frameRate: { ideal: reqFps }
       }
     });
@@ -490,8 +506,8 @@ async function startCamera() {
     audio: false,
     video: {
       facingMode: { ideal: facingMode },
-      width: { ideal: strictMaxW, max: strictMaxW },
-      height: { ideal: strictMaxH, max: strictMaxH },
+      width: { ideal: idealW, max: strictMaxW },
+      height: { ideal: idealH, max: strictMaxH },
       frameRate: { min: minFps, ideal: reqFps, max: targetFps }
     }
   });
@@ -501,38 +517,40 @@ async function startCamera() {
     audio: false,
     video: {
       facingMode: { ideal: facingMode },
-      width: { ideal: strictMaxW, max: strictMaxW },
-      height: { ideal: strictMaxH, max: strictMaxH },
+      width: { ideal: idealW, max: strictMaxW },
+      height: { ideal: idealH, max: strictMaxH },
       frameRate: { ideal: reqFps }
     }
   });
 
-  // Fallback with relaxed max (1280x720) if device HAL only exposes HD modes
+  // Fallback with relaxed max (1280px) if device HAL only exposes HD modes
   candidateConstraints.push({
     audio: false,
     video: {
       facingMode: { ideal: facingMode },
-      width: { ideal: targetW, max: relaxedMaxW },
-      height: { ideal: targetH, max: relaxedMaxH },
+      width: { ideal: idealW, max: relaxedMaxW },
+      height: { ideal: idealH, max: relaxedMaxH },
       frameRate: { ideal: reqFps }
     }
   });
 
-  // Direct string facingMode + ideal resolution
+  // Direct string facingMode + ideal resolution + ideal FPS
   candidateConstraints.push({
     audio: false,
     video: {
       facingMode: facingMode,
-      width: { ideal: targetW },
-      height: { ideal: targetH }
+      width: { ideal: idealW },
+      height: { ideal: idealH },
+      frameRate: { ideal: reqFps }
     }
   });
 
-  // Ideal facingMode alone
+  // Ideal facingMode + ideal FPS
   candidateConstraints.push({
     audio: false,
     video: {
-      facingMode: { ideal: facingMode }
+      facingMode: { ideal: facingMode },
+      frameRate: { ideal: reqFps }
     }
   });
 
@@ -780,15 +798,53 @@ function sendEdgeMetricsPacket(metricsPayload) {
 }
 
 const MAX_WS_BUFFERED = 128 * 1024; // 128 KB backpressure window (prevents Android Chrome Mojo IPC stalls)
+const MAX_RECONNECT_ATTEMPTS = 6;
 let encodingInProgress = false;
 let videoFrameCallbackId = null;
 let lastCaptureTs = 0;
+let lastBpDropTs = 0;
+let lastWsRxTs = 0;
 let avgEncodeMs = 12;
 let avgDrawMs = 2;
 let camFrameCount = 0;
 let displayCamFps = 0;
 let thermalStressTicks = 0;
 let thermalReliefTicks = 0;
+let lowCamFpsTicks = 0;
+let camFpsRecoveredOnce = false;
+let offscreenCanvas = null;
+let offscreenCtx = null;
+let offscreenSupported = (
+  typeof OffscreenCanvas === "function" &&
+  typeof OffscreenCanvas.prototype.convertToBlob === "function"
+);
+
+function getEncoderTarget(outW, outH) {
+  if (offscreenSupported) {
+    try {
+      if (!offscreenCanvas) {
+        offscreenCanvas = new OffscreenCanvas(outW, outH);
+        offscreenCtx = offscreenCanvas.getContext("2d", { alpha: false });
+      }
+      if (offscreenCtx) {
+        if (offscreenCanvas.width !== outW || offscreenCanvas.height !== outH) {
+          offscreenCanvas.width = outW;
+          offscreenCanvas.height = outH;
+        }
+        return { canvas: offscreenCanvas, context: offscreenCtx, isOffscreen: true };
+      }
+    } catch (e) {
+      offscreenSupported = false;
+      offscreenCanvas = null;
+      offscreenCtx = null;
+    }
+  }
+  if (canvasEl.width !== outW || canvasEl.height !== outH) {
+    canvasEl.width = outW;
+    canvasEl.height = outH;
+  }
+  return { canvas: canvasEl, context: ctx, isOffscreen: false };
+}
 
 function canUseVideoFrameCallback() {
   return !!(videoEl && typeof videoEl.requestVideoFrameCallback === "function");
@@ -831,31 +887,31 @@ function captureTick() {
 }
 
 function runThermalGovernor(targetInterval) {
-  // Adaptive Thermal Governor: prefer lowering JPEG quality first so the phone keeps feeding
-  // Just Dance's 30 FPS Kinect scorer without starvation; only step down FPS if encode time
-  // genuinely exceeds the full frame budget (~33ms at 30 FPS).
+  // Adaptive Thermal Governor: lower JPEG quality first so the phone keeps feeding
+  // Just Dance's 30 FPS Kinect scorer without starvation; encodingInProgress already provides
+  // natural 1:1 backpressure without half-rate aliasing, so only cap effectiveFps under severe thermal load (>58ms).
   const minQ = coolMode ? 0.30 : 0.34;
   const maxQ = coolMode ? 0.44 : 0.54;
 
   if (avgEncodeMs > targetInterval * 0.85) {
     jpegQuality = Math.max(minQ, +(jpegQuality - 0.03).toFixed(2));
   }
-  if (avgEncodeMs > targetInterval * 0.98) {
+  if (avgEncodeMs > Math.max(58, targetInterval * 1.65)) {
     thermalStressTicks++;
     thermalReliefTicks = 0;
     if (thermalStressTicks >= 4) {
       thermalStressTicks = 0;
       if (effectiveFps > 24) effectiveFps = 24;
       else if (effectiveFps > 20) effectiveFps = 20;
-      else if (avgEncodeMs > 55 && effectiveFps > 15) effectiveFps = 15;
+      else if (avgEncodeMs > 75 && effectiveFps > 15) effectiveFps = 15;
     }
-  } else if (avgEncodeMs < targetInterval * 0.65 && ws && ws.bufferedAmount < 49152) {
+  } else if (avgEncodeMs < targetInterval * 0.70 && ws && ws.bufferedAmount < 49152) {
     jpegQuality = Math.min(maxQ, +(jpegQuality + 0.01).toFixed(2));
     thermalReliefTicks++;
     thermalStressTicks = 0;
-    if (thermalReliefTicks >= 4 && effectiveFps < targetFps) {
+    if (thermalReliefTicks >= 3 && effectiveFps < targetFps) {
       thermalReliefTicks = 0;
-      effectiveFps = Math.min(targetFps, effectiveFps + 4);
+      effectiveFps = Math.min(targetFps, effectiveFps + 5);
     }
   } else {
     thermalStressTicks = Math.max(0, thermalStressTicks - 1);
@@ -869,15 +925,25 @@ function processCaptureFrame(now, onDone) {
 
   const activeCapFps = Math.max(15, Math.min(targetFps, effectiveFps));
   const targetInterval = Math.max(14, Math.floor(1000 / activeCapFps));
-  // Respect effective FPS cap with 2ms tolerance to avoid beat-frequency frame drops
-  if (lastCaptureTs > 0 && (now - lastCaptureTs) < (targetInterval - 2)) {
+  // Avoid beat-frequency half-rate drops (30 -> 15 FPS) when hardware camera is already running near targetFps:
+  // only apply a software frame-interval gate when down-stepping a 60 FPS sensor or when governor capped effectiveFps.
+  const useRvfc = canUseVideoFrameCallback();
+  const needSoftwareRateGate = (
+    !useRvfc ||
+    activeCapFps < targetFps ||
+    (displayCamFps > targetFps + 5)
+  );
+  if (needSoftwareRateGate && lastCaptureTs > 0 && (now - lastCaptureTs) < Math.floor(targetInterval * 0.78)) {
     return false;
   }
 
   // Backpressure guard: allow 1-2 frames in flight, drop only if Wi-Fi queue is genuinely congested
   const minQ = coolMode ? 0.30 : 0.34;
   if (ws.bufferedAmount > MAX_WS_BUFFERED) {
-    jpegQuality = Math.max(minQ, +(jpegQuality - 0.03).toFixed(2));
+    if (now - lastBpDropTs >= 400) {
+      lastBpDropTs = now;
+      jpegQuality = Math.max(minQ, +(jpegQuality - 0.03).toFixed(2));
+    }
     return false;
   }
 
@@ -887,57 +953,83 @@ function processCaptureFrame(now, onDone) {
   const srcW = videoEl.videoWidth;
   const srcH = videoEl.videoHeight;
   const [outW, outH] = computeScaledDimensions(srcW, srcH);
-  if (canvasEl.width !== outW || canvasEl.height !== outH) {
-    canvasEl.width = outW;
-    canvasEl.height = outH;
-  }
+  const enc = getEncoderTarget(outW, outH);
 
   encodingInProgress = true;
-  // Watchdog: recover automatically if a browser stalls canvasEl.toBlob without firing callback
+  // Watchdog: recover automatically if a browser stalls JPEG blob encoding without firing callback
   const encodeWatchdog = setTimeout(() => {
     if (myGen === captureGen && encodingInProgress) {
       encodingInProgress = false;
     }
   }, 4000);
+
+  const finishBlob = (blob) => {
+    clearTimeout(encodeWatchdog);
+    if (myGen !== captureGen) return;
+    encodingInProgress = false;
+    const encodeMs = performance.now() - t0;
+    avgEncodeMs = avgEncodeMs * 0.8 + encodeMs * 0.2;
+
+    if (blob && streamingActive && !manualDisconnect && !document.hidden && ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_WS_BUFFERED * 2) {
+      if (wsSendSafe(blob)) {
+        sentFrames++;
+      }
+      const tickNow = performance.now();
+      if (tickNow - lastFpsTick >= 1000) {
+        const dt = tickNow - lastFpsTick;
+        displayFps = Math.round((sentFrames * 1000) / dt);
+        displayCamFps = Math.round((camFrameCount * 1000) / dt);
+        sentFrames = 0;
+        camFrameCount = 0;
+        lastFpsTick = tickNow;
+        runThermalGovernor(targetInterval);
+        if (!oledDimmed) {
+          const ecoTag = coolMode ? " COOL" : "";
+          const thrTag = (effectiveFps < targetFps) ? ` gov:${effectiveFps}` : "";
+          const camTag = useRvfc ? ` cam:${displayCamFps}` : "";
+          statsPill.textContent = `${outW}x${outH} • ${displayFps} FPS${ecoTag}${thrTag} (${srcW}x${srcH}${camTag} e:${Math.round(avgEncodeMs)}ms)`;
+        }
+        // Auto-recover once if mobile Camera2 HAL got stuck delivering < 20 FPS despite target >= 28 FPS
+        if (useRvfc && targetFps >= 28 && displayCamFps > 0 && displayCamFps < 20 && !camFpsRecoveredOnce) {
+          lowCamFpsTicks++;
+          if (lowCamFpsTicks >= 3) {
+            lowCamFpsTicks = 0;
+            camFpsRecoveredOnce = true;
+            startCamera();
+          }
+        } else {
+          lowCamFpsTicks = 0;
+        }
+      }
+    }
+    if (typeof onDone === "function") onDone();
+  };
+
   try {
     const needScale = (srcW !== outW || srcH !== outH);
-    ctx.imageSmoothingEnabled = needScale;
-    if (needScale) ctx.imageSmoothingQuality = "low";
-    ctx.drawImage(videoEl, 0, 0, outW, outH);
+    enc.context.imageSmoothingEnabled = needScale;
+    if (needScale) enc.context.imageSmoothingQuality = "low";
+    enc.context.drawImage(videoEl, 0, 0, outW, outH);
     const drawMs = performance.now() - t0;
     avgDrawMs = avgDrawMs * 0.8 + drawMs * 0.2;
 
-    canvasEl.toBlob(blob => {
-      clearTimeout(encodeWatchdog);
-      if (myGen !== captureGen) return;
-      encodingInProgress = false;
-      const encodeMs = performance.now() - t0;
-      avgEncodeMs = avgEncodeMs * 0.8 + encodeMs * 0.2;
-
-      if (blob && streamingActive && !manualDisconnect && !document.hidden && ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_WS_BUFFERED * 2) {
-        if (wsSendSafe(blob)) {
-          sentFrames++;
+    if (enc.isOffscreen) {
+      enc.canvas.convertToBlob({ type: "image/jpeg", quality: jpegQuality }).then(
+        finishBlob,
+        () => {
+          offscreenSupported = false;
+          offscreenCanvas = null;
+          offscreenCtx = null;
+          clearTimeout(encodeWatchdog);
+          if (myGen === captureGen) encodingInProgress = false;
+          if (typeof onDone === "function") onDone();
         }
-        const tickNow = performance.now();
-        if (tickNow - lastFpsTick >= 1000) {
-          const dt = tickNow - lastFpsTick;
-          displayFps = Math.round((sentFrames * 1000) / dt);
-          displayCamFps = Math.round((camFrameCount * 1000) / dt);
-          sentFrames = 0;
-          camFrameCount = 0;
-          lastFpsTick = tickNow;
-          runThermalGovernor(targetInterval);
-          if (!oledDimmed) {
-            const ecoTag = coolMode ? " COOL" : "";
-            const thrTag = (effectiveFps < targetFps) ? ` gov:${effectiveFps}` : "";
-            const camTag = canUseVideoFrameCallback() ? ` cam:${displayCamFps}` : "";
-            statsPill.textContent = `${outW}x${outH} • ${displayFps} FPS${ecoTag}${thrTag} (${srcW}x${srcH}${camTag} e:${Math.round(avgEncodeMs)}ms)`;
-          }
-        }
-      }
-      if (typeof onDone === "function") onDone();
-    }, "image/jpeg", jpegQuality);
+      );
+    } else {
+      canvasEl.toBlob(finishBlob, "image/jpeg", jpegQuality);
+    }
   } catch (err) {
+    clearTimeout(encodeWatchdog);
     encodingInProgress = false;
     return false;
   }
@@ -951,8 +1043,12 @@ function updateStreamingState(active) {
     effectiveFps = targetFps;
     thermalStressTicks = 0;
     thermalReliefTicks = 0;
+    lowCamFpsTicks = 0;
+    camFpsRecoveredOnce = false;
     setStatus("ok", "Streaming to PC");
     sentFrames = 0;
+    camFrameCount = 0;
+    lastCaptureTs = 0;
     lastFpsTick = performance.now();
     if (!stream || cameraSleeping) {
       startCamera();
@@ -1007,6 +1103,7 @@ function connectWebSocket() {
     if (ws !== sock) return;
     reconnectAttempts = 0;
     lastWsTxTs = Date.now();
+    lastWsRxTs = Date.now();
     sendHello();
     startHeartbeat();
     updateStreamingState(streamingActive);
@@ -1014,9 +1111,13 @@ function connectWebSocket() {
 
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
+    lastWsRxTs = Date.now();
     try {
       const msg = JSON.parse(ev.data);
       if (!msg || typeof msg !== "object") return;
+      if (msg.type === "pong") {
+        return;
+      }
       if (msg.type === "config") {
         let needRestartCam = false;
         if (msg.width && msg.height && (msg.width !== targetW || msg.height !== targetH)) {
@@ -1057,13 +1158,14 @@ function connectWebSocket() {
       shutdownSession("Session ended. Scan the current QR Code on PC to connect again.", false);
       return;
     }
-    if (document.hidden || reconnectAttempts >= 3) {
+    if (document.hidden || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       shutdownSession("Connection closed. Scan the QR Code on PC to reconnect.", true);
       return;
     }
     reconnectAttempts++;
-    setStatus("warn", `Reconnecting (${reconnectAttempts}/3)...`);
-    setTimeout(connectWebSocket, 2000);
+    const retryDelay = Math.min(3500, 1200 + reconnectAttempts * 400);
+    setStatus("warn", `Reconnecting (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
+    setTimeout(connectWebSocket, retryDelay);
   };
 
   sock.onerror = () => {

@@ -472,6 +472,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     t_start_session = time.time()
     total_frames = 0
+    phone_disconnect_since = None
+    PHONE_RECONNECT_GRACE_S = 6.0
 
     try:
         from sensor.session_logger import get_session_logger
@@ -503,9 +505,18 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 break
 
             if mode == "phone_cam" and getattr(camera, "phone_cam_server", None) is not None:
-                if not camera.phone_cam_server.is_client_connected:
-                    print("[PHONE-CAM] Smartphone disconnected. Ending tracking session...")
-                    break
+                if camera.phone_cam_server.is_client_connected:
+                    if phone_disconnect_since is not None:
+                        print("[PHONE-CAM] Smartphone reconnected seamlessly within grace window.")
+                        phone_disconnect_since = None
+                else:
+                    now_dc = time.monotonic()
+                    if phone_disconnect_since is None:
+                        phone_disconnect_since = now_dc
+                        print("[PHONE-CAM] Smartphone link interrupted; waiting up to 6s for auto-reconnect...")
+                    elif (now_dc - phone_disconnect_since) >= PHONE_RECONNECT_GRACE_S:
+                        print("[PHONE-CAM] Smartphone disconnected (grace window expired). Ending tracking session...")
+                        break
 
             ret, frame, cam_fps = camera.read(only_new=True)
             if not ret or frame is None:

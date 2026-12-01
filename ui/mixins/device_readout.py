@@ -47,9 +47,24 @@ class UIDeviceReadoutMixin:
 
         if prev_conn != is_conn:
             self._last_phone_cam_conn = is_conn
-            if not is_conn and self.is_tracking_active and self.cfg.get("camera_mode") == "phone_cam":
-                self.controller.session.stop_tracking()
+            if is_conn:
+                self._phone_cam_dc_since = None
+            elif self.is_tracking_active and self.cfg.get("camera_mode") == "phone_cam":
+                import time as _t
+                self._phone_cam_dc_since = _t.monotonic()
             self._update_video_view_visibility()
+        elif (
+            not is_conn
+            and self.is_tracking_active
+            and self.cfg.get("camera_mode") == "phone_cam"
+        ):
+            import time as _t
+            dc_since = getattr(self, "_phone_cam_dc_since", None)
+            if dc_since is None:
+                self._phone_cam_dc_since = _t.monotonic()
+            elif (_t.monotonic() - dc_since) >= 6.5:
+                self._phone_cam_dc_since = None
+                self.controller.session.stop_tracking()
         self._update_start_button_state()
 
     @staticmethod

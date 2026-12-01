@@ -739,34 +739,53 @@ class PhoneCameraServer:
         lens: Optional[str] = None,
         processing_mode: Optional[str] = None,
         streaming_active: Optional[bool] = None,
+        force_push: bool = False,
     ) -> None:
         """Updates target stream settings and pushes live command to connected smartphone."""
-        if width is not None:
-            self.target_w = int(width)
-        if height is not None:
-            self.target_h = int(height)
-        if fps is not None:
-            self.target_fps = int(fps)
-        if lens in ("user", "environment"):
-            self.client_lens = lens
-        if processing_mode in ("pc_video", "phone_edge"):
-            self.processing_mode = processing_mode
-        if streaming_active is not None:
-            self.streaming_active = bool(streaming_active)
-            if not self.streaming_active:
-                self.measured_fps = 0.0
-
         with self._lock:
+            prev_cfg = (
+                self.target_w,
+                self.target_h,
+                self.target_fps,
+                self.client_lens,
+                self.processing_mode,
+                self.streaming_active,
+            )
+            if width is not None:
+                self.target_w = int(width)
+            if height is not None:
+                self.target_h = int(height)
+            if fps is not None:
+                self.target_fps = int(fps)
+            if lens in ("user", "environment"):
+                self.client_lens = lens
+            if processing_mode in ("pc_video", "phone_edge"):
+                self.processing_mode = processing_mode
+            if streaming_active is not None:
+                self.streaming_active = bool(streaming_active)
+                if not self.streaming_active:
+                    self.measured_fps = 0.0
+
+            new_cfg = (
+                self.target_w,
+                self.target_h,
+                self.target_fps,
+                self.client_lens,
+                self.processing_mode,
+                self.streaming_active,
+            )
             sock = self._client_sock
-        if sock is not None and self.is_client_connected:
+            connected = self.is_client_connected
+
+        if sock is not None and connected and (force_push or new_cfg != prev_cfg):
             msg = json.dumps({
                 "type": "config",
-                "width": self.target_w,
-                "height": self.target_h,
-                "fps": self.target_fps,
-                "lens": self.client_lens,
-                "processing_mode": self.processing_mode,
-                "active": self.streaming_active,
+                "width": new_cfg[0],
+                "height": new_cfg[1],
+                "fps": new_cfg[2],
+                "lens": new_cfg[3],
+                "processing_mode": new_cfg[4],
+                "active": new_cfg[5],
             })
             try:
                 self._ws_send_text_locked(sock, msg)
@@ -968,18 +987,37 @@ class PhoneCameraServer:
             self._conn_sem.release()
 
     @staticmethod
-    def _recv_exact(sock: socket.socket, n: int, prefetched: Optional[bytearray] = None) -> Optional[bytes]:
+    def _recv_exact(
+        sock: socket.socket,
+        n: int,
+        prefetched: Optional[bytearray] = None,
+        return_bytearray: bool = False,
+    ) -> Optional[Any]:
+        """
+        Reads exactly `n` bytes using `prefetched` as a read-ahead buffer so each
+        WebSocket frame typically completes in a single TLS `sock.recv(65536)` syscall.
+        """
+        if n == 0:
+            return bytearray() if return_bytearray else b""
+        if prefetched is not None:
+            while len(prefetched) < n:
+                need = n - len(prefetched)
+                read_sz = max(need, 65536) if need <= 65536 else need
+                chunk = sock.recv(read_sz)
+                if not chunk:
+                    return None
+                prefetched.extend(chunk)
+            out = bytearray(prefetched[:n]) if return_bytearray else bytes(prefetched[:n])
+            del prefetched[:n]
+            return out
+
         buf = bytearray()
-        if prefetched:
-            take = min(n, len(prefetched))
-            buf.extend(prefetched[:take])
-            del prefetched[:take]
         while len(buf) < n:
             chunk = sock.recv(n - len(buf))
             if not chunk:
                 return None
             buf.extend(chunk)
-        return bytes(buf)
+        return buf if return_bytearray else bytes(buf)
 
     @staticmethod
     def _ws_send_frame(sock: socket.socket, opcode: int, payload: bytes) -> None:
@@ -1003,6 +1041,20 @@ class PhoneCameraServer:
     def _ws_send_text_locked(self, sock: socket.socket, text: str) -> None:
         self._ws_send_frame_locked(sock, 0x01, text.encode("utf-8"))
 
+    def _send_ws_json(self, payload: Dict[str, Any], sock: Optional[socket.socket] = None) -> bool:
+        """Thread-safely serializes and sends a JSON text frame to the active smartphone socket."""
+        target_sock = sock
+        if target_sock is None:
+            with self._lock:
+                target_sock = self._client_sock
+        if target_sock is None:
+            return False
+        try:
+            self._ws_send_text_locked(target_sock, json.dumps(payload))
+            return True
+        except Exception:
+            return False
+
     def _run_websocket_session(
         self,
         sock: socket.socket,
@@ -1025,18 +1077,36 @@ class PhoneCameraServer:
                 pass
 
         # Push current target configuration immediately upon WebSocket connect
-        self.configure_stream()
+        self.configure_stream(force_push=True)
 
         prefetched = bytearray(initial_buf)
         frag_opcode: Optional[int] = None
         frag_buf = bytearray()
         max_msg_bytes = 4 * 1024 * 1024
+        idle_timeouts = 0
+        max_idle_timeouts = 3  # 3 * 5s = 15s tolerance before dropping a silent peer
 
         try:
             while self.running:
-                hdr2 = self._recv_exact(sock, 2, prefetched)
+                try:
+                    hdr2 = self._recv_exact(sock, 2, prefetched)
+                except socket.timeout:
+                    # Only tolerate idle timeout cleanly between frames (not mid-frame)
+                    if prefetched:
+                        break
+                    idle_timeouts += 1
+                    if idle_timeouts > max_idle_timeouts:
+                        break
+                    # Probe peer liveness using RFC 6455 Ping (browsers reply Pong even when JS timers are throttled)
+                    try:
+                        self._ws_send_frame_locked(sock, 0x09, b"hb")
+                    except Exception:
+                        break
+                    continue
+
                 if not hdr2:
                     break
+                idle_timeouts = 0
                 b0, b1 = hdr2[0], hdr2[1]
                 fin = bool(b0 & 0x80)
                 opcode = b0 & 0x0F
@@ -1061,19 +1131,27 @@ class PhoneCameraServer:
                 if masked and not mask_key:
                     break
 
-                payload = self._recv_exact(sock, length, prefetched) if length > 0 else b""
+                is_fast_bin = (opcode == 0x02 and fin and frag_opcode is None)
+                payload = (
+                    self._recv_exact(sock, length, prefetched, return_bytearray=bool(masked and is_fast_bin))
+                    if length > 0
+                    else b""
+                )
                 if payload is None:
                     break
 
                 unmasked_arr: Optional[np.ndarray] = None
                 if masked and mask_key and payload:
-                    # Fast in-place 4-byte strided XOR unmasking (zero temp mask allocation)
-                    arr = np.frombuffer(payload, dtype=np.uint8).copy()
+                    # Fast in-place 4-byte strided XOR unmasking (zero redundant buffer copy for binary JPEG frames)
+                    if isinstance(payload, bytearray):
+                        arr = np.frombuffer(payload, dtype=np.uint8)
+                    else:
+                        arr = np.frombuffer(payload, dtype=np.uint8).copy()
                     arr[0::4] ^= mask_key[0]
                     arr[1::4] ^= mask_key[1]
                     arr[2::4] ^= mask_key[2]
                     arr[3::4] ^= mask_key[3]
-                    if opcode == 0x02 and fin and frag_opcode is None:
+                    if is_fast_bin:
                         unmasked_arr = arr
                     else:
                         payload = arr.tobytes()
@@ -1082,7 +1160,7 @@ class PhoneCameraServer:
                 if opcode == 0x08:  # Close
                     break
                 elif opcode == 0x09:  # Ping -> Pong
-                    self._ws_send_frame_locked(sock, 0x0A, payload[:125])
+                    self._ws_send_frame_locked(sock, 0x0A, bytes(payload[:125]))
                     continue
                 elif opcode == 0x0A:  # Pong
                     continue
@@ -1114,7 +1192,7 @@ class PhoneCameraServer:
                     continue
 
                 if msg_op == 0x01:  # Text JSON message (hello / edge_metrics / ping)
-                    self._handle_json_message(payload.decode("utf-8", errors="replace"))
+                    self._handle_json_message(payload.decode("utf-8", errors="replace"), sock=sock)
                 elif msg_op == 0x02:  # Binary JPEG frame
                     self._handle_binary_frame(unmasked_arr if unmasked_arr is not None else payload)
         except Exception as e:
@@ -1139,7 +1217,7 @@ class PhoneCameraServer:
             except Exception:
                 pass
 
-    def _handle_json_message(self, raw_json: str) -> None:
+    def _handle_json_message(self, raw_json: str, sock: Optional[socket.socket] = None) -> None:
         try:
             msg = json.loads(raw_json)
         except Exception as e:
@@ -1175,7 +1253,8 @@ class PhoneCameraServer:
                 if isinstance(caps, list):
                     self.client_capabilities = [str(c) for c in caps[:16]]
         elif msg_type == "ping":
-            self._send_ws_json({"type": "pong", "ts": msg.get("ts")})
+            ts_val = msg.get("ts_ms") if msg.get("ts_ms") is not None else msg.get("ts")
+            self._send_ws_json({"type": "pong", "ts": ts_val, "ts_ms": ts_val}, sock=sock)
         elif msg_type == "edge_metrics":
             with self._lock:
                 self.latest_edge_metrics = msg
@@ -1190,37 +1269,39 @@ class PhoneCameraServer:
                     self._fps_last_time = now
 
     @staticmethod
-    def _validate_jpeg_dimensions(raw_bytes: bytes, max_dim: int = 4096, max_pixels: int = 8_300_000) -> bool:
+    def _validate_jpeg_dimensions(raw_bytes: Any, max_dim: int = 4096, max_pixels: int = 8_300_000) -> bool:
         """
         Inspects JPEG SOF0/SOF1/SOF2 frame header dimensions before cv2.imdecode
         to prevent compressed JPEG decompression bombs from exhausting host RAM.
+        Accepts bytes, bytearray, memoryview, or 1D uint8 numpy ndarray with zero-copy access.
         """
-        n = len(raw_bytes)
-        if n < 16 or raw_bytes[0] != 0xFF or raw_bytes[1] != 0xD8:
+        buf = memoryview(raw_bytes) if isinstance(raw_bytes, (np.ndarray, bytearray)) else raw_bytes
+        n = len(buf)
+        if n < 16 or buf[0] != 0xFF or buf[1] != 0xD8:
             return False
         i = 2
         while i + 4 <= n:
-            if raw_bytes[i] != 0xFF:
+            if buf[i] != 0xFF:
                 i += 1
                 continue
-            while i < n and raw_bytes[i] == 0xFF:
+            while i < n and buf[i] == 0xFF:
                 i += 1
             if i >= n:
                 break
-            marker = raw_bytes[i]
+            marker = buf[i]
             i += 1
             if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
                 continue
             if i + 2 > n:
                 break
-            seg_len = (raw_bytes[i] << 8) | raw_bytes[i + 1]
+            seg_len = (buf[i] << 8) | buf[i + 1]
             if seg_len < 2 or i + seg_len > n:
                 break
             # SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
             if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
                 if seg_len >= 7:
-                    h = (raw_bytes[i + 3] << 8) | raw_bytes[i + 4]
-                    w = (raw_bytes[i + 5] << 8) | raw_bytes[i + 6]
+                    h = (buf[i + 3] << 8) | buf[i + 4]
+                    w = (buf[i + 5] << 8) | buf[i + 6]
                     return (1 <= w <= max_dim) and (1 <= h <= max_dim) and (w * h <= max_pixels)
                 return False
             if marker == 0xDA:  # Start of Scan without SOF
@@ -1238,7 +1319,7 @@ class PhoneCameraServer:
         # Optional 1-byte envelope header support: 0x01 + raw JPEG, or direct 0xFF 0xD8 JPEG
         if arr[0] == 0x01 and arr[1] == 0xFF and arr[2] == 0xD8:
             arr = arr[1:]
-        if not self._validate_jpeg_dimensions(arr.tobytes()):
+        if not self._validate_jpeg_dimensions(arr):
             return
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None or frame.size == 0:

@@ -762,6 +762,140 @@ class TestAuditRegressionFixes(unittest.TestCase):
             win.deleteLater()
             app.processEvents()
 
+    def test_phone_camera_ping_pong_keeps_websocket_alive_and_zero_copy_jpeg(self):
+        """Regression: PhoneCameraServer JSON ping returns pong without disconnecting & decodes burst JPEGs cleanly."""
+        import json
+        import socket
+        import ssl
+        import time
+        from sensor.phone_camera import PhoneCameraServer
+
+        srv = PhoneCameraServer(port=0)
+        self.assertTrue(srv.start(port=0, bind_host="127.0.0.1"))
+        try:
+            port = srv.actual_port
+            tok = srv.session_token
+            client_ctx = ssl.create_default_context()
+            client_ctx.check_hostname = False
+            client_ctx.verify_mode = ssl.CERT_NONE
+
+            def recv_ws_frame(s):
+                h2 = b""
+                while len(h2) < 2:
+                    c = s.recv(2 - len(h2))
+                    if not c:
+                        raise EOFError("WebSocket closed prematurely")
+                    h2 += c
+                op = h2[0] & 0x0F
+                ln = h2[1] & 0x7F
+                if ln == 126:
+                    ln = struct.unpack("!H", s.recv(2))[0]
+                elif ln == 127:
+                    ln = struct.unpack("!Q", s.recv(8))[0]
+                body = b""
+                while len(body) < ln:
+                    c = s.recv(ln - len(body))
+                    if not c:
+                        raise EOFError("Truncated WebSocket payload")
+                    body += c
+                return op, body
+
+            def send_masked(s, opcode: int, data: bytes):
+                mk = b"\x37\xFA\x21\x3D"
+                ln = len(data)
+                if ln < 126:
+                    hdr = struct.pack("!BB", 0x80 | opcode, 0x80 | ln)
+                elif ln < 65536:
+                    hdr = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, ln)
+                else:
+                    hdr = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, ln)
+                masked = bytes(b ^ mk[i % 4] for i, b in enumerate(data))
+                s.sendall(hdr + mk + masked)
+
+            with socket.create_connection(("127.0.0.1", port), timeout=3.0) as raw_s:
+                with client_ctx.wrap_socket(raw_s, server_hostname="127.0.0.1") as wss:
+                    wss.settimeout(3.0)
+                    hs = (
+                        f"GET /ws?t={tok} HTTP/1.1\r\n"
+                        "Host: 127.0.0.1\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    )
+                    wss.sendall(hs.encode("ascii"))
+                    resp = wss.recv(1024)
+                    self.assertIn(b"101 Switching Protocols", resp)
+
+                    # 1. Initial config push
+                    op0, body0 = recv_ws_frame(wss)
+                    self.assertEqual(op0, 0x01)
+                    cfg0 = json.loads(body0.decode("utf-8"))
+                    self.assertEqual(cfg0.get("type"), "config")
+
+                    # 2. JSON ping with ts_ms (exact format sent by mobile_webapp.html) must reply pong and NOT crash
+                    send_masked(wss, 0x01, json.dumps({"type": "ping", "ts_ms": 123456789}).encode("utf-8"))
+                    op1, body1 = recv_ws_frame(wss)
+                    self.assertEqual(op1, 0x01)
+                    pong1 = json.loads(body1.decode("utf-8"))
+                    self.assertEqual(pong1.get("type"), "pong")
+                    self.assertEqual(pong1.get("ts_ms"), 123456789)
+                    self.assertEqual(pong1.get("ts"), 123456789)
+                    self.assertTrue(srv.is_client_connected)
+
+                    # 3. Second ping using legacy `ts` key also succeeds
+                    send_masked(wss, 0x01, json.dumps({"type": "ping", "ts": 987654321}).encode("utf-8"))
+                    op2, body2 = recv_ws_frame(wss)
+                    self.assertEqual(op2, 0x01)
+                    pong2 = json.loads(body2.decode("utf-8"))
+                    self.assertEqual(pong2.get("type"), "pong")
+                    self.assertEqual(pong2.get("ts"), 987654321)
+
+                    # 4. configure_stream with unchanged values must NOT spam redundant config frames
+                    srv.configure_stream(
+                        width=srv.target_w,
+                        height=srv.target_h,
+                        fps=srv.target_fps,
+                        streaming_active=srv.streaming_active,
+                    )
+                    wss.settimeout(0.25)
+                    with self.assertRaises((socket.timeout, TimeoutError)):
+                        wss.recv(16)
+                    wss.settimeout(3.0)
+
+                    # 5. Burst of 12 masked JPEG frames decodes smoothly with zero-copy validation
+                    img = np.full((240, 320, 3), (30, 140, 210), dtype=np.uint8)
+                    ok_enc, enc_arr = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                    self.assertTrue(ok_enc)
+                    # Direct zero-copy ndarray & memoryview validation
+                    self.assertTrue(PhoneCameraServer._validate_jpeg_dimensions(enc_arr.ravel()))
+                    self.assertTrue(PhoneCameraServer._validate_jpeg_dimensions(memoryview(enc_arr.ravel())))
+                    jpeg_bytes = enc_arr.tobytes()
+                    for _ in range(12):
+                        send_masked(wss, 0x02, jpeg_bytes)
+                    deadline = time.time() + 2.0
+                    while srv.frame_seq < 12 and time.time() < deadline:
+                        time.sleep(0.01)
+                    self.assertGreaterEqual(srv.frame_seq, 12)
+                    self.assertTrue(srv.is_client_connected)
+        finally:
+            srv.stop()
+
+    def test_phone_camera_webapp_fps_and_occlusion_fixes(self):
+        """Regression: mobile_webapp.html avoids 12 FPS HAL lock, rVFC aliasing, and OLED occlusion throttle."""
+        html_path = PROJECT_ROOT / "assets" / "webapp" / "mobile_webapp.html"
+        html = html_path.read_text(encoding="utf-8")
+        # OLED eco video stays above #oledOverlay so Chromium Occlusion Tracker never throttles rVFC
+        self.assertIn("z-index: 10000 !important;", html)
+        # Never lock Android Camera2 HAL to 12 FPS in standby
+        self.assertNotIn("frameRate: { ideal: 12", html)
+        # No tight (targetInterval - 2) software gate causing 30->15 FPS beat-frequency aliasing
+        self.assertNotIn("(targetInterval - 2)", html)
+        # Fast OffscreenCanvas JPEG path, pong handling, and hardware FPS auto-recovery
+        self.assertIn("OffscreenCanvas", html)
+        self.assertIn('msg.type === "pong"', html)
+        self.assertIn("camFpsRecoveredOnce", html)
+
 
 if __name__ == "__main__":
     unittest.main()
