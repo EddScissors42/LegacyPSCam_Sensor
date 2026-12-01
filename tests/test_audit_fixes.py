@@ -602,6 +602,13 @@ class TestAuditRegressionFixes(unittest.TestCase):
             compute_letterbox_rect,
             compute_ui_canvas_size,
         )
+        from sensor.tracking_session import fit_window_size
+
+        # Window fits camera aspect directly (no black borders by default), even when phone rotates
+        self.assertEqual(fit_window_size(1280, 800), (1280, 800))
+        self.assertEqual(fit_window_size(640, 480), (640, 480))
+        self.assertEqual(fit_window_size(480, 640), (480, 640))
+        self.assertEqual(fit_window_size(1920, 1080), (1280, 720))
 
         # Canvas follows the window aspect, not the camera
         cw, ch = compute_ui_canvas_size(1600, 900)

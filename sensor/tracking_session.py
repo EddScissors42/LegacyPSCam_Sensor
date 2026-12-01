@@ -24,6 +24,14 @@ from sensor.gesture_detector import (
 _send_enter_keystroke = dispatch_enter_keystroke
 
 
+def fit_window_size(frame_w: int, frame_h: int, max_w: int = 1280, max_h: int = 800) -> Tuple[int, int]:
+    """Window size matching the camera image aspect ratio (no black borders), capped to max_w x max_h."""
+    fw = max(1, int(frame_w))
+    fh = max(1, int(frame_h))
+    scale = min(1.0, max_w / float(fw), max_h / float(fh))
+    return max(320, int(round(fw * scale))), max(240, int(round(fh * scale)))
+
+
 def apply_pip_window_state(
     window_name: str,
     pip_active: bool,
@@ -439,22 +447,19 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     )
 
     window_name = "Legacy PSCam Sensor"
-    # Tracking UI is fully decoupled from camera resolution/orientation: the window and the render
-    # canvas are an independent HD 16:9 surface and the camera video is letterboxed inside it.
-    from sensor.tracking_overlay import (
-        DEFAULT_UI_CANVAS_W,
-        DEFAULT_UI_CANVAS_H,
-        compute_ui_canvas_size,
-    )
-    normal_win_size = (DEFAULT_UI_CANVAS_W, DEFAULT_UI_CANVAS_H)
+    # The *render* canvas is independent of the camera (crisp HUD/text, never stretched), but the
+    # *window* itself follows the camera image aspect so there are no black borders by default.
+    from sensor.tracking_overlay import compute_ui_canvas_size
+    normal_win_size = fit_window_size(w, h)
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
     cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
     apply_window_icon(window_name)
     window_hwnd = _find_window_hwnd(window_name)
     _preview_resize_buf = None
     _ui_canvas_buf = None
-    _ui_canvas_size = (DEFAULT_UI_CANVAS_W, DEFAULT_UI_CANVAS_H)
+    _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
     _last_canvas_probe_ts = 0.0
+    _last_frame_dims = None
     _last_bg_preview_ts = 0.0
 
     track_fps_counter = 0
@@ -703,26 +708,35 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         _last_bg_preview_ts = now_prev
                         should_render_preview = True
             if should_render_preview:
-                # Render Player Silhouette Shadow & Contour ("sombrinha"): P1 Blue, P2 Light Orange
-                # (drawn on the video buffer; the mask is resolution-independent).
-                if is_tracked and display_mask is not None:
-                    display_frame = overlay.draw_multi_player_silhouettes(display_frame, display_mask)
-
-                # Independent HD UI canvas that follows the *window* aspect (never the camera's):
-                # video is letterboxed/pillarboxed, HUD/skeleton/text render at native canvas resolution.
+                # Independent HD UI canvas that follows the *window* aspect (never stretching text/HUD).
+                # When the camera image aspect changes (e.g. phone rotated), resize the window to match
+                # the image aspect so the video fills the window cleanly without black borders.
                 now_canvas = time.perf_counter()
+                if (fw, fh) != _last_frame_dims:
+                    _last_frame_dims = (fw, fh)
+                    if not overlay.pip_mode:
+                        normal_win_size = fit_window_size(fw, fh)
+                        try:
+                            cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
+                        except Exception:
+                            pass
+                        _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
+                        _last_canvas_probe_ts = 0.0
                 if (now_canvas - _last_canvas_probe_ts) >= 0.25:
                     _last_canvas_probe_ts = now_canvas
                     try:
                         _, _, win_cw, win_ch = cv2.getWindowImageRect(window_name)
-                        _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
+                        if int(win_cw) > 64 and int(win_ch) > 64:
+                            _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
                     except Exception:
                         pass
                 cw_ui, ch_ui = _ui_canvas_size
                 if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
                     _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
+                # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame
+                preview_src_bgr = cv2.flip(frame, 1) if (fw > prev_w and cw_ui > prev_w) else display_frame
                 ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
-                    display_frame,
+                    preview_src_bgr,
                     cw_ui,
                     ch_ui,
                     players_px=display_players_px,
@@ -731,6 +745,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     gesture_src_size=(prev_w, prev_h),
                     canvas_buf=_ui_canvas_buf,
                 )
+                vx, vy, vw, vh = video_rect
+
+                # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
+                if is_tracked and display_mask is not None and vw > 0 and vh > 0:
+                    overlay.draw_multi_player_silhouettes(ui_frame[vy : vy + vh, vx : vx + vw], display_mask)
                 display_frame = ui_frame
 
                 # Render Skeletons on top for each active player
@@ -808,7 +827,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
             elif key in (ord('p'), ord('P')):
                 pip_on = overlay.toggle_pip()
-                apply_pip_window_state(window_name, pip_on, 16, 9, normal_win_size)
+                apply_pip_window_state(window_name, pip_on, fw, fh, normal_win_size)
+                if not pip_on:
+                    _last_canvas_probe_ts = 0.0
                 print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
             elif key in (ord('o'), ord('O')):
                 camera_orientation = (camera_orientation + 90) % 360
