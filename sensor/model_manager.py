@@ -90,12 +90,13 @@ class ModelManager:
         return h.hexdigest().lower()
 
     _VALIDATION_CACHE: Dict[Tuple[str, int, int, str, bool], bool] = {}
+    _VALIDATION_CACHE_LOCK = threading.Lock()
 
     @staticmethod
     def validate_model_file(path: Path, model_variant: str = "lite", strict_hash: bool = False) -> bool:
         """
         Validates that a `.task` bundle exists, meets the minimum expected byte size,
-        starts with the ZIP archive magic header (`PK\\x03\\x04` used by MediaPipe Task bundles),
+        contains a valid ZIP archive (`PK\\x03\\x04` + valid central directory),
         and checks SHA-256 integrity (cached by path + mtime_ns + size to avoid redundant disk hashing).
         """
         variant = ModelManager.normalize_variant(model_variant)
@@ -108,26 +109,31 @@ class ModelManager:
             if size < int(spec["min_size_bytes"]):
                 return False
             cache_key = (str(path.resolve()).lower(), int(st.st_mtime_ns), int(size), variant, bool(strict_hash))
-            cached = ModelManager._VALIDATION_CACHE.get(cache_key)
+            with ModelManager._VALIDATION_CACHE_LOCK:
+                cached = ModelManager._VALIDATION_CACHE.get(cache_key)
             if cached is not None:
                 return cached
             with open(path, "rb") as f:
                 header = f.read(64)
-            # MediaPipe `.task` bundles are zipaligned ZIP archives (often prefixed with `\x00\x00PK\x03\x04`)
-            if b"PK\x03\x04" not in header and not zipfile.is_zipfile(path):
-                ModelManager._VALIDATION_CACHE[cache_key] = False
+            # MediaPipe `.task` bundles are zipaligned ZIP archives (often prefixed with `\x00\x00PK\x03\x04`).
+            # Require BOTH the local header magic AND a valid ZIP End-of-Central-Directory so truncated files fail.
+            if b"PK\x03\x04" not in header or not zipfile.is_zipfile(path):
+                with ModelManager._VALIDATION_CACHE_LOCK:
+                    ModelManager._VALIDATION_CACHE[cache_key] = False
                 return False
             expected_sha = str(spec["sha256"]).lower()
             actual_sha = ModelManager.compute_sha256(path)
             if actual_sha != expected_sha:
                 if strict_hash:
-                    ModelManager._VALIDATION_CACHE[cache_key] = False
+                    with ModelManager._VALIDATION_CACHE_LOCK:
+                        ModelManager._VALIDATION_CACHE[cache_key] = False
                     return False
                 print(
                     f"[MODELS] Notice: '{path.name}' SHA-256 differs from pinned hash "
                     f"(got {actual_sha[:12]}..., expected {expected_sha[:12]}...); accepting valid .task bundle."
                 )
-            ModelManager._VALIDATION_CACHE[cache_key] = True
+            with ModelManager._VALIDATION_CACHE_LOCK:
+                ModelManager._VALIDATION_CACHE[cache_key] = True
             return True
         except Exception:
             return False

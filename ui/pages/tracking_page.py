@@ -158,7 +158,7 @@ class UITrackingPageMixin:
             f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
         )
         ah_sub = QLabel(
-            "The sensor dynamically normalizes body proportions to the Just Dance Kinect v1 metric convention. No manual adjustment needed.",
+            "The sensor dynamically normalizes body proportions to the Just Dance full-body metric standard. No manual adjustment needed.",
             auto_h
         )
         ah_sub.setWordWrap(True)

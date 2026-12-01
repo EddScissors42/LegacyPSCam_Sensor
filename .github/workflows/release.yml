@@ -56,27 +56,46 @@ jobs:
 
       - name: Run Test Suite & Modular Unit Tests
         run: |
+          python -m compileall -q main.py sensor ui
           python -u test_suite.py
-          python -m unittest discover -s tests -v
 
       - name: Build Standalone Executable (--onefile with Splash)
         run: |
-          pyinstaller --noconfirm legacy_pscam_sensor.spec
+          pyinstaller --clean --noconfirm legacy_pscam_sensor.spec
 
       - name: Build Fast-Launch Portable Folder (--onedir ZIP)
         shell: pwsh
         run: |
           $env:LEGACY_BUILD_MODE = "onedir"
-          pyinstaller --noconfirm legacy_pscam_sensor.spec
+          pyinstaller --clean --noconfirm legacy_pscam_sensor.spec
           Compress-Archive -Path "dist/LegacyPSCam/*" -DestinationPath "dist/LegacyPSCam-Portable-Windows.zip" -Force
 
-      - name: Smoke Test Built Executables (--version)
+      - name: Smoke Test Built Executables (--version, --help & Bundled Assets)
         shell: pwsh
         run: |
           $p1 = Start-Process -FilePath "dist/LegacyPSCam/LegacyPSCam.exe" -ArgumentList "--version" -Wait -PassThru
           if ($p1.ExitCode -ne 0) {
-            Write-Error "Onedir executable smoke test failed with exit code $($p1.ExitCode)"
+            Write-Error "Onedir executable --version failed with exit code $($p1.ExitCode)"
             exit 1
+          }
+          $p1h = Start-Process -FilePath "dist/LegacyPSCam/LegacyPSCam.exe" -ArgumentList "--help" -Wait -PassThru
+          if ($p1h.ExitCode -ne 0) {
+            Write-Error "Onedir executable --help failed with exit code $($p1h.ExitCode)"
+            exit 1
+          }
+          $requiredBundled = @(
+            "dist/LegacyPSCam/_internal/models/pose_landmarker_lite.task",
+            "dist/LegacyPSCam/_internal/tools/Legacy10.dll",
+            "dist/LegacyPSCam/_internal/tools/Legacy10_x64.dll",
+            "dist/LegacyPSCam/_internal/tools/LegacyMove.dll",
+            "dist/LegacyPSCam/_internal/tools/LegacyMove_x64.dll",
+            "dist/LegacyPSCam/_internal/assets/webapp/mobile_webapp.html"
+          )
+          foreach ($req in $requiredBundled) {
+            if (-not (Test-Path $req)) {
+              Write-Error "Missing required bundled file in onedir build: $req"
+              exit 1
+            }
           }
           $p2 = Start-Process -FilePath "dist/LegacyPSCam.exe" -ArgumentList "--version" -Wait -PassThru
           if ($p2.ExitCode -ne 0) {
@@ -118,10 +137,9 @@ jobs:
             dist/LegacyPSCam-Portable-Windows.zip
             dist/SHA256SUMS.txt
           name: Legacy PSCam Sensor ${{ env.APP_VERSION_STRING }}
-          body: ""
-          generate_release_notes: false
+          generate_release_notes: true
           draft: false
-          prerelease: false
-          make_latest: true
+          prerelease: ${{ env.APP_STAGE != 'Stable' }}
+          make_latest: ${{ env.APP_STAGE == 'Stable' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -69,6 +69,13 @@ class UICameraHandlersMixin:
             self.btn_start.setToolTip("Dance tracking is currently active.")
             return
 
+        if getattr(self, "_is_preparing_tracking", False):
+            self.btn_start.setText("PREPARING DEVICE...")
+            self.btn_start.setEnabled(False)
+            self.btn_start.setCursor(Qt.CursorShape.WaitCursor)
+            self.btn_start.setToolTip("Preparing selected sensor before starting tracking...")
+            return
+
         mode = self.cfg.get("camera_mode", "pscam")
         ready = self.is_device_ready_for_tracking(mode)
 
@@ -432,7 +439,7 @@ class UICameraHandlersMixin:
         mode = self.cfg.get("camera_mode", "pscam")
         cams = getattr(self, "camera_list", [])
 
-        if self._is_refreshing_cams and not cams and not getattr(self, "camera_list", []):
+        if self._is_refreshing_cams and not cams:
             msg = "Searching for PlayStation®Camera..." if mode == "pscam" else "Searching for webcams..."
             self.cb_cameras.blockSignals(True)
             self.cb_cameras.clear()
@@ -477,8 +484,6 @@ class UICameraHandlersMixin:
                         break
                 self.cb_cameras.setCurrentIndex(selected_idx)
                 self.cfg["camera_index"] = webcams[selected_idx].index
-            elif not cams:
-                pass
             else:
                 self.lbl_webcam_icon.setPixmap(self.pix_status_err)
                 self.lbl_webcam_conn_title.setText("Webcam not connected")
@@ -534,6 +539,9 @@ class UICameraHandlersMixin:
         self._refresh_cameras_async()
 
     def _refresh_cameras_async(self):
+        started = self.controller.camera.refresh_cameras_async()
+        if not started:
+            return
         if hasattr(self, "btn_refresh"):
             self.btn_refresh.setEnabled(False)
             self.btn_refresh.setIcon(QIcon())
@@ -541,7 +549,6 @@ class UICameraHandlersMixin:
         if hasattr(self, "btn_refresh_webcam"):
             self.btn_refresh_webcam.setEnabled(False)
             self.btn_refresh_webcam.setText("Searching...")
-        self.controller.camera.refresh_cameras_async()
 
     @Slot(list)
     def _on_cameras_refreshed(self, cams):
@@ -608,8 +615,10 @@ class UICameraHandlersMixin:
         self._schedule_camera_warmup(300)
 
     def _on_display_options_changed(self):
-        self.cfg["show_hud"] = self.chk_hud.isChecked()
-        self.cfg["face_follow_enabled"] = self.chk_face.isChecked()
+        if hasattr(self, "chk_hud"):
+            self.cfg["show_hud"] = self.chk_hud.isChecked()
+        if hasattr(self, "chk_face"):
+            self.cfg["face_follow_enabled"] = self.chk_face.isChecked()
         self._save_settings()
 
     def _on_orientation_changed(self, index: int):
@@ -626,7 +635,33 @@ class UICameraHandlersMixin:
         self._schedule_camera_warmup(300)
 
     def _launch_pscam_tray(self):
-        ok, msg = CameraManager.launch_pscam_tray()
+        import threading
+        from PySide6 import QtCore
+
+        def _worker():
+            try:
+                ok, msg = CameraManager.launch_pscam_tray()
+            except Exception as exc:
+                ok, msg = False, str(exc)
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                QtCore.QMetaObject.invokeMethod(
+                    self,
+                    "_finish_launch_pscam_tray",
+                    Qt.ConnectionType.QueuedConnection,
+                    QtCore.Q_ARG(bool, bool(ok)),
+                    QtCore.Q_ARG(str, str(msg)),
+                )
+            except (RuntimeError, Exception):
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="PSCamTrayLaunchThread").start()
+
+    @Slot(bool, str)
+    def _finish_launch_pscam_tray(self, ok: bool, msg: str):
+        if getattr(self, "_is_closing", False):
+            return
         if ok:
             QMessageBox.information(self, "PlayStation Camera Backend", msg)
             self._refresh_cameras_async()

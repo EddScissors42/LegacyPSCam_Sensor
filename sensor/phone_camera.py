@@ -556,7 +556,17 @@ class PhoneCameraServer:
 
         # Request one-time UAC elevation strictly for adding the netsh inbound port rule
         try:
-            ret = ctypes.windll.shell32.ShellExecuteW(
+            shell32 = ctypes.WinDLL("shell32")
+            shell32.ShellExecuteW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_int,
+            ]
+            shell32.ShellExecuteW.restype = ctypes.c_void_p
+            ret = shell32.ShellExecuteW(
                 None,
                 "runas",
                 "cmd.exe",
@@ -564,7 +574,7 @@ class PhoneCameraServer:
                 None,
                 0,  # SW_HIDE
             )
-            if int(ret) <= 32:
+            if not ret or int(ret) <= 32:
                 return False, "Firewall permission prompt was cancelled by user."
             # Poll briefly until elevated netsh finishes updating the registry
             deadline = time.time() + 4.5
@@ -572,7 +582,7 @@ class PhoneCameraServer:
                 if cls.check_windows_firewall_rule(port_int).get("port_rule_allowed"):
                     return True, f"Windows Firewall rule enabled for TCP port {port_int} (Private & Public Wi-Fi)."
                 time.sleep(0.25)
-            return True, f"Firewall rule requested for TCP port {port_int}. Re-scan the QR code to test."
+            return False, f"Firewall rule for TCP port {port_int} could not be confirmed in Windows Registry."
         except Exception as e:
             return False, f"Could not launch Windows Firewall elevation: {e}"
 
@@ -663,13 +673,14 @@ class PhoneCameraServer:
         )
         self._accept_thread.start()
         url = self.get_connect_url()
+        safe_url = url.split("?")[0] + "?t=<redacted>"
         print(f"[PHONE-CAM] Server listening on {url} (interfaces: {', '.join(all_lan_ips)})")
         try:
             from sensor.session_logger import get_session_logger
-            get_session_logger().log(
+            get_session_logger().log_event(
                 "INFO",
                 "PHONE_CAM",
-                f"Server listening on {bind_host}:{self.actual_port} | URL={url} | IPs={all_lan_ips}",
+                f"Server listening on {bind_host}:{self.actual_port} | URL={safe_url} | IPs={all_lan_ips}",
             )
         except Exception:
             pass
@@ -830,7 +841,13 @@ class PhoneCameraServer:
                 is_tls = True
 
             req_data = b""
+            hdr_deadline = time.monotonic() + 8.0
             while b"\r\n\r\n" not in req_data and len(req_data) < 16384:
+                rem = hdr_deadline - time.monotonic()
+                if rem <= 0.0:
+                    conn.close()
+                    return
+                conn.settimeout(min(5.0, rem))
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
@@ -839,17 +856,28 @@ class PhoneCameraServer:
             if not req_data:
                 conn.close()
                 return
+            if b"\r\n\r\n" not in req_data:
+                conn.sendall(
+                    b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                conn.close()
+                return
 
             head_bytes, _, leftover = req_data.partition(b"\r\n\r\n")
             header_text = head_bytes.decode("latin-1", errors="replace")
             lines = header_text.split("\r\n")
             req_line = lines[0].split()
             raw_path = req_line[1] if len(req_line) >= 2 else "/"
+            if not raw_path.startswith("/") or raw_path.startswith("//"):
+                raw_path = "/"
             parsed_url = urlsplit(raw_path)
             path = parsed_url.path or "/"
             qs = parse_qs(parsed_url.query)
             req_token = qs.get("t", [""])[0]
-            token_valid = bool(req_token and secrets.compare_digest(req_token, self.session_token))
+            with self._lock:
+                cur_token = self.session_token
+            token_valid = bool(req_token and secrets.compare_digest(req_token, cur_token))
 
             headers: Dict[str, str] = {}
             for line in lines[1:]:
@@ -857,13 +885,15 @@ class PhoneCameraServer:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
-            # Enforce HTTPS on non-loopback LAN clients via clean 301 redirect
+            # Enforce HTTPS on non-loopback LAN clients via non-cached 302 redirect to our own LAN IP
+            # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
             if not is_tls and ssl_ctx is not None and addr[0] not in ("127.0.0.1", "::1"):
-                host_hdr = headers.get("host") or f"{self.get_active_ip()}:{self.actual_port}"
-                safe_loc = f"https://{host_hdr}{raw_path}".replace("\r", "").replace("\n", "")
+                local_ip = self.get_active_ip()
+                safe_loc = f"https://{local_ip}:{self.actual_port}{raw_path}".replace("\r", "").replace("\n", "")
                 redir = (
-                    "HTTP/1.1 301 Moved Permanently\r\n"
+                    "HTTP/1.1 302 Found\r\n"
                     f"Location: {safe_loc}\r\n"
+                    "Cache-Control: no-store\r\n"
                     "Content-Length: 0\r\n"
                     "Connection: close\r\n\r\n"
                 ).encode("ascii", errors="ignore")
@@ -912,6 +942,9 @@ class PhoneCameraServer:
                     + "Cache-Control: no-cache, no-store, must-revalidate\r\n"
                     + "Pragma: no-cache\r\n"
                     + "Expires: 0\r\n"
+                    + "Referrer-Policy: no-referrer\r\n"
+                    + "X-Content-Type-Options: nosniff\r\n"
+                    + "X-Frame-Options: DENY\r\n"
                     + "Connection: close\r\n\r\n"
                 ).encode("ascii")
                 conn.sendall(resp_hdr + body)
@@ -1141,6 +1174,8 @@ class PhoneCameraServer:
                 caps = msg.get("capabilities")
                 if isinstance(caps, list):
                     self.client_capabilities = [str(c) for c in caps[:16]]
+        elif msg_type == "ping":
+            self._send_ws_json({"type": "pong", "ts": msg.get("ts")})
         elif msg_type == "edge_metrics":
             with self._lock:
                 self.latest_edge_metrics = msg
@@ -1154,6 +1189,45 @@ class PhoneCameraServer:
                     self._fps_counter = 0
                     self._fps_last_time = now
 
+    @staticmethod
+    def _validate_jpeg_dimensions(raw_bytes: bytes, max_dim: int = 4096, max_pixels: int = 8_300_000) -> bool:
+        """
+        Inspects JPEG SOF0/SOF1/SOF2 frame header dimensions before cv2.imdecode
+        to prevent compressed JPEG decompression bombs from exhausting host RAM.
+        """
+        n = len(raw_bytes)
+        if n < 16 or raw_bytes[0] != 0xFF or raw_bytes[1] != 0xD8:
+            return False
+        i = 2
+        while i + 4 <= n:
+            if raw_bytes[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and raw_bytes[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = raw_bytes[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = (raw_bytes[i] << 8) | raw_bytes[i + 1]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            # SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if seg_len >= 7:
+                    h = (raw_bytes[i + 3] << 8) | raw_bytes[i + 4]
+                    w = (raw_bytes[i + 5] << 8) | raw_bytes[i + 6]
+                    return (1 <= w <= max_dim) and (1 <= h <= max_dim) and (w * h <= max_pixels)
+                return False
+            if marker == 0xDA:  # Start of Scan without SOF
+                break
+            i += seg_len
+        return True
+
     def _handle_binary_frame(self, payload: Any) -> None:
         if isinstance(payload, np.ndarray):
             arr = payload
@@ -1164,6 +1238,8 @@ class PhoneCameraServer:
         # Optional 1-byte envelope header support: 0x01 + raw JPEG, or direct 0xFF 0xD8 JPEG
         if arr[0] == 0x01 and arr[1] == 0xFF and arr[2] == 0xD8:
             arr = arr[1:]
+        if not self._validate_jpeg_dimensions(arr.tobytes()):
+            return
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None or frame.size == 0:
             return

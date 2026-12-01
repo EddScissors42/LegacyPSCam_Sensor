@@ -252,45 +252,62 @@ class ConfigManager:
     def _migrate_legacy_tracking_defaults(self, loaded_data: dict) -> bool:
         """
         One-time migration for existing AppData config.json files so users automatically
-        receive true 1:1 Kinect lateral scale, calibrated monocular depth_gain=0.68,
+        receive true 1:1 Kinect lateral scale, calibrated monocular depth_gain=0.78,
         and 30+ FPS High preset without overwriting custom user overrides.
         """
-        ver = int(loaded_data.get("tracking_tuning_version", 1))
+        try:
+            ver = int(loaded_data.get("tracking_tuning_version", 1))
+        except (ValueError, TypeError):
+            ver = 1
         if ver >= 4:
             return False
         if ver < 2:
-            if (
-                bool(self.config.get("coach_assist_enabled", False))
-                and abs(float(self.config.get("coach_assist_multiplier", 1.0)) - 1.25) < 1e-4
-            ):
-                self.config["coach_assist_enabled"] = False
-                self.config["coach_assist_multiplier"] = 1.0
-            if (
-                bool(self.config.get("slot_snap_enabled", False))
-                and abs(float(self.config.get("slot_snap_gain", 1.0)) - 1.25) < 1e-4
-            ):
-                self.config["slot_snap_enabled"] = False
-                self.config["slot_snap_gain"] = 1.0
-            if str(self.config.get("tracking_preset", "")).strip().lower() == "high":
-                if abs(float(self.config.get("smoothing_alpha", 0.65)) - 0.55) < 1e-4:
-                    self.config["smoothing_alpha"] = 0.65
-                if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
-                    self.config["infer_quality_mode"] = "auto"
-                    self.config["adaptive_infer_scale"] = True
+            try:
+                if (
+                    bool(self.config.get("coach_assist_enabled", False))
+                    and abs(float(self.config.get("coach_assist_multiplier", 1.0)) - 1.25) < 1e-4
+                ):
+                    self.config["coach_assist_enabled"] = False
+                    self.config["coach_assist_multiplier"] = 1.0
+                if (
+                    bool(self.config.get("slot_snap_enabled", False))
+                    and abs(float(self.config.get("slot_snap_gain", 1.0)) - 1.25) < 1e-4
+                ):
+                    self.config["slot_snap_enabled"] = False
+                    self.config["slot_snap_gain"] = 1.0
+                if str(self.config.get("tracking_preset", "")).strip().lower() == "high":
+                    if abs(float(self.config.get("smoothing_alpha", 0.65)) - 0.55) < 1e-4:
+                        self.config["smoothing_alpha"] = 0.65
+                    if str(self.config.get("infer_quality_mode", "auto")).strip().lower() == "high":
+                        self.config["infer_quality_mode"] = "auto"
+            except (ValueError, TypeError):
+                pass
         # v4: Differentiated torso/limb Z depth_gain=0.78 (torso 0.72x calm, limbs 1.0x for Legacy Lab EnergyFactor)
-        cur_dg = float(self.config.get("depth_gain", 0.78))
-        if any(abs(cur_dg - prev_def) < 1e-4 for prev_def in (0.65, 0.68, 0.80)):
+        try:
+            cur_dg = float(self.config.get("depth_gain", 0.78))
+            if any(abs(cur_dg - prev_def) < 1e-4 for prev_def in (0.65, 0.68, 0.80)):
+                self.config["depth_gain"] = 0.78
+        except (ValueError, TypeError):
             self.config["depth_gain"] = 0.78
         self.config["tracking_tuning_version"] = 4
         return True
 
     def save(self):
+        tmp_path = None
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.config_path, "w", encoding="utf-8") as f:
+            tmp_path = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self.config, f, indent=4, ensure_ascii=False)
+                f.flush()
+            os.replace(tmp_path, self.config_path)
             return True
         except Exception as e:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
             print(f"[ERROR] Failed to save config: {e}")
             return False
 

@@ -197,6 +197,14 @@
 
 <script>
 const sessionToken = new URLSearchParams(location.search).get("t") || "";
+// Strip the pairing token from the browser URL bar/history once captured in memory
+if (sessionToken && window.history && window.history.replaceState) {
+  try {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete("t");
+    window.history.replaceState(null, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+  } catch (e) {}
+}
 const isAndroid = /Android/i.test(navigator.userAgent || "");
 
 let ws = null;
@@ -867,7 +875,7 @@ function processCaptureFrame(now, onDone) {
   }
 
   // Backpressure guard: allow 1-2 frames in flight, drop only if Wi-Fi queue is genuinely congested
-  const minQ = coolMode ? 0.34 : 0.38;
+  const minQ = coolMode ? 0.30 : 0.34;
   if (ws.bufferedAmount > MAX_WS_BUFFERED) {
     jpegQuality = Math.max(minQ, +(jpegQuality - 0.03).toFixed(2));
     return false;
@@ -885,6 +893,12 @@ function processCaptureFrame(now, onDone) {
   }
 
   encodingInProgress = true;
+  // Watchdog: recover automatically if a browser stalls canvasEl.toBlob without firing callback
+  const encodeWatchdog = setTimeout(() => {
+    if (myGen === captureGen && encodingInProgress) {
+      encodingInProgress = false;
+    }
+  }, 4000);
   try {
     const needScale = (srcW !== outW || srcH !== outH);
     ctx.imageSmoothingEnabled = needScale;
@@ -894,6 +908,7 @@ function processCaptureFrame(now, onDone) {
     avgDrawMs = avgDrawMs * 0.8 + drawMs * 0.2;
 
     canvasEl.toBlob(blob => {
+      clearTimeout(encodeWatchdog);
       if (myGen !== captureGen) return;
       encodingInProgress = false;
       const encodeMs = performance.now() - t0;
@@ -1021,10 +1036,13 @@ function connectWebSocket() {
         if (msg.processing_mode) {
           processingMode = msg.processing_mode;
         }
+        const wasSleeping = cameraSleeping;
         if (typeof msg.active === "boolean") {
           updateStreamingState(msg.active);
         }
-        if (needRestartCam && !cameraSleeping) startCamera();
+        // Avoid double startCamera() when updateStreamingState(true) already woke a sleeping camera
+        const wokeByState = (wasSleeping && !cameraSleeping);
+        if (needRestartCam && !cameraSleeping && !wokeByState) startCamera();
       } else if (msg.type === "disconnect") {
         shutdownSession("Disconnected by PC. Scan the new QR Code to connect again.", false);
       }

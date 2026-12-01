@@ -45,6 +45,7 @@ from .winusb_bindings import (
     OPEN_EXISTING,
     FILE_FLAG_OVERLAPPED,
     INVALID_HANDLE_VALUE,
+    PIPE_TRANSFER_TIMEOUT,
     WINUSB_SETUP_PACKET,
     get_winusb_api,
     find_ps4_device_paths,
@@ -211,6 +212,12 @@ class PS4FirmwareManager:
         if not api.available:
             return False
 
+        # Bound EP0 control transfers so a wedged bootloader never hangs indefinitely
+        ctrl_timeout_ms = wintypes.ULONG(2500)
+        api.winusb.WinUsb_SetPipePolicy(
+            h_winusb, 0x00, PIPE_TRANSFER_TIMEOUT, ctypes.sizeof(ctrl_timeout_ms), ctypes.byref(ctrl_timeout_ms)
+        )
+
         index = FW_BASE_INDEX
         value = 0
         total_len = len(fw_bytes)
@@ -236,7 +243,7 @@ class PS4FirmwareManager:
                 None,
             )
             if not ok or transferred.value != size:
-                err = api.kernel32.GetLastError()
+                err = api.get_last_error()
                 print(f"[PS4-FW] Firmware chunk upload failed at offset {pos} (err={err})")
                 return False
 
@@ -313,12 +320,12 @@ class PS4FirmwareManager:
             None,
         )
         if not h_file or h_file == INVALID_HANDLE_VALUE:
-            err = api.kernel32.GetLastError()
+            err = api.get_last_error()
             return False, f"Could not open PS4 Camera bootloader device (Win32 error {err})."
 
         h_winusb = wintypes.HANDLE()
         if not api.winusb.WinUsb_Initialize(h_file, ctypes.byref(h_winusb)):
-            err = api.kernel32.GetLastError()
+            err = api.get_last_error()
             api.kernel32.CloseHandle(h_file)
             return False, f"WinUsb_Initialize failed on bootloader device (Win32 error {err})."
 

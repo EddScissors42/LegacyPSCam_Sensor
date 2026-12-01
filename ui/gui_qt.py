@@ -192,7 +192,7 @@ class LegacySensorQtGUI(
             self._refresh_cameras_async()
 
             # Background MediaPipe pre-warming after the GUI window is already painted on screen
-            QTimer.singleShot(350, self._prewarm_pose_engine_async)
+            QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
 
             # Fast background camera pre-warming (400ms after GUI is visible)
             self._schedule_camera_warmup(400)

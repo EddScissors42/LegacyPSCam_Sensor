@@ -302,7 +302,7 @@ class PSMoveSharedMemory:
         }
 
     def read_feedback(self) -> Dict[str, Any]:
-        """Reads the Game -> Sensor 64-byte feedback section (RGB sphere, rumble, game link)."""
+        """Reads the Game -> Sensor 64-byte feedback section (RGB sphere, rumble, game link) consistently."""
         with self._lock:
             if self.shm is None:
                 return {
@@ -315,6 +315,14 @@ class PSMoveSharedMemory:
                     "output_reports": 0,
                 }
             raw = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
+            # Re-read up to 8 times if fb_seq changed mid-copy (prevents torn RGB/rumble reads)
+            for _ in range(8):
+                seq1 = struct.unpack_from("<I", raw, 0)[0]
+                raw2 = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
+                seq2 = struct.unpack_from("<I", raw2, 0)[0]
+                raw = raw2
+                if seq1 == seq2:
+                    break
         fb_seq, game_conn, r, g, b, rumble, game_pid, in_rep, out_rep, _res2 = struct.unpack(
             _FEEDBACK_FMT, raw
         )
@@ -359,11 +367,13 @@ class PSMoveSharedMemory:
             self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE] = buf
 
     def close(self) -> None:
+        try:
+            self.write_inactive()
+        except Exception:
+            pass
         with self._lock:
             if self.shm is not None:
                 try:
-                    # Mark inactive before closing
-                    self.shm[12:16] = b"\x00\x00\x00\x00"
                     self.shm.close()
                 except Exception:
                     pass

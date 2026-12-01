@@ -81,6 +81,39 @@ def apply_pip_window_state(
             pass
 
 
+_USER32_CACHE = None
+_APP_HICONS_CACHE = None
+
+
+def _get_user32():
+    """Returns a private WinDLL('user32') instance with one-time ctypes signatures."""
+    global _USER32_CACHE
+    if _USER32_CACHE is not None:
+        return _USER32_CACHE
+    if os.name != "nt":
+        return None
+    u32 = ctypes.WinDLL("user32")
+    u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    u32.FindWindowW.restype = wintypes.HWND
+    u32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    u32.LoadImageW.restype = wintypes.HANDLE
+    u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u32.SendMessageW.restype = ctypes.c_ssize_t
+    u32.IsIconic.argtypes = [wintypes.HWND]
+    u32.IsIconic.restype = wintypes.BOOL
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    _USER32_CACHE = u32
+    return u32
+
+
 def apply_window_icon(window_name: str) -> None:
     """
     Applies the bundled multi-resolution `app_icon.ico` directly to an OpenCV Win32 window
@@ -92,20 +125,9 @@ def apply_window_icon(window_name: str) -> None:
         from assets import ICON_APP_ICO_PATH
         if not ICON_APP_ICO_PATH or not ICON_APP_ICO_PATH.exists():
             return
-        user32 = ctypes.windll.user32
-        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user32.FindWindowW.restype = wintypes.HWND
-        user32.LoadImageW.argtypes = [
-            wintypes.HINSTANCE,
-            wintypes.LPCWSTR,
-            wintypes.UINT,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.UINT,
-        ]
-        user32.LoadImageW.restype = wintypes.HANDLE
-        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32 = _get_user32()
+        if user32 is None:
+            return
 
         hwnd = user32.FindWindowW(None, window_name)
         if not hwnd:
@@ -115,9 +137,13 @@ def apply_window_icon(window_name: str) -> None:
         WM_SETICON = 0x0080
         ICON_SMALL = 0
         ICON_BIG = 1
-        ico_str = str(ICON_APP_ICO_PATH)
-        h_small = user32.LoadImageW(None, ico_str, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
-        h_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+        global _APP_HICONS_CACHE
+        if _APP_HICONS_CACHE is None:
+            ico_str = str(ICON_APP_ICO_PATH)
+            h_small = user32.LoadImageW(None, ico_str, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            h_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+            _APP_HICONS_CACHE = (h_small, h_big)
+        h_small, h_big = _APP_HICONS_CACHE
         if h_small:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
         if h_big:
@@ -131,10 +157,8 @@ def is_window_minimized(hwnd) -> bool:
     if os.name != "nt" or not hwnd:
         return False
     try:
-        user32 = ctypes.windll.user32
-        user32.IsIconic.argtypes = [wintypes.HWND]
-        user32.IsIconic.restype = wintypes.BOOL
-        return bool(user32.IsIconic(hwnd))
+        user32 = _get_user32()
+        return bool(user32 and user32.IsIconic(hwnd))
     except Exception:
         return False
 
@@ -147,8 +171,9 @@ def is_window_background(hwnd) -> bool:
     if os.name != "nt" or not hwnd:
         return False
     try:
-        user32 = ctypes.windll.user32
-        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32 = _get_user32()
+        if user32 is None:
+            return False
         fg = user32.GetForegroundWindow()
         return bool(fg) and int(fg) != int(hwnd)
     except Exception:
@@ -159,10 +184,8 @@ def _find_window_hwnd(window_name: str):
     if os.name != "nt":
         return None
     try:
-        user32 = ctypes.windll.user32
-        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user32.FindWindowW.restype = wintypes.HWND
-        return user32.FindWindowW(None, window_name)
+        user32 = _get_user32()
+        return user32.FindWindowW(None, window_name) if user32 else None
     except Exception:
         return None
 
@@ -296,16 +319,21 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     # 1.1 Always run KinectEmulatorDaemon (Zero-File-Replacement Mode, always active)
     local_kinect_emulator = None
+    started_emulator_locally = False
     if bool(config.get("emulate_kinect_enabled", True)):
         from sensor.kinect_emulator import get_kinect_emulator
         local_kinect_emulator = get_kinect_emulator(config)
+        started_emulator_locally = not bool(getattr(local_kinect_emulator, "_running", False))
         local_kinect_emulator.enabled = True
         local_kinect_emulator.start()
+
+    from sensor.session_logger import get_session_logger
+    session_logger = get_session_logger()
 
     def _cleanup_early(cam_obj=None):
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
-        if local_kinect_emulator is not None and on_close_callback is None:
+        if local_kinect_emulator is not None and started_emulator_locally:
             local_kinect_emulator.stop()
         if cam_obj is not None:
             try:
@@ -421,6 +449,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     track_fps_counter = 0
     track_fps_last_time = time.time()
     measured_track_fps = float(target_fps)
+    telemetry_prev_hand = None
 
     dev_label = "PS Camera" if mode == "pscam" else ("Phone Camera" if mode == "phone_cam" else "Webcam")
     mode_label = f"{dev_label} ({camera.actual_w}x{camera.actual_h})"
@@ -593,9 +622,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 bridge.coach_x.write_coach_x(coach_x=0.0, enabled=False)
 
             total_frames += 1
+            hand_speed = 0.0
             try:
-                from sensor.session_logger import get_session_logger
-
                 def _j_xyz(j):
                     if isinstance(j, (tuple, list)) and len(j) >= 3:
                         return (float(j[0]), float(j[1]), float(j[2]))
@@ -612,7 +640,17 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 e_r = _j_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
                 w_r = _j_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
                 j_count = sum(1 for j in kinect_joints if _j_conf(j) > 0.3) if kinect_joints else 0
-                get_session_logger().record_telemetry_sample(
+                # Camera tracking has no IMU: use scoring-hand velocity relative to
+                # the shoulder so telemetry can reveal landmark/energy spikes.
+                now_telemetry = time.perf_counter()
+                rel_hand = (h_pos[0] - s_r[0], h_pos[1] - s_r[1], h_pos[2] - s_r[2])
+                if is_tracked and telemetry_prev_hand is not None:
+                    prev_rel, prev_t = telemetry_prev_hand
+                    sample_dt = now_telemetry - prev_t
+                    if 0.012 <= sample_dt <= 0.15:
+                        hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel))) / sample_dt
+                telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
+                session_logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
                     source="camera",
                     song_name=None,
@@ -621,7 +659,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     ax=0.0,
                     ay=0.0,
                     az=0.0,
-                    speed_mps=0.0,
+                    speed_mps=hand_speed,
                     hand_pos=h_pos,
                     shoulder_r=s_r,
                     elbow_r=e_r,
@@ -633,8 +671,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 )
             except Exception as e:
                 try:
-                    from sensor.session_logger import get_session_logger
-                    get_session_logger().log_throttled(
+                    session_logger.log_throttled(
                         "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
                     )
                 except Exception:
@@ -668,7 +705,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             player_idx=s_idx,
                             show_badge=(max_players >= 2 and not overlay.pip_mode),
                             scoring_hand="right",
-                            hand_speed=0.0,
+                            hand_speed=hand_speed if s_idx == 0 else 0.0,
                         )
 
                 if not overlay.pip_mode:
@@ -777,7 +814,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             })
         except Exception:
             pass
-        if local_kinect_emulator is not None and on_close_callback is None:
+        if local_kinect_emulator is not None and started_emulator_locally:
             local_kinect_emulator.stop()
         bridge.write_empty()
         camera.release()
@@ -815,8 +852,11 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
 
     # Ensure in-memory emulator daemon is running so LegacyMove.dll / LegacyMove_x64.dll attaches
     local_emulator = get_kinect_emulator(config)
+    started_emulator_locally = not bool(getattr(local_emulator, "_running", False))
     local_emulator.enabled = True
     local_emulator.start()
+    from sensor.session_logger import get_session_logger
+    session_logger = get_session_logger()
 
     psmove_bridge = get_psmove_bridge()
     ds4.set_psmove_streaming(True)
@@ -895,8 +935,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
 
             ds4_samples_count += 1
             try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().record_telemetry_sample(
+                session_logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
                     source="ds4",
                     song_name=None,
@@ -911,8 +950,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                 )
             except Exception as e:
                 try:
-                    from sensor.session_logger import get_session_logger
-                    get_session_logger().log_throttled(
+                    session_logger.log_throttled(
                         "telemetry_ds4_err", "WARN", "TELEMETRY", f"DS4 telemetry sample error: {e}"
                     )
                 except Exception:
@@ -992,9 +1030,8 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
             })
         except Exception:
             pass
-        if local_emulator is not None and on_close_callback is None:
+        if local_emulator is not None and started_emulator_locally:
             local_emulator.stop()
-        bridge.write_empty()
         cv2.destroyAllWindows()
         print("[INFO] DualShock 4 tracking session ended.")
         if on_close_callback:

@@ -64,9 +64,9 @@ All non-essential overhead has been removed while perfecting the core components
 ```
 LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
-├── version.py                  # Official versioning & build metadata (v0.11.1 Alpha)
+├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli)
+├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes)
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
 ├── legacy_pscam_sensor.spec    # Reproducible PyInstaller spec (--onefile / --onedir with binary pruning)
 ├── THIRD_PARTY_NOTICES.md      # Licensing & third-party attribution notices
@@ -83,6 +83,7 @@ LegacyPSCam_Sensor/
 │   ├── camera_capture.py       # Zero-latency threaded LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, DirectShow)
 │   ├── stereo_matcher.py       # Stereo Vision Engine (Rectification, Sub-Pixel PyrLK 3D, Depth Mask)
 │   ├── pose_tracker.py         # MediaPipe 1P/2P engine & multi-player slot dispatch
+│   ├── body_cache.py           # Ephemeral per-session body proportion learning & rigid-limb constraint solver
 │   ├── body_mask.py            # Pure geometric anatomical silhouette mask & 2D Kinect joint projection
 │   ├── player_reid.py          # Long-Term Identity Memory (Anti-Swap Re-ID), plausibility & Pose NMS
 │   ├── player_slot.py          # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor

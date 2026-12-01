@@ -28,11 +28,6 @@ from sensor.session_logger import get_session_logger
 from version import WINDOW_TITLE, VERSION_STRING, APP_NAME
 
 def run():
-    # Initialize unified diagnostic session logger immediately on application boot
-    logger = get_session_logger()
-    logger.initialize()
-    logger.log_system_environment()
-
     parser = argparse.ArgumentParser(description=WINDOW_TITLE)
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION_STRING}")
     parser.add_argument("--portable", action="store_true", help="Store config and logs next to the executable (portable mode)")
@@ -40,6 +35,11 @@ def run():
     parser.add_argument("--mode", choices=["pscam", "webcam", "phone_cam", "ds4"], help="Force input mode (pscam, webcam, phone_cam, or ds4)")
     parser.add_argument("--camera", type=int, help="Camera index to use")
     args = parser.parse_args()
+
+    # Initialize unified diagnostic session logger only after CLI flags (--version/--help) succeed
+    logger = get_session_logger()
+    logger.initialize()
+    logger.log_system_environment()
 
     cfg_mgr = ConfigManager()
     cfg = cfg_mgr.config

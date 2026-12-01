@@ -51,22 +51,53 @@ class StereoCalibrator:
 
         self.current_w = 0
         self.current_h = 0
-        self.map_l_x = None
-        self.map_l_y = None
-        self.map_r_x = None
-        self.map_r_y = None
+        self._map_l_x = None
+        self._map_l_y = None
+        self._map_r_x = None
+        self._map_r_y = None
         self.fx = NOMINAL_FOCAL_AT_1280
         self.fy = NOMINAL_FOCAL_AT_1280
         self.cx = NOMINAL_REF_W / 2.0
         self.cy = NOMINAL_REF_H / 2.0
-        self.Q = None
+        self._Q = None
+
+    @property
+    def map_l_x(self):
+        if self._map_l_x is None and self.current_w > 0 and self.current_h > 0:
+            self._ensure_remap_maps(self.current_w, self.current_h)
+        return self._map_l_x
+
+    @property
+    def map_l_y(self):
+        if self._map_l_y is None and self.current_w > 0 and self.current_h > 0:
+            self._ensure_remap_maps(self.current_w, self.current_h)
+        return self._map_l_y
+
+    @property
+    def map_r_x(self):
+        if self._map_r_x is None and self.current_w > 0 and self.current_h > 0:
+            self._ensure_remap_maps(self.current_w, self.current_h)
+        return self._map_r_x
+
+    @property
+    def map_r_y(self):
+        if self._map_r_y is None and self.current_w > 0 and self.current_h > 0:
+            self._ensure_remap_maps(self.current_w, self.current_h)
+        return self._map_r_y
+
+    @property
+    def Q(self):
+        if self._Q is None and self.current_w > 0 and self.current_h > 0:
+            self._ensure_remap_maps(self.current_w, self.current_h)
+        return self._Q
 
     def update_resolution(self, width: int, height: int) -> None:
         """
-        Recomputes rectification maps when frame dimensions change.
-        Caches maps to guarantee zero recomputation overhead during runtime streaming.
+        Recomputes intrinsics (and rectification maps when custom calibration is active)
+        when frame dimensions change. On factory identity geometry, remap LUTs (~16 MB)
+        are materialized lazily only if explicitly requested.
         """
-        if width == self.current_w and height == self.current_h and self.map_l_x is not None:
+        if width == self.current_w and height == self.current_h and (self.is_identity or self._map_l_x is not None):
             return
 
         w, h = int(width), int(height)
@@ -90,24 +121,10 @@ class StereoCalibrator:
             t = np.array(self.custom_calib["T"], dtype=np.float64).reshape(3, 1)
         else:
             self.is_identity = True
-            # High-precision rigid factory geometry for Sony PS4 Camera
-            k1 = np.array([
-                [self.fx, 0.0, self.cx],
-                [0.0, self.fy, self.cy],
-                [0.0, 0.0, 1.0],
-            ], dtype=np.float64)
-            d1 = np.zeros(5, dtype=np.float64)
-
-            k2 = np.array([
-                [self.fx, 0.0, self.cx],
-                [0.0, self.fy, self.cy],
-                [0.0, 0.0, 1.0],
-            ], dtype=np.float64)
-            d2 = np.zeros(5, dtype=np.float64)
-
-            r = np.eye(3, dtype=np.float64)
-            # OpenCV stereoRectify convention: X_right = R * X_left + T -> T = [-baseline_m, 0, 0]
-            t = np.array([-self.baseline_m, 0.0, 0.0], dtype=np.float64).reshape(3, 1)
+            self._Q = None
+            self._map_l_x = self._map_l_y = None
+            self._map_r_x = self._map_r_y = None
+            return
 
         r1, r2, p1, p2, q, _, _ = cv2.stereoRectify(
             k1, d1, k2, d2, (w, h), r, t,
@@ -115,14 +132,35 @@ class StereoCalibrator:
             alpha=0,
             newImageSize=(w, h)
         )
-        self.Q = q
+        self._Q = q
 
-        self.map_l_x, self.map_l_y = cv2.initUndistortRectifyMap(
+        self._map_l_x, self._map_l_y = cv2.initUndistortRectifyMap(
             k1, d1, r1, p1, (w, h), cv2.CV_32FC1
         )
-        self.map_r_x, self.map_r_y = cv2.initUndistortRectifyMap(
+        self._map_r_x, self._map_r_y = cv2.initUndistortRectifyMap(
             k2, d2, r2, p2, (w, h), cv2.CV_32FC1
         )
+
+    def _ensure_remap_maps(self, w: int, h: int) -> None:
+        if self._map_l_x is not None and self._map_r_x is not None:
+            return
+        k = np.array([
+            [self.fx, 0.0, self.cx],
+            [0.0, self.fy, self.cy],
+            [0.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        d = np.zeros(5, dtype=np.float64)
+        r = np.eye(3, dtype=np.float64)
+        t = np.array([-self.baseline_m, 0.0, 0.0], dtype=np.float64).reshape(3, 1)
+        r1, r2, p1, p2, q, _, _ = cv2.stereoRectify(
+            k, d, k, d, (w, h), r, t,
+            flags=cv2.CALIB_ZERO_DISPARITY,
+            alpha=0,
+            newImageSize=(w, h),
+        )
+        self._Q = q
+        self._map_l_x, self._map_l_y = cv2.initUndistortRectifyMap(k, d, r1, p1, (w, h), cv2.CV_32FC1)
+        self._map_r_x, self._map_r_y = cv2.initUndistortRectifyMap(k, d, r2, p2, (w, h), cv2.CV_32FC1)
 
     def rectify(
         self, left_frame: np.ndarray, right_frame: np.ndarray, force_remap: bool = False
@@ -137,9 +175,10 @@ class StereoCalibrator:
         self.update_resolution(w, h)
         if self.is_identity and not force_remap:
             return left_frame, right_frame
+        self._ensure_remap_maps(w, h)
 
-        rect_left = cv2.remap(left_frame, self.map_l_x, self.map_l_y, cv2.INTER_LINEAR)
-        rect_right = cv2.remap(right_frame, self.map_r_x, self.map_r_y, cv2.INTER_LINEAR)
+        rect_left = cv2.remap(left_frame, self._map_l_x, self._map_l_y, cv2.INTER_LINEAR)
+        rect_right = cv2.remap(right_frame, self._map_r_x, self._map_r_y, cv2.INTER_LINEAR)
         return rect_left, rect_right
 
 
@@ -331,7 +370,9 @@ class StereoDepthEngine:
                 except Exception:
                     pass
 
-            disparity = (float(u_p_f) - u_s_final) if is_left_primary else (u_s_final - float(u_p_f))
+            # Patch and PyrLK reference were centered on integer pixel (u_p, v_p), so compute
+            # disparity and vertical epipolar residual against (float(u_p), float(v_p)) to avoid +-0.5 px bias.
+            disparity = (float(u_p) - u_s_final) if is_left_primary else (u_s_final - float(u_p))
             if disparity < 2.0:
                 continue
 
@@ -340,7 +381,7 @@ class StereoDepthEngine:
                 continue
 
             if max_val >= 0.55:
-                v_res = (float(v_p_f) - v_s_final) if is_left_primary else (v_s_final - float(v_p_f))
+                v_res = (float(v_p) - v_s_final) if is_left_primary else (v_s_final - float(v_p))
                 vertical_residuals.append(v_res)
 
             x_m = ((float(u_p_f) - cx) * z_m) / fx

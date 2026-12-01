@@ -19,6 +19,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
 import math
+import os
 import struct
 import threading
 import time
@@ -103,8 +104,11 @@ def is_known_ds4_target(path: str) -> bool:
     """Returns True if the path matches an explicit VID/PID pair in KNOWN_DS4_TARGETS."""
     path_lower = path.lower()
     for vid, pids in KNOWN_DS4_TARGETS.items():
-        if f"vid_{vid}" in path_lower or f"vid&{vid}" in path_lower or vid in path_lower:
-            if any(f"pid_{pid}" in path_lower or f"pid&{pid}" in path_lower or pid in path_lower for pid in pids):
+        if f"vid_{vid}" in path_lower or f"vid&{vid}" in path_lower or f"vid&0002{vid}" in path_lower:
+            if any(
+                f"pid_{pid}" in path_lower or f"pid&{pid}" in path_lower or f"pid_{pid}&" in path_lower
+                for pid in pids
+            ):
                 return True
     return False
 
@@ -278,7 +282,10 @@ def _init_win32_apis():
     return setupapi, hid, kernel32
 
 
-_setupapi, _hid, _kernel32 = _init_win32_apis()
+if os.name == "nt":
+    _setupapi, _hid, _kernel32 = _init_win32_apis()
+else:
+    _setupapi, _hid, _kernel32 = None, None, None
 
 
 def _inspect_hid_caps(path: str) -> Optional[Tuple[int, int, int, int, int]]:
@@ -419,7 +426,8 @@ def find_ds4_devices(permissive: bool = True) -> List[str]:
                 ]
 
             detail = SP_DEVICE_INTERFACE_DETAIL_DATA()
-            detail.cbSize = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 5
+            # SP_DEVICE_INTERFACE_DETAIL_DATA_W: 8 bytes on x64 (4+2+2 pad), 6 bytes on x86 (4+2)
+            detail.cbSize = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
 
             if _setupapi.SetupDiGetDeviceInterfaceDetailW(
                 hdev, ctypes.byref(idata), ctypes.byref(detail), req_size, None, None
@@ -864,28 +872,31 @@ class DS4Controller:
         self._stop_event.set()
         with self._lock:
             h_active = self._handle
-            if h_active:
+            if h_active and _kernel32 is not None:
                 try:
-                    # Turn off lightbar and rumble before cancelling reads
-                    self._send_output_report(r=0, g=0, b=0, rumble_small=0, rumble_large=0)
-                except Exception:
-                    pass
-                try:
-                    # Cancel any pending synchronous ReadFile calls so the worker exits promptly
+                    # Cancel any pending synchronous ReadFile calls FIRST so the worker exits
+                    # without deadlocking against a synchronous WriteFile/SetOutputReport.
                     _kernel32.CancelIoEx(h_active, None)
                 except Exception:
                     pass
             worker = self._thread
 
-        # Join worker thread BEFORE closing the Win32 handle to prevent handle UAF/recycling races
+        # Join worker thread BEFORE sending final LED-off report and closing handle
         if worker and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=1.0)
 
         with self._lock:
             self._thread = None
             if self._handle:
+                if worker is None or not worker.is_alive():
+                    try:
+                        # Handle is now uncontended; safely turn off lightbar and rumble
+                        self._send_output_report(r=0, g=0, b=0, rumble_small=0, rumble_large=0)
+                    except Exception:
+                        pass
                 try:
-                    _kernel32.CloseHandle(self._handle)
+                    if _kernel32 is not None:
+                        _kernel32.CloseHandle(self._handle)
                 except Exception:
                     pass
                 self._handle = None

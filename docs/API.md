@@ -156,7 +156,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 
 ## 2. Emulador de Kinect em Memória e Ponte IPC (`sensor.kinect_emulator`)
 
-O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM a biblioteca proxy de 32 bits `tools/Legacy10.dll` no processo do Just Dance Legacy (`Legacy.exe` / `JustDance.exe`) sem modificar arquivos no disco do jogo.
+O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM as bibliotecas proxy `tools/Legacy10.dll` (32-bit, Just Dance Legacy) ou `tools/Legacy10_x64.dll` (64-bit, Just Dance Legacy Lab / Offline) — e `tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll` no modo DualShock 4 — sem modificar arquivos no disco do jogo.
 
 ### 2.1 Sincronização de Timer de Alta Resolução (1 ms) no Python
 - O agendador padrão do Windows possui resolução de tick de 15,625 ms, o que pode degradar sleeps de 33 ms (~30 FPS) para 3 ticks (46,875 ms = **21,33 FPS**).
@@ -262,10 +262,18 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
   "ps4_eye": "right",
   "pscam_preset": "1280x800 @ 60 FPS",
   "webcam_preset": "640x480 @ 30 FPS",
-  "tracking_preset": "competitive",
+  "phone_cam_preset": "640x480 @ 30 FPS",
+  "tracking_preset": "balanced",
   "pose_model": "lite",
+  "infer_quality_mode": "auto",
+  "segmentation_mode": "accurate",
   "smoothing_alpha": 0.75,
   "detection_confidence": 0.5,
+  "max_players": 1,
+  "depth_gain": 0.78,
+  "coach_assist_enabled": false,
+  "slot_snap_enabled": false,
+  "tracking_tuning_version": 4,
   "target_height_m": 1.75,
   "auto_calibrate": true,
   "launch_pscam_tray": true,
@@ -275,9 +283,10 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 
 - `ps4_camera_backend`: Backend de captura para a PlayStation 4 Camera (`"native"` para WinUSB direto, `"pscam4win"` para fallback legado).
 - `ps4_eye`: Sensor óptico ativo da PlayStation 4 Camera (`"right"` como padrão para o Olho Direito, `"left"` para o Olho Esquerdo).
-- `tracking_preset`: Perfil ativo selecionado no menu (`"competitive"`, `"balanced"` ou `"custom"`).
+- `tracking_preset`: Preset ativo selecionado no menu (`"performance"`, `"balanced"`, `"high"` ou `"custom"`).
 - `smoothing_alpha`: Coeficiente de suavização EMA (0.20 a 0.85).
 - `detection_confidence`: Limiar mínimo de confiança da IA MediaPipe (0.30 a 0.80).
+- `depth_gain`: Ganho de profundidade Z monocular calibrado (`0.78` padrão).
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
 
 ---
@@ -432,7 +441,7 @@ O pacote `sensor.stereo_matcher` implementa o pipeline óptico de visão estére
 O módulo `sensor.kinect_emulator` emula os sensores **Kinect** (`tools/Legacy10.dll` / `tools/Legacy10_x64.dll`) e **PlayStation Move ZCM2** (`tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll`) diretamente na memória RAM do Just Dance Legacy (32-bit) e Legacy Lab / Legacy Lab Offline (64-bit), sem exigir a substituição ou alteração de qualquer arquivo no disco do jogo:
 
 - `KINECT_ORDINALS_ORDER = [16, 5, 6, 21, 22, 9, 17, 26]`: Ordem dos 8 ordinais da API NUI mapeados na tabela IAT / Delay-IAT.
-- `TARGET_PROCESS_NAMES`: Monitora executáveis 32-bit (`legacy.exe`, `justdance.exe`, `justdance2017.exe`, `legacyoffline.exe`) e 64-bit (`legacy lab.exe`, `legacylab.exe`, `legacylab_offline.exe`, `legacy lab offline.exe`, `legacylaboffline.exe`), ignorando launchers (`legacylab-launcher.exe`).
+- `TARGET_PROCESS_NAMES` e `TARGET_PROCESS_ALIASES`: Monitora executáveis 32-bit (`legacy.exe`, `justdance.exe`, `justdance2017.exe`, `legacyoffline.exe`) e 64-bit (`legacy lab.exe`, `legacylab.exe`, `legacylab_offline.exe`, `legacy lab offline.exe`, `legacylaboffline.exe`), ignorando launchers (`legacylab-launcher.exe`).
 - `KinectEmulatorDaemon(cfg=None)`:
   - `start() -> None` / `stop() -> None`: Inicia e encerra a thread daemon de monitoramento de processos (`KinectEmulatorDaemon`).
   - `get_status() -> Dict[str, Any]`: Retorna o estado atual (`enabled`, `running`, `connected`, `game_name`, `pid`, `mode` `"iat_hook_32"` / `"iat_hook_64"` / `"psmove_hook_32"` / `"psmove_hook_64"`, `kinect_hooked`, `psmove_hooked`).
@@ -455,7 +464,7 @@ O módulo `sensor.session_logger` gerencia o ciclo de vida dos arquivos de diagn
 - `logs/session_telemetry_previous.csv`: Backup da telemetria da sessão anterior.
 
 ### 12.2 Especificação do Esquema CSV (`session_telemetry.csv`)
-O arquivo CSV de telemetria possui cabeçalho de 25 colunas:
+O arquivo CSV de telemetria possui cabeçalho de 28 colunas (`TELEMETRY_CSV_HEADER`), compatível com o parser header-aware de `sensor/telemetry_benchmark.py`:
 
 | Coluna | Tipo | Descrição |
 |---|---|---|

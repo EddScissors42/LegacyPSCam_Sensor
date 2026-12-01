@@ -52,18 +52,38 @@ def parse_telemetry_csv(file_path: str | Path) -> Dict[str, Any]:
     with open(p, "r", encoding="utf-8", errors="replace") as f:
         reader = csv.reader(f)
         header = next(reader, None)
+        col_map: Dict[str, int] = {}
+        if header:
+            col_map = {str(col).strip().lower(): idx for idx, col in enumerate(header)}
+
+        # Support BOTH the modern 28-column SessionLogger schema (named columns)
+        # AND legacy 10/13-column positional benchmark CSV files.
+        is_named_schema = ("ax" in col_map and "ay" in col_map and "az" in col_map)
+        idx_ts = col_map.get("timestamp_ms", 0) if is_named_schema else 0
+        idx_ax = col_map.get("ax", 1) if is_named_schema else 1
+        idx_ay = col_map.get("ay", 2) if is_named_schema else 2
+        idx_az = col_map.get("az", 3) if is_named_schema else 3
+        idx_spd = col_map.get("speed_mps", col_map.get("speed", 4)) if is_named_schema else 4
+        idx_src = col_map.get("source", 10) if is_named_schema else 10
+        idx_map = col_map.get("song_name", col_map.get("map_name", 11)) if is_named_schema else 11
+        idx_fb = col_map.get("game_feedback", 12) if is_named_schema else 12
+        min_cols = max(idx_ts, idx_ax, idx_ay, idx_az) + 1
 
         for row in reader:
-            if not row or len(row) < 4:
+            if not row or len(row) < min_cols:
                 continue
             try:
-                ts = int(float(row[0]))
-                ax = float(row[1])
-                ay = float(row[2])
-                az = float(row[3])
+                ts = int(float(row[idx_ts]))
+                ax = float(row[idx_ax])
+                ay = float(row[idx_ay])
+                az = float(row[idx_az])
+                if not (math.isfinite(ax) and math.isfinite(ay) and math.isfinite(az)):
+                    continue
                 mag = math.sqrt(ax * ax + ay * ay + az * az)
 
-                spd = float(row[4]) if len(row) > 4 and row[4].strip() else 0.0
+                spd = float(row[idx_spd]) if len(row) > idx_spd and row[idx_spd].strip() else 0.0
+                if not math.isfinite(spd):
+                    spd = 0.0
 
                 timestamps_ms.append(ts)
                 ax_list.append(ax)
@@ -73,12 +93,12 @@ def parse_telemetry_csv(file_path: str | Path) -> Dict[str, Any]:
                 speed_list.append(spd)
 
                 # Extended columns if present
-                if len(row) >= 11 and row[10].strip():
-                    detected_source = row[10].strip().lower()
-                if len(row) >= 12 and row[11].strip():
-                    detected_map = row[11].strip()
-                if len(row) >= 13 and row[12].strip():
-                    feedback_list.append((ts, row[12].strip().upper()))
+                if len(row) > idx_src and row[idx_src].strip():
+                    detected_source = row[idx_src].strip().lower()
+                if len(row) > idx_map and row[idx_map].strip():
+                    detected_map = row[idx_map].strip()
+                if len(row) > idx_fb and row[idx_fb].strip():
+                    feedback_list.append((ts, row[idx_fb].strip().upper()))
 
             except (ValueError, IndexError):
                 continue
@@ -89,6 +109,19 @@ def parse_telemetry_csv(file_path: str | Path) -> Dict[str, Any]:
     ts_arr = np.array(timestamps_ms, dtype=np.int64)
     mag_arr = np.array(mag_list, dtype=np.float32)
     speed_arr = np.array(speed_list, dtype=np.float32)
+    ax_arr = np.array(ax_list, dtype=np.float32)
+    ay_arr = np.array(ay_list, dtype=np.float32)
+    az_arr = np.array(az_list, dtype=np.float32)
+
+    # Guarantee monotonic time ordering for np.interp
+    if len(ts_arr) > 1 and np.any(np.diff(ts_arr) < 0):
+        order = np.argsort(ts_arr, kind="mergesort")
+        ts_arr = ts_arr[order]
+        mag_arr = mag_arr[order]
+        speed_arr = speed_arr[order]
+        ax_arr = ax_arr[order]
+        ay_arr = ay_arr[order]
+        az_arr = az_arr[order]
 
     # Normalize relative time to start at 0.0 seconds
     time_s = (ts_arr - ts_arr[0]) / 1000.0
@@ -114,9 +147,9 @@ def parse_telemetry_csv(file_path: str | Path) -> Dict[str, Any]:
         "mean_g": round(mean_g, 3),
         "time_s": time_s,
         "mag_g": mag_arr,
-        "ax": np.array(ax_list, dtype=np.float32),
-        "ay": np.array(ay_list, dtype=np.float32),
-        "az": np.array(az_list, dtype=np.float32),
+        "ax": ax_arr,
+        "ay": ay_arr,
+        "az": az_arr,
         "speed": speed_arr,
         "feedbacks": feedback_list,
     }
@@ -159,8 +192,9 @@ def compare_telemetries(
     cam_centered = cam_interp - np.mean(cam_interp)
     ds4_centered = ds4_interp - np.mean(ds4_interp)
 
-    # Cross-correlation to find optimal alignment lag within +- 5.0 seconds
-    max_lag_samples = int(5.0 * target_hz)
+    # Cross-correlation to find optimal alignment lag within +- 5.0 seconds,
+    # capped to at most 1/3 of the series so short logs always preserve >= 67% overlap.
+    max_lag_samples = min(int(5.0 * target_hz), max(1, len(cam_centered) // 3))
     correlation = np.correlate(ds4_centered, cam_centered, mode="full")
     lags = np.arange(-len(cam_centered) + 1, len(ds4_centered))
 

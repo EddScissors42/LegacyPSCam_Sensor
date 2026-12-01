@@ -332,6 +332,10 @@ class UITrackingHandlersMixin:
         self._is_preparing_tracking = False
         if getattr(self, "_is_closing", False):
             return
+        # Abort cleanly if the user switched input device mode while validation was in flight
+        if str(self.cfg.get("camera_mode", "pscam")) != str(mode):
+            self._update_start_button_state()
+            return
         if not ok:
             self._update_start_button_state()
             QMessageBox.warning(self, title, msg)

@@ -253,9 +253,10 @@ class LatestFrameCamera:
                 time.sleep(0.003)
                 continue
 
-            # Auto-crop Side-by-Side stereo mode if coming from a legacy SBS source
+            # Auto-crop Side-by-Side stereo mode ONLY for PS4 Camera legacy SBS sources
+            # (never crop ultrawide webcams or 19.5:9 / 20:9 landscape smartphones)
             h, w = frame.shape[:2]
-            if w >= int(1.8 * h):
+            if self.is_pscam and w >= int(1.8 * h):
                 if self.ps4_eye == EYE_LEFT:
                     frame = frame[:, : w // 2]
                 else:

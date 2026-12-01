@@ -722,6 +722,7 @@ class MultiPlayerAssociator:
 
         slot_a.smoother, slot_b.smoother = slot_b.smoother, slot_a.smoother
         slot_a.calibrator, slot_b.calibrator = slot_b.calibrator, slot_a.calibrator
+        slot_a.body_cache, slot_b.body_cache = slot_b.body_cache, slot_a.body_cache
         slot_a.camera_x_tracker, slot_b.camera_x_tracker = slot_b.camera_x_tracker, slot_a.camera_x_tracker
         slot_a.camera_y_tracker, slot_b.camera_y_tracker = slot_b.camera_y_tracker, slot_a.camera_y_tracker
         slot_a.person_lock, slot_b.person_lock = slot_b.person_lock, slot_a.person_lock
@@ -922,6 +923,8 @@ class MultiPlayerAssociator:
             and p1.is_enrolled
             and p0.anchor_sig is not None
             and p1.anchor_sig is not None
+            and p0.clean_frames >= 10
+            and p1.clean_frames >= 10
         ):
             sig_s0 = f_s0[4]
             sig_s1 = f_s1[4]

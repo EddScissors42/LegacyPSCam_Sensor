@@ -316,8 +316,12 @@ def render_svg_icon_pil(svg_path: Path, size: tuple = (18, 18), color_hex: str =
 
         if QApplication.instance() is None:
             import os
-            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-            QApplication([])
+            # Never hijack QT_QPA_PLATFORM=offscreen for the entire process if called before GUI boot;
+            # only bootstrap an offscreen QApplication when the environment explicitly requested it.
+            if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+                QApplication([])
+            else:
+                return None
 
         ren = QSvgRenderer(str(svg_path))
         if not ren.isValid():

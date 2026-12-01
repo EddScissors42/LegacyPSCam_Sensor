@@ -479,13 +479,25 @@ class DancerIdentityLock:
         dt_scale = 1.0
         if dt is not None and dt > 0.036:
             dt_scale = min(1.55, float(dt) / 0.036)
-        # Expand search radius slightly during rejection streaks so fast leaps can re-lock
-        max_jump = base_jump * dt_scale * (1.0 + 0.30 * min(10, self.rejected_streak))
+        # Expand search radius modestly during rejection streaks so fast leaps can re-lock
+        # without ever widening across the whole room and accepting distant bystanders.
+        max_jump = base_jump * dt_scale * (1.0 + 0.06 * min(8, self.rejected_streak))
         scale_ratio = max(sh_w, 1e-3) / max(self.locked_sh_w, 1e-3)
 
         color_corr = 1.0
         if self.ref_hist is not None and cand_hist is not None:
-            color_corr = float(cv2.compareHist(self.ref_hist, cand_hist, cv2.HISTCMP_CORREL))
+            # OpenCV HISTCMP_CORREL returns 1.0 when either histogram is all-zero or contains NaN
+            if (
+                not np.all(np.isfinite(self.ref_hist))
+                or not np.all(np.isfinite(cand_hist))
+                or float(np.sum(self.ref_hist)) <= 1e-6
+                or float(np.sum(cand_hist)) <= 1e-6
+            ):
+                color_corr = 0.0
+            else:
+                color_corr = float(cv2.compareHist(self.ref_hist, cand_hist, cv2.HISTCMP_CORREL))
+                if not math.isfinite(color_corr):
+                    color_corr = 0.0
 
         color_thresh = float(self.cfg.get("dancer_lock_color_thresh", 0.35))
 

@@ -1541,6 +1541,29 @@ class TestTrackingMath(unittest.TestCase):
         val_360 = cache.get_bone_length("forearm")
         self.assertGreater(val_360, val_210 + 0.005, "Continuous online learning must keep refining past 200 samples")
 
+    def test_adaptive_smoother_rejects_single_frame_energy_spike_at_low_infer_fps(self):
+        """A slow 25 Hz inference tick must not turn one bad hand landmark into a hit."""
+        import math
+
+        s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 25.0
+        pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        pose[8] = (0.20, 1.45, 2.0, 0.95)
+        pose[9] = (0.20, 1.20, 2.0, 0.95)
+        pose[10] = (0.20, 1.00, 2.0, 0.95)
+        pose[11] = (0.20, 0.90, 2.0, 0.95)
+        stable = s.apply(pose, dt=dt)
+
+        spike = list(pose)
+        spike[11] = (0.20, 1.55, 2.0, 0.95)  # 16.25 m/s raw false landmark jump
+        filtered = s.apply(spike, dt=dt)
+        hand_step = math.dist(filtered[11][:3], stable[11][:3])
+
+        # The unconfirmed limb gate is 6 m/s, i.e. <= 24 cm input movement at 25 Hz.
+        # The smoother can only reduce this further; without the guard this became
+        # a high-g CurrentEnergyFactor spike.
+        self.assertLessEqual(hand_step, 0.24, f"single-frame hand spike leaked {hand_step:.3f}m")
+
 
 if __name__ == "__main__":
     unittest.main()

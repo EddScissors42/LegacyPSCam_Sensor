@@ -45,6 +45,7 @@ from .winusb_bindings import (
     OPEN_EXISTING,
     FILE_FLAG_OVERLAPPED,
     INVALID_HANDLE_VALUE,
+    PIPE_TRANSFER_TIMEOUT,
     USB_CONFIGURATION_DESCRIPTOR_TYPE,
     WINUSB_SETUP_PACKET,
     WINUSB_PIPE_INFORMATION_EX,
@@ -171,7 +172,7 @@ class PS4UsbDevice:
                 None,
             )
             if not h_file or h_file == INVALID_HANDLE_VALUE:
-                err = self.api.kernel32.GetLastError()
+                err = self.api.get_last_error()
                 print(f"[PS4-USB] CreateFileW failed on {self.device_path} (err={err})")
                 self.device_path = None
                 return False
@@ -179,7 +180,7 @@ class PS4UsbDevice:
             # 3. Initialize Interface 0 (VideoControl)
             h_vc = wintypes.HANDLE()
             if not self.api.winusb.WinUsb_Initialize(h_file, ctypes.byref(h_vc)):
-                err = self.api.kernel32.GetLastError()
+                err = self.api.get_last_error()
                 print(f"[PS4-USB] WinUsb_Initialize failed (err={err})")
                 self.api.kernel32.CloseHandle(h_file)
                 return False
@@ -187,7 +188,7 @@ class PS4UsbDevice:
             # 4. Acquire Associated Interface 1 (VideoStreaming)
             h_vs = wintypes.HANDLE()
             if not self.api.winusb.WinUsb_GetAssociatedInterface(h_vc, 0, ctypes.byref(h_vs)):
-                err = self.api.kernel32.GetLastError()
+                err = self.api.get_last_error()
                 print(f"[PS4-USB] WinUsb_GetAssociatedInterface(0) failed (err={err})")
                 self.api.winusb.WinUsb_Free(h_vc)
                 self.api.kernel32.CloseHandle(h_file)
@@ -197,12 +198,21 @@ class PS4UsbDevice:
             self.h_vc = h_vc.value
             self.h_vs = h_vs.value
 
+            # Guard control endpoint (EP0) against indefinite hangs on stalled USB ports
+            ctrl_timeout_ms = wintypes.ULONG(2500)
+            self.api.winusb.WinUsb_SetPipePolicy(
+                self.h_vc, 0x00, PIPE_TRANSFER_TIMEOUT, ctypes.sizeof(ctrl_timeout_ms), ctypes.byref(ctrl_timeout_ms)
+            )
+            self.api.winusb.WinUsb_SetPipePolicy(
+                self.h_vs, 0x00, PIPE_TRANSFER_TIMEOUT, ctypes.sizeof(ctrl_timeout_ms), ctypes.byref(ctrl_timeout_ms)
+            )
+
             # 5. Parse UVC Entity IDs from Configuration Descriptor
             self._discover_uvc_entities()
 
             # 6. Select Streaming Alternate Setting 1 on Interface 1
             if not self.api.winusb.WinUsb_SetCurrentAlternateSetting(self.h_vs, 1):
-                err = self.api.kernel32.GetLastError()
+                err = self.api.get_last_error()
                 print(f"[PS4-USB] WinUsb_SetCurrentAlternateSetting(1) failed (err={err})")
                 self.close()
                 return False

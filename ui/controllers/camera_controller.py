@@ -83,31 +83,34 @@ class CameraController(QObject):
         self.camera_list = cams
         return cams
 
-    def refresh_cameras_async(self, callback: Optional[Callable[[List[CameraInfo]], None]] = None):
-        """Asynchronously enumerates cameras on a background thread without blocking UI."""
-        if self._is_refreshing_cams or self._is_tracking_active:
-            return
+    def refresh_cameras_async(self, callback: Optional[Callable[[List[CameraInfo]], None]] = None) -> bool:
+        """Asynchronously enumerates cameras on a background thread without blocking UI.
+        Returns True if a background scan was launched, False if skipped."""
+        if self._is_refreshing_cams or self._is_tracking_active or self._is_closing:
+            return False
         self._is_refreshing_cams = True
 
         def worker():
-            if self._is_tracking_active or self._is_closing:
-                self._is_refreshing_cams = False
-                return
             try:
-                cams = CameraManager.enumerate_cameras()
-            except Exception:
-                cams = []
-            if not self._is_closing and not self._is_tracking_active:
-                self.camera_list = cams
+                if self._is_tracking_active or self._is_closing:
+                    return
                 try:
-                    self.cameras_refreshed.emit(cams)
-                except RuntimeError:
-                    pass
-                if callback:
-                    callback(cams)
-            self._is_refreshing_cams = False
+                    cams = CameraManager.enumerate_cameras()
+                except Exception:
+                    cams = []
+                if not self._is_closing and not self._is_tracking_active:
+                    self.camera_list = cams
+                    try:
+                        self.cameras_refreshed.emit(cams)
+                    except RuntimeError:
+                        pass
+                    if callback:
+                        callback(cams)
+            finally:
+                self._is_refreshing_cams = False
 
         threading.Thread(target=worker, daemon=True, name="CameraRefreshThread").start()
+        return True
 
     # =========================================================================
     # PLAYSTATION 4 CAMERA STATE MACHINE
@@ -136,7 +139,7 @@ class CameraController(QObject):
         """Ensures firmware upload and WinUSB association for PS4 Camera."""
         return CameraManager.initialize_ps4_camera()
 
-    def launch_pscam_tray(self) -> bool:
+    def launch_pscam_tray(self) -> Tuple[bool, str]:
         """Launches legacy PSCam4Win tray if installed."""
         return CameraManager.launch_pscam_tray()
 

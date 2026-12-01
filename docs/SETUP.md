@@ -7,7 +7,7 @@ Este documento apresenta o passo a passo completo para preparar o ambiente, inst
 ## 📋 Pré-Requisitos do Sistema
 
 - **Sistema Operacional:** Windows 10 ou Windows 11 (64-bit).
-- **Python:** Python 3.10 ou superior (recomendado Python 3.12 ou 3.15 de 64-bit).
+- **Python:** Python 3.10 ou superior (recomendado Python 3.11 ou 3.12 de 64-bit).
 - **Portas USB:**
   - Para Webcams comuns: Porta USB 2.0 ou superior.
   - Para **PlayStation 4 Camera:** **Porta USB 3.0 (azul) obrigatória**, pois o sensor duplo da PS4 Camera requer a largura de banda total do USB 3.0 para alimentar o stream de 60 FPS.
@@ -78,7 +78,7 @@ LegacyPSCam.exe
 
 - Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue) sem janela de console/terminal.
 - Permite alternar na barra lateral entre **PlayStation®Camera**, **Standard Webcam**, **DualShock 4** e **Phone Camera (Wi-Fi WebApp)**.
-- Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), modo de jogadores (**1 Player** ou **2 Players [Experimental]**) e perfil de IA (**Competitive Lite** recomendado ou **Balanced Full**).
+- Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), modo de jogadores (**1 Player** ou **2 Players [Experimental]**) e preset de qualidade (**Performance**, **Balanced [RECOMMENDED]**, **High** ou **Custom**).
 - Clique em **`START TRACKING`** para iniciar a captura.
 
 ### Linha de Comando (CLI Avançada)
@@ -134,7 +134,7 @@ O modo **DualShock 4** emula um controle **PlayStation Move (ZCM2 — VID `0x054
    - Clique em **START CONTROLLER (DS4)** e selecione **PlayStation Move** no Just Dance PC!
 4. **Pegada Recomendada e Mapeamento de Botões (1:1):**
    - **Pegada Vertical ("Joinha"):** Segure o DualShock 4 na vertical com a **barra de luz apontando para cima** (como a esfera do PS Move), dedos apoiados sobre o touchpad frontal e o polegar passando abaixo do analógico direito e dos botões frontais (`× △ ○ □`).
-   - **Botões:** `R2` = Gatilho `T` (analógico + digital), `Cross (×)` / `R1` = Botão `Move` / Confirmar, `Circle (○)` = Voltar, `Square (□)` / `Triangle (△)` = Quadrado / Triângulo, `Options` = `Start`, `Share` = `Select`, `PS` = `Menu`.
+   - **Botões:** `R2` = Gatilho `T` (analógico + digital), `R1` = Botão `Move` (evitando duplo clique em menus com os botões faciais), `Cross (×)` / `Circle (○)` / `Square (□)` / `Triangle (△)` mapeados 1:1 aos botões faciais do Move, `Options` = `Start`, `Share` = `Select`, `PS` = `Menu`.
    - **Luz e Vibração Sincronizadas:** A cor da esfera do PS Move atribuída pelo Just Dance e os pulsos de vibração (como em *Gold Moves*) são espelhados em tempo real na Light Bar e nos motores hápticos do DualShock 4.
 
 ---

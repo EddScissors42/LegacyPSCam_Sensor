@@ -137,8 +137,6 @@ class UIPhoneHandlersMixin:
         res = self.cb_phone_res.currentText().split()[0]
         fps_val = self.cb_phone_fps.currentText().split()[0]
         preset = f"{res} @ {fps_val} FPS"
-        self.cfg["phone_cam_preset"] = preset
-        self._save_settings()
         self.controller.devices.update_phone_cam_preset(preset)
 
     def _on_disconnect_phone_cam(self):

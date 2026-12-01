@@ -34,7 +34,31 @@ class UIDS4HandlersMixin:
     # DUALSHOCK 4 HANDLERS
     # =========================================================================
     def _test_ds4_rumble(self):
-        ok = self.controller.devices.trigger_test_rumble()
+        import threading
+
+        def _worker():
+            try:
+                ok = self.controller.devices.trigger_test_rumble()
+            except Exception:
+                ok = False
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                QtCore.QMetaObject.invokeMethod(
+                    self,
+                    "_finish_ds4_rumble_test",
+                    Qt.ConnectionType.QueuedConnection,
+                    QtCore.Q_ARG(bool, bool(ok)),
+                )
+            except (RuntimeError, Exception):
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="DS4RumbleTestThread").start()
+
+    @Slot(bool)
+    def _finish_ds4_rumble_test(self, ok: bool):
+        if getattr(self, "_is_closing", False):
+            return
         if not ok:
             QMessageBox.information(
                 self,
@@ -47,6 +71,8 @@ class UIDS4HandlersMixin:
             self.lbl_ds4_conn_info.setText("Connecting to controller (USB / Bluetooth HID)...")
 
         def _done(_ok):
+            if getattr(self, "_is_closing", False):
+                return
             try:
                 QtCore.QMetaObject.invokeMethod(self, "_finish_ds4_reconnect", Qt.ConnectionType.QueuedConnection)
             except (RuntimeError, Exception):
@@ -56,6 +82,8 @@ class UIDS4HandlersMixin:
 
     @Slot()
     def _finish_ds4_reconnect(self):
+        if getattr(self, "_is_closing", False):
+            return
         self._update_ds4_ui_readout()
 
     def _on_ds4_permissive_changed(self, state: int):

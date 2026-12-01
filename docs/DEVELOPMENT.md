@@ -24,17 +24,17 @@ O projeto segue estritamente as convenções padrão do ecossistema Python (PEP 
 O projeto adota uma convenção estrita de versionamento semântico pragmático centralizada em `version.py`:
 
 ```python
-__version__ = "0.11.1"
+__version__ = "0.12.1"
 STAGE = "Alpha"
 VERSION_STRING = f"v{__version__} ({STAGE})"
 WINDOW_TITLE = f"Legacy PSCam Sensor {VERSION_STRING}"
 ```
 
-### Regras Obrigatórias de Incremento de Versão:
-1. **Mudanças Pequenas (Bugfixes, ajustes de UI, novos assets/ícones):** Altere estritamente o **terceiro dígito** (`0.1.1` ➔ `0.1.2`).
-2. **Grandes Mudanças / Refatorações Significativas:** Altere o **segundo dígito** (`0.1.2` ➔ `0.2.0`).
-3. **Sempre atualizar:** Sempre que fizer uma modificação, incremente a versão em `version.py`.
-4. **Título da Janela e Rodapé:** O título da janela principal (Qt 6) deve obrigatoriamente exibir o número da versão acompanhado de `(Alpha)` (ex.: `"Legacy PSCam Sensor v0.7.3 (Alpha)"`).
+### Regras de Versionamento e Release:
+1. **Mudanças Pequenas (Bugfixes, ajustes de UI, novos assets/ícones):** Altere estritamente o **terceiro dígito** (`0.12.0` ➔ `0.12.1`).
+2. **Grandes Mudanças / Refatorações Significativas:** Altere o **segundo dígito** (`0.12.x` ➔ `0.13.0`).
+3. **Altera-se apenas ao preparar release:** Alterações em `version.py` e criação de tags `vX.Y.Z` são feitas somente ao preparar uma release explícita.
+4. **Título da Janela e Rodapé:** O título da janela principal (Qt 6) exibe o número da versão acompanhado do estágio (ex.: `"Legacy PSCam Sensor v0.12.1 (Alpha)"`).
 
 ---
 
@@ -97,7 +97,7 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|
@@ -150,10 +150,10 @@ Para testes unitários focados em módulos específicos, adicione casos `unittes
 O projeto conta com dois workflows dedicados no GitHub Actions:
 
 1. **CI Contínuo ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
-   - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando `python -u test_suite.py`, `python -m unittest discover -s tests -v` e smoke test CLI (`--version` / `--help`).
+   - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando validação de bytecode (`compileall`), `python -u test_suite.py` (incluindo todos os módulos em `tests/`) e smoke test CLI (`--version` / `--help`).
 2. **Build & Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`legacy_pscam_sensor.spec`](../legacy_pscam_sensor.spec)):**
-   - Valida automaticamente que a tag git coincide com `__version__` em `version.py` e lê `STAGE` dinamicamente.
-   - Executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test `--version` em ambos os executáveis e publica `SHA256SUMS.txt` junto aos artefatos.
+   - Valida automaticamente que a tag git coincide com `__version__` em `version.py` e lê `STAGE` dinamicamente (publicando `prerelease: true` quando `STAGE != 'Stable'`).
+   - Executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação dos arquivos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
 
 ### Como disparar uma nova Release:
 1. **Automático via Git Tag:**

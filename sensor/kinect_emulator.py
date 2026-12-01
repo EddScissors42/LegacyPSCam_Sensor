@@ -451,13 +451,16 @@ class KinectEmulatorDaemon:
             try:
                 tmp_path.replace(dst_path)
             except OSError:
-                # If an already-running game locks dst_path, keep using it if size matches
+                # If an already-running game locks dst_path, only reuse it if its SHA-256 matches exactly
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-                if dst_path.is_file() and dst_path.stat().st_size == len(src_bytes):
-                    return dst_path
+                try:
+                    if dst_path.is_file() and hashlib.sha256(dst_path.read_bytes()).hexdigest() == src_hash:
+                        return dst_path
+                except Exception:
+                    pass
                 return src_path
             return dst_path
         except Exception:
@@ -555,29 +558,36 @@ class KinectEmulatorDaemon:
                     time.sleep(0.8)
                     continue
 
-                if self.attached_pid is not None:
-                    if not self._is_process_alive(self.attached_pid):
-                        old_name = self.attached_game_name or "Game"
-                        old_pid = self.attached_pid
+                with self._lock:
+                    cur_pid = self.attached_pid
+                    cur_name = self.attached_game_name or "Game"
+                    cur_kinect_hooked = self.kinect_hooked
+                    cur_psmove_hooked = self.psmove_hooked
+
+                if cur_pid is not None:
+                    if not self._is_process_alive(cur_pid):
                         with self._lock:
                             self.attached_pid = None
                             self.attached_game_name = None
                             self.attached_mode = None
                             self.kinect_hooked = False
                             self.psmove_hooked = False
-                        self._notify_status(False, old_name, old_pid)
+                        self._notify_status(False, cur_name, cur_pid)
                     else:
                         # On-demand mode switch while game is already running (never double-inject upfront)
                         want_ds4 = self._is_ds4_mode()
-                        pid = self.attached_pid
-                        name = self.attached_game_name or "Game"
+                        pid = cur_pid
+                        name = cur_name
                         is_32 = self._is_target_32bit(pid)
-                        if want_ds4 and not self.psmove_hooked:
+                        if is_32 is None:
+                            time.sleep(0.8)
+                            continue
+                        if want_ds4 and not cur_psmove_hooked:
                             if is_32 or ctypes.sizeof(ctypes.c_void_p) == 8:
                                 if self._hook_psmove_only(pid, name, is_64bit=(not is_32)):
                                     with self._lock:
                                         self.attached_mode = "psmove_hook_32" if is_32 else "psmove_hook_64"
-                        elif (not want_ds4) and not self.kinect_hooked:
+                        elif (not want_ds4) and not cur_kinect_hooked:
                             if is_32:
                                 if self._hook_running_game(pid, name):
                                     with self._lock:
@@ -595,6 +605,13 @@ class KinectEmulatorDaemon:
                     pid = target["pid"]
                     name = target["name"]
                     is_32 = self._is_target_32bit(pid)
+                    if is_32 is None:
+                        self._log_diag_once(
+                            pid,
+                            "ACCESS_DENIED_ARCH",
+                            f"Cannot inspect architecture of {name} (PID {pid}) — target may be elevated; run Legacy PSCam Sensor as Administrator.",
+                        )
+                        continue
                     if not is_32 and ctypes.sizeof(ctypes.c_void_p) != 8:
                         self._log_diag_once(
                             pid,
@@ -641,9 +658,10 @@ class KinectEmulatorDaemon:
         STILL_ACTIVE = 259
         return bool(res and exit_code.value == STILL_ACTIVE)
 
-    def _is_target_32bit(self, pid: int) -> bool:
+    def _is_target_32bit(self, pid: int) -> Optional[bool]:
         """
         Determines whether the target process is a 32-bit (WoW64 / PE32) process.
+        Returns None if the process cannot be opened (e.g. Access Denied on elevated target).
         """
         if ctypes.sizeof(ctypes.c_void_p) == 4:
             return True
@@ -651,12 +669,12 @@ class KinectEmulatorDaemon:
         if not h:
             h = self._k32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
         if not h:
-            return False
+            return None
         try:
             is_wow64 = wintypes.BOOL(False)
             if self._k32.IsWow64Process(h, ctypes.byref(is_wow64)):
                 return bool(is_wow64.value)
-            return False
+            return None
         finally:
             self._k32.CloseHandle(h)
 
@@ -847,8 +865,8 @@ class KinectEmulatorDaemon:
                             if mod_addr == 0 or mod_addr >= 0x100000000:
                                 continue
                             self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
-                            fn = mod_buf.value.lower()
-                            if "legacy10.dll" in fn or "legacy10" in fn:
+                            fn_base = os.path.basename(mod_buf.value).lower()
+                            if fn_base == "legacy10.dll" or fn_base.startswith("legacy10."):
                                 proxy_base = mod_addr
                                 break
                         except Exception:
@@ -1238,6 +1256,7 @@ class KinectEmulatorDaemon:
 
         thread_created = False
         thread_finished = False
+        remote_hmod = 0
         try:
             written = ctypes.c_size_t(0)
             if not self._k32.WriteProcessMemory(
@@ -1254,17 +1273,49 @@ class KinectEmulatorDaemon:
                 WAIT_OBJECT_0 = 0x00000000
                 wait_res = self._k32.WaitForSingleObject(h_thread, 4000)
                 thread_finished = (wait_res == WAIT_OBJECT_0)
+                if thread_finished:
+                    exit_code = wintypes.DWORD(0)
+                    if self._k32.GetExitCodeThread(h_thread, ctypes.byref(exit_code)):
+                        remote_hmod = int(exit_code.value)
             finally:
                 self._k32.CloseHandle(h_thread)
         finally:
             if not thread_created or thread_finished:
                 self._k32.VirtualFreeEx(h_proc, ctypes.c_void_p(remote_str), 0, MEM_RELEASE)
 
-        if thread_finished:
+        if not thread_finished:
+            return False
+
+        # Verify LoadLibraryW actually loaded the module (avoid false ATTACHED if AV blocked it)
+        module_loaded = False
+        if self._psapi.EnumProcessModulesEx(h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), mod_flag):
+            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
+            mod_buf = ctypes.create_unicode_buffer(512)
+            for i in range(mod_count):
+                mod_addr = int(h_mods[i] or 0)
+                if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
+                    continue
+                try:
+                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if tag_token in os.path.basename(mod_buf.value).lower():
+                        module_loaded = True
+                        break
+                except Exception:
+                    pass
+        if not module_loaded and not is_64bit and remote_hmod != 0:
+            module_loaded = True
+
+        if module_loaded:
             with self._lock:
                 self.psmove_hooked = True
             print(f"[PSMOVE-EMU] Attached {dll_path.name} to {exe_name} (PID {pid})")
             return True
+
+        self._log_diag_once(
+            pid,
+            "PSMOVE_LOADLIB_NULL",
+            f"{dll_path.name} failed to load into {exe_name} (PID {pid}). Check Windows Defender / antivirus exclusions.",
+        )
         return False
 
     def _read_remote_pe32_header(self, h_proc, mod_base: int) -> Optional[bytes]:

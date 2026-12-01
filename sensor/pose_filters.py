@@ -233,6 +233,12 @@ class AdaptiveSmoother:
     FOOT_PERCUSSIVE_Z_MPS = 1.35   # m/s: rapid scissor-kick Z attack threshold
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
     ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
+    # A pose sample can occasionally jump several decimetres when MediaPipe changes
+    # its landmark hypothesis.  At a 15-25 Hz inference cadence that becomes a huge
+    # acceleration in Legacy's CurrentEnergyFactor.  Limit the first implausibly fast
+    # sample, while still admitting the next directionally coherent punch or kick.
+    UNCONFIRMED_LIMB_SPEED_MPS = 6.0
+    CONFIRMED_LIMB_SPEED_MPS = 7.0
     LEAD_SEC_DEFAULT = 0.000   # Default 0ms: 2nd-order Holt trend already cancels lag without force spikes
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
@@ -257,6 +263,8 @@ class AdaptiveSmoother:
         self._entangled_anchor = None
         self._entangled_px_anchor = None
         self._last_tick_swapped = False
+        self._kinematic_spike_joints = set()
+        self._spike_probe_vel = {}
 
     def reset(self):
         self.prev_joints = None
@@ -271,6 +279,8 @@ class AdaptiveSmoother:
         self._entangled_anchor = None
         self._entangled_px_anchor = None
         self._last_tick_swapped = False
+        self._kinematic_spike_joints = set()
+        self._spike_probe_vel = {}
 
     def _guard_arm_entanglement(self, joints):
         """
@@ -408,6 +418,60 @@ class AdaptiveSmoother:
         min_fc_z = min_fc_xy * 0.62
         return min_fc_xy, min_fc_z
 
+    def _suppress_unconfirmed_kinematic_spikes(self, joints, dt_sec):
+        """Keep one-frame landmark teleports out of the velocity/filter state."""
+        self._kinematic_spike_joints = set()
+        prev_probe = self._spike_probe_vel
+        self._spike_probe_vel = {}
+        if not self.prev_raw_joints or len(self.prev_raw_joints) != len(joints):
+            return joints
+
+        prev_vel = self.prev_raw_vel or [(0.0, 0.0, 0.0)] * len(joints)
+        guarded = list(joints)
+        for i, curr in enumerate(joints):
+            # Whole-body translations are handled by the existing torso/calibrator
+            # path.  Energy spikes are produced by a limb changing independently.
+            if i not in self.OCCLUDABLE_LIMB_JOINTS:
+                continue
+            prev = self.prev_raw_joints[i]
+            dx, dy, dz = curr[0] - prev[0], curr[1] - prev[1], curr[2] - prev[2]
+            displacement = math.sqrt(dx * dx + dy * dy + dz * dz)
+            speed = displacement / max(1e-6, dt_sec)
+            if speed <= 1e-6:
+                continue
+
+            pv = prev_vel[i] if i < len(prev_vel) else (0.0, 0.0, 0.0)
+            prev_speed = math.sqrt(pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2])
+            if prev_speed <= 0.85 and i in prev_probe:
+                # Recall the clamped velocity vector from a 1st-frame spike so a genuinely
+                # coherent 2nd-frame punch/kick can confirm and unlock CONFIRMED_LIMB_SPEED_MPS.
+                pv = prev_probe[i]
+                prev_speed = math.sqrt(pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2])
+
+            coherent = False
+            if prev_speed > 0.85:
+                dot = (dx * pv[0] + dy * pv[1] + dz * pv[2]) / (displacement * prev_speed)
+                coherent = dot > 0.55
+
+            limit = self.CONFIRMED_LIMB_SPEED_MPS if coherent else self.UNCONFIRMED_LIMB_SPEED_MPS
+            if speed > limit:
+                self._kinematic_spike_joints.add(i)
+                scale = (limit * dt_sec) / displacement
+                clamped_dx, clamped_dy, clamped_dz = dx * scale, dy * scale, dz * scale
+                inv_dt_safe = 1.0 / max(1e-6, dt_sec)
+                self._spike_probe_vel[i] = (
+                    clamped_dx * inv_dt_safe,
+                    clamped_dy * inv_dt_safe,
+                    clamped_dz * inv_dt_safe,
+                )
+                guarded[i] = (
+                    prev[0] + clamped_dx,
+                    prev[1] + clamped_dy,
+                    prev[2] + clamped_dz,
+                    min(curr[3], 0.55),
+                )
+        return guarded
+
     def apply(self, joints, dt=None, learned_hand_length=None):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
@@ -432,6 +496,7 @@ class AdaptiveSmoother:
 
         # Guard against MediaPipe Left<->Right arm swaps and hidden-arm theft onto the visible front arm
         joints = self._guard_arm_entanglement(joints)
+        joints = self._suppress_unconfirmed_kinematic_spikes(joints, dt_sec)
 
         inv_dt = 1.0 / dt_sec
         # Derivative low-pass factors (continuous-time exact)
@@ -492,7 +557,10 @@ class AdaptiveSmoother:
             rvy = (curr[1] - prev_raw[1]) * inv_dt
             rvz = (curr[2] - prev_raw[2]) * inv_dt
 
-            is_glitch = (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
+            is_glitch = (
+                (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
+                or i in self._kinematic_spike_joints
+            )
             # If HandLeft(7)/HandRight(11) moves coherently with its own Wrist(6/10) during a fast arm swing
             # (within anatomical hand length <= 0.18m of the new wrist), do NOT stall the hand behind the wrist!
             if is_glitch and i in (7, 11):

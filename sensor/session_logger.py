@@ -383,6 +383,15 @@ class SessionLogger:
         Triggered when tracking starts (START TRACKING).
         """
         with self._lock:
+            # Close any previously open telemetry handle cleanly to prevent descriptor leaks
+            if self._telemetry_file is not None:
+                try:
+                    self._telemetry_file.flush()
+                    self._telemetry_file.close()
+                except Exception:
+                    pass
+                self._telemetry_file = None
+
             self._telemetry_active = True
             self._telemetry_start_ts_ms = int(time.time() * 1000)
             self._telemetry_samples_written = 0

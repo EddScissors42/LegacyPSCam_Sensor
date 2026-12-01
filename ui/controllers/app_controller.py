@@ -173,7 +173,10 @@ class SensorAppController(QObject):
 
         def _handle_finished(success: bool, err_msg: str):
             self.camera.set_tracking_active(False)
-            self.tracking_finished.emit(success, err_msg)
+            try:
+                self.tracking_finished.emit(success, err_msg)
+            except RuntimeError:
+                pass
             if on_finished:
                 try:
                     on_finished(success, err_msg)

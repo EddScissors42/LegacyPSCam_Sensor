@@ -90,6 +90,7 @@ a = Analysis(
         'PySide6.QtWidgets',
         'PySide6.QtSvg',
         'sensor',
+        'sensor.body_cache',
         'sensor.body_mask',
         'sensor.camera_capture',
         'sensor.camera_manager',
@@ -200,7 +201,6 @@ _PRUNE_SUBSTRINGS = (
     'dmsans.ttf',
     '__pycache__',
     '.pyc',
-    'licenses/notice',
 )
 
 

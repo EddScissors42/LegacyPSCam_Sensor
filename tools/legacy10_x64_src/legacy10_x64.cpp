@@ -15,7 +15,7 @@
  * Build (zero external runtime DLLs):
  *   python -m ziglang c++ -target x86_64-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
  *       legacy10_x64.cpp legacy10_x64.def -o ../Legacy10_x64.dll \
- *       -lole32 -loleaut32 -lwinmm -Wl,--enable-stdcall-fixup
+ *       -lole32 -loleaut32 -lwinmm
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -138,6 +138,14 @@ static_assert(sizeof(NUI_SKELETON_DATA) == 436, "NUI_SKELETON_DATA size must be 
 static_assert(sizeof(NUI_SKELETON_FRAME) == 2664, "NUI_SKELETON_FRAME size must be 2664");
 
 typedef void (CALLBACK* NuiStatusProc)(HRESULT hrStatus, const OLECHAR* instanceName, const OLECHAR* uniqueDeviceName, void* pUserData);
+
+// Standard COM IIDs for Kinect for Windows SDK v1.8
+static constexpr GUID kIidINuiFrameTexture = {
+    0x13ea17f5, 0xff2e, 0x4670, {0x9e, 0xe5, 0x12, 0x97, 0xa6, 0xe8, 0x80, 0xd1}
+};
+static constexpr GUID kIidINuiSensor = {
+    0x1f5e088c, 0xa8c7, 0x41d3, {0x99, 0x57, 0x20, 0x96, 0x77, 0xa1, 0x3e, 0x62}
+};
 
 // Forward COM interfaces
 struct INuiAudioBeam;
@@ -370,9 +378,13 @@ public:
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
-        *ppvObject = this;
-        AddRef();
-        return S_OK;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, kIidINuiFrameTexture)) {
+            *ppvObject = static_cast<INuiFrameTexture*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
@@ -539,11 +551,15 @@ public:
     }
 
     // IUnknown
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID /*riid*/, void** ppvObject) override {
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
-        *ppvObject = this;
-        AddRef();
-        return S_OK;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, kIidINuiSensor)) {
+            *ppvObject = static_cast<INuiSensor*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
@@ -573,6 +589,11 @@ public:
         return S_OK;
     }
 
+    void signalStopNonBlocking() {
+        m_initialized = false;
+        m_pacerRunning = false;
+    }
+
     void STDMETHODCALLTYPE NuiShutdown() override {
         HANDLE hThread = nullptr;
         EnterCriticalSection(&m_cs);
@@ -599,11 +620,15 @@ public:
             CloseHandle(hThread);
         }
 
+        EnterCriticalSection(&m_cs);
         m_shmPoseV1.close();
         m_shmPoseV2.close();
         m_shmImgV1.close();
         m_shmImgV2.close();
         m_shmCoachX.close();
+        m_hasLastPose[0] = false;
+        m_hasLastPose[1] = false;
+        LeaveCriticalSection(&m_cs);
     }
 
     HRESULT STDMETHODCALLTYPE NuiSetFrameEndEvent(HANDLE hEvent, DWORD /*dwFrameEventFlag*/) override {
@@ -867,6 +892,9 @@ public:
         pSkeletonFrame->vFloorClipPlane      = {0.0f,  1.0f, 0.0f, 0.0f};
         pSkeletonFrame->vNormalToGravity     = {0.0f, -1.0f, 0.0f, 0.0f};
 
+        // Serialize SHM reads and pose-coherence state against NuiShutdown()
+        EnterCriticalSection(&m_cs);
+
         // Optional CoachX offset (disabled by default in Legacy PSCam Sensor)
         float coachOffsetX = 0.0f;
         CoachXBuffer cxBuf{};
@@ -881,6 +909,7 @@ public:
             SharedJoint resolved[2][20];
             bool activeSlots[2] = { (mask & 1u) != 0, (mask & 2u) != 0 };
             resolveCoherentPoses(v2.hdr.seq, v2.hdr.timestamp_ms, nowMs, activeSlots, v2.players, resolved);
+            LeaveCriticalSection(&m_cs);
             for (int p = 0; p < 2; ++p) {
                 if (activeSlots[p]) {
                     populateSkeletonSlot(pSkeletonFrame->SkeletonData[p], p, resolved[p], coachOffsetX);
@@ -896,12 +925,14 @@ public:
             memcpy(src2[0], v1.joints, sizeof(SharedJoint) * 20);
             bool activeSlots[2] = { true, false };
             resolveCoherentPoses(v1.hdr.seq, v1.hdr.timestamp_ms, nowMs, activeSlots, src2, resolved);
+            LeaveCriticalSection(&m_cs);
             populateSkeletonSlot(pSkeletonFrame->SkeletonData[0], 0, resolved[0], coachOffsetX);
             return S_OK;
         }
 
         m_hasLastPose[0] = false;
         m_hasLastPose[1] = false;
+        LeaveCriticalSection(&m_cs);
         return S_OK;
     }
 
@@ -1439,15 +1470,18 @@ HRESULT WINAPI NuiTransformSmooth(
     return getSensor()->NuiTransformSmooth(pSkeletonFrame, pSmoothingParams);
 }
 
-BOOL WINAPI DllMain(HINSTANCE /*hinstDLL*/, DWORD fdwReason, LPVOID /*lpvReserved*/) {
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hinstDLL);
         if (!g_globalCsInit) {
             InitializeCriticalSection(&g_globalCs);
             g_globalCsInit = true;
         }
     } else if (fdwReason == DLL_PROCESS_DETACH) {
-        if (g_sensor) {
-            g_sensor->NuiShutdown();
+        // Never block/WaitForSingleObject under the OS Loader Lock; on process exit
+        // (lpvReserved != nullptr) the OS tears down threads and mappings safely.
+        if (g_sensor && lpvReserved == nullptr) {
+            g_sensor->signalStopNonBlocking();
         }
     }
     return TRUE;

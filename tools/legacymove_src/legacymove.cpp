@@ -25,7 +25,7 @@
  *      DualShock 4 Light Bar and rumble synchronization.
  *
  * Build (zero external runtime DLLs):
- *   x86: python -m ziglang c++ -target i686-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
+ *   x86: python -m ziglang c++ -target x86-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
  *            legacymove.cpp -o ../LegacyMove.dll -lwinmm
  *   x64: python -m ziglang c++ -target x86_64-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
  *            legacymove.cpp -o ../LegacyMove_x64.dll -lwinmm
@@ -253,6 +253,11 @@ static PSMoveSharedState* g_shmView = nullptr;
 static DWORD              g_lastShmProbeTick = 0;
 static PSMoveSharedState  g_lastGoodSnap = {};
 static bool               g_hasGoodSnap = false;
+static ULONGLONG          g_lastGoodSnapTick = 0;
+
+static inline BOOL SafeCloseHandle(HANDLE h) {
+    return g_origCloseHandle ? g_origCloseHandle(h) : CloseHandle(h);
+}
 
 struct TrackedDevInfo {
     HANDLE hDevInfo;
@@ -265,6 +270,7 @@ static TrackedDevInfo g_devInfos[kMaxDevInfo] = {};
 
 struct VirtualHandleSlot {
     bool         inUse;
+    bool         closing;       // True while Hook_CloseHandle is draining PacerThreadProc
     HANDLE       hToken;        // Real OS event handle used as collision-free token
     bool         isStreaming;   // Opened with GENERIC_READ
     bool         isOverlapped;
@@ -397,6 +403,7 @@ static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
             if (valid) {
                 g_lastGoodSnap = tmp;
                 g_hasGoodSnap = true;
+                g_lastGoodSnapTick = GetTickCount64();
                 *outSnap = tmp;
             }
             LeaveCriticalSection(&g_lock);
@@ -405,12 +412,14 @@ static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
     }
 
     // Transient seqlock contention under heavy 500 Hz DS4 writes must NEVER be mistaken
-    // for a disconnect: fall back to the last verified clean snapshot if available.
-    if (g_hasGoodSnap) {
+    // for a disconnect: fall back to the last verified clean snapshot briefly (< 2s),
+    // but expire if the producer crashed leaving seq odd indefinitely.
+    if (g_hasGoodSnap && (GetTickCount64() - g_lastGoodSnapTick) <= 2000ULL) {
         *outSnap = g_lastGoodSnap;
         LeaveCriticalSection(&g_lock);
         return true;
     }
+    g_hasGoodSnap = false;
     LeaveCriticalSection(&g_lock);
     return false;
 }
@@ -519,7 +528,7 @@ static void PackZcm2InputReport(uint8_t* dst, DWORD dstLen, const PSMoveSharedSt
 static VirtualHandleSlot* FindVirtHandleLocked(HANDLE h) {
     if (!h || h == INVALID_HANDLE_VALUE) return nullptr;
     for (int i = 0; i < kMaxVirtHandles; ++i) {
-        if (g_virtHandles[i].inUse && g_virtHandles[i].hToken == h) {
+        if (g_virtHandles[i].inUse && !g_virtHandles[i].closing && g_virtHandles[i].hToken == h) {
             return &g_virtHandles[i];
         }
     }
@@ -533,7 +542,8 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
     for (;;) {
         HANDLE hStop = nullptr;
         EnterCriticalSection(&g_lock);
-        if (slotIdx < 0 || slotIdx >= kMaxVirtHandles || !g_virtHandles[slotIdx].inUse) {
+        if (slotIdx < 0 || slotIdx >= kMaxVirtHandles ||
+            !g_virtHandles[slotIdx].inUse || g_virtHandles[slotIdx].closing) {
             LeaveCriticalSection(&g_lock);
             break;
         }
@@ -547,7 +557,8 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         LONGLONG nowQpc = QueryQpcNow();
         bool needService = false;
         EnterCriticalSection(&g_lock);
-        if (slotIdx < 0 || slotIdx >= kMaxVirtHandles || !g_virtHandles[slotIdx].inUse) {
+        if (slotIdx < 0 || slotIdx >= kMaxVirtHandles ||
+            !g_virtHandles[slotIdx].inUse || g_virtHandles[slotIdx].closing) {
             LeaveCriticalSection(&g_lock);
             break;
         }
@@ -573,7 +584,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
 
         EnterCriticalSection(&g_lock);
         VirtualHandleSlot& slot = g_virtHandles[slotIdx];
-        if (!slot.inUse) {
+        if (!slot.inUse || slot.closing) {
             LeaveCriticalSection(&g_lock);
             break;
         }
@@ -876,6 +887,11 @@ static HANDLE WINAPI Hook_CreateFileW(
         const bool isStreaming = (dwDesiredAccess & GENERIC_READ) != 0u;
         const bool isOverlapped = (dwFlagsAndAttributes & FILE_FLAG_OVERLAPPED) != 0u;
         HANDLE hStop = isStreaming ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
+        if (isStreaming && !hStop) {
+            SafeCloseHandle(hToken);
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return INVALID_HANDLE_VALUE;
+        }
 
         int chosenIdx = -1;
         EnterCriticalSection(&g_lock);
@@ -885,6 +901,7 @@ static HANDLE WINAPI Hook_CreateFileW(
                 VirtualHandleSlot& slot = g_virtHandles[i];
                 memset(&slot, 0, sizeof(slot));
                 slot.inUse = true;
+                slot.closing = false;
                 slot.hToken = hToken;
                 slot.isStreaming = isStreaming;
                 slot.isOverlapped = isOverlapped;
@@ -900,14 +917,25 @@ static HANDLE WINAPI Hook_CreateFileW(
         LeaveCriticalSection(&g_lock);
 
         if (chosenIdx < 0) {
-            if (hStop) g_origCloseHandle(hStop);
-            g_origCloseHandle(hToken);
+            if (hStop) SafeCloseHandle(hStop);
+            SafeCloseHandle(hToken);
             SetLastError(ERROR_TOO_MANY_OPEN_FILES);
             return INVALID_HANDLE_VALUE;
         }
 
         if (isStreaming) {
             HANDLE hThread = CreateThread(nullptr, 0, PacerThreadProc, (LPVOID)(intptr_t)chosenIdx, 0, nullptr);
+            if (!hThread) {
+                EnterCriticalSection(&g_lock);
+                g_virtHandles[chosenIdx].inUse = false;
+                g_virtHandles[chosenIdx].hToken = nullptr;
+                g_virtHandles[chosenIdx].hStopEvent = nullptr;
+                LeaveCriticalSection(&g_lock);
+                SafeCloseHandle(hStop);
+                SafeCloseHandle(hToken);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return INVALID_HANDLE_VALUE;
+            }
             EnterCriticalSection(&g_lock);
             g_virtHandles[chosenIdx].hPacerThread = hThread;
             LeaveCriticalSection(&g_lock);
@@ -1140,6 +1168,7 @@ static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
 static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     HANDLE hStop = nullptr;
     HANDLE hThread = nullptr;
+    int closingSlotIdx = -1;
     bool wasStreaming = false;
     bool isVirt = false;
 
@@ -1147,6 +1176,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     VirtualHandleSlot* slot = FindVirtHandleLocked(hObject);
     if (slot) {
         isVirt = true;
+        closingSlotIdx = (int)(slot - g_virtHandles);
         wasStreaming = slot->isStreaming;
         hStop = slot->hStopEvent;
         hThread = slot->hPacerThread;
@@ -1155,31 +1185,41 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
             slot->lastError = ERROR_OPERATION_ABORTED;
             SetEvent(slot->readOv->hEvent);
         }
-        slot->inUse = false;
+        // Keep inUse=true while draining PacerThreadProc so Hook_CreateFileW cannot
+        // reuse/memset this slot underneath the exiting thread.
+        slot->closing = true;
         slot->hToken = nullptr;
-        slot->hStopEvent = nullptr;
-        slot->hPacerThread = nullptr;
     }
     LeaveCriticalSection(&g_lock);
 
     if (!isVirt) {
-        return g_origCloseHandle(hObject);
+        return SafeCloseHandle(hObject);
     }
 
     if (hStop != nullptr) {
         SetEvent(hStop);
     }
     if (hThread != nullptr) {
-        WaitForSingleObject(hThread, 500);
-        g_origCloseHandle(hThread);
+        WaitForSingleObject(hThread, 1000);
+        SafeCloseHandle(hThread);
     }
     if (hStop != nullptr) {
-        g_origCloseHandle(hStop);
+        SafeCloseHandle(hStop);
     }
+
+    if (closingSlotIdx >= 0 && closingSlotIdx < kMaxVirtHandles) {
+        EnterCriticalSection(&g_lock);
+        g_virtHandles[closingSlotIdx].hStopEvent = nullptr;
+        g_virtHandles[closingSlotIdx].hPacerThread = nullptr;
+        g_virtHandles[closingSlotIdx].closing = false;
+        g_virtHandles[closingSlotIdx].inUse = false;
+        LeaveCriticalSection(&g_lock);
+    }
+
     if (wasStreaming) {
         WriteFeedbackConnected(false);
     }
-    return g_origCloseHandle(hObject);
+    return SafeCloseHandle(hObject);
 }
 
 // ============================================================================
@@ -1266,7 +1306,8 @@ static LONG InstallHostIatHooks() {
                     DWORD oldProt = 0;
                     if (VirtualProtect(slotPtr, sizeof(void*), PAGE_READWRITE, &oldProt)) {
                         *g_hooks[h].origSlot = *slotPtr;
-                        *slotPtr = g_hooks[h].hookFn;
+                        MemoryBarrier();
+                        InterlockedExchangePointer(slotPtr, g_hooks[h].hookFn);
                         VirtualProtect(slotPtr, sizeof(void*), oldProt, &oldProt);
                         ++patched;
                     }
@@ -1284,7 +1325,6 @@ extern "C" __declspec(dllexport) int WINAPI LegacyMove_GetHookCount() {
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
-    (void)lpvReserved;
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
         if (!g_lockReady) {
@@ -1293,20 +1333,29 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         }
         g_hookedCount = InstallHostIatHooks();
     } else if (fdwReason == DLL_PROCESS_DETACH) {
+        // On process termination (lpvReserved != nullptr), never acquire/delete critical
+        // sections or unmap views under OS Loader Lock — the OS cleans everything safely.
+        if (lpvReserved != nullptr) {
+            return TRUE;
+        }
         if (g_lockReady) {
-            EnterCriticalSection(&g_lock);
+            // Signal any active pacer threads non-blockingly before releasing shared mapping
+            for (int i = 0; i < kMaxVirtHandles; ++i) {
+                if (g_virtHandles[i].inUse) {
+                    g_virtHandles[i].closing = true;
+                    if (g_virtHandles[i].hStopEvent) {
+                        SetEvent(g_virtHandles[i].hStopEvent);
+                    }
+                }
+            }
             if (g_shmView) {
                 UnmapViewOfFile(g_shmView);
                 g_shmView = nullptr;
             }
             if (g_shmHandle) {
-                if (g_origCloseHandle) g_origCloseHandle(g_shmHandle);
-                else CloseHandle(g_shmHandle);
+                SafeCloseHandle(g_shmHandle);
                 g_shmHandle = nullptr;
             }
-            LeaveCriticalSection(&g_lock);
-            DeleteCriticalSection(&g_lock);
-            g_lockReady = false;
         }
     }
     return TRUE;

@@ -104,9 +104,9 @@ class UIDS4PageMixin:
         warn_layout.addWidget(lbl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         lbl_warn_text = QLabel(
-            "CAUTION: Playing with a DualShock 4 is for lunatics! Only do this if you want to do "
-            "wild experiments, and do not forget to hold the controller so f*ing firmly! "
-            "This feature is ultra-experimental and may not be supported in future versions. (maybe...)",
+            "SAFETY & EXPERIMENTAL NOTICE: DualShock 4 motion tracking is experimental. "
+            "Always keep a firm grip on the controller and clear your play area of breakable objects "
+            "and bystanders before dancing.",
             warn_box,
         )
         lbl_warn_text.setWordWrap(True)

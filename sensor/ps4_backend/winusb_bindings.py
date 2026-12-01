@@ -6,6 +6,10 @@ import ctypes
 from ctypes import wintypes
 import os
 from typing import Optional
+if os.name == "nt":
+    import winreg
+else:
+    winreg = None
 import uuid
 
 from .constants import (
@@ -158,10 +162,15 @@ class WinUsbApi:
             self.cfgmgr32 = None
             return
 
-        self.kernel32 = ctypes.windll.kernel32
-        self.cfgmgr32 = ctypes.windll.cfgmgr32
-        self.winusb = ctypes.windll.winusb
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.cfgmgr32 = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        self.winusb = ctypes.WinDLL("winusb", use_last_error=True)
         self._setup_signatures()
+
+    @staticmethod
+    def get_last_error() -> int:
+        """Returns thread-local Win32 error captured immediately by ctypes(use_last_error=True)."""
+        return int(ctypes.get_last_error())
 
     def _setup_signatures(self):
         k32 = self.kernel32
@@ -298,6 +307,39 @@ class WinUsbApi:
         ]
         w.WinUsb_GetOverlappedResult.restype = wintypes.BOOL
 
+        cm = self.cfgmgr32
+        cm.CM_Get_Device_ID_List_SizeW.argtypes = [
+            ctypes.POINTER(wintypes.ULONG),
+            wintypes.LPCWSTR,
+            wintypes.ULONG,
+        ]
+        cm.CM_Get_Device_ID_List_SizeW.restype = wintypes.ULONG
+
+        cm.CM_Get_Device_ID_ListW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+            wintypes.ULONG,
+        ]
+        cm.CM_Get_Device_ID_ListW.restype = wintypes.ULONG
+
+        cm.CM_Get_Device_Interface_List_SizeW.argtypes = [
+            ctypes.POINTER(wintypes.ULONG),
+            ctypes.POINTER(GUID),
+            wintypes.LPCWSTR,
+            wintypes.ULONG,
+        ]
+        cm.CM_Get_Device_Interface_List_SizeW.restype = wintypes.ULONG
+
+        cm.CM_Get_Device_Interface_ListW.argtypes = [
+            ctypes.POINTER(GUID),
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+            wintypes.ULONG,
+        ]
+        cm.CM_Get_Device_Interface_ListW.restype = wintypes.ULONG
+
 
 _WINUSB_API_INSTANCE: Optional[WinUsbApi] = None
 
@@ -384,16 +426,49 @@ def enumerate_interface_paths(guid_str: str) -> list[str]:
         return []
 
 
+def is_interface_winusb_bound(device_interface_path: str) -> bool:
+    """
+    Verifies via Windows PnP Registry that a generic USB device interface path
+    (\\?\\USB#VID_...&PID_...#<inst>#{guid}) is actually bound to the WinUSB service
+    (supporting Zadig/PSCam4Win/custom WinUSB INFs while rejecting unbound/usbhub/usbccgp nodes).
+    """
+    if os.name != "nt" or winreg is None or not device_interface_path:
+        return False
+    raw = device_interface_path.strip()
+    if raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    # Strip trailing #{GUID} suffix if present
+    guid_pos = raw.find("#{")
+    if guid_pos > 0:
+        raw = raw[:guid_pos]
+    parts = raw.split("#")
+    if len(parts) < 3:
+        return False
+    # Format: USB#VID_05A9&PID_058B&MI_00#<instance> -> Enum\USB\VID_05A9&PID_058B&MI_00\<instance>
+    enum_subkey = "SYSTEM\\CurrentControlSet\\Enum\\" + "\\".join(parts[:3])
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, enum_subkey, 0, winreg.KEY_READ) as key:
+            svc, _ = winreg.QueryValueEx(key, "Service")
+            return str(svc).strip().lower() == "winusb"
+    except OSError:
+        return False
+
+
 def find_ps4_device_paths(target_pids: tuple[int, ...] = (PID_STREAM_FINAL, PID_STREAM_LEGACY, PID_BOOTLOADER)) -> list[tuple[int, str]]:
     """
     Searches for present PlayStation 4 Camera WinUSB device interface paths matching `target_pids`.
     Returns a list of (pid, device_interface_path) tuples ordered by `target_pids` priority.
+    Only accepts generic USB_DEVICE_INTERFACE_GUID paths whose active PnP Service is verified as WinUSB.
     """
     all_paths: list[str] = []
-    for guid_str in (PS4_DEVICE_INTERFACE_GUID, USB_DEVICE_INTERFACE_GUID):
-        for p in enumerate_interface_paths(guid_str):
-            if p not in all_paths:
-                all_paths.append(p)
+    # 1. Dedicated Legacy PSCam WinUSB interface GUID (always WinUSB-bound)
+    for p in enumerate_interface_paths(PS4_DEVICE_INTERFACE_GUID):
+        if p not in all_paths:
+            all_paths.append(p)
+    # 2. Generic USB interface GUID (Zadig / PSCam4Win compatibility) — strictly verified against PnP Service == WinUSB
+    for p in enumerate_interface_paths(USB_DEVICE_INTERFACE_GUID):
+        if p not in all_paths and is_interface_winusb_bound(p):
+            all_paths.append(p)
 
     results: list[tuple[int, str]] = []
     vid_token = f"VID_{VID_OMNIVISION:04X}".upper()

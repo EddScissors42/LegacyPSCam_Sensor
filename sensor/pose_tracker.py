@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import numpy as np
 import cv2
 
@@ -802,6 +802,8 @@ class PoseTracker:
         and a combined 320x240 player_index_mask (0=bg, 1=P1, 2=P2).
         """
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
+        if frame_bgr is None or not hasattr(frame_bgr, "shape"):
+            return MultiPoseFrame(players=[], tracked_mask=0, combined_mask=None)
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()

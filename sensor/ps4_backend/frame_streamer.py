@@ -211,12 +211,22 @@ class PS4CameraBackend:
     def stop(self) -> None:
         """
         Stops the isochronous capture loop and releases all WinUSB handles and buffers.
+        Cancels any pending overlapped WinUSB I/O before joining so handles are never
+        closed underneath an active kernel URB.
         """
         self.running = False
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=1.5)
+        th = self.thread
+        if th and th.is_alive():
+            h_file = getattr(self.usb_dev, "h_file", None)
+            if h_file and self.api.available:
+                try:
+                    self.api.kernel32.CancelIoEx(h_file, None)
+                except Exception:
+                    pass
+            th.join(timeout=2.5)
         self.thread = None
-        self.usb_dev.close()
+        if th is None or not th.is_alive():
+            self.usb_dev.close()
 
     def read_frame(self, only_new: bool = False) -> Optional[np.ndarray]:
         """
@@ -389,7 +399,7 @@ class PS4CameraBackend:
         if not api.winusb.WinUsb_RegisterIsochBuffer(
             h_vs, ISO_ENDPOINT_IN, iso_buf, total_buf_size, ctypes.byref(h_isoch)
         ):
-            err = api.kernel32.GetLastError()
+            err = api.get_last_error()
             print(f"[PS4-STREAM] WinUsb_RegisterIsochBuffer failed (err={err})")
             return
 
@@ -423,7 +433,7 @@ class PS4CameraBackend:
                     descs[i],
                     ctypes.byref(ovs[i]),
                 )
-                if res or api.kernel32.GetLastError() == ERROR_IO_PENDING:
+                if res or api.get_last_error() == ERROR_IO_PENDING:
                     urb_submitted[i] = True
                 else:
                     res2 = api.winusb.WinUsb_ReadIsochPipeAsap(
@@ -435,11 +445,33 @@ class PS4CameraBackend:
                         descs[i],
                         ctypes.byref(ovs[i]),
                     )
-                    if res2 or api.kernel32.GetLastError() == ERROR_IO_PENDING:
+                    if res2 or api.get_last_error() == ERROR_IO_PENDING:
                         urb_submitted[i] = True
+
+            if not any(urb_submitted):
+                print("[PS4-STREAM] Failed to submit any initial isochronous URBs.")
+                return
 
             urb_idx = 0
             while self.running and self.usb_dev.is_open:
+                if not urb_submitted[urb_idx]:
+                    api.kernel32.ResetEvent(events[urb_idx])
+                    res_retry = api.winusb.WinUsb_ReadIsochPipeAsap(
+                        h_isoch,
+                        urb_idx * urb_len,
+                        urb_len,
+                        False,
+                        num_pkts,
+                        descs[urb_idx],
+                        ctypes.byref(ovs[urb_idx]),
+                    )
+                    if res_retry or api.get_last_error() == ERROR_IO_PENDING:
+                        urb_submitted[urb_idx] = True
+                    urb_idx = (urb_idx + 1) % num_urb
+                    if not any(urb_submitted):
+                        break
+                    continue
+
                 wait_res = api.kernel32.WaitForSingleObject(events[urb_idx], 500)
                 if wait_res != WAIT_OBJECT_0:
                     consecutive_timeouts += 1
@@ -455,7 +487,7 @@ class PS4CameraBackend:
                 )
                 urb_submitted[urb_idx] = False
                 if not ok_ov:
-                    err = api.kernel32.GetLastError()
+                    err = api.get_last_error()
                     # ERROR_DEVICE_NOT_CONNECTED (1167), ERROR_GEN_FAILURE (31), or ERROR_BAD_COMMAND (22)
                     if err in (31, 1167, 22):
                         break
@@ -517,7 +549,7 @@ class PS4CameraBackend:
                     descs[urb_idx],
                     ctypes.byref(ovs[urb_idx]),
                 )
-                if res or api.kernel32.GetLastError() == ERROR_IO_PENDING:
+                if res or api.get_last_error() == ERROR_IO_PENDING:
                     urb_submitted[urb_idx] = True
                 else:
                     res2 = api.winusb.WinUsb_ReadIsochPipeAsap(
@@ -529,7 +561,7 @@ class PS4CameraBackend:
                         descs[urb_idx],
                         ctypes.byref(ovs[urb_idx]),
                     )
-                    if res2 or api.kernel32.GetLastError() == ERROR_IO_PENDING:
+                    if res2 or api.get_last_error() == ERROR_IO_PENDING:
                         urb_submitted[urb_idx] = True
                     else:
                         break

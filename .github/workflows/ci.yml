@@ -30,13 +30,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Bytecode Compilation Check
+        run: |
+          python -m compileall -q main.py sensor ui
+
       - name: Run Integrated Test Suite (19/19 + Modular Suites)
         run: |
           python -u test_suite.py
-
-      - name: Run Modular Unittest Discovery
-        run: |
-          python -m unittest discover -s tests -v
 
       - name: CLI Smoke Test (--version & --help)
         run: |
