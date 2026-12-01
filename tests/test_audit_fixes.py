@@ -594,6 +594,46 @@ class TestAuditRegressionFixes(unittest.TestCase):
         info1 = det.update(raised_px, is_tracked=True, now=14.1)
         self.assertTrue(info1["triggered"])
 
+    def test_tracking_ui_canvas_is_independent_of_camera_resolution_and_orientation(self):
+        """Preview UI renders on an independent window-aspect canvas; video is letterboxed, never stretched."""
+        import numpy as np
+        from sensor.tracking_overlay import (
+            TrackingOverlay,
+            compute_letterbox_rect,
+            compute_ui_canvas_size,
+        )
+
+        # Canvas follows the window aspect, not the camera
+        cw, ch = compute_ui_canvas_size(1600, 900)
+        self.assertAlmostEqual(cw / ch, 16 / 9, delta=0.02)
+        pw, ph = compute_ui_canvas_size(500, 900)  # portrait window
+        self.assertLess(pw, ph)
+        dw, dh = compute_ui_canvas_size(0, 0)
+        self.assertEqual((dw, dh), (1120, 630))
+
+        # Letterbox preserves camera aspect for PS4 (16:10), webcam (4:3) and portrait phone (9:16)
+        for src in ((1280, 800), (640, 480), (480, 640), (720, 1280)):
+            vx, vy, vw, vh = compute_letterbox_rect(src[0], src[1], 1120, 630)
+            self.assertAlmostEqual(vw / vh, src[0] / src[1], delta=0.02)
+            self.assertLessEqual(vw, 1120)
+            self.assertLessEqual(vh, 630)
+            self.assertEqual(vx, (1120 - vw) // 2)
+
+        # Composition maps joints/gesture hand 1:1 onto the fitted video rect
+        overlay = TrackingOverlay()
+        video = np.full((480, 640, 3), 90, dtype=np.uint8)  # 4:3 webcam frame
+        joints = [(320.0, 240.0, 0.9)] * 20
+        canvas, rect, mapped, g = overlay.compose_video_on_canvas(
+            video, 1120, 630, players_px=[joints], src_size=(640, 480),
+            gesture_info={"hand_pos": (320, 240)}, gesture_src_size=(640, 480),
+        )
+        self.assertEqual(canvas.shape, (630, 1120, 3))
+        vx, vy, vw, vh = rect
+        self.assertEqual(mapped[0][0][:2], (vx + vw // 2, vy + vh // 2))
+        self.assertEqual(g["hand_pos"], (vx + vw // 2, vy + vh // 2))
+        self.assertGreater(vx, 0)  # pillarboxed
+        self.assertEqual(int(canvas[10, 10, 0]), 14)  # matte slate margin
+
 
 if __name__ == "__main__":
     unittest.main()

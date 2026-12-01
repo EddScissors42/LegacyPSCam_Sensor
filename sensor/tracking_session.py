@@ -439,12 +439,22 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     )
 
     window_name = "Legacy PSCam Sensor"
-    normal_win_size = (min(w, 1280), min(h, 800))
+    # Tracking UI is fully decoupled from camera resolution/orientation: the window and the render
+    # canvas are an independent HD 16:9 surface and the camera video is letterboxed inside it.
+    from sensor.tracking_overlay import (
+        DEFAULT_UI_CANVAS_W,
+        DEFAULT_UI_CANVAS_H,
+        compute_ui_canvas_size,
+    )
+    normal_win_size = (DEFAULT_UI_CANVAS_W, DEFAULT_UI_CANVAS_H)
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
     cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
     apply_window_icon(window_name)
     window_hwnd = _find_window_hwnd(window_name)
     _preview_resize_buf = None
+    _ui_canvas_buf = None
+    _ui_canvas_size = (DEFAULT_UI_CANVAS_W, DEFAULT_UI_CANVAS_H)
+    _last_canvas_probe_ts = 0.0
     _last_bg_preview_ts = 0.0
 
     track_fps_counter = 0
@@ -694,11 +704,37 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         should_render_preview = True
             if should_render_preview:
                 # Render Player Silhouette Shadow & Contour ("sombrinha"): P1 Blue, P2 Light Orange
+                # (drawn on the video buffer; the mask is resolution-independent).
                 if is_tracked and display_mask is not None:
                     display_frame = overlay.draw_multi_player_silhouettes(display_frame, display_mask)
 
+                # Independent HD UI canvas that follows the *window* aspect (never the camera's):
+                # video is letterboxed/pillarboxed, HUD/skeleton/text render at native canvas resolution.
+                now_canvas = time.perf_counter()
+                if (now_canvas - _last_canvas_probe_ts) >= 0.25:
+                    _last_canvas_probe_ts = now_canvas
+                    try:
+                        _, _, win_cw, win_ch = cv2.getWindowImageRect(window_name)
+                        _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
+                    except Exception:
+                        pass
+                cw_ui, ch_ui = _ui_canvas_size
+                if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
+                    _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
+                ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
+                    display_frame,
+                    cw_ui,
+                    ch_ui,
+                    players_px=display_players_px,
+                    src_size=(prev_w, prev_h),
+                    gesture_info=gesture_info,
+                    gesture_src_size=(prev_w, prev_h),
+                    canvas_buf=_ui_canvas_buf,
+                )
+                display_frame = ui_frame
+
                 # Render Skeletons on top for each active player
-                for s_idx, p_px in enumerate(display_players_px):
+                for s_idx, p_px in enumerate(ui_players_px):
                     if p_px:
                         display_frame = overlay.draw_skeleton(
                             display_frame,
@@ -730,7 +766,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     # Render modern gesture radial progress ring & success pulse
                     display_frame = overlay.draw_gesture_feedback(
                         display_frame,
-                        gesture_info,
+                        ui_gesture_info,
                         max_players=max_players,
                     )
 
@@ -738,7 +774,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     if overlay.debug_overlay:
                         p0_slot = tracker.slots[0]
                         d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
-                        p0_px = display_players_px[0] if display_players_px else None
+                        p0_px = ui_players_px[0] if ui_players_px else None
                         display_frame = overlay.draw_spatial_debug(
                             display_frame,
                             kinect_joints=kinect_joints,
@@ -748,6 +784,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
                             pixel_joints=p0_px,
                             camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
+                            video_rect=video_rect,
                         )
 
                 cv2.imshow(window_name, display_frame)
@@ -771,7 +808,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
             elif key in (ord('p'), ord('P')):
                 pip_on = overlay.toggle_pip()
-                apply_pip_window_state(window_name, pip_on, fw, fh, normal_win_size)
+                apply_pip_window_state(window_name, pip_on, 16, 9, normal_win_size)
                 print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
             elif key in (ord('o'), ord('O')):
                 camera_orientation = (camera_orientation + 90) % 360

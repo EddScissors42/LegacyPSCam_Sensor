@@ -59,6 +59,7 @@ COLOR_HEAD = (255, 255, 255)          # White
 COLOR_HAND_L = COLOR_P1_HAND_L
 COLOR_HAND_R = COLOR_P1_HAND_R
 COLOR_GLASS_BG = (18, 20, 26)         # Deep Obsidian Glass
+COLOR_CANVAS_BG = (14, 16, 22)        # PlayStation Studio Matte Slate (for letterbox/pillarbox)
 COLOR_GLASS_BORDER = (60, 70, 85)     # Frosted Outline
 COLOR_TEXT_WHITE = (255, 255, 255)
 COLOR_TEXT_DIM = (185, 190, 200)      # Soft Silver
@@ -66,6 +67,90 @@ COLOR_STATUS_OK = (80, 220, 110)      # Neon Emerald (#10B981)
 COLOR_STATUS_WAIT = (40, 170, 250)    # Warm Amber Gold
 COLOR_NEON_CYAN = (245, 225, 30)      # Vibrant Cyan
 COLOR_SILHOUETTE = COLOR_P1_SILHOUETTE
+
+# Default resolution-independent HD preview canvas (16:9) decoupled from camera stream quality/aspect
+DEFAULT_UI_CANVAS_W = 1120
+DEFAULT_UI_CANVAS_H = 630
+
+
+def compute_ui_canvas_size(
+    win_w: int,
+    win_h: int,
+    default_w: int = DEFAULT_UI_CANVAS_W,
+    default_h: int = DEFAULT_UI_CANVAS_H,
+    min_w: int = 720,
+    min_h: int = 480,
+    max_side: int = 1280,
+) -> Tuple[int, int]:
+    """
+    Computes a crisp, resolution-independent UI canvas size matching the current window's
+    exact client aspect ratio so OpenCV's cv2.imshow never stretches text, HUD pills, or video.
+    Falls back to (default_w, default_h) before the window rect is available.
+    """
+    if win_w <= 64 or win_h <= 64:
+        return default_w, default_h
+
+    w = float(win_w)
+    h = float(win_h)
+    # Clamp extreme degenerate window ratios while preserving normal desktop/portrait resizing
+    aspect = max(0.45, min(2.60, w / h))
+
+    # Scale up if the window is small so HUD text always renders sharply, then cap max_side for 60 FPS CPU
+    if w < min_w and h < min_h:
+        scale = max(min_w / w, min_h / h)
+        w *= scale
+        h *= scale
+    elif w < min_w:
+        scale = min_w / w
+        w *= scale
+        h *= scale
+    elif h < min_h:
+        scale = min_h / h
+        w *= scale
+        h *= scale
+
+    # Enforce aspect ratio cleanly and cap longest dimension to max_side
+    if w >= h:
+        cw = min(float(max_side), w)
+        ch = cw / aspect
+        if ch > max_side:
+            ch = float(max_side)
+            cw = ch * aspect
+    else:
+        ch = min(float(max_side), h)
+        cw = ch * aspect
+        if cw > max_side:
+            cw = float(max_side)
+            ch = cw / aspect
+
+    # Round to even dimensions for SIMD-friendly cv2 operations
+    out_w = max(320, (int(round(cw)) // 2) * 2)
+    out_h = max(240, (int(round(ch)) // 2) * 2)
+    return out_w, out_h
+
+
+def compute_letterbox_rect(
+    src_w: int,
+    src_h: int,
+    dst_w: int,
+    dst_h: int,
+) -> Tuple[int, int, int, int]:
+    """
+    Fits a camera frame (src_w x src_h) inside an independent UI canvas (dst_w x dst_h)
+    strictly preserving the original camera aspect ratio (letterbox/pillarbox centered).
+    Returns (vx, vy, vw, vh).
+    """
+    sw = max(1, int(src_w))
+    sh = max(1, int(src_h))
+    dw = max(1, int(dst_w))
+    dh = max(1, int(dst_h))
+
+    scale = min(dw / float(sw), dh / float(sh))
+    vw = max(2, min(dw, int(round(sw * scale))))
+    vh = max(2, min(dh, int(round(sh * scale))))
+    vx = (dw - vw) // 2
+    vy = (dh - vh) // 2
+    return vx, vy, vw, vh
 
 
 def draw_rounded_glass_pill(
@@ -166,6 +251,82 @@ class TrackingOverlay:
         self.hud_mode = max(0, min(2, int(mode)))
         self.show_hud = (self.hud_mode < 2)
 
+    def compose_video_on_canvas(
+        self,
+        video_bgr: np.ndarray,
+        canvas_w: int,
+        canvas_h: int,
+        players_px: Optional[List[Optional[List[Tuple[float, float, float]]]]] = None,
+        src_size: Optional[Tuple[int, int]] = None,
+        gesture_info: Optional[Dict[str, Any]] = None,
+        gesture_src_size: Optional[Tuple[int, int]] = None,
+        canvas_buf: Optional[np.ndarray] = None,
+    ) -> Tuple[
+        np.ndarray,
+        Tuple[int, int, int, int],
+        List[Optional[List[Tuple[int, int, float]]]],
+        Optional[Dict[str, Any]],
+    ]:
+        """
+        Decouples tracking UI rendering from camera resolution and orientation.
+        Composites `video_bgr` centered inside an independent HD canvas (`canvas_w x canvas_h`)
+        with strict aspect-ratio preservation (letterbox/pillarbox), and projects 2D skeleton
+        joints and gesture hand coordinates 1:1 onto the fitted video sub-rectangle.
+        """
+        vh_in, vw_in = video_bgr.shape[:2]
+        cw = max(320, int(canvas_w))
+        ch = max(240, int(canvas_h))
+        vx, vy, vw, vh = compute_letterbox_rect(vw_in, vh_in, cw, ch)
+
+        if canvas_buf is not None and canvas_buf.shape == (ch, cw, 3) and canvas_buf.dtype == np.uint8:
+            canvas = canvas_buf
+        else:
+            canvas = np.empty((ch, cw, 3), dtype=np.uint8)
+
+        # Fill only letterbox/pillarbox margins when video covers the interior cleanly
+        if vx > 0 or vy > 0 or vw < cw or vh < ch:
+            canvas[:] = COLOR_CANVAS_BG
+
+        roi = canvas[vy : vy + vh, vx : vx + vw]
+        if vw == vw_in and vh == vh_in:
+            np.copyto(roi, video_bgr)
+        else:
+            interp = cv2.INTER_AREA if (vw < vw_in and vh < vh_in) else cv2.INTER_LINEAR
+            cv2.resize(video_bgr, (vw, vh), dst=roi, interpolation=interp)
+
+        # Subtle matte frame outline when letterboxed/pillarboxed
+        if vx > 0 or vy > 0:
+            cv2.rectangle(canvas, (vx, vy), (vx + vw - 1, vy + vh - 1), (42, 48, 60), 1)
+
+        # Project 2D skeleton joints from `src_size` (or `video_bgr` size) onto the canvas
+        ref_w, ref_h = src_size if src_size is not None else (vw_in, vh_in)
+        sx = vw / float(max(1, ref_w))
+        sy = vh / float(max(1, ref_h))
+        mapped_players: List[Optional[List[Tuple[int, int, float]]]] = []
+        if players_px:
+            for p_px in players_px:
+                if p_px:
+                    mapped_players.append(
+                        [
+                            (int(round(vx + p[0] * sx)), int(round(vy + p[1] * sy)), float(p[2]))
+                            for p in p_px
+                        ]
+                    )
+                else:
+                    mapped_players.append(None)
+
+        # Project gesture radial ring hand coordinates onto the canvas (without mutating original dict)
+        mapped_gesture = gesture_info
+        if gesture_info and gesture_info.get("hand_pos"):
+            g_ref_w, g_ref_h = gesture_src_size if gesture_src_size is not None else (ref_w, ref_h)
+            gsx = vw / float(max(1, g_ref_w))
+            gsy = vh / float(max(1, g_ref_h))
+            hx, hy = gesture_info["hand_pos"]
+            mapped_gesture = dict(gesture_info)
+            mapped_gesture["hand_pos"] = (int(round(vx + hx * gsx)), int(round(vy + hy * gsy)))
+
+        return canvas, (vx, vy, vw, vh), mapped_players, mapped_gesture
+
     def draw_spatial_debug(
         self,
         frame: np.ndarray,
@@ -176,6 +337,7 @@ class TrackingOverlay:
         low_light_gamma: float = 1.0,
         pixel_joints: Optional[List[Tuple[float, float, float]]] = None,
         camera_pitch_deg: float = 0.0,
+        video_rect: Optional[Tuple[int, int, int, int]] = None,
     ) -> np.ndarray:
         """
         Renders lightweight (< 0.3 ms) spatial debug guides strictly on the preview window ([D] key):
@@ -195,27 +357,35 @@ class TrackingOverlay:
         if fw < 160 or fh < 120:
             return frame
 
+        # Align spatial guides (safe framing margin, 4-slot dividers, floor line) to the actual
+        # fitted camera video_rect when rendering on an independent letterboxed UI canvas.
+        if video_rect is not None and len(video_rect) == 4:
+            vx, vy, vw, vh = video_rect
+        else:
+            vx, vy, vw, vh = 0, 0, fw, fh
+
         # 1. Safe framing margin (4% where SessionBodyCache learns bones) + 4-slot vertical guides
-        mx, my = int(fw * 0.04), int(fh * 0.04)
-        cv2.rectangle(frame, (mx, my), (fw - mx, fh - my), (70, 95, 110), 1, cv2.LINE_AA)
+        mx, my = vx + int(vw * 0.04), vy + int(vh * 0.04)
+        mx1, my1 = vx + vw - int(vw * 0.04), vy + vh - int(vh * 0.04)
+        cv2.rectangle(frame, (mx, my), (mx1, my1), (70, 95, 110), 1, cv2.LINE_AA)
         for frac in (0.25, 0.50, 0.75):
-            sx = int(fw * frac)
+            sx = vx + int(vw * frac)
             col = (95, 145, 165) if abs(frac - 0.50) < 0.01 else (55, 75, 85)
-            for yy in range(my, fh - my, 18):
-                cv2.line(frame, (sx, yy), (sx, min(fh - my, yy + 8)), col, 1, cv2.LINE_AA)
+            for yy in range(my, my1, 18):
+                cv2.line(frame, (sx, yy), (sx, min(my1, yy + 8)), col, 1, cv2.LINE_AA)
 
         # 2. Detected floor line & perspective play-zone trapezoid
         summ = body_cache_summary or {}
         floor_y_norm = summ.get("floor_y_norm")
-        floor_y = int(fh * float(floor_y_norm)) if floor_y_norm is not None else int(fh * 0.88)
-        floor_y = max(int(fh * 0.55), min(fh - 10, floor_y))
+        floor_y = vy + (int(vh * float(floor_y_norm)) if floor_y_norm is not None else int(vh * 0.88))
+        floor_y = max(vy + int(vh * 0.55), min(vy + vh - 10, floor_y))
         floor_col = COLOR_STATUS_OK if floor_y_norm is not None else (90, 150, 210)
-        for xx in range(mx, fw - mx, 16):
-            cv2.line(frame, (xx, floor_y), (min(fw - mx, xx + 9), floor_y), floor_col, 1, cv2.LINE_AA)
+        for xx in range(mx, mx1, 16):
+            cv2.line(frame, (xx, floor_y), (min(mx1, xx + 9), floor_y), floor_col, 1, cv2.LINE_AA)
         # Perspective side rays from vanishing band toward floor corners
-        van_y = max(my + 20, floor_y - int(fh * 0.22))
-        cv2.line(frame, (int(fw * 0.28), van_y), (mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
-        cv2.line(frame, (int(fw * 0.72), van_y), (fw - mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+        van_y = max(my + 20, floor_y - int(vh * 0.22))
+        cv2.line(frame, (vx + int(vw * 0.28), van_y), (mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+        cv2.line(frame, (vx + int(vw * 0.72), van_y), (mx1, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
         floor_lbl = f"FLOOR ({floor_y_norm:.2f})" if floor_y_norm is not None else "FLOOR (est)"
         cv2.putText(frame, floor_lbl, (mx + 6, floor_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.34, floor_col, 1, cv2.LINE_AA)
 
