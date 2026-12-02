@@ -122,10 +122,18 @@ class PS4CameraBackend:
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
 
-        # Dual-sensor synchronized frame latch
+        # Dual-sensor synchronized frame latch (triple-buffered raw ring + lazy demux/BGR conversion:
+        # the 60 Hz USB thread never wastes CPU converting overwritten frames that MediaPipe skips)
+        self._raw_slots: list[Optional[np.ndarray]] = [None, None, None]
+        self._latest_raw_slot: Optional[int] = None
+        self._reading_raw_slot: Optional[int] = None
+        self._latest_geom: Optional[IspGeometry] = None
         self._left_yuy2: Optional[np.ndarray] = None
         self._right_yuy2: Optional[np.ndarray] = None
         self._selected_bgr: Optional[np.ndarray] = None
+        self._demuxed_seq: int = 0
+        self._bgr_seq: int = 0
+        self._bgr_eye: str = self.eye
         self._frame_seq: int = 0
         self._last_consumed_seq: int = 0
         self._hardware_pts: int = 0
@@ -155,10 +163,9 @@ class PS4CameraBackend:
             if norm == self.eye:
                 return
             self.eye = norm
-            if self._left_yuy2 is not None and self._right_yuy2 is not None:
-                self._selected_bgr = self._compose_selected_bgr_unlocked(
-                    self._left_yuy2, self._right_yuy2, self.eye
-                )
+            # Invalidate cached BGR so next read_frame() converts lazily for the new eye
+            self._bgr_seq = 0
+            self._bgr_eye = norm
 
     @staticmethod
     def _compose_selected_bgr_unlocked(
@@ -228,18 +235,76 @@ class PS4CameraBackend:
         if th is None or not th.is_alive():
             self.usb_dev.close()
 
+    def _ensure_demuxed(self) -> bool:
+        """
+        Lazily demuxes the latest raw ISP frame into synchronized Left/Right YUY2 planes
+        strictly when a consumer reads a frame (zero wasted demux on skipped 60 Hz USB frames).
+        """
+        with self.lock:
+            seq = self._frame_seq
+            if seq == 0:
+                return False
+            if self._demuxed_seq == seq and self._left_yuy2 is not None and self._right_yuy2 is not None:
+                return True
+            slot_idx = self._latest_raw_slot
+            geom = self._latest_geom
+            if slot_idx is None or geom is None or self._raw_slots[slot_idx] is None:
+                return self._left_yuy2 is not None and self._right_yuy2 is not None
+            self._reading_raw_slot = slot_idx
+            raw_buf = self._raw_slots[slot_idx]
+
+        try:
+            left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(raw_buf, geom)
+        finally:
+            with self.lock:
+                self._reading_raw_slot = None
+
+        with self.lock:
+            if seq >= self._demuxed_seq:
+                self._left_yuy2 = left_yuy2
+                self._right_yuy2 = right_yuy2
+                self._demuxed_seq = seq
+        return True
+
     def read_frame(self, only_new: bool = False) -> Optional[np.ndarray]:
         """
-        Returns the latest BGR frame for the selected eye (Right Eye by default).
+        Returns the latest BGR frame for the selected eye (Right Eye by default),
+        converting from YUY2 lazily on consumption.
         If `only_new=True`, returns None when no new hardware frame has arrived since the last call.
         """
         with self.lock:
-            if self._selected_bgr is None:
+            if self._frame_seq == 0:
                 return None
             if only_new and self._frame_seq == self._last_consumed_seq:
                 return None
+
+        if not self._ensure_demuxed():
+            return None
+
+        with self.lock:
+            dseq = self._demuxed_seq
+            active_eye = self.eye
+            if (
+                self._bgr_seq == dseq
+                and self._bgr_eye == active_eye
+                and self._selected_bgr is not None
+            ):
+                self._last_consumed_seq = self._frame_seq
+                return self._selected_bgr
+            left_yuy2 = self._left_yuy2
+            right_yuy2 = self._right_yuy2
+            if left_yuy2 is None or right_yuy2 is None:
+                return None
+
+        selected_bgr = self._compose_selected_bgr_unlocked(left_yuy2, right_yuy2, active_eye)
+
+        with self.lock:
+            if dseq >= self._bgr_seq or self._bgr_eye != active_eye:
+                self._selected_bgr = selected_bgr
+                self._bgr_seq = dseq
+                self._bgr_eye = active_eye
             self._last_consumed_seq = self._frame_seq
-            return self._selected_bgr
+            return selected_bgr
 
     def read_left_mono(self) -> Optional[np.ndarray]:
         """
@@ -247,6 +312,8 @@ class PS4CameraBackend:
         directly from the raw YUY2 buffer without converting to 3-channel BGR.
         Ultra-fast (<0.08 ms), eliminates redundant YUY2->BGR color conversion overhead.
         """
+        if not self._ensure_demuxed():
+            return None
         with self.lock:
             if self._left_yuy2 is None:
                 return None
@@ -258,6 +325,8 @@ class PS4CameraBackend:
         directly from the raw YUY2 buffer without converting to 3-channel BGR.
         Used by Stereo Vision when the Left Eye is selected as the primary tracking lens.
         """
+        if not self._ensure_demuxed():
+            return None
         with self.lock:
             if self._right_yuy2 is None:
                 return None
@@ -271,10 +340,17 @@ class PS4CameraBackend:
         """
         if mono:
             return self.read_left_mono()
+        if not self._ensure_demuxed():
+            return None
         with self.lock:
             if self._left_yuy2 is None:
                 return None
-            if self.eye == EYE_LEFT and self._selected_bgr is not None:
+            if (
+                self.eye == EYE_LEFT
+                and self._bgr_seq == self._demuxed_seq
+                and self._bgr_eye == EYE_LEFT
+                and self._selected_bgr is not None
+            ):
                 return self._selected_bgr
             left_copy = self._left_yuy2.copy()
         return yuy2_to_bgr(left_copy)
@@ -292,19 +368,29 @@ class PS4CameraBackend:
                 "timestamp_ms": int,
                 "seq": int,
             }
-        Reuses the pre-converted `_selected_bgr` buffer for the active eye to eliminate
-        redundant YUY2->BGR conversion at 60 FPS.
+        Reuses the pre-converted `_selected_bgr` buffer for the active eye when fresh.
         """
         with self.lock:
-            if self._left_yuy2 is None or self._right_yuy2 is None:
+            if self._frame_seq == 0:
                 return None
             if only_new and self._frame_seq == self._last_consumed_seq:
+                return None
+
+        if not self._ensure_demuxed():
+            return None
+
+        with self.lock:
+            if self._left_yuy2 is None or self._right_yuy2 is None:
                 return None
             self._last_consumed_seq = self._frame_seq
             left_copy = self._left_yuy2.copy()
             right_copy = self._right_yuy2.copy()
             active_eye = self.eye
-            cached_bgr = self._selected_bgr
+            cached_bgr = (
+                self._selected_bgr
+                if (self._bgr_seq == self._demuxed_seq and self._bgr_eye == active_eye)
+                else None
+            )
             pts = self._hardware_pts
             ts_ms = self._timestamp_ms
             seq = self._frame_seq
@@ -331,22 +417,30 @@ class PS4CameraBackend:
 
     def _publish_raw_frame(self, accum_np: np.ndarray, geom: IspGeometry, pts: int) -> None:
         """
-        Demuxes a completed raw ISP frame into Left and Right YUY2 planes, converts the active
-        eye to BGR, and updates the thread-safe latch.
+        Latches a completed raw ISP frame into the triple-buffered raw ring with zero demux
+        or YUY2->BGR conversion on the 60 Hz USB capture thread (converted lazily on read).
         """
-        left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(accum_np, geom)
         now_perf = time.perf_counter()
         now_ms = int(time.time() * 1000)
+        nbytes = int(geom.frame_bytes)
 
         with self.lock:
-            active_eye = self.eye
+            busy = {self._latest_raw_slot, self._reading_raw_slot}
+            write_slot = 0
+            for cand in (0, 1, 2):
+                if cand not in busy:
+                    write_slot = cand
+                    break
+            buf = self._raw_slots[write_slot]
+            if buf is None or buf.size != nbytes:
+                buf = np.empty(nbytes, dtype=np.uint8)
+                self._raw_slots[write_slot] = buf
 
-        selected_bgr = self._compose_selected_bgr_unlocked(left_yuy2, right_yuy2, active_eye)
+        np.copyto(buf, accum_np[:nbytes])
 
         with self.lock:
-            self._left_yuy2 = left_yuy2
-            self._right_yuy2 = right_yuy2
-            self._selected_bgr = selected_bgr
+            self._latest_raw_slot = write_slot
+            self._latest_geom = geom
             self._hardware_pts = int(pts)
             self._timestamp_ms = max(now_ms, self._timestamp_ms + 1)
             self._last_frame_perf = now_perf

@@ -313,6 +313,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # Enable Windows 1ms high-precision timer + disable Windows 11 EcoQoS background throttling
     set_high_resolution_timer(True)
     set_realtime_process_qos(True)
+    _prev_cv2_threads = None
+    try:
+        _prev_cv2_threads = int(cv2.getNumThreads())
+        if _prev_cv2_threads > 2:
+            cv2.setNumThreads(2)
+    except Exception:
+        _prev_cv2_threads = None
 
     # Ensure PS4 Camera is initialized (firmware uploaded if in bootloader state)
     if mode == "pscam":
@@ -339,6 +346,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     session_logger = get_session_logger()
 
     def _cleanup_early(cam_obj=None):
+        if _prev_cv2_threads is not None:
+            try:
+                cv2.setNumThreads(_prev_cv2_threads)
+            except Exception:
+                pass
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
         if local_kinect_emulator is not None and started_emulator_locally:
@@ -587,27 +599,45 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 track_fps_counter = 0
                 track_fps_last_time = now
 
-            # Prepare frame & mask for Kinect IPC (640x480) and OpenCV preview.
-            # Capping the working preview buffer to <= 800px wide (e.g. 800x500 for 1280x800 PS4 Camera)
-            # preserves >100% of Kinect's 640x400 detail while cutting flip/overlay/imshow CPU load by ~60%
-            # during fullscreen Just Dance Legacy gameplay.
+            # Determine preview visibility BEFORE scaling so when Just Dance runs fullscreen
+            # in the foreground (or tracking window is minimized), we skip the intermediate 800x500
+            # preview buffer and resize/flip directly into exact 640x480 Kinect IPC dimensions (~4x faster).
+            if not window_hwnd:
+                window_hwnd = _find_window_hwnd(window_name)
+            preview_minimized = is_window_minimized(window_hwnd)
+            preview_fg = (not preview_minimized) and (overlay.pip_mode or not is_window_background(window_hwnd))
+
             fh, fw = frame.shape[:2]
-            if fw > 800:
-                prev_w = 800
-                prev_h = max(200, (int(round(fh * (800.0 / float(fw)))) // 2) * 2)
+            if not preview_fg:
+                prev_w, prev_h = 640, 480
                 if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
                     _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                work_frame = _preview_resize_buf
+                if fw != prev_w or fh != prev_h:
+                    cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
+                    cv2.flip(_preview_resize_buf, 1, dst=_preview_resize_buf)
+                    display_frame = _preview_resize_buf
+                else:
+                    cv2.flip(frame, 1, dst=_preview_resize_buf)
+                    display_frame = _preview_resize_buf
             else:
-                prev_w, prev_h = fw, fh
-                work_frame = frame
+                # Capping the working preview buffer to <= 800px wide (e.g. 800x500 for 1280x800 PS4 Camera)
+                # preserves >100% of Kinect's 640x400 detail while keeping foreground overlay fast.
+                if fw > 800:
+                    prev_w = 800
+                    prev_h = max(200, (int(round(fh * (800.0 / float(fw)))) // 2) * 2)
+                    if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
+                        _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
+                    cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
+                    work_frame = _preview_resize_buf
+                else:
+                    prev_w, prev_h = fw, fh
+                    work_frame = frame
+                display_frame = cv2.flip(work_frame, 1)
 
             sx_prev = prev_w / float(max(1, fw))
             sy_prev = prev_h / float(max(1, fh))
 
-            # Always mirror display & Kinect IPC outputs AFTER un-mirrored MediaPipe inference
-            display_frame = cv2.flip(work_frame, 1)
+            # Always mirror mask & preview coordinates AFTER un-mirrored MediaPipe inference
             display_mask = cv2.flip(body_mask, 1) if body_mask is not None else None
             display_players_px = [
                 [
@@ -719,14 +749,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             tracker.report_loop_cpu_ms(tracking_cpu_ms)
 
             # Skip OpenCV overlay & imshow when tracking window is minimized, and throttle heavily (~0.67 Hz
-            # lightweight refresh using already-scaled display_frame) when hidden behind fullscreen Just Dance
+            # lightweight refresh using already-scaled 640x480 display_frame) when hidden behind fullscreen Just Dance
             # (not foreground and not PiP always-on-top) to eliminate 4 Hz (+20 ms) frame-pacer stutters.
-            if not window_hwnd:
-                window_hwnd = _find_window_hwnd(window_name)
             should_render_preview = False
             is_bg_preview = False
-            if not is_window_minimized(window_hwnd):
-                if overlay.pip_mode or not is_window_background(window_hwnd):
+            if not preview_minimized:
+                if preview_fg:
                     should_render_preview = True
                 else:
                     now_prev = time.perf_counter()
@@ -884,6 +912,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
     finally:
+        if _prev_cv2_threads is not None:
+            try:
+                cv2.setNumThreads(_prev_cv2_threads)
+            except Exception:
+                pass
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
         try:

@@ -2283,6 +2283,45 @@ class TestTrackingMath(unittest.TestCase):
             f"Transiently occluded kicking ankle must coast near kicked height instead of teleporting to floor (before={ank_y_kicking:.2f}, after={pf2.kinect_joints[18][1]:.2f})",
         )
 
+    def test_ps4_frame_streamer_lazy_demux_and_bgr(self):
+        """PS4FrameStreamer latches raw ISP frames with zero USB-thread conversion and demuxes lazily on read."""
+        import numpy as np
+        from sensor.ps4_backend.constants import find_isp_geometry
+        from sensor.ps4_backend.frame_streamer import PS4CameraBackend
+
+        geom = find_isp_geometry(640, 400, 60)
+        streamer = PS4CameraBackend(target_w=640, target_h=400, target_fps=60, eye="right")
+        raw1 = np.full(geom.frame_bytes, 128, dtype=np.uint8)
+        raw2 = np.full(geom.frame_bytes, 180, dtype=np.uint8)
+
+        # Publishing two consecutive 60 Hz frames must NOT perform demux/BGR yet
+        streamer._publish_raw_frame(raw1, geom, pts=100)
+        streamer._publish_raw_frame(raw2, geom, pts=200)
+        self.assertEqual(streamer._frame_seq, 2)
+        self.assertEqual(streamer._demuxed_seq, 0)
+        self.assertEqual(streamer._bgr_seq, 0)
+        self.assertIsNone(streamer._selected_bgr)
+
+        # First read_frame() lazily demuxes & converts ONLY frame 2
+        bgr = streamer.read_frame(only_new=True)
+        self.assertIsNotNone(bgr)
+        self.assertEqual(bgr.shape, (400, 640, 3))
+        self.assertEqual(streamer._demuxed_seq, 2)
+        self.assertEqual(streamer._bgr_seq, 2)
+        self.assertIsNone(streamer.read_frame(only_new=True))
+
+        # Synchronized secondary mono plane reuses the already-demuxed YUY2 latch
+        left_mono = streamer.read_left_mono()
+        self.assertIsNotNone(left_mono)
+        self.assertEqual(left_mono.shape, (400, 640))
+
+        # Switching eye invalidates BGR cache and converts lazily on next read
+        streamer.set_eye("left")
+        bgr_l = streamer.read_frame(only_new=False)
+        self.assertIsNotNone(bgr_l)
+        self.assertEqual(bgr_l.shape, (400, 640, 3))
+        self.assertEqual(streamer._bgr_eye, "left")
+
 
 if __name__ == "__main__":
     unittest.main()

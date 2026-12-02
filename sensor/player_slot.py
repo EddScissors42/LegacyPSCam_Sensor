@@ -140,6 +140,9 @@ class PlayerSlotState:
         self._entry_prev_anchor: Optional[Tuple[float, float, float]] = None
         # Short-term knee-relative ankle/foot coasting (prevents kicking/cha-cha feet from teleporting to floor)
         self._last_leg_offsets: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], int]] = {}
+        # Load-aware stereo triangulation cadence state (15 Hz under CPU load > 26 ms)
+        self._stereo_tick: int = 0
+        self._cached_stereo_bg_mask: Optional[np.ndarray] = None
 
     @property
     def is_currently_tracked(self) -> bool:
@@ -164,6 +167,8 @@ class PlayerSlotState:
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
         self._last_leg_offsets.clear()
+        self._stereo_tick = 0
+        self._cached_stereo_bg_mask = None
         if reset_identity:
             self.identity_profile.reset()
 
@@ -180,6 +185,8 @@ class PlayerSlotState:
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
         self._last_leg_offsets.clear()
+        self._stereo_tick = 0
+        self._cached_stereo_bg_mask = None
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -484,93 +491,108 @@ class PlayerSlotState:
             self.calibrator.refine_full_body_scale(anchored)
 
         # 3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor: Torso + Ankles + Occluded Arm Rescue + Depth Gate)
+        # Under heavy CPU load (> 26 ms) once stereo baseline Z is locked, cadence sparse triangulation to 1/2 frames
+        # (~15 Hz) so stereo never pushes a loaded laptop below Kinect's 30 FPS skeleton pacer.
         stereo_depths = None
         stereo_bg_mask = None
         if stereo_mode != STEREO_MODE_DISABLED and frame_left is not None and stereo_engine is not None:
-            try:
-                mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
-                is_left_pri = str(primary_eye or "right").strip().lower() == "left"
-                if is_left_pri:
-                    rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
-                else:
-                    rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
-                joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
-                joints_2d_torso = {
-                    j_id: joints_2d_all[j_id]
-                    for j_id in self._STEREO_TORSO_JOINTS
-                    if j_id in joints_2d_all
-                }
-                stereo_depths = stereo_engine.triangulate_sparse_joints(
-                    rect_left_frame, rect_right_frame, joints_2d_torso, primary_eye=primary_eye
-                )
-
-                # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
-                torso_z_cands = [
-                    stereo_depths[j][2]
-                    for j in (0, 1, 2, 4, 8, 12, 16)
-                    if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
-                ]
-                est_player_z = (
-                    float(np.median(torso_z_cands))
-                    if torso_z_cands
-                    else self.calibrator.stereo_baseline_z
-                )
-                if est_player_z is not None and hasattr(stereo_engine, "rescue_occluded_arm_depth"):
-                    need_arm_rescue = any(
-                        j_arm in joints_2d_all and 0.20 <= joints_2d_all[j_arm][2] < 0.52
-                        for j_arm in (5, 6, 9, 10)
+            self._stereo_tick += 1
+            skip_stereo_this_frame = (
+                infer_ms_ema is not None
+                and float(infer_ms_ema) > 26.0
+                and self.calibrator.stereo_baseline_z is not None
+                and (self._stereo_tick % 2 != 0)
+            )
+            if skip_stereo_this_frame:
+                stereo_bg_mask = self._cached_stereo_bg_mask
+            else:
+                try:
+                    mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+                    is_left_pri = str(primary_eye or "right").strip().lower() == "left"
+                    if is_left_pri:
+                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                    else:
+                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
+                    joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
+                    joints_2d_torso = {
+                        j_id: joints_2d_all[j_id]
+                        for j_id in self._STEREO_TORSO_JOINTS
+                        if j_id in joints_2d_all
+                    }
+                    stereo_depths = stereo_engine.triangulate_sparse_joints(
+                        rect_left_frame, rect_right_frame, joints_2d_torso, primary_eye=primary_eye
                     )
-                    if need_arm_rescue:
-                        rescued_arms = stereo_engine.rescue_occluded_arm_depth(
+
+                    # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
+                    torso_z_cands = [
+                        stereo_depths[j][2]
+                        for j in (0, 1, 2, 4, 8, 12, 16)
+                        if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
+                    ]
+                    est_player_z = (
+                        float(np.median(torso_z_cands))
+                        if torso_z_cands
+                        else self.calibrator.stereo_baseline_z
+                    )
+                    if est_player_z is not None and hasattr(stereo_engine, "rescue_occluded_arm_depth"):
+                        need_arm_rescue = any(
+                            j_arm in joints_2d_all and 0.20 <= joints_2d_all[j_arm][2] < 0.52
+                            for j_arm in (5, 6, 9, 10)
+                        )
+                        if need_arm_rescue:
+                            rescued_arms = stereo_engine.rescue_occluded_arm_depth(
+                                rect_left_frame,
+                                rect_right_frame,
+                                joints_2d_all,
+                                stereo_depths or {},
+                                parent_z_m=est_player_z,
+                                primary_eye=primary_eye,
+                            )
+                            if rescued_arms:
+                                if stereo_depths is None:
+                                    stereo_depths = {}
+                                stereo_depths.update(rescued_arms)
+
+                    # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 15 Hz -> ~0.6 ms avg):
+                    # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m),
+                    # with CPU-aware backoff so SGBM never pushes a loaded laptop over Legacy10's 33.3ms pacer.
+                    sgbm_paused = (infer_ms_ema is not None and float(infer_ms_ema) > 30.0)
+                    if (
+                        not sgbm_paused
+                        and est_player_z is not None
+                        and bool(self.cfg.get("stereo_depth_gate_enabled", True))
+                        and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
+                    ):
+                        base_cadence = max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6)))
+                        eff_cadence = (
+                            max(18, base_cadence * 3)
+                            if (infer_ms_ema is not None and float(infer_ms_ema) > 26.0)
+                            else base_cadence
+                        )
+                        stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
                             rect_left_frame,
                             rect_right_frame,
-                            joints_2d_all,
-                            stereo_depths or {},
-                            parent_z_m=est_player_z,
-                            primary_eye=primary_eye,
+                            player_z_m=est_player_z,
+                            target_w=self.MASK_INTERNAL_W,
+                            target_h=self.MASK_INTERNAL_H,
+                            margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
+                            cadence=eff_cadence,
+                            align_to_right=(not is_left_pri),
                         )
-                        if rescued_arms:
-                            if stereo_depths is None:
-                                stereo_depths = {}
-                            stereo_depths.update(rescued_arms)
-
-                # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 15 Hz -> ~0.6 ms avg):
-                # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m),
-                # with CPU-aware backoff so SGBM never pushes a loaded laptop over Legacy10's 33.3ms pacer.
-                sgbm_paused = (infer_ms_ema is not None and float(infer_ms_ema) > 30.0)
-                if (
-                    not sgbm_paused
-                    and est_player_z is not None
-                    and bool(self.cfg.get("stereo_depth_gate_enabled", True))
-                    and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
-                ):
-                    base_cadence = max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6)))
-                    eff_cadence = (
-                        max(18, base_cadence * 3)
-                        if (infer_ms_ema is not None and float(infer_ms_ema) > 26.0)
-                        else base_cadence
-                    )
-                    stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
-                        rect_left_frame,
-                        rect_right_frame,
-                        player_z_m=est_player_z,
-                        target_w=self.MASK_INTERNAL_W,
-                        target_h=self.MASK_INTERNAL_H,
-                        margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
-                        cadence=eff_cadence,
-                        align_to_right=(not is_left_pri),
-                    )
-            except Exception as exc:
-                if not self._warned_stereo_err:
-                    print(f"[WARN] Stereo triangulation fallback to mono: {exc}")
-                    self._warned_stereo_err = True
-                stereo_depths = None
-                stereo_bg_mask = None
+                        self._cached_stereo_bg_mask = stereo_bg_mask
+                    elif sgbm_paused:
+                        self._cached_stereo_bg_mask = None
+                except Exception as exc:
+                    if not self._warned_stereo_err:
+                        print(f"[WARN] Stereo triangulation fallback to mono: {exc}")
+                        self._warned_stereo_err = True
+                    stereo_depths = None
+                    stereo_bg_mask = None
 
         # 4. Transform to Kinect v1 camera coordinate space
         # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
         mono_room_z = None
-        if stereo_depths is None:
+        if stereo_depths is None and self.calibrator.stereo_baseline_z is None:
             base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
             mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer)
         kinect_space = self.calibrator.transform(
