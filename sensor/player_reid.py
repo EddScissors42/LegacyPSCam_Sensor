@@ -228,11 +228,12 @@ def _evaluate_plausibility(
     sh_y = (float(sh_l.y) + float(sh_r.y)) * 0.5
     sh_w = math.hypot(float(sh_r.x) - float(sh_l.x), float(sh_r.y) - float(sh_l.y))
 
-    # Reject absurdly wide shoulder artifacts; during acquisition also reject narrow fan/fabric hallucinations
+    # Reject absurdly wide shoulder artifacts; during acquisition reject narrow fan/fabric hallucinations
+    # (0.045 allows wide-angle 85-deg PS4 Camera dancers standing 3.0-3.5m back while blocking ~0.01-0.03 fans)
     if sh_w > 0.80:
         return False, 0.0, f"sh_w={sh_w:.2f}>0.80"
-    if acquiring and sh_w < 0.062:
-        return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.062"
+    if acquiring and sh_w < 0.045:
+        return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.045"
 
     # Allow deep crouches, floor sweeps & forward torso bends when already tracking.
     # During empty-room acquisition, reject upside-down/collapsed torso artifacts strictly.

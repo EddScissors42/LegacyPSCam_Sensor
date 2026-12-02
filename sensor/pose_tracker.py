@@ -399,9 +399,9 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        # Account for ~6-7ms of OS/camera-copy/waitKey overhead outside tracking_cpu_ms so real
-        # end-to-end dt stays strictly <= 33.33ms (>= 30 FPS above Legacy10_x64's QPC pacer).
-        _step_down_thresholds = (25.0, 25.5, 31.0)
+        # Account for ~6-7ms of OS/camera-copy/waitKey overhead while protecting 384px minimum detail
+        # for wide-angle 3m PS4 Camera dancers (only drop to 320px if CPU genuinely exceeds 38ms).
+        _step_down_thresholds = (25.0, 25.5, 38.0)
         # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
         _step_up_thresholds = (0.0, 19.5, 20.5, 24.5)
         _step_up_streaks = (0, 35, 30, 30)

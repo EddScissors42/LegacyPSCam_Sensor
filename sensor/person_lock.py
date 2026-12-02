@@ -246,10 +246,10 @@ class InertialCoastingFilter:
             if max_ms_override is not None
             else float(self.cfg.get("inertial_coasting_max_ms", 250.0))
         )
-        # Under transient CPU stalls (< 25 FPS, dt >= 40ms), keep a modest 320ms floor so micro-drops
-        # stay bridged without feeding long stale/extrapolated poses into Just Dance's beat scorer.
-        if max_ms_override is None and dt_sec >= 0.040:
-            max_ms = max(max_ms, 320.0)
+        # Under moderate/heavy CPU load (< 29 FPS, dt >= 35ms), bridge up to 380ms (~9-10 frames)
+        # so fast 360-degree spins & wide steps never drop tracking mid-move.
+        if max_ms_override is None and dt_sec >= 0.035:
+            max_ms = max(max_ms, 380.0)
         self.coasting_elapsed_s += dt_sec
 
         if self.coasting_elapsed_s * 1000.0 > max_ms:
@@ -555,9 +555,10 @@ class DancerIdentityLock:
 
         h, w = infer_rgb.shape[:2]
         # Generous horizontal reach margin around both the bounding box and torso center
-        reach_half_w = max(0.38, self.locked_sh_w * 2.8)
-        min_x_norm = min(self.locked_bbox[0] - 0.18, self.locked_cx - reach_half_w)
-        max_x_norm = max(self.locked_bbox[2] + 0.18, self.locked_cx + reach_half_w)
+        # so wide lateral steps (cha-cha/Telephone/Don't Go Yet) stay fully unattenuated
+        reach_half_w = max(0.42, self.locked_sh_w * 2.6)
+        min_x_norm = min(self.locked_bbox[0] - 0.22, self.locked_cx - reach_half_w)
+        max_x_norm = max(self.locked_bbox[2] + 0.22, self.locked_cx + reach_half_w)
 
         x0_px = int(round(max(0.0, min_x_norm) * w))
         x1_px = int(round(min(1.0, max_x_norm) * w))
