@@ -735,3 +735,5 @@ Este documento descreve detalhadamente o estado atual de todas as funcionalidade
 
 1. **Modo Background / Headless:**
    - *Planejado:* Uma flag `--no-gui` que desativa a criação da janela OpenCV `cv2.imshow()`, permitindo que todo o poder da placa de vídeo e CPU seja 100% dedicado ao Just Dance PC em computadores mais modestos.
+2. **Controle Estético do LED Vermelho da PS4 Camera (`CUH-ZEY2` / OV580):**
+   - *Pesquisa futura (To-Do):* Acender o LED vermelho frontal da PlayStation 4 Camera durante sessões ativas de rastreamento via `sensor/ps4_backend/usb_device.py`. Requer captura USB 3.0 (`usbmon` / `.pcapng`, filtro `usb.transfer_type == 0x02`) em um PS4/PS5 real para mapear o pacote proprietário de controle de GPIO do OV580 (não exposto nos controles UVC padrão do firmware `058B`).
