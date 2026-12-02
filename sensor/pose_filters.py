@@ -3,8 +3,11 @@ Kinematic & Geometric Filters for Legacy PSCam Sensor.
 Provides Hand Anchor Extrapolation, Adaptive Dynamic EMA Smoothing,
 Multi-Tier Skeleton Height Calibration, Lateral Slot Selection, and FaceFollow PTZ.
 """
+from __future__ import annotations
+
 import math
 import time
+from typing import Optional
 import numpy as np
 import cv2
 
