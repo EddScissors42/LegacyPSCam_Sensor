@@ -305,6 +305,20 @@ class AdaptiveSmoother:
         self._dt_ema = None
         self._prev_lead = None
         self._last_effective_lead_sec = 0.0
+        # Orthonormal local torso/shoulder basis (u_right, u_up, u_back) for yaw-aware arm anchoring
+        self._torso_u_right = (1.0, 0.0, 0.0)
+        self._torso_u_up = (0.0, 1.0, 0.0)
+        self._torso_u_back = (0.0, 0.0, 1.0)
+        self._torso_frame_ready = False
+        # Standalone heavy rear-arm occlusion anchor (per-side local torso coords + damped entry velocity)
+        self._last_clean_arm_local = {}
+        self._last_clean_arm_vel_local = {}
+        self._rear_occ_anchor = {}
+        self._rear_occ_vel_local = {}
+        self._rear_occ_bone_lens = {}
+        self._rear_occ_age = {}
+        self._rear_occ_unlock_streak = {}
+        self._just_unlocked_occ_sides = set()
 
     def reset(self):
         self.prev_joints = None
@@ -335,6 +349,118 @@ class AdaptiveSmoother:
         self._dt_ema = None
         self._prev_lead = None
         self._last_effective_lead_sec = 0.0
+        self._torso_u_right = (1.0, 0.0, 0.0)
+        self._torso_u_up = (0.0, 1.0, 0.0)
+        self._torso_u_back = (0.0, 0.0, 1.0)
+        self._torso_frame_ready = False
+        self._last_clean_arm_local = {}
+        self._last_clean_arm_vel_local = {}
+        self._rear_occ_anchor = {}
+        self._rear_occ_vel_local = {}
+        self._rear_occ_bone_lens = {}
+        self._rear_occ_age = {}
+        self._rear_occ_unlock_streak = {}
+        self._just_unlocked_occ_sides = set()
+
+    @staticmethod
+    def _vec3_norm(v):
+        n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if n < 1e-6:
+            return None
+        inv = 1.0 / n
+        return (v[0] * inv, v[1] * inv, v[2] * inv)
+
+    @staticmethod
+    def _vec3_dot(a, b) -> float:
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    @staticmethod
+    def _vec3_cross(a, b):
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    def _update_torso_frame(self, joints, dt_sec: float) -> None:
+        """
+        Maintains a smooth right-handed orthonormal torso/shoulder frame `(u_right, u_up, u_back)`:
+          - `u_up`: HipCenter(0) -> ShoulderCenter(2)
+          - `u_right`: ShoulderLeft(4) -> ShoulderRight(8) orthogonalized against `u_up`
+          - `u_back`: `u_right x u_up` (+Z = behind the dancer when facing the camera)
+        """
+        if len(joints) < 9:
+            return
+        hip_c, sh_c, sh_l, sh_r = joints[0], joints[2], joints[4], joints[8]
+        raw_up = self._vec3_norm((sh_c[0] - hip_c[0], sh_c[1] - hip_c[1], sh_c[2] - hip_c[2]))
+        if raw_up is None or math.sqrt(
+            (sh_c[0] - hip_c[0]) ** 2 + (sh_c[1] - hip_c[1]) ** 2 + (sh_c[2] - hip_c[2]) ** 2
+        ) < 0.15:
+            raw_up = (0.0, 1.0, 0.0)
+
+        sh_dx, sh_dy, sh_dz = sh_r[0] - sh_l[0], sh_r[1] - sh_l[1], sh_r[2] - sh_l[2]
+        sh_3d = math.sqrt(sh_dx * sh_dx + sh_dy * sh_dy + sh_dz * sh_dz)
+        raw_right = None
+        if sh_3d >= 0.16 and min(sh_l[3], sh_r[3]) >= 0.45:
+            d_ru = self._vec3_dot((sh_dx, sh_dy, sh_dz), raw_up)
+            proj = (sh_dx - d_ru * raw_up[0], sh_dy - d_ru * raw_up[1], sh_dz - d_ru * raw_up[2])
+            if math.sqrt(proj[0] ** 2 + proj[1] ** 2 + proj[2] ** 2) >= 0.10:
+                raw_right = self._vec3_norm(proj)
+
+        if raw_right is None:
+            if self._torso_frame_ready:
+                return
+            raw_right = (1.0, 0.0, 0.0)
+
+        if not self._torso_frame_ready:
+            u_up = raw_up
+            d_ru = self._vec3_dot(raw_right, u_up)
+            u_right = self._vec3_norm(
+                (raw_right[0] - d_ru * u_up[0], raw_right[1] - d_ru * u_up[1], raw_right[2] - d_ru * u_up[2])
+            ) or (1.0, 0.0, 0.0)
+            u_back = self._vec3_norm(self._vec3_cross(u_right, u_up)) or (0.0, 0.0, 1.0)
+            self._torso_u_right = u_right
+            self._torso_u_up = u_up
+            self._torso_u_back = u_back
+            self._torso_frame_ready = True
+            return
+
+        a_tf = self._dt_adjusted_alpha(0.50, dt_sec)
+        blended_up = (
+            self._torso_u_up[0] + a_tf * (raw_up[0] - self._torso_u_up[0]),
+            self._torso_u_up[1] + a_tf * (raw_up[1] - self._torso_u_up[1]),
+            self._torso_u_up[2] + a_tf * (raw_up[2] - self._torso_u_up[2]),
+        )
+        u_up = self._vec3_norm(blended_up) or self._torso_u_up
+        blended_right = (
+            self._torso_u_right[0] + a_tf * (raw_right[0] - self._torso_u_right[0]),
+            self._torso_u_right[1] + a_tf * (raw_right[1] - self._torso_u_right[1]),
+            self._torso_u_right[2] + a_tf * (raw_right[2] - self._torso_u_right[2]),
+        )
+        d_ru = self._vec3_dot(blended_right, u_up)
+        u_right = self._vec3_norm(
+            (blended_right[0] - d_ru * u_up[0], blended_right[1] - d_ru * u_up[1], blended_right[2] - d_ru * u_up[2])
+        ) or self._torso_u_right
+        u_back = self._vec3_norm(self._vec3_cross(u_right, u_up)) or self._torso_u_back
+        self._torso_u_right = u_right
+        self._torso_u_up = u_up
+        self._torso_u_back = u_back
+
+    def _world_to_torso(self, vec):
+        return (
+            self._vec3_dot(vec, self._torso_u_right),
+            self._vec3_dot(vec, self._torso_u_up),
+            self._vec3_dot(vec, self._torso_u_back),
+        )
+
+    def _torso_to_world(self, local):
+        lr, lu, lb = local
+        ur, uu, ub = self._torso_u_right, self._torso_u_up, self._torso_u_back
+        return (
+            lr * ur[0] + lu * uu[0] + lb * ub[0],
+            lr * ur[1] + lu * uu[1] + lb * ub[1],
+            lr * ur[2] + lu * uu[2] + lb * ub[2],
+        )
 
     def _update_spin_state(self, joints, dt_sec: float) -> tuple[bool, bool]:
         """
@@ -436,13 +562,13 @@ class AdaptiveSmoother:
         conf_l = min(out[5][3], out[6][3])
         conf_r = min(out[9][3], out[10][3])
 
-        # Continuously cache clean separated arm offsets relative to each shoulder (high-conf only)
+        # Continuously cache clean separated arm offsets in local torso/shoulder frame (high-conf only)
         if self._entangled_arm is None and el_sep_xy >= 0.24 and wr_sep_xy >= 0.20:
             for side, sh_i, ids, c_val in (("left", 4, (5, 6, 7), conf_l), ("right", 8, (9, 10, 11), conf_r)):
                 if c_val >= 0.70:
                     sh_p = out[sh_i]
                     self._last_clean_arm_offsets[side] = tuple(
-                        (out[j_id][0] - sh_p[0], out[j_id][1] - sh_p[1], out[j_id][2] - sh_p[2])
+                        self._world_to_torso((out[j_id][0] - sh_p[0], out[j_id][1] - sh_p[1], out[j_id][2] - sh_p[2]))
                         for j_id in ids
                     )
 
@@ -451,7 +577,8 @@ class AdaptiveSmoother:
             ids = (5, 6, 7) if side == "left" else (9, 10, 11)
             sh = out[sh_i]
             for j_id, off in zip(ids, self._entangled_anchor):
-                out[j_id] = (sh[0] + off[0], sh[1] + off[1], sh[2] + off[2], 0.28)
+                dx, dy, dz = self._torso_to_world(off)
+                out[j_id] = (sh[0] + dx, sh[1] + dy, sh[2] + dz, 0.28)
 
         def _make_anchor(side: str):
             sh_i = 4 if side == "left" else 8
@@ -465,7 +592,7 @@ class AdaptiveSmoother:
                 and _dxy(prev[6], prev[10]) >= 0.20
             ):
                 return tuple(
-                    (prev[j_id][0] - psh[0], prev[j_id][1] - psh[1], prev[j_id][2] - psh[2])
+                    self._world_to_torso((prev[j_id][0] - psh[0], prev[j_id][1] - psh[1], prev[j_id][2] - psh[2]))
                     for j_id in ids
                 )
             # Fall back to last cached clean separated pose for this arm (handles gradual drift!)
@@ -474,7 +601,7 @@ class AdaptiveSmoother:
                 return cached
             sx = -1.0 if side == "left" else 1.0
             return (
-                (sx * 0.08, -0.26, 0.10),   # Elbow behind/beside own shoulder
+                (sx * 0.08, -0.26, 0.10),   # Elbow behind/beside own shoulder (local torso frame)
                 (sx * 0.02, -0.40, 0.16),   # Wrist behind lower back
                 (-sx * 0.03, -0.44, 0.18),  # Hand behind lower back
             )
@@ -590,6 +717,192 @@ class AdaptiveSmoother:
 
         return out
 
+    def _guard_rear_arm_occlusion(self, joints, dt_sec: float):
+        """
+        Standalone Shoulder-Frame Occlusion Anchor for heavy rear-arm occlusions (e.g., arm held or
+        swinging behind the lower back without colliding with the opposite arm):
+          - Continuously caches each visible arm's (elbow, wrist, hand) pose & filtered velocity
+            in the local orthonormal torso/shoulder frame `(u_right, u_up, u_back)`.
+          - Activates ONLY on genuinely occluded arms (`wr_conf < 0.38 & el_conf < 0.52`, OR
+            `wr_conf < 0.45` behind the torso silhouette), leaving all visible moves (`wr_conf >= 0.48`)
+            100% untouched.
+          - Applies short damped entry inertia (~120 ms) with rigid bone-length preservation, torso
+            volume exclusion, confidence-proportional C1 blend, and 2-frame clean hysteresis unlock.
+        """
+        self._just_unlocked_occ_sides = set()
+        if len(joints) < 12:
+            return joints
+
+        out = list(joints)
+        sh_c = out[2]
+        inv_dt = 1.0 / max(1e-4, dt_sec)
+
+        def _v3_len(v) -> float:
+            return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+        def _v3_sub(a, b):
+            return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+        def _v3_add(a, b):
+            return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+        def _clamp_speed(v, max_mps: float):
+            s = _v3_len(v)
+            if s > max_mps and s > 1e-6:
+                sc = max_mps / s
+                return (v[0] * sc, v[1] * sc, v[2] * sc)
+            return v
+
+        def _reproject_chain(el_l, wr_l, hd_l, lens):
+            l_up, l_fo, l_ha = lens
+            e_dir = self._vec3_norm(el_l)
+            if e_dir is not None and l_up >= 0.10:
+                el_l = (e_dir[0] * l_up, e_dir[1] * l_up, e_dir[2] * l_up)
+            f_dir = self._vec3_norm(_v3_sub(wr_l, el_l))
+            if f_dir is not None and l_fo >= 0.10:
+                wr_l = (el_l[0] + f_dir[0] * l_fo, el_l[1] + f_dir[1] * l_fo, el_l[2] + f_dir[2] * l_fo)
+            h_dir = self._vec3_norm(_v3_sub(hd_l, wr_l))
+            if h_dir is not None and l_ha >= 0.04:
+                hd_l = (wr_l[0] + h_dir[0] * l_ha, wr_l[1] + h_dir[1] * l_ha, wr_l[2] + h_dir[2] * l_ha)
+            return (el_l, wr_l, hd_l)
+
+        for side, sh_i, el_i, wr_i, hd_i in (("left", 4, 5, 6, 7), ("right", 8, 9, 10, 11)):
+            if self._entangled_arm == side:
+                self._rear_occ_anchor.pop(side, None)
+                self._rear_occ_vel_local.pop(side, None)
+                self._rear_occ_bone_lens.pop(side, None)
+                self._rear_occ_age.pop(side, None)
+                self._rear_occ_unlock_streak.pop(side, None)
+                continue
+
+            sh, el, wr, hd = out[sh_i], out[el_i], out[wr_i], out[hd_i]
+            el_conf, wr_conf = el[3], wr[3]
+            cur_loc = tuple(
+                self._world_to_torso((out[j][0] - sh[0], out[j][1] - sh[1], out[j][2] - sh[2]))
+                for j in (el_i, wr_i, hd_i)
+            )
+
+            if side not in self._rear_occ_anchor:
+                # Cache clean local pose & filtered entry velocity while arm is clearly visible
+                if wr_conf >= 0.65 and el_conf >= 0.60 and sh[3] >= 0.45:
+                    prev_clean = self._last_clean_arm_local.get(side)
+                    if prev_clean is not None:
+                        prev_v = self._last_clean_arm_vel_local.get(side, ((0.0, 0.0, 0.0),) * 3)
+                        new_v = []
+                        for k in range(3):
+                            raw_v = (
+                                (cur_loc[k][0] - prev_clean[k][0]) * inv_dt,
+                                (cur_loc[k][1] - prev_clean[k][1]) * inv_dt,
+                                (cur_loc[k][2] - prev_clean[k][2]) * inv_dt,
+                            )
+                            raw_v = _clamp_speed(raw_v, 1.20)
+                            new_v.append((
+                                prev_v[k][0] * 0.55 + raw_v[0] * 0.45,
+                                prev_v[k][1] * 0.55 + raw_v[1] * 0.45,
+                                prev_v[k][2] * 0.55 + raw_v[2] * 0.45,
+                            ))
+                        self._last_clean_arm_vel_local[side] = tuple(new_v)
+                    self._last_clean_arm_local[side] = cur_loc
+                    continue
+
+                if sh[3] < 0.45 or wr_conf >= 0.48:
+                    continue
+
+                wr_spine_loc = self._world_to_torso((wr[0] - sh_c[0], wr[1] - sh_c[1], wr[2] - sh_c[2]))
+                prev_clean = self._last_clean_arm_local.get(side)
+                prev_lb = prev_clean[1][2] if prev_clean is not None else 0.0
+
+                severe_drop = (wr_conf < 0.38 and el_conf < 0.52)
+                behind_torso_drop = (
+                    wr_conf < 0.45
+                    and (wr_spine_loc[2] > 0.03 or prev_lb > 0.04)
+                    and abs(wr_spine_loc[0]) < 0.18
+                )
+                if not (severe_drop or behind_torso_drop):
+                    continue
+
+                if prev_clean is not None:
+                    entry_loc = prev_clean
+                else:
+                    sx = -1.0 if side == "left" else 1.0
+                    entry_loc = (
+                        (sx * 0.08, -0.26, 0.10),
+                        (sx * 0.02, -0.40, 0.16),
+                        (-sx * 0.03, -0.44, 0.18),
+                    )
+                l_up = _v3_len(entry_loc[0])
+                l_fo = _v3_len(_v3_sub(entry_loc[1], entry_loc[0]))
+                l_ha = _v3_len(_v3_sub(entry_loc[2], entry_loc[1]))
+                self._rear_occ_anchor[side] = entry_loc
+                self._rear_occ_bone_lens[side] = (l_up, l_fo, l_ha)
+                self._rear_occ_vel_local[side] = self._last_clean_arm_vel_local.get(
+                    side, ((0.0, 0.0, 0.0),) * 3
+                )
+                self._rear_occ_age[side] = 0.0
+                self._rear_occ_unlock_streak[side] = 0
+
+            # Active rear occlusion: check 2-frame clean hysteresis unlock
+            if wr_conf >= 0.55 and el_conf >= 0.50:
+                streak = self._rear_occ_unlock_streak.get(side, 0) + 1
+                self._rear_occ_unlock_streak[side] = streak
+                if streak >= 2:
+                    self._rear_occ_anchor.pop(side, None)
+                    self._rear_occ_vel_local.pop(side, None)
+                    self._rear_occ_bone_lens.pop(side, None)
+                    self._rear_occ_age.pop(side, None)
+                    self._rear_occ_unlock_streak.pop(side, None)
+                    self._just_unlocked_occ_sides.add(side)
+                    self._last_clean_arm_local[side] = cur_loc
+                    continue
+            else:
+                self._rear_occ_unlock_streak[side] = 0
+
+            age = self._rear_occ_age.get(side, 0.0) + dt_sec
+            self._rear_occ_age[side] = age
+            el_l, wr_l, hd_l = self._rear_occ_anchor[side]
+            vel_l = self._rear_occ_vel_local.get(side, ((0.0, 0.0, 0.0),) * 3)
+            lens = self._rear_occ_bone_lens.get(side, (0.28, 0.25, 0.09))
+
+            # Short damped entry inertia (~120 ms) with strict bone-length preservation
+            if age <= 0.18:
+                el_l = _v3_add(el_l, (vel_l[0][0] * dt_sec, vel_l[0][1] * dt_sec, vel_l[0][2] * dt_sec))
+                wr_l = _v3_add(wr_l, (vel_l[1][0] * dt_sec, vel_l[1][1] * dt_sec, vel_l[1][2] * dt_sec))
+                hd_l = _v3_add(hd_l, (vel_l[2][0] * dt_sec, vel_l[2][1] * dt_sec, vel_l[2][2] * dt_sec))
+                decay = math.exp(-dt_sec / 0.075)
+                self._rear_occ_vel_local[side] = tuple(
+                    (v[0] * decay, v[1] * decay, v[2] * decay) for v in vel_l
+                )
+                el_l, wr_l, hd_l = _reproject_chain(el_l, wr_l, hd_l, lens)
+
+            # Torso volume exclusion: prevent occluded wrist/hand from clipping forward through chest
+            sh_from_spine = self._world_to_torso((sh[0] - sh_c[0], sh[1] - sh_c[1], sh[2] - sh_c[2]))
+            wr_spine_r = sh_from_spine[0] + wr_l[0]
+            if abs(wr_spine_r) < 0.15 and wr_l[2] < 0.08:
+                push_b = 0.08 - wr_l[2]
+                wr_l = (wr_l[0], wr_l[1], wr_l[2] + push_b)
+                hd_l = (hd_l[0], hd_l[1], hd_l[2] + push_b)
+                el_l, wr_l, hd_l = _reproject_chain(el_l, wr_l, hd_l, lens)
+
+            self._rear_occ_anchor[side] = (el_l, wr_l, hd_l)
+
+            # Confidence-proportional C1 blend (relaxes gently after 1.8 s so arm never locks forever).
+            # On the 1st clean frame (unlock_streak == 1), blend 50% toward the newly visible arm for a
+            # C1-smooth transition before full release on the 2nd consecutive clean frame.
+            blend_cap = 0.90 if age <= 1.8 else max(0.45, 0.90 - (age - 1.8) * 0.20)
+            if self._rear_occ_unlock_streak.get(side, 0) == 1:
+                blend = min(blend_cap, 0.50)
+            else:
+                blend = min(blend_cap, max(0.0, ((0.55 - wr_conf) / 0.30) * 0.90))
+            if blend > 0.01:
+                for j_id, loc_j in ((el_i, el_l), (wr_i, wr_l), (hd_i, hd_l)):
+                    dx, dy, dz = self._torso_to_world(loc_j)
+                    anc = (sh[0] + dx, sh[1] + dy, sh[2] + dz, max(out[j_id][3], 0.32))
+                    raw_j = out[j_id]
+                    bl = lerp(raw_j, anc, blend)
+                    out[j_id] = (bl[0], bl[1], bl[2], max(raw_j[3], 0.32))
+
+        return out
+
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)
 
@@ -631,10 +944,11 @@ class AdaptiveSmoother:
             return joints
 
         prev_vel = self.prev_raw_vel or [(0.0, 0.0, 0.0)] * len(joints)
-        unlocked_ids = (
-            (5, 6, 7) if self._just_unlocked_arm == "left"
-            else ((9, 10, 11) if self._just_unlocked_arm == "right" else ())
-        )
+        unlocked_ids = set()
+        if self._just_unlocked_arm == "left" or "left" in self._just_unlocked_occ_sides:
+            unlocked_ids.update((5, 6, 7))
+        if self._just_unlocked_arm == "right" or "right" in self._just_unlocked_occ_sides:
+            unlocked_ids.update((9, 10, 11))
         guarded = list(joints)
         for i, curr in enumerate(joints):
             # Whole-body translations are handled by the existing torso/calibrator
@@ -723,18 +1037,23 @@ class AdaptiveSmoother:
             self._last_effective_lead_sec = 0.0
             self.last_time = now
             self._update_spin_state(joints, self.REF_DT)
-            # Seed clean arm-offset cache on initial frame if both arms start cleanly separated
+            self._update_torso_frame(joints, self.REF_DT)
+            # Seed clean arm-offset cache on initial frame in local torso/shoulder frame
             if len(joints) >= 12:
                 el_xy0 = math.hypot(joints[5][0] - joints[9][0], joints[5][1] - joints[9][1])
                 wr_xy0 = math.hypot(joints[6][0] - joints[10][0], joints[6][1] - joints[10][1])
-                if el_xy0 >= 0.24 and wr_xy0 >= 0.20:
-                    for side, sh_i, ids in (("left", 4, (5, 6, 7)), ("right", 8, (9, 10, 11))):
-                        if min(joints[ids[0]][3], joints[ids[1]][3]) >= 0.70:
-                            sh_p = joints[sh_i]
-                            self._last_clean_arm_offsets[side] = tuple(
+                for side, sh_i, ids in (("left", 4, (5, 6, 7)), ("right", 8, (9, 10, 11))):
+                    if min(joints[ids[0]][3], joints[ids[1]][3]) >= 0.65:
+                        sh_p = joints[sh_i]
+                        loc0 = tuple(
+                            self._world_to_torso(
                                 (joints[j_id][0] - sh_p[0], joints[j_id][1] - sh_p[1], joints[j_id][2] - sh_p[2])
-                                for j_id in ids
                             )
+                            for j_id in ids
+                        )
+                        self._last_clean_arm_local[side] = loc0
+                        if el_xy0 >= 0.24 and wr_xy0 >= 0.20 and min(joints[ids[0]][3], joints[ids[1]][3]) >= 0.70:
+                            self._last_clean_arm_offsets[side] = loc0
             return self.prev_joints
 
         if dt is None:
@@ -748,11 +1067,13 @@ class AdaptiveSmoother:
             dt_sec = min(0.10, max(0.004, float(dt)))
         self.last_time = now
 
-        # Track 360-degree spin phase BEFORE arm un-swap so back-turn flips are caught cleanly
+        # Track 360-degree spin phase & orthonormal torso/shoulder frame BEFORE arm guards
         is_side_profile, spin_active = self._update_spin_state(joints, dt_sec)
+        self._update_torso_frame(joints, dt_sec)
 
-        # Guard against MediaPipe Left<->Right arm swaps and hidden-arm theft onto the visible front arm
+        # Guard against MediaPipe Left<->Right arm swaps, hidden-arm theft, and isolated rear-arm occlusions
         joints = self._guard_arm_entanglement(joints, spin_active=spin_active)
+        joints = self._guard_rear_arm_occlusion(joints, dt_sec)
         joints = self._suppress_unconfirmed_kinematic_spikes(joints, dt_sec)
 
         inv_dt = 1.0 / dt_sec

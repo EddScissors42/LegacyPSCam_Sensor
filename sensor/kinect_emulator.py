@@ -112,6 +112,7 @@ TARGET_PROCESS_ALIASES = (
 _SELF_PROCESS_EXCLUDES = (
     "legacypscam",
     "legacysensor",
+    "lpsskalitz",
 )
 
 _ALL_TARGET_PROCESS_NAMES = frozenset(TARGET_PROCESS_NAMES) | frozenset(TARGET_PROCESS_ALIASES)

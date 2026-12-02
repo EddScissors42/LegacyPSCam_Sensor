@@ -1665,6 +1665,7 @@ def test_kinect_emulator():
     assert KinectEmulatorDaemon.is_target_process_name("SomeAppLegacy.exe") is False
     assert KinectEmulatorDaemon.is_target_process_name("LegacyPSCam.exe") is False
     assert KinectEmulatorDaemon.is_target_process_name("LegacySensor.exe") is False
+    assert KinectEmulatorDaemon.is_target_process_name("LPSSkalitz.exe") is False
     assert daemon._validate_fallback_iat_rva(None, 0, 0x9CD250, 32) is False
 
     callback_called = []

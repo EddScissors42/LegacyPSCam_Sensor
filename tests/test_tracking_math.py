@@ -2493,6 +2493,127 @@ class TestTrackingMath(unittest.TestCase):
         finally:
             shm.close()
 
+    def test_shoulder_frame_rotates_entangled_arm_with_torso_yaw(self):
+        """Entangled rear arm anchored in local torso/shoulder frame rotates smoothly with torso yaw."""
+        import math
+        from sensor.pose_filters import AdaptiveSmoother
+
+        def _make_pose(yaw_rad=0.0, left_entangled=False):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)   # HipCenter
+            j[2] = (0.0, 1.45, 2.0, 0.95)   # ShoulderCenter
+            sh_half = 0.20
+            cx, cz = math.cos(yaw_rad), math.sin(yaw_rad)
+            # Rotate shoulders around Y axis by yaw_rad: u_right = (cx, 0, cz), u_back = (-cz, 0, cx)
+            sh_l = (-sh_half * cx, 1.45, 2.0 - sh_half * cz, 0.95)
+            sh_r = (sh_half * cx, 1.45, 2.0 + sh_half * cz, 0.95)
+            j[4] = sh_l
+            j[8] = sh_r
+            # Right arm visible in front of body
+            j[9] = (sh_r[0] + 0.08 * cx, 1.20, sh_r[2] - 0.12 * cx, 0.95)
+            j[10] = (sh_r[0] + 0.14 * cx, 1.05, sh_r[2] - 0.22 * cx, 0.95)
+            j[11] = (sh_r[0] + 0.16 * cx, 0.98, sh_r[2] - 0.26 * cx, 0.95)
+            if left_entangled:
+                # Left arm glued onto right front arm with weak confidence
+                j[5] = (j[9][0], j[9][1], j[9][2], 0.30)
+                j[6] = (j[10][0], j[10][1], j[10][2], 0.28)
+                j[7] = (j[11][0], j[11][1], j[11][2], 0.25)
+            else:
+                # Left arm cleanly behind left back (+Z = behind)
+                j[5] = (sh_l[0] - 0.06, 1.20, sh_l[2] + 0.12, 0.92)
+                j[6] = (sh_l[0] - 0.02, 1.02, sh_l[2] + 0.18, 0.92)
+                j[7] = (sh_l[0] + 0.02, 0.96, sh_l[2] + 0.20, 0.90)
+            return j
+
+        sm = AdaptiveSmoother(base_alpha=0.70, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        # Clean frontal frame seeds local behind-back left arm
+        sm.apply(_make_pose(0.0, left_entangled=False), dt=dt)
+        sm.apply(_make_pose(0.0, left_entangled=False), dt=dt)
+        # Left arm entangles onto front arm, then torso rotates 60 degrees over 12 frames
+        out_yaw = None
+        for k in range(1, 13):
+            yaw = math.radians(60.0) * (k / 12.0)
+            out_yaw = sm.apply(_make_pose(yaw, left_entangled=True), dt=dt)
+        self.assertEqual(sm._entangled_arm, "left")
+        # At +60 deg yaw, u_back points toward (-sin(60), 0, cos(60)) = (-0.866, 0, 0.5)
+        # so the left wrist must have rotated to the LEFT (-X) of the left shoulder, not stayed at X≈sh_l.x!
+        self.assertLess(
+            out_yaw[6][0] - out_yaw[4][0],
+            -0.08,
+            f"Anchored rear arm must rotate with torso yaw (-X behind back), got dx={out_yaw[6][0]-out_yaw[4][0]:.3f}",
+        )
+
+    def test_rear_arm_occlusion_anchor_holds_and_releases_cleanly(self):
+        """Isolated rear-arm occlusion (far from other arm) anchors to shoulder, resists chest clip, and unlocks in 2 clean frames."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        def _base(wl_pos, wl_conf, el_pos, el_conf, sh_shift_x=0.0):
+            j = [(sh_shift_x, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (sh_shift_x, 0.95, 2.0, 0.95)
+            j[2] = (sh_shift_x, 1.45, 2.0, 0.95)
+            j[4] = (sh_shift_x - 0.20, 1.45, 2.0, 0.95)
+            j[8] = (sh_shift_x + 0.20, 1.45, 2.0, 0.95)
+            # Right arm wide open to the right (far from left arm -> entanglement must NOT trigger)
+            j[9] = (sh_shift_x + 0.45, 1.35, 1.95, 0.95)
+            j[10] = (sh_shift_x + 0.68, 1.25, 1.90, 0.95)
+            j[11] = (sh_shift_x + 0.76, 1.22, 1.88, 0.95)
+            # Left arm
+            j[5] = (el_pos[0], el_pos[1], el_pos[2], el_conf)
+            j[6] = (wl_pos[0], wl_pos[1], wl_pos[2], wl_conf)
+            j[7] = (wl_pos[0] + 0.03, wl_pos[1] - 0.06, wl_pos[2] + 0.02, wl_conf)
+            return j
+
+        sm = AdaptiveSmoother(base_alpha=0.70, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        # 3 clean frames moving left wrist behind back
+        for k in range(3):
+            p = _base((-0.14 + 0.02 * k, 1.05, 2.14 + 0.02 * k), 0.92, (-0.24, 1.20, 2.10), 0.92)
+            sm.apply(p, dt=dt)
+
+        # Heavy rear occlusion: MediaPipe drops left wrist conf to 0.20 and hallucinates it forward inside chest (Z=1.80)
+        # while the dancer steps +0.25m to the right!
+        out_occ = None
+        for k in range(6):
+            shift = 0.04 * (k + 1)
+            p_occ = _base((shift - 0.02, 1.15, 1.80), 0.20, (shift - 0.08, 1.25, 1.90), 0.30, sh_shift_x=shift)
+            out_occ = sm.apply(p_occ, dt=dt)
+        self.assertIn("left", sm._rear_occ_anchor)
+        self.assertNotIn("right", sm._rear_occ_anchor)
+        # Left wrist must stay BEHIND the spine plane (Z > 2.02) and follow the shoulder's +X translation
+        self.assertGreater(out_occ[6][2], 2.02, f"Rear-occluded wrist clipped through chest: z={out_occ[6][2]:.3f}")
+        self.assertGreater(out_occ[6][0], 0.02, f"Rear-occluded wrist failed to translate with shoulder: x={out_occ[6][0]:.3f}")
+        # Right visible arm stays untouched at wide-open position
+        self.assertGreater(out_occ[10][0], 0.85)
+
+        # Reappearance: 2 clean high-conf frames unlock, and within 8 frames (~266 ms) Z returns smoothly to front
+        for _ in range(8):
+            p_vis = _base((-0.15, 1.35, 1.75), 0.92, (-0.28, 1.28, 1.88), 0.92, sh_shift_x=0.24)
+            out_vis = sm.apply(p_vis, dt=dt)
+        self.assertNotIn("left", sm._rear_occ_anchor)
+        self.assertLess(out_vis[6][2], 1.92, "Reappeared arm must smoothly unlock and return to front Z")
+
+    def test_rear_arm_occlusion_never_triggers_on_visible_arms(self):
+        """Visible fast swings and frontal poses (conf >= 0.65) never activate rear-arm occlusion anchor."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother(base_alpha=0.70, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        for k in range(12):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)
+            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[4] = (-0.20, 1.45, 2.0, 0.95)
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            j[5] = (-0.30, 1.25, 1.95, 0.90)
+            j[6] = (-0.35 + 0.04 * k, 1.15, 1.88, 0.85)
+            j[7] = (-0.38 + 0.04 * k, 1.10, 1.85, 0.82)
+            j[9] = (0.30, 1.25, 1.95, 0.90)
+            j[10] = (0.35 - 0.03 * k, 1.20, 1.90, 0.88)
+            j[11] = (0.38 - 0.03 * k, 1.16, 1.87, 0.85)
+            sm.apply(j, dt=dt)
+            self.assertEqual(len(sm._rear_occ_anchor), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

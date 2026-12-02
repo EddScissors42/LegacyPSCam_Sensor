@@ -134,7 +134,7 @@ LegacyPSCam_Sensor/
 ## Quick Steps
 
 1. Run the Sensor:
-   Launch `LegacyPSCam.exe` (or `LegacySensor.exe`) or execute `python main.py`.
+   Launch `LegacyPSCam.exe` (or `LPSSkalitz.exe`) or execute `python main.py`.
 2. Automatic In-Memory Kinect Emulation:
    The built-in in-memory Kinect emulator starts automatically on boot and streams poses/silhouettes via the Shared Memory IPC Bridge (zero game file replacement).
 3. Select Device & Start Tracking:
