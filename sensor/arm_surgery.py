@@ -43,20 +43,35 @@ class WristOpticalFlowTracker:
 
     def __init__(self) -> None:
         self._prev_gray: Optional[np.ndarray] = None
+        self._prev_luma_snap: Optional[np.ndarray] = None
         self._prev_pts_norm: Optional[Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]] = None
         self._flow_h: int = 0
         self._flow_w: int = 0
         self._lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03)
         self.last_optical_unswapped: bool = False
         self.last_assisted_sides: Tuple[str, ...] = ()
+        self.last_flow_skipped: bool = False
 
     def reset(self) -> None:
         self._prev_gray = None
+        self._prev_luma_snap = None
         self._prev_pts_norm = None
         self._flow_h = 0
         self._flow_w = 0
         self.last_optical_unswapped = False
         self.last_assisted_sides = ()
+        self.last_flow_skipped = False
+
+    def _snapshot_luma_fast(self, frame_bgr: np.ndarray) -> Optional[np.ndarray]:
+        """Ultra-fast (~0.04 ms) strided green-channel snapshot immune to camera ring-buffer reuse."""
+        if frame_bgr is None or not hasattr(frame_bgr, "shape") or frame_bgr.size == 0:
+            return None
+        h, w = frame_bgr.shape[:2]
+        if w < 32 or h < 32:
+            return None
+        plane = frame_bgr[:, :, 1] if frame_bgr.ndim == 3 else frame_bgr
+        step = max(1, w // self.FLOW_W)
+        return np.ascontiguousarray(plane[::step, ::step])
 
     def _extract_luma_320(self, frame_bgr: np.ndarray) -> Optional[np.ndarray]:
         if frame_bgr is None or not hasattr(frame_bgr, "shape") or frame_bgr.size == 0:
@@ -98,7 +113,54 @@ class WristOpticalFlowTracker:
         """
         self.last_optical_unswapped = False
         self.last_assisted_sides = ()
+        self.last_flow_skipped = False
         if not kinect_joints or len(kinect_joints) < 12 or frame_bgr is None or norm_lm is None:
+            return kinect_joints
+
+        cur_l = self._extract_wrist_norm(norm_lm, _MP_LEFT_WRIST)
+        cur_r = self._extract_wrist_norm(norm_lm, _MP_RIGHT_WRIST)
+
+        # Conditional lazy PyrLK gate: when both wrists are high-confidence (>= 0.65),
+        # well-separated (>= 0.18 norm), and not jumping abruptly (<= 0.10 norm/tick),
+        # optical flow cannot trigger un-swap or low-conf assist — skip PyrLK completely
+        # and store an ultra-fast strided luma snapshot so the next risky frame still has
+        # a valid previous-frame reference.
+        needs_flow = False
+        if cur_l is None or cur_r is None:
+            needs_flow = True
+        else:
+            w_conf_l = min(cur_l[2], float(kinect_joints[6][3]))
+            w_conf_r = min(cur_r[2], float(kinect_joints[10][3]))
+            sep_cur = math.hypot(cur_l[0] - cur_r[0], cur_l[1] - cur_r[1])
+            sep_prev = 1.0
+            jump_l = 0.0
+            jump_r = 0.0
+            if self._prev_pts_norm is not None:
+                prev_l, prev_r = self._prev_pts_norm
+                if prev_l is not None and prev_r is not None:
+                    sep_prev = math.hypot(prev_l[0] - prev_r[0], prev_l[1] - prev_r[1])
+                if prev_l is not None:
+                    jump_l = math.hypot(cur_l[0] - prev_l[0], cur_l[1] - prev_l[1])
+                if prev_r is not None:
+                    jump_r = math.hypot(cur_r[0] - prev_r[0], cur_r[1] - prev_r[1])
+            if (
+                w_conf_l < 0.65
+                or w_conf_r < 0.65
+                or sep_cur < 0.18
+                or sep_prev < 0.18
+                or jump_l > 0.10
+                or jump_r > 0.10
+            ):
+                needs_flow = True
+
+        if not needs_flow:
+            self.last_flow_skipped = True
+            self._prev_luma_snap = self._snapshot_luma_fast(frame_bgr)
+            self._prev_gray = None
+            self._prev_pts_norm = (
+                (cur_l[0], cur_l[1]) if cur_l is not None else None,
+                (cur_r[0], cur_r[1]) if cur_r is not None else None,
+            )
             return kinect_joints
 
         gray = self._extract_luma_320(frame_bgr)
@@ -106,8 +168,14 @@ class WristOpticalFlowTracker:
             return kinect_joints
         fh, fw = gray.shape[:2]
 
-        cur_l = self._extract_wrist_norm(norm_lm, _MP_LEFT_WRIST)
-        cur_r = self._extract_wrist_norm(norm_lm, _MP_RIGHT_WRIST)
+        if self._prev_gray is None and self._prev_luma_snap is not None:
+            prev_gray = self._extract_luma_320(self._prev_luma_snap)
+            if prev_gray is not None:
+                if prev_gray.shape != (fh, fw):
+                    prev_gray = cv2.resize(prev_gray, (fw, fh), interpolation=cv2.INTER_LINEAR)
+                self._prev_gray = prev_gray
+                self._flow_h, self._flow_w = fh, fw
+            self._prev_luma_snap = None
 
         out = list(kinect_joints)
         pred_l: Optional[Tuple[float, float, float]] = None  # (x_norm, y_norm, fb_err_px)
@@ -248,6 +316,7 @@ class WristOpticalFlowTracker:
 
         self.last_assisted_sides = tuple(assisted)
         self._prev_gray = gray
+        self._prev_luma_snap = None
         self._flow_w = fw
         self._flow_h = fh
         self._prev_pts_norm = (

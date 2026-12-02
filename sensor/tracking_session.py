@@ -606,19 +606,40 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 window_hwnd = _find_window_hwnd(window_name)
             preview_minimized = is_window_minimized(window_hwnd)
             preview_fg = (not preview_minimized) and (overlay.pip_mode or not is_window_background(window_hwnd))
+            need_bg_thumb = (
+                (not preview_minimized)
+                and (not preview_fg)
+                and ((time.perf_counter() - _last_bg_preview_ts) >= 1.50)
+            )
+
+            # Apply dynamic Face Follow (PTZ Auto-framing) ONLY in 1-Player mode so Player 2 is never cropped out
+            face_follow_on = bool(config.get("face_follow_enabled", False)) and (max_players == 1)
+
+            # In fullscreen gameplay (tracking window behind the game, tracked, no Face Follow PTZ),
+            # write the 2.46 MB 640x480 BGRA color payload on every 2nd tick (~15 Hz) while keeping
+            # the 344B/664B skeleton and 76 KB 320x240 HUD silhouette mask at full native FPS (~30-60 Hz).
+            skip_bgra_tick = (
+                (not preview_fg)
+                and (not need_bg_thumb)
+                and (_preview_resize_buf is not None)
+                and is_tracked
+                and (multi_res.tracked_mask > 0)
+                and (not face_follow_on)
+                and (total_frames % 2 == 1)
+            )
 
             fh, fw = frame.shape[:2]
             if not preview_fg:
                 prev_w, prev_h = 640, 480
-                if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                    _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                if fw != prev_w or fh != prev_h:
-                    cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                    cv2.flip(_preview_resize_buf, 1, dst=_preview_resize_buf)
-                    display_frame = _preview_resize_buf
-                else:
-                    cv2.flip(frame, 1, dst=_preview_resize_buf)
-                    display_frame = _preview_resize_buf
+                if not skip_bgra_tick:
+                    if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
+                        _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
+                    if fw != prev_w or fh != prev_h:
+                        cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
+                        cv2.flip(_preview_resize_buf, 1, dst=_preview_resize_buf)
+                    else:
+                        cv2.flip(frame, 1, dst=_preview_resize_buf)
+                display_frame = _preview_resize_buf
             else:
                 # Capping the working preview buffer to <= 800px wide (e.g. 800x500 for 1280x800 PS4 Camera)
                 # preserves >100% of Kinect's 640x400 detail while keeping foreground overlay fast.
@@ -652,8 +673,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             # Detect arm raised gesture using mirrored/scaled preview coordinates so the radial ring aligns 1:1
             gesture_info = gesture_detector.update_multi(display_players_px, is_tracked=is_tracked)
 
-            # Apply dynamic Face Follow (PTZ Auto-framing) ONLY in 1-Player mode so Player 2 is never cropped out
-            face_follow_on = bool(config.get("face_follow_enabled", False)) and (max_players == 1)
             tracker.face_ptz.cfg["face_follow_enabled"] = face_follow_on
             if face_follow_on and is_tracked and tracker.last_norm_landmarks:
                 tracker.face_ptz.update_from_norm(
@@ -678,6 +697,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     kinect_frame,
                     kinect_mask,
                     tracked_mask=multi_res.tracked_mask,
+                    skip_bgra=skip_bgra_tick,
                 )
             else:
                 # Keep live camera image flowing to Just Dance even when untracked (zero skeleton/mask)
@@ -756,12 +776,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             if not preview_minimized:
                 if preview_fg:
                     should_render_preview = True
-                else:
-                    now_prev = time.perf_counter()
-                    if (now_prev - _last_bg_preview_ts) >= 1.50:
-                        _last_bg_preview_ts = now_prev
-                        should_render_preview = True
-                        is_bg_preview = True
+                elif need_bg_thumb:
+                    _last_bg_preview_ts = time.perf_counter()
+                    should_render_preview = True
+                    is_bg_preview = True
             if should_render_preview and is_bg_preview:
                 # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
                 cv2.imshow(window_name, display_frame)

@@ -337,6 +337,7 @@ class KinectImageSharedMemory:
         self.seq_v2 = 0
         self.seq = 0
         self.is_connected = False
+        self._has_bgra_written = False
         self._lock = threading.RLock()
 
         # Pre-allocated reusable buffers & zero-copy memoryviews to eliminate
@@ -379,12 +380,15 @@ class KinectImageSharedMemory:
         tracked=True,
         tracked_mask: Optional[int] = None,
         is_player_index_mask: bool = False,
+        skip_bgra: bool = False,
     ):
         """
         Writes 640x480 BGRA camera frame and 320x240 player index mask to both JMI1 and JMI2 channels
         using pre-allocated buffers and zero-copy memoryviews.
         - In JMI1, player pixels must be >= 64 (0x40 in Legacy10.dll) -> written as 255.
         - In JMI2, player pixels correspond to player index -> 1 (Player 1), 2 (Player 2), 0 (Background).
+        - When `skip_bgra=True` and a valid BGRA frame is already in shared memory, skips BGRA
+          conversion and preserves the existing 1.23 MB color payload while updating header + 76 KB mask.
         """
         with self._lock:
             if not self.is_connected:
@@ -401,17 +405,21 @@ class KinectImageSharedMemory:
                     v1_tracked_val = 1 if tracked else 0
                     v2_tracked_mask = 1 if tracked else 0
 
+                do_skip_bgra = bool(skip_bgra and self._has_bgra_written)
+
                 # 1. Prepare 640x480 BGRA buffer in-place (zero heap allocation, full-frame 1:1 with Kinect)
-                if frame_bgr is not None:
-                    if frame_bgr.shape[0] != IMAGE_H or frame_bgr.shape[1] != IMAGE_W:
-                        cv2.resize(frame_bgr, (IMAGE_W, IMAGE_H), dst=self._resized_bgr, interpolation=cv2.INTER_LINEAR)
-                        src_bgr = self._resized_bgr
+                bgra_payload = None
+                if not do_skip_bgra:
+                    if frame_bgr is not None:
+                        if frame_bgr.shape[0] != IMAGE_H or frame_bgr.shape[1] != IMAGE_W:
+                            cv2.resize(frame_bgr, (IMAGE_W, IMAGE_H), dst=self._resized_bgr, interpolation=cv2.INTER_LINEAR)
+                            src_bgr = self._resized_bgr
+                        else:
+                            src_bgr = frame_bgr
+                        cv2.cvtColor(src_bgr, cv2.COLOR_BGR2BGRA, dst=self._bgra_buf)
+                        bgra_payload = self._bgra_view
                     else:
-                        src_bgr = frame_bgr
-                    cv2.cvtColor(src_bgr, cv2.COLOR_BGR2BGRA, dst=self._bgra_buf)
-                    bgra_payload = self._bgra_view
-                else:
-                    bgra_payload = ZERO_BGRA_BYTES
+                        bgra_payload = ZERO_BGRA_BYTES
 
                 # 2. Prepare 320x240 masks for both V1 and V2 in-place (SIMD threshold, zero allocation)
                 if mask_binary is not None and v1_tracked_val == 1:
@@ -451,7 +459,10 @@ class KinectImageSharedMemory:
                         ts_ms
                     ))
                     v1_odd = True
-                    self.mm_v1.write(bgra_payload)
+                    if do_skip_bgra:
+                        self.mm_v1.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
+                    else:
+                        self.mm_v1.write(bgra_payload)
                     self.mm_v1.write(v1_mask_payload)
                     self.seq_v1 = (self.seq_v1 + 1) & 0xFFFFFFFF
                     self.mm_v1.seek(8)
@@ -474,13 +485,18 @@ class KinectImageSharedMemory:
                         ts_ms
                     ))
                     v2_odd = True
-                    self.mm_v2.write(bgra_payload)
+                    if do_skip_bgra:
+                        self.mm_v2.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
+                    else:
+                        self.mm_v2.write(bgra_payload)
                     self.mm_v2.write(v2_mask_payload)
                     self.seq_v2 = (self.seq_v2 + 1) & 0xFFFFFFFF
                     self.mm_v2.seek(8)
                     self.mm_v2.write(struct.pack('<I', self.seq_v2))
                     v2_odd = False
 
+                if not do_skip_bgra:
+                    self._has_bgra_written = (frame_bgr is not None)
                 return True
             except Exception as e:
                 if v1_odd and self.mm_v1 is not None:
@@ -623,7 +639,14 @@ class KinectBridge:
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
             return p1_ok and p2_ok and i_ok
 
-    def write_multi(self, players_joints, frame_bgr, player_index_mask, tracked_mask: Optional[int] = None):
+    def write_multi(
+        self,
+        players_joints,
+        frame_bgr,
+        player_index_mask,
+        tracked_mask: Optional[int] = None,
+        skip_bgra: bool = False,
+    ):
         """
         Writes 1 or 2 player skeletons and their combined player_index_mask (0=bg, 1=P1, 2=P2)
         to all shared memory channels atomically.
@@ -649,6 +672,7 @@ class KinectBridge:
                 tracked=any_tracked,
                 tracked_mask=tracked_mask,
                 is_player_index_mask=True,
+                skip_bgra=skip_bgra,
             )
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
             return p1_ok and p2_ok and i_ok

@@ -1144,9 +1144,14 @@ private:
         return ts;
     }
 
+    static inline bool isLimbJoint(int j) {
+        return (j >= 5 && j <= 7) || (j >= 9 && j <= 11) ||
+               (j >= 13 && j <= 15) || (j >= 17 && j <= 19);
+    }
+
     // Smooth 1-tick micro-extrapolation bridge when the Python producer briefly slips below 30 FPS:
     // uses the producer's actual shared-memory timestamp for accurate velocity estimation and
-    // prevents Just Dance 2021 from seeing alternating v=0 frozen ticks followed by 2x velocity spikes.
+    // prevents Just Dance 2021 from seeing alternating v=0 frozen ticks or 2cm velocity notches on fast swings.
     void resolveCoherentPoses(
         uint32_t seq,
         uint64_t producerTsMs,
@@ -1175,9 +1180,12 @@ private:
                 for (int j = 0; j < 20; ++j) {
                     dst[p][j] = src[p][j];
                     if (m_hasLastPose[p]) {
-                        float vx = clampf((src[p][j].x - m_lastRawPose[p][j].x) * invDt, -3.0f, 3.0f);
-                        float vy = clampf((src[p][j].y - m_lastRawPose[p][j].y) * invDt, -3.0f, 3.0f);
-                        float vz = clampf((src[p][j].z - m_lastRawPose[p][j].z) * invDt, -2.0f, 2.0f);
+                        bool limb = isLimbJoint(j);
+                        float maxVxy = limb ? 6.5f : 2.5f;
+                        float maxVz  = limb ? 3.5f : 1.5f;
+                        float vx = clampf((src[p][j].x - m_lastRawPose[p][j].x) * invDt, -maxVxy, maxVxy);
+                        float vy = clampf((src[p][j].y - m_lastRawPose[p][j].y) * invDt, -maxVxy, maxVxy);
+                        float vz = clampf((src[p][j].z - m_lastRawPose[p][j].z) * invDt, -maxVz,  maxVz);
                         m_lastVel[p][j].x = 0.45f * m_lastVel[p][j].x + 0.55f * vx;
                         m_lastVel[p][j].y = 0.45f * m_lastVel[p][j].y + 0.55f * vy;
                         m_lastVel[p][j].z = 0.45f * m_lastVel[p][j].z + 0.55f * vz;
@@ -1195,8 +1203,8 @@ private:
             m_repeatTicks = 0;
         } else {
             // Producer did not publish a fresh frame before this 33.33ms tick.
-            // Apply at most 1 gently damped micro-step (0.45 * vel * 33ms, capped at 2.0cm) to eliminate v=0 holes
-            // without overshooting slow precise reversals.
+            // Apply at most 1 damped micro-step (extremities up to 6.5cm XY / 2.8cm Z so fast 5m/s sweeps
+            // stay smooth without velocity notches; torso/head stay calm at 2.0cm XY / 1.2cm Z).
             bool doBridge = (m_repeatTicks == 0);
             m_repeatTicks++;
             constexpr float kStepDt = 0.033333f;
@@ -1205,9 +1213,14 @@ private:
                 for (int j = 0; j < 20; ++j) {
                     dst[p][j] = src[p][j];
                     if (doBridge && m_hasLastPose[p]) {
-                        dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * 0.45f, -0.020f, 0.020f);
-                        dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * 0.45f, -0.020f, 0.020f);
-                        dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * 0.35f, -0.012f, 0.012f);
+                        bool limb = isLimbJoint(j);
+                        float gainXy = limb ? 0.62f : 0.45f;
+                        float gainZ  = limb ? 0.45f : 0.35f;
+                        float capXy  = limb ? 0.065f : 0.020f;
+                        float capZ   = limb ? 0.028f : 0.012f;
+                        dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * gainXy, -capXy, capXy);
+                        dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * gainXy, -capXy, capXy);
+                        dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * gainZ,  -capZ,  capZ);
                     }
                 }
             }

@@ -2361,6 +2361,138 @@ class TestTrackingMath(unittest.TestCase):
             f"Forearm rubber-banded during fast circular wheel: {max_fore_seen*100:.1f}cm (expected <= {l_fore*119:.1f}cm)",
         )
 
+    def test_conditional_lazy_pyrlk_skips_clean_and_recovers_on_risk(self):
+        """WristOpticalFlowTracker skips PyrLK on clean separated wrists and lazily materializes luma on risk."""
+        import numpy as np
+        import cv2
+        from sensor.arm_surgery import WristOpticalFlowTracker
+
+        class _LM:
+            def __init__(self, x, y, v=0.95):
+                self.x = x
+                self.y = y
+                self.z = 0.0
+                self.visibility = v
+                self.presence = v
+
+        def _make_textured_frame(lx, ly, rx, ry):
+            # Deterministic rich textured frame so PyrLK has crisp corners around both wrists
+            rng = np.random.RandomState(42)
+            bg = rng.randint(10, 35, (400, 640, 3), dtype=np.uint8)
+            for cx_n, cy_n, col in ((lx, ly, (220, 240, 200)), (rx, ry, (180, 230, 250))):
+                cx, cy = int(cx_n * 640), int(cy_n * 400)
+                cv2.rectangle(bg, (cx - 18, cy - 18), (cx + 18, cy + 18), col, -1)
+                cv2.line(bg, (cx - 16, cy - 16), (cx + 16, cy + 16), (20, 20, 20), 2)
+                cv2.line(bg, (cx - 16, cy + 16), (cx + 16, cy - 16), (20, 20, 20), 2)
+            return bg
+
+        def _make_lms(lx, ly, rx, ry, cl=0.92, cr=0.92):
+            lms = [_LM(0.5, 0.5, 0.95) for _ in range(33)]
+            lms[11] = _LM(0.35, 0.30, 0.95)
+            lms[12] = _LM(0.65, 0.30, 0.95)
+            lms[15] = _LM(lx, ly, cl)
+            lms[16] = _LM(rx, ry, cr)
+            return lms
+
+        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base_j[4] = (-0.20, 1.40, 2.0, 0.95)
+        base_j[5] = (-0.30, 1.20, 2.0, 0.95)
+        base_j[6] = (-0.35, 1.00, 2.0, 0.92)
+        base_j[7] = (-0.38, 0.92, 2.0, 0.92)
+        base_j[8] = (0.20, 1.40, 2.0, 0.95)
+        base_j[9] = (0.30, 1.20, 2.0, 0.95)
+        base_j[10] = (0.35, 1.00, 2.0, 0.92)
+        base_j[11] = (0.38, 0.92, 2.0, 0.92)
+
+        tracker = WristOpticalFlowTracker()
+
+        # Frame 0 & Frame 1: clean, high-conf, well-separated wrists -> must skip PyrLK completely
+        f0 = _make_textured_frame(0.25, 0.50, 0.75, 0.50)
+        tracker.refine(f0, _make_lms(0.25, 0.50, 0.75, 0.50), base_j)
+        self.assertTrue(tracker.last_flow_skipped)
+        self.assertIsNone(tracker._prev_gray)
+        self.assertIsNotNone(tracker._prev_luma_snap)
+
+        f1 = _make_textured_frame(0.26, 0.50, 0.74, 0.50)
+        tracker.refine(f1, _make_lms(0.26, 0.50, 0.74, 0.50), base_j)
+        self.assertTrue(tracker.last_flow_skipped)
+
+        # Frame 2: wrists barely moved in pixels, but MediaPipe abruptly swapped Left <-> Right!
+        # Jump > 0.10 must wake PyrLK, lazily materialize luma from f1 snapshot, and un-swap cleanly.
+        f2 = _make_textured_frame(0.27, 0.50, 0.73, 0.50)
+        swapped_j = list(base_j)
+        swapped_j[5], swapped_j[9] = swapped_j[9], swapped_j[5]
+        swapped_j[6], swapped_j[10] = swapped_j[10], swapped_j[6]
+        swapped_j[7], swapped_j[11] = swapped_j[11], swapped_j[7]
+        out2 = tracker.refine(f2, _make_lms(0.73, 0.50, 0.27, 0.50), swapped_j)
+        self.assertFalse(tracker.last_flow_skipped)
+        self.assertTrue(tracker.last_optical_unswapped, "Lazy PyrLK must still un-swap after skipped frames")
+        self.assertAlmostEqual(out2[6][0], base_j[6][0], delta=1e-5)
+        self.assertAlmostEqual(out2[10][0], base_j[10][0], delta=1e-5)
+
+        # Frame 3: low-confidence wrist dip must also wake PyrLK
+        low_j = list(base_j)
+        low_j[6] = (-0.35, 1.00, 2.0, 0.35)
+        tracker.refine(f2, _make_lms(0.27, 0.50, 0.73, 0.50, cl=0.35, cr=0.92), low_j)
+        self.assertFalse(tracker.last_flow_skipped)
+
+    def test_kinect_image_shm_skip_bgra_preserves_color_and_updates_mask(self):
+        """skip_bgra=True skips the 1.23MB color write while updating seqlock, timestamp, and 320x240 mask."""
+        import os
+        import struct
+        import numpy as np
+        from sensor.kinect_shared_memory import (
+            KinectImageSharedMemory,
+            IMAGE_HEADER_FMT,
+            IMAGE_HEADER_SIZE,
+            IMAGE_BGRA_SIZE,
+            MASK_W,
+            MASK_H,
+        )
+
+        tag = f"Local\\LegacyTestSkipBgra_{os.getpid()}"
+        shm = KinectImageSharedMemory(tagname=tag)
+        try:
+            self.assertTrue(shm.is_connected)
+            frame1 = np.zeros((480, 640, 3), dtype=np.uint8)
+            frame1[:, :] = (10, 20, 30)  # B=10, G=20, R=30
+            mask1 = np.zeros((MASK_H, MASK_W), dtype=np.uint8)
+            mask1[0:60, 0:80] = 1
+
+            ok1 = shm.write_image_and_mask(frame1, mask1, tracked=True, tracked_mask=1, is_player_index_mask=True)
+            self.assertTrue(ok1)
+            seq1_v1 = shm.seq_v1
+            seq1_v2 = shm.seq_v2
+            self.assertEqual(seq1_v1 % 2, 0)
+            self.assertEqual(seq1_v2 % 2, 0)
+
+            # Second write with skip_bgra=True and a completely different color + new P2 mask
+            frame2 = np.full((480, 640, 3), 200, dtype=np.uint8)
+            mask2 = np.zeros((MASK_H, MASK_W), dtype=np.uint8)
+            mask2[180:230, 240:310] = 2
+
+            ok2 = shm.write_image_and_mask(
+                frame2, mask2, tracked=True, tracked_mask=2, is_player_index_mask=True, skip_bgra=True
+            )
+            self.assertTrue(ok2)
+
+            for mm, prev_seq, expected_mask_val in ((shm.mm_v1, seq1_v1, 255), (shm.mm_v2, seq1_v2, 2)):
+                mm.seek(0)
+                _, _, seq, _, w, h, _ = struct.unpack(IMAGE_HEADER_FMT, mm.read(IMAGE_HEADER_SIZE))
+                self.assertGreater(seq, prev_seq)
+                self.assertEqual(seq % 2, 0)
+                self.assertEqual((w, h), (640, 480))
+                # First pixel BGRA must still be (10, 20, 30, 255) from frame1!
+                first_px = tuple(mm.read(4))
+                self.assertEqual(first_px, (10, 20, 30, 255))
+                # Mask must reflect mask2 (old region cleared to 0, new region updated)
+                mm.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
+                mask_bytes = np.frombuffer(mm.read(MASK_W * MASK_H), dtype=np.uint8).reshape((MASK_H, MASK_W))
+                self.assertEqual(int(mask_bytes[10, 10]), 0)
+                self.assertEqual(int(mask_bytes[200, 280]), expected_mask_val)
+        finally:
+            shm.close()
+
 
 if __name__ == "__main__":
     unittest.main()
