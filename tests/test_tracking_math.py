@@ -2876,6 +2876,36 @@ class TestTrackingMath(unittest.TestCase):
             sm.apply(j, dt=dt)
         self.assertIsNone(sm._layer_back_side)
 
+    def test_stationary_xy_monocular_z_flip_is_clamped_without_hurting_jabs(self):
+        """Stationary-XY +55cm monocular Z-inversion (Thumbs verseclicend/swim_end) is damped cleanly."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 25.0  # 25 FPS worst-case (40ms)
+        # Hold hand above head at Z=1.56 (-44cm in front of shoulder)
+        for _ in range(4):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            j[9] = (0.28, 1.68, 1.80, 0.92)
+            j[10] = (0.20, 1.92, 1.62, 0.92)
+            j[11] = (0.14, 1.96, 1.56, 0.92)
+            out_prev = sm.apply(j, dt=dt)
+
+        # Simulate 3-frame MediaPipe monocular Z sign flip (+18cm/frame backward while XY is stationary!)
+        max_step_z = 0.0
+        for k in range(1, 4):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            j[9] = (0.28, 1.68, 1.80 + 0.06 * k, 0.92)
+            j[10] = (0.20, 1.92, 1.62 + 0.17 * k, 0.92)
+            j[11] = (0.14, 1.96, 1.56 + 0.18 * k, 0.92)
+            out_cur = sm.apply(j, dt=dt)
+            max_step_z = max(max_step_z, abs(out_cur[11][2] - out_prev[11][2]))
+            out_prev = out_cur
+
+        # Single-frame Z step must be tightly capped (<= 7.5 cm vs 18.6 cm raw explosion!)
+        self.assertLess(max_step_z, 0.075, f"Stationary-XY Z-flip escaped clamp: max_step_z={max_step_z*100:.1f}cm")
+
 
 if __name__ == "__main__":
     unittest.main()

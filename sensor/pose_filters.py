@@ -245,7 +245,7 @@ class AdaptiveSmoother:
     UNCONFIRMED_LIMB_SPEED_MPS = 6.2
     CONFIRMED_LIMB_SPEED_MPS = 8.2
     UNCONFIRMED_LIMB_Z_MPS = 2.35
-    CONFIRMED_LIMB_Z_MPS = 5.2
+    CONFIRMED_LIMB_Z_MPS = 3.80
     # Output acceleration limiter (Kinect-grade physical rigidity for Legacy Lab CurrentEnergyFactor):
     # caps unconfirmed/noisy 1-frame acceleration bursts (~5.7g XY / ~3.4g Z) and enforces a physical
     # upper ceiling (~17.8g XY / ~6.8g Z) so 20-44g landmark snaps never pass while real 6 m/s whips stay intact.
@@ -1242,7 +1242,15 @@ class AdaptiveSmoother:
             limit = self.CONFIRMED_LIMB_SPEED_MPS if coherent else self.UNCONFIRMED_LIMB_SPEED_MPS
             z_coherent = (abs(pv[2]) > 0.85 and (dz * pv[2]) > 0.0)
             limit_z = self.CONFIRMED_LIMB_Z_MPS if (coherent or z_coherent) else self.UNCONFIRMED_LIMB_Z_MPS
+            speed_xy = math.hypot(dx, dy) / max(1e-6, dt_sec)
             speed_z = abs(dz) / max(1e-6, dt_sec)
+            # Stationary-XY monocular Z-flip brake: a limb held nearly still in XY (< 0.50 m/s)
+            # cannot physically flip backward PAST the shoulder/torso plane (+Z depth-sign inversion),
+            # while genuine frontal jabs & pull-backs in front of the chest stay 100% full-energy.
+            if speed_xy < 0.50 and dz > 0.0 and i in (5, 6, 7, 9, 10, 11):
+                sh_ref_z = joints[4][2] if i in (5, 6, 7) else joints[8][2]
+                if curr[2] > sh_ref_z + 0.03 or (prev[2] < sh_ref_z - 0.15 and curr[2] > prev[2] + 0.14):
+                    limit_z = min(limit_z, 1.65)
 
             clamped_dx, clamped_dy, clamped_dz = dx, dy, dz
             clamped_z = False
@@ -1844,12 +1852,12 @@ class AdaptiveSmoother:
                             changed = True
                         if h_len > 1e-4:
                             align = (hdx * ux + hdy * uy + hdz * uz) / h_len
-                            if align < -0.15:
+                            if align < 0.05:
                                 target_len = max(0.06, min(max_hand_tether, h_len))
                                 ex_x = wr[0] + ux * target_len
                                 ex_y = wr[1] + uy * target_len
                                 ex_z = wr[2] + uz * target_len
-                                pull = min(1.0, (-0.15 - align) / 0.65)
+                                pull = min(1.0, (0.05 - align) / 0.65)
                                 nhx = nhx + (ex_x - nhx) * pull
                                 nhy = nhy + (ex_y - nhy) * pull
                                 nhz = nhz + (ex_z - nhz) * pull
