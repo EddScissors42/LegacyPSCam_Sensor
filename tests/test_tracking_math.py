@@ -2788,6 +2788,94 @@ class TestTrackingMath(unittest.TestCase):
         # Right hand must actually reach across to the left (not stay frozen near right shoulder)
         self.assertLess(out[11][0], -0.35, f"Right hand failed to complete frontal cross-body swim: x={out[11][0]:.3f}")
 
+    def test_arm_crossover_depth_layers_prevents_fusion_during_digging(self):
+        """During frontal digging/churning overlap, Front Layer stays free and Back Layer coasts in its own Z layer."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        def _make_dig(lx, ly, lz, rx, ry, rz, lconf=0.85, rconf=0.92):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)
+            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[4] = (-0.20, 1.45, 2.0, 0.95)
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            j[5] = (lx - 0.12, ly + 0.14, lz + 0.06, lconf)
+            j[6] = (lx, ly, lz, lconf)
+            j[7] = (lx + 0.04, ly - 0.05, lz - 0.02, lconf)
+            j[9] = (rx + 0.12, ry + 0.14, rz + 0.06, rconf)
+            j[10] = (rx, ry, rz, rconf)
+            j[11] = (rx - 0.04, ry - 0.05, rz - 0.02, rconf)
+            return j
+
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        # Frames 0..3: separated hands approaching each other in opposite directions (digging/rolling)
+        # Right hand (Front Layer, Z=1.66) moving right+down; Left hand (Back Layer, Z=1.84) moving left+up
+        for k in range(4):
+            p = _make_dig(
+                lx=0.20 - 0.04 * k, ly=1.06 + 0.025 * k, lz=1.84,
+                rx=-0.20 + 0.04 * k, ry=1.18 - 0.025 * k, rz=1.66,
+            )
+            sm.apply(p, dt=dt)
+        self.assertIsNone(sm._layer_back_side)
+
+        # Frames 4..5: hands overlap in camera XY; MediaPipe fuses Back Layer (Left) right onto Front Layer (Right)!
+        out_ov = None
+        for k in range(2):
+            rx_f = -0.02 + 0.05 * k
+            ry_f = 1.08 - 0.025 * k
+            # Left wrist fused onto Right wrist at (rx_f, ry_f, 1.67) with weaker conf
+            p_fused = _make_dig(
+                lx=rx_f + 0.01, ly=ry_f + 0.01, lz=1.67,
+                rx=rx_f, ry=ry_f, rz=1.66,
+                lconf=0.58, rconf=0.92,
+            )
+            out_ov = sm.apply(p_fused, dt=dt)
+
+        self.assertEqual(sm._layer_back_side, "left", "Deeper left arm must be classified as Back Layer")
+        # Back Layer (left wrist) must NOT fuse onto front hand's Z: stays in its own deeper Z layer!
+        self.assertGreater(
+            out_ov[6][2],
+            out_ov[10][2] + 0.05,
+            f"Back Layer wrist lost Z separation from Front Layer: left_z={out_ov[6][2]:.3f} vs right_z={out_ov[10][2]:.3f}",
+        )
+        # Back Layer (left wrist) coasts in its own upward Y direction instead of copying Front Layer's downward Y
+        self.assertGreater(
+            out_ov[6][1],
+            out_ov[10][1] + 0.04,
+            f"Back Layer wrist fused onto Front Layer Y: left_y={out_ov[6][1]:.3f} vs right_y={out_ov[10][1]:.3f}",
+        )
+
+        # Frames 6..8: wrists cleanly separate again -> Back Layer unlocks cleanly
+        for k in range(3):
+            p_sep = _make_dig(
+                lx=-0.22 - 0.03 * k, ly=1.22, lz=1.82,
+                rx=0.22 + 0.03 * k, ry=1.02, rz=1.68,
+            )
+            sm.apply(p_sep, dt=dt)
+        self.assertIsNone(sm._layer_back_side, "Back Layer must release cleanly once wrists separate")
+
+    def test_arm_crossover_depth_layers_ignores_static_claps(self):
+        """Static/slow symmetric claps in front of chest do not trigger crossover layer coasting."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        for k in range(8):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)
+            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[4] = (-0.20, 1.45, 2.0, 0.95)
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            gap = 0.16 if k < 4 else 0.04
+            j[5] = (-0.24, 1.22, 1.85, 0.90)
+            j[6] = (-gap * 0.5, 1.18, 1.74, 0.92)
+            j[7] = (-gap * 0.3, 1.22, 1.72, 0.92)
+            j[9] = (0.24, 1.22, 1.85, 0.90)
+            j[10] = (gap * 0.5, 1.18, 1.74, 0.92)
+            j[11] = (gap * 0.3, 1.22, 1.72, 0.92)
+            sm.apply(j, dt=dt)
+        self.assertIsNone(sm._layer_back_side)
+
 
 if __name__ == "__main__":
     unittest.main()

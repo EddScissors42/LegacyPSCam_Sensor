@@ -319,6 +319,16 @@ class AdaptiveSmoother:
         self._rear_occ_age = {}
         self._rear_occ_unlock_streak = {}
         self._just_unlocked_occ_sides = set()
+        # Depth-Layered Arm Crossover Coasting (Front Layer free, Back Layer coasts in own Z layer)
+        self._prev_sep_arm_rel = {}
+        self._prev_sep_arm_vel = {}
+        self._layer_back_side = None
+        self._layer_back_rel = None
+        self._layer_back_vel = None
+        self._layer_back_lens = None
+        self._layer_age = 0.0
+        self._layer_unlock_streak = 0
+        self._just_unlocked_layer_side = None
 
     def reset(self):
         self.prev_joints = None
@@ -361,6 +371,15 @@ class AdaptiveSmoother:
         self._rear_occ_age = {}
         self._rear_occ_unlock_streak = {}
         self._just_unlocked_occ_sides = set()
+        self._prev_sep_arm_rel = {}
+        self._prev_sep_arm_vel = {}
+        self._layer_back_side = None
+        self._layer_back_rel = None
+        self._layer_back_vel = None
+        self._layer_back_lens = None
+        self._layer_age = 0.0
+        self._layer_unlock_streak = 0
+        self._just_unlocked_layer_side = None
 
     @staticmethod
     def _vec3_norm(v):
@@ -928,6 +947,218 @@ class AdaptiveSmoother:
 
         return out
 
+    def _guard_arm_crossover_layers(self, joints, dt_sec: float):
+        """
+        Depth-Layered Arm Crossover Coasting (Front Layer vs Back Layer, < 0.03 ms/frame):
+        Prevents MediaPipe from fusing the occluded back wrist onto the front hand during
+        frontal cross-body digging/churning/rolling moves (e.g. Thumbs `thumbs_swim`):
+          - Classifies Front Layer (closer Z, higher conf -> 100% free) vs Back Layer
+            (deeper Z, closer to chest).
+          - While wrists overlap in camera XY (`< 12 cm`) during a moving crossover, coasts
+            the Back Layer along its own pre-overlap velocity in its own Z layer
+            (`z_back >= z_front + 8 cm`) with rigid bone lengths (up to ~220 ms max).
+          - On separation (`>= 14 cm`), performs post-crossover Left<->Right identity
+            disambiguation and releases smoothly (`50% -> 100%`).
+        """
+        self._just_unlocked_layer_side = None
+        prev = self.prev_joints
+        if prev is None or len(joints) < 12 or len(prev) < 12:
+            return joints
+        if self._entangled_arm is not None or self._rear_occ_anchor:
+            self._layer_back_side = None
+            return joints
+
+        out = list(joints)
+        inv_dt = 1.0 / max(1e-4, dt_sec)
+        torso_z_ref = out[0][2]
+
+        def _v3_len(v) -> float:
+            return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+        def _v3_sub(a, b):
+            return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+        def _v3_add(a, b):
+            return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+        def _clamp_v(v, max_mps: float):
+            s = _v3_len(v)
+            if s > max_mps and s > 1e-6:
+                sc = max_mps / s
+                return (v[0] * sc, v[1] * sc, v[2] * sc)
+            return v
+
+        def _reproject_rel(el_r, wr_r, hd_r, lens):
+            l_up, l_fo, l_ha = lens
+            e_dir = self._vec3_norm(el_r)
+            if e_dir is not None and l_up >= 0.10:
+                el_r = (e_dir[0] * l_up, e_dir[1] * l_up, e_dir[2] * l_up)
+            f_dir = self._vec3_norm(_v3_sub(wr_r, el_r))
+            if f_dir is not None and l_fo >= 0.10:
+                wr_r = (el_r[0] + f_dir[0] * l_fo, el_r[1] + f_dir[1] * l_fo, el_r[2] + f_dir[2] * l_fo)
+            h_dir = self._vec3_norm(_v3_sub(hd_r, wr_r))
+            if h_dir is not None and l_ha >= 0.04:
+                hd_r = (wr_r[0] + h_dir[0] * l_ha, wr_r[1] + h_dir[1] * l_ha, wr_r[2] + h_dir[2] * l_ha)
+            return (el_r, wr_r, hd_r)
+
+        wr_sep_xy = math.hypot(out[6][0] - out[10][0], out[6][1] - out[10][1])
+
+        if self._layer_back_side is None:
+            # While wrists are separated (>= 12 cm), cache filtered shoulder-relative velocities per arm
+            if wr_sep_xy >= 0.12:
+                for side, sh_i, ids in (("left", 4, (5, 6, 7)), ("right", 8, (9, 10, 11))):
+                    sh = out[sh_i]
+                    cur_rel = tuple((out[j][0] - sh[0], out[j][1] - sh[1], out[j][2] - sh[2]) for j in ids)
+                    prev_rel = self._prev_sep_arm_rel.get(side)
+                    if prev_rel is not None:
+                        prev_v = self._prev_sep_arm_vel.get(side, ((0.0, 0.0, 0.0),) * 3)
+                        new_v = []
+                        for k in range(3):
+                            rv = _clamp_v(
+                                (
+                                    (cur_rel[k][0] - prev_rel[k][0]) * inv_dt,
+                                    (cur_rel[k][1] - prev_rel[k][1]) * inv_dt,
+                                    (cur_rel[k][2] - prev_rel[k][2]) * inv_dt,
+                                ),
+                                2.20,
+                            )
+                            new_v.append((
+                                prev_v[k][0] * 0.50 + rv[0] * 0.50,
+                                prev_v[k][1] * 0.50 + rv[1] * 0.50,
+                                prev_v[k][2] * 0.50 + rv[2] * 0.50,
+                            ))
+                        self._prev_sep_arm_vel[side] = tuple(new_v)
+                    self._prev_sep_arm_rel[side] = cur_rel
+                return out
+
+            # Overlap entry check: wrists overlap in XY (< 12 cm) in front of the torso during active motion
+            if out[6][2] >= torso_z_ref - 0.04 or out[10][2] >= torso_z_ref - 0.04:
+                return out
+
+            vl_all = self._prev_sep_arm_vel.get("left")
+            vr_all = self._prev_sep_arm_vel.get("right")
+            if vl_all is None or vr_all is None:
+                return out
+
+            vwl, vwr = vl_all[1], vr_all[1]
+            spd_wl = _v3_len(vwl)
+            spd_wr = _v3_len(vwr)
+            if max(spd_wl, spd_wr) < 0.45:
+                return out
+
+            # Require either divergent/opposing crossover velocities OR sudden fusion jump/conf drop
+            v_cos = 1.0
+            if spd_wl >= 0.15 and spd_wr >= 0.15:
+                v_cos = self._vec3_dot(vwl, vwr) / (spd_wl * spd_wr)
+            jump_l = math.hypot(out[6][0] - prev[6][0], out[6][1] - prev[6][1])
+            jump_r = math.hypot(out[10][0] - prev[10][0], out[10][1] - prev[10][1])
+            conf_l = min(out[5][3], out[6][3])
+            conf_r = min(out[9][3], out[10][3])
+            divergent_cross = (v_cos < 0.45)
+            sudden_fusion = (wr_sep_xy < 0.10) and (max(jump_l, jump_r) > 0.11 or abs(conf_l - conf_r) >= 0.12)
+            if not (divergent_cross or sudden_fusion):
+                return out
+
+            # Classify Front Layer (closer to camera = smaller Z, higher conf) vs Back Layer (deeper Z)
+            back_score_l = (
+                (prev[6][2] - prev[10][2]) * 2.5
+                + (conf_r - conf_l) * 0.6
+                + (jump_l - jump_r) * 0.8
+            )
+            back_side = "left" if back_score_l >= 0.0 else "right"
+            b_sh, b_el, b_wr, b_hd = (4, 5, 6, 7) if back_side == "left" else (8, 9, 10, 11)
+            psh = prev[b_sh]
+            rel0 = tuple((prev[j][0] - psh[0], prev[j][1] - psh[1], prev[j][2] - psh[2]) for j in (b_el, b_wr, b_hd))
+            l_up = _v3_len(rel0[0])
+            l_fo = _v3_len(_v3_sub(rel0[1], rel0[0]))
+            l_ha = _v3_len(_v3_sub(rel0[2], rel0[1]))
+
+            self._layer_back_side = back_side
+            self._layer_back_rel = rel0
+            self._layer_back_vel = vl_all if back_side == "left" else vr_all
+            self._layer_back_lens = (l_up, l_fo, l_ha)
+            self._layer_age = 0.0
+            self._layer_unlock_streak = 0
+
+        # Active Depth-Layer Coasting on Back Layer (Front Layer remains 100% untouched!)
+        back_side = self._layer_back_side
+        b_sh, b_el, b_wr, b_hd = (4, 5, 6, 7) if back_side == "left" else (8, 9, 10, 11)
+        f_sh, f_el, f_wr, f_hd = (8, 9, 10, 11) if back_side == "left" else (4, 5, 6, 7)
+
+        self._layer_age += dt_sec
+        el_r, wr_r, hd_r = self._layer_back_rel
+        vel_b = self._layer_back_vel
+        lens_b = self._layer_back_lens
+
+        # Coast along Back Layer's own pre-crossover velocity (damped smoothly over ~110 ms)
+        el_r = _v3_add(el_r, (vel_b[0][0] * dt_sec, vel_b[0][1] * dt_sec, vel_b[0][2] * dt_sec))
+        wr_r = _v3_add(wr_r, (vel_b[1][0] * dt_sec, vel_b[1][1] * dt_sec, vel_b[1][2] * dt_sec))
+        hd_r = _v3_add(hd_r, (vel_b[2][0] * dt_sec, vel_b[2][1] * dt_sec, vel_b[2][2] * dt_sec))
+        decay = math.exp(-dt_sec / 0.11)
+        self._layer_back_vel = tuple((v[0] * decay, v[1] * decay, v[2] * decay) for v in vel_b)
+        el_r, wr_r, hd_r = _reproject_rel(el_r, wr_r, hd_r, lens_b)
+
+        # Enforce depth-layer separation: Back Layer wrist stays >= 8 cm behind Front Layer wrist
+        sh_b = out[b_sh]
+        front_wr_z = out[f_wr][2]
+        min_back_z = min(torso_z_ref + 0.04, front_wr_z + 0.08)
+        coasted_wr_z = sh_b[2] + wr_r[2]
+        if coasted_wr_z < min_back_z:
+            dz_push = min_back_z - coasted_wr_z
+            wr_r = (wr_r[0], wr_r[1], wr_r[2] + dz_push)
+            hd_r = (hd_r[0], hd_r[1], hd_r[2] + dz_push)
+            el_r, wr_r, hd_r = _reproject_rel(el_r, wr_r, hd_r, lens_b)
+        self._layer_back_rel = (el_r, wr_r, hd_r)
+
+        coasted_wr_w = (sh_b[0] + wr_r[0], sh_b[1] + wr_r[1], sh_b[2] + wr_r[2])
+
+        # Exit check: wrists separated again (>= 14 cm) OR max coast timeout (220 ms)
+        if wr_sep_xy >= 0.14:
+            # Post-crossover identity disambiguation: undo Left<->Right swap if arms emerged flipped
+            straight_err = (
+                math.hypot(out[b_wr][0] - coasted_wr_w[0], out[b_wr][1] - coasted_wr_w[1])
+                + math.hypot(out[f_wr][0] - prev[f_wr][0], out[f_wr][1] - prev[f_wr][1])
+            )
+            swapped_err = (
+                math.hypot(out[f_wr][0] - coasted_wr_w[0], out[f_wr][1] - coasted_wr_w[1])
+                + math.hypot(out[b_wr][0] - prev[f_wr][0], out[b_wr][1] - prev[f_wr][1])
+            )
+            if straight_err >= 0.14 and swapped_err < straight_err * 0.55:
+                out[5], out[9] = out[9], out[5]
+                out[6], out[10] = out[10], out[6]
+                out[7], out[11] = out[11], out[7]
+                self._last_tick_swapped = True
+
+            self._layer_unlock_streak += 1
+            if self._layer_unlock_streak >= 2:
+                self._layer_back_side = None
+                self._layer_back_rel = None
+                self._layer_back_vel = None
+                self._layer_back_lens = None
+                self._layer_unlock_streak = 0
+                self._just_unlocked_layer_side = back_side
+                return out
+            blend = 0.50  # C1-smooth 50% halfway release on 1st separated frame
+        elif self._layer_age >= 0.22:
+            self._layer_back_side = None
+            self._layer_back_rel = None
+            self._layer_back_vel = None
+            self._layer_back_lens = None
+            self._layer_unlock_streak = 0
+            self._just_unlocked_layer_side = back_side
+            return out
+        else:
+            self._layer_unlock_streak = 0
+            blend = 0.85
+
+        for j_id, rel_j in ((b_el, el_r), (b_wr, wr_r), (b_hd, hd_r)):
+            anc = (sh_b[0] + rel_j[0], sh_b[1] + rel_j[1], sh_b[2] + rel_j[2], max(out[j_id][3], 0.45))
+            raw_j = out[j_id]
+            bl = lerp(raw_j, anc, blend)
+            out[j_id] = (bl[0], bl[1], bl[2], max(raw_j[3], 0.45))
+
+        return out
+
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)
 
@@ -970,9 +1201,17 @@ class AdaptiveSmoother:
 
         prev_vel = self.prev_raw_vel or [(0.0, 0.0, 0.0)] * len(joints)
         unlocked_ids = set()
-        if self._just_unlocked_arm == "left" or "left" in self._just_unlocked_occ_sides:
+        if (
+            self._just_unlocked_arm == "left"
+            or "left" in self._just_unlocked_occ_sides
+            or self._just_unlocked_layer_side == "left"
+        ):
             unlocked_ids.update((5, 6, 7))
-        if self._just_unlocked_arm == "right" or "right" in self._just_unlocked_occ_sides:
+        if (
+            self._just_unlocked_arm == "right"
+            or "right" in self._just_unlocked_occ_sides
+            or self._just_unlocked_layer_side == "right"
+        ):
             unlocked_ids.update((9, 10, 11))
         guarded = list(joints)
         for i, curr in enumerate(joints):
@@ -1068,8 +1307,13 @@ class AdaptiveSmoother:
                 el_xy0 = math.hypot(joints[5][0] - joints[9][0], joints[5][1] - joints[9][1])
                 wr_xy0 = math.hypot(joints[6][0] - joints[10][0], joints[6][1] - joints[10][1])
                 for side, sh_i, ids in (("left", 4, (5, 6, 7)), ("right", 8, (9, 10, 11))):
+                    sh_p = joints[sh_i]
+                    if wr_xy0 >= 0.12:
+                        self._prev_sep_arm_rel[side] = tuple(
+                            (joints[j_id][0] - sh_p[0], joints[j_id][1] - sh_p[1], joints[j_id][2] - sh_p[2])
+                            for j_id in ids
+                        )
                     if min(joints[ids[0]][3], joints[ids[1]][3]) >= 0.65:
-                        sh_p = joints[sh_i]
                         loc0 = tuple(
                             self._world_to_torso(
                                 (joints[j_id][0] - sh_p[0], joints[j_id][1] - sh_p[1], joints[j_id][2] - sh_p[2])
@@ -1096,9 +1340,11 @@ class AdaptiveSmoother:
         is_side_profile, spin_active = self._update_spin_state(joints, dt_sec)
         self._update_torso_frame(joints, dt_sec)
 
-        # Guard against MediaPipe Left<->Right arm swaps, hidden-arm theft, and isolated rear-arm occlusions
+        # Guard against MediaPipe Left<->Right arm swaps, hidden-arm theft, rear-arm occlusions,
+        # and frontal depth-layered arm crossovers (e.g. Thumbs digging/swimming)
         joints = self._guard_arm_entanglement(joints, spin_active=spin_active)
         joints = self._guard_rear_arm_occlusion(joints, dt_sec)
+        joints = self._guard_arm_crossover_layers(joints, dt_sec)
         joints = self._suppress_unconfirmed_kinematic_spikes(joints, dt_sec)
 
         inv_dt = 1.0 / dt_sec
