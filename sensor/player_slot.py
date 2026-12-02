@@ -26,6 +26,7 @@ from sensor.pose_filters import (
 )
 from sensor.person_lock import PersonLockController
 from sensor.body_cache import SessionBodyCache
+from sensor.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
 from sensor.stereo_matcher import STEREO_MODE_DISABLED
 from sensor.player_reid import (
     AppearanceSignature,
@@ -124,6 +125,8 @@ class PlayerSlotState:
         )
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
         self.body_cache = SessionBodyCache()
+        self.wrist_flow = WristOpticalFlowTracker()
+        self.arm_ik = ArmTwoBoneIKSolver()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
         self.camera_y_tracker = CameraSpaceYTracker(cfg=self.cfg)
         self.person_lock = PersonLockController(cfg=self.cfg)
@@ -148,6 +151,8 @@ class PlayerSlotState:
     def reset(self, reset_identity: bool = True) -> None:
         self.calibrator.reset()
         self.body_cache.reset()
+        self.wrist_flow.reset()
+        self.arm_ik.reset()
         self.smoother.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
@@ -161,6 +166,8 @@ class PlayerSlotState:
 
     def reset_transient(self) -> None:
         """Resets kinematic filters after dropout expiration while preserving long-term identity memory."""
+        self.wrist_flow.reset()
+        self.arm_ik.reset()
         self.smoother.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
@@ -555,6 +562,15 @@ class PlayerSlotState:
             use_monocular_z_recovery=True,
             skip_z_recovery_joints=stereo_active_arms,
         )
+
+        # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists (un-swaps X-crosses & assists blur dips)
+        if bool(self.cfg.get("arm_optical_flow_enabled", True)):
+            flow_src = sample_bgr if sample_bgr is not None else frame_bgr
+            kinect_space = self.wrist_flow.refine(flow_src, norm_lm, kinect_space)
+
+        # 4.08 Surgery 2: Analytical 3D 2-Bone Arm IK with Continuous Pole Vector (fixes broken/flipped elbows)
+        if bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
+            kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
 
         # 4.1 Smooth anatomical gestures (with learned palm-length tether & percussive punch response)
         smoothed_kinect = self.smoother.apply(

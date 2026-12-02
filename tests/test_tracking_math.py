@@ -1791,6 +1791,125 @@ class TestTrackingMath(unittest.TestCase):
         )
         self.assertEqual(int(np.count_nonzero(mask_out[80:160, 25:80])), 0, "Confirmed background chair must be carved out")
 
+    def test_arm_surgery_optical_flow_unswap_and_blur_assist(self):
+        """Surgery 1: Forward-backward PyrLK optical flow un-swaps Left<->Right wrists and assists low-conf blur."""
+        from types import SimpleNamespace
+        import numpy as np
+        from sensor.arm_surgery import WristOpticalFlowTracker
+
+        rng = np.random.default_rng(7)
+        # Create textured 240x320 frames so PyrLK tracks distinct wrist patches reliably
+        f0 = np.full((240, 320, 3), 20, dtype=np.uint8)
+        patch_l = rng.integers(60, 240, size=(36, 36, 3), dtype=np.uint8)
+        patch_r = rng.integers(60, 240, size=(36, 36, 3), dtype=np.uint8)
+        # Frame 0: left wrist at x=96 (0.30), right wrist at x=224 (0.70), y=120 (0.50)
+        f0[102:138, 78:114] = patch_l
+        f0[102:138, 206:242] = patch_r
+
+        # Frame 1: left patch moves slightly left (-6px -> 90), right patch moves slightly right (+6px -> 230)
+        f1 = np.full((240, 320, 3), 20, dtype=np.uint8)
+        f1[102:138, 72:108] = patch_l
+        f1[102:138, 212:248] = patch_r
+
+        def _make_norm(lx, ly, lconf, rx, ry, rconf):
+            lms = [SimpleNamespace(x=0.5, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+            lms[11].x, lms[12].x = 0.40, 0.60
+            lms[15] = SimpleNamespace(x=lx, y=ly, z=0.0, visibility=lconf, presence=lconf)
+            lms[16] = SimpleNamespace(x=rx, y=ry, z=0.0, visibility=rconf, presence=rconf)
+            return lms
+
+        def _make_joints(l_x, r_x, lconf=0.90, rconf=0.90):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[4] = (-0.20, 1.40, 2.0, 0.95)
+            j[8] = (0.20, 1.40, 2.0, 0.95)
+            j[5], j[6], j[7] = (l_x, 1.20, 2.0, lconf), (l_x, 1.05, 2.0, lconf), (l_x, 0.95, 2.0, lconf)
+            j[9], j[10], j[11] = (r_x, 1.20, 2.0, rconf), (r_x, 1.05, 2.0, rconf), (r_x, 0.95, 2.0, rconf)
+            return j
+
+        # 1A) Seed frame 0, then inject SWAPPED MediaPipe wrists on frame 1 -> PyrLK must un-swap!
+        trk = WristOpticalFlowTracker()
+        trk.refine(f0, _make_norm(96 / 320.0, 0.5, 0.9, 224 / 320.0, 0.5, 0.9), _make_joints(-0.35, 0.35))
+        swapped_norm = _make_norm(230 / 320.0, 0.5, 0.85, 90 / 320.0, 0.5, 0.85)
+        swapped_j = _make_joints(0.38, -0.38)
+        out1 = trk.refine(f1, swapped_norm, swapped_j)
+        self.assertTrue(trk.last_optical_unswapped, "PyrLK optical flow must catch and un-swap inverted wrists")
+        self.assertLess(out1[6][0], 0.0, "Un-swapped Left wrist must return to negative X side")
+        self.assertGreater(out1[10][0], 0.0, "Un-swapped Right wrist must return to positive X side")
+
+        # 1B) Motion-blur assist: right patch moves +10px in image (224->234), MediaPipe stays stale at 224 with conf=0.22
+        trk2 = WristOpticalFlowTracker()
+        trk2.refine(f0, _make_norm(96 / 320.0, 0.5, 0.9, 224 / 320.0, 0.5, 0.9), _make_joints(-0.35, 0.35))
+        f2 = np.full((240, 320, 3), 20, dtype=np.uint8)
+        f2[102:138, 78:114] = patch_l
+        f2[102:138, 216:252] = patch_r  # +10px in +X image -> negative delta in Kinect X
+        blur_norm = _make_norm(96 / 320.0, 0.5, 0.9, 224 / 320.0, 0.5, 0.22)
+        blur_j = _make_joints(-0.35, 0.35, lconf=0.90, rconf=0.22)
+        out2 = trk2.refine(f2, blur_norm, blur_j)
+        self.assertIn("right", trk2.last_assisted_sides, "Low-conf blurred wrist must receive PyrLK optical assist")
+        self.assertLess(out2[10][0], 0.34, "Assisted right wrist must follow real image motion")
+
+    def test_arm_surgery_two_bone_ik_fixes_broken_and_flipped_elbow_only(self):
+        """Surgery 2: 2-Bone Arm IK fixes flipped/collapsed elbows preserving Wrist, leaves healthy elbows untouched."""
+        import math
+        from sensor.body_cache import SessionBodyCache
+        from sensor.arm_surgery import ArmTwoBoneIKSolver
+
+        cache = SessionBodyCache()
+        # Teach upper_arm = 0.30m and forearm = 0.26m (right arm bent downward-outward)
+        sh = (0.20, 1.40, 2.00, 0.95)
+        el_healthy = (0.44, 1.22, 2.00, 0.95)   # dist(sh, el) = hypot(0.24, -0.18) = 0.30m
+        wr = (0.44, 1.48, 2.00, 0.95)           # dist(el, wr) = 0.26m
+        hd = (0.44, 1.58, 2.00, 0.95)
+        clean_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        clean_pose[8], clean_pose[9], clean_pose[10], clean_pose[11] = sh, el_healthy, wr, hd
+        for _ in range(12):
+            cache.observe(clean_pose)
+
+        ik = ArmTwoBoneIKSolver()
+        # 1) Healthy elbow: pole vector learned, elbow position 100% untouched
+        out_healthy = ik.solve(clean_pose, cache)
+        self.assertEqual(ik.last_solved_sides, ())
+        self.assertEqual(out_healthy[9][:3], el_healthy[:3])
+
+        # 2) Flipped/collapsed elbow (MediaPipe folds elbow upward/inward into chest)
+        broken_pose = list(clean_pose)
+        broken_pose[9] = (0.24, 1.55, 2.00, 0.45)  # wrong side of S->W line + wrong lengths!
+        out_fixed = ik.solve(broken_pose, cache)
+        self.assertIn("right", ik.last_solved_sides)
+        # Wrist and hand must remain untouched
+        self.assertEqual(out_fixed[10][:3], wr[:3])
+        self.assertEqual(out_fixed[11][:3], hd[:3])
+        # Elbow must be pulled back close to healthy outward-downward anatomical position
+        self.assertLess(
+            math.dist(out_fixed[9][:3], el_healthy[:3]),
+            math.dist(broken_pose[9][:3], el_healthy[:3]) * 0.30,
+            "2-Bone IK must pull flipped/collapsed elbow back onto the natural anatomical triangle",
+        )
+
+    def test_debug_overlay_draws_auto_frame_face_square(self):
+        """Debug overlay ([D]) renders a crisp square at the exact Auto-Frame Face (cx, cy) coordinate."""
+        import numpy as np
+        from sensor.tracking_overlay import TrackingOverlay
+
+        ov = TrackingOverlay(show_hud=True)
+        ov.debug_overlay = True
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        out = ov.draw_spatial_debug(
+            canvas,
+            video_rect=(0, 0, 640, 480),
+            face_ptz_info={
+                "enabled": True,
+                "valid": True,
+                "cx": 0.50,
+                "cy": 0.30,
+                "target_u": 0.50,
+                "target_v": 0.25,
+                "zoom": 1.25,
+            },
+        )
+        # Exact center crosshair at (320, 144) must be painted bright amber (50, 225, 255)
+        self.assertGreater(int(out[144, 320, 2]), 200, "Face Frame debug crosshair/square must render at exact (cx, cy)")
+
 
 if __name__ == "__main__":
     unittest.main()

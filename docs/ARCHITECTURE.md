@@ -35,6 +35,7 @@ LegacyPSCam_Sensor/
 │   ├── stereo_matcher.py       # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
 │   ├── pose_tracker.py         # Motor MediaPipe Pose (1P & 2P) e despacho por slot
 │   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
+│   ├── arm_surgery.py          # Cirurgia de braços pós-MediaPipe (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
 │   ├── body_mask.py            # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
 │   ├── model_manager.py        # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
 │   ├── player_reid.py          # Memória de identidade anti-swap (AppearanceSignature, LongTermIdentityProfile, MultiPlayerAssociator) e Pose NMS

@@ -26,6 +26,7 @@ from .person_lock import (
     PersonLockController,
 )
 from .body_cache import SessionBodyCache
+from .arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
 from .player_slot import (
     AppearanceSignature,
     LongTermIdentityProfile,

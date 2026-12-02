@@ -805,6 +805,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         p0_slot = tracker.slots[0]
                         d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
                         p0_px = ui_players_px[0] if ui_players_px else None
+                        face_dbg = {
+                            "enabled": bool(face_follow_on),
+                            "valid": bool(getattr(tracker.face_ptz, "valid", False)),
+                            "cx": float(getattr(tracker.face_ptz, "cx", 0.5)),
+                            "cy": float(getattr(tracker.face_ptz, "cy", 0.38)),
+                            "target_u": float(getattr(tracker.face_ptz, "target_u", 0.5)),
+                            "target_v": float(getattr(tracker.face_ptz, "target_v", 0.25)),
+                            "zoom": float(getattr(tracker.face_ptz, "current_zoom", 1.22)),
+                        }
                         display_frame = overlay.draw_spatial_debug(
                             display_frame,
                             kinect_joints=kinect_joints,
@@ -815,6 +824,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             pixel_joints=p0_px,
                             camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
                             video_rect=video_rect,
+                            face_ptz_info=face_dbg,
                         )
 
                 cv2.imshow(window_name, display_frame)

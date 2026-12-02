@@ -721,6 +721,10 @@ Este documento descreve detalhadamente o estado atual de todas as funcionalidade
   - **Auto-Pitch Estéreo Métrico (`SkeletonCalibrator.observe_camera_pitch`):** Inclui tornozelos `(14, 18)` na triangulação estéreo para medir a inclinação real da câmera montada em cima da TV/monitor diretamente em metros.
   - **Velocity-Lead Adaptativo 60→30 FPS (`PlayerSlotState._resolve_velocity_lead_ms`):** Ativa automaticamente `14 ms` de feedforward no `AdaptiveSmoother` exclusivamente na PS4 Camera @ 60 FPS (zero lead em repouso `< 0,24 m/s` e freio instantâneo em reversões).
   - **Aba PlayStation®Camera Limpa (`ui/pages/video_page.py`):** Removido o seletor redundante de olho (`CAMERA SENSOR EYE`), fixando o Olho Direito como lente principal e o Olho Esquerdo como auxiliar estéreo.
+- **Cirurgia de Braços Pós-MediaPipe (`sensor/arm_surgery.py`) & Visualização Debug do Auto-Frame Face:**
+  - **Cirurgia 1 — `WristOpticalFlowTracker` (`PyrLK` com Validação Forward-Backward):** Acompanha os pixels reais dos pulsos esquerdo e direito em um buffer de luminância `320px` (`~0,35 ms/frame`), desfazendo inversões `Left ↔ Right` por evidência direta da imagem durante cruzamentos em X e sustentando a trajetória XY do pulso/mão durante quedas de confiança por *motion blur* (`conf < 0,50`, `fb_err <= 2,2 px`).
+  - **Cirurgia 2 — `ArmTwoBoneIKSolver` (2-Bone Analytical Arm IK com Pole Vector Contínuo):** Resolve a Lei dos Cossenos 3D sobre os comprimentos aprendidos (`upper_arm`, `forearm`) em `< 0,08 ms/frame` somente quando um cotovelo cai de confiança (`< 0,58`), viola comprimento ósseo (`> 16%`) ou dobra no plano errado (`> 75°`), reconstruindo o cotovelo na orientação anatômica natural sem deslocar o pulso/mão.
+  - **Quadrado de Coordenada do Auto-Frame Face no Modo Debug (`[D]`):** Quando `Auto-Frame Face (FaceFollowPTZ)` e o overlay `[D]` estão ativos na janela de tracking, exibe um quadrado dourado exatamente na coordenada `(cx, cy)` do rosto acompanhado (com zoom atual) e a mira do alvo frustum `(target_u, target_v)` do jogo.
 
 ---
 

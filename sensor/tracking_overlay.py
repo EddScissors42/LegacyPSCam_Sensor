@@ -335,9 +335,10 @@ class TrackingOverlay:
         depth_source: str = "MONO-SCALE",
         stereo_lean_m: float = 0.0,
         low_light_gamma: float = 1.0,
-        pixel_joints: Optional[List[Tuple[float, float, float]]] = None,
+        pixel_joints: Optional[List[Tuple[int, int, float]]] = None,
         camera_pitch_deg: float = 0.0,
         video_rect: Optional[Tuple[int, int, int, int]] = None,
+        face_ptz_info: Optional[Dict[str, Any]] = None,
     ) -> np.ndarray:
         """
         Renders lightweight (< 0.3 ms) spatial debug guides strictly on the preview window ([D] key):
@@ -574,6 +575,43 @@ class TrackingOverlay:
         cv2.putText(frame, f"{arm_s} | {hand_s} | {leg_s}", (bx + 8, by + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
         cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}", (bx + 8, by + 63), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
         cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+
+        # 6. Auto-Frame Face (FaceFollowPTZ) live coordinate square when active
+        if face_ptz_info and face_ptz_info.get("enabled") and face_ptz_info.get("valid"):
+            fcx = float(max(0.0, min(1.0, face_ptz_info.get("cx", 0.5))))
+            fcy = float(max(0.0, min(1.0, face_ptz_info.get("cy", 0.38))))
+            fzoom = max(1.0, float(face_ptz_info.get("zoom", 1.22)))
+            fx_px = vx + int(round(fcx * vw))
+            fy_px = vy + int(round(fcy * vh))
+            # Show Just Dance frustum avatar target UV (target_u, target_v) + connecting guide behind face box
+            if "target_u" in face_ptz_info and "target_v" in face_ptz_info:
+                tu = float(max(0.0, min(1.0, face_ptz_info["target_u"])))
+                tv = float(max(0.0, min(1.0, face_ptz_info["target_v"])))
+                tx_px = vx + int(round(tu * vw))
+                ty_px = vy + int(round(tv * vh))
+                tgt_col = COLOR_NEON_CYAN
+                cv2.line(frame, (fx_px, fy_px), (tx_px, ty_px), tgt_col, 1, cv2.LINE_AA)
+                cv2.rectangle(frame, (tx_px - 8, ty_px - 8), (tx_px + 8, ty_px + 8), tgt_col, 1, cv2.LINE_AA)
+            # Square centered at exact Auto-Frame Face coordinate, scaled inversely by PTZ zoom
+            box_half = max(18, int(round((min(vw, vh) * 0.14) / fzoom)))
+            x0, y0 = max(vx, fx_px - box_half), max(vy, fy_px - box_half)
+            x1, y1 = min(vx + vw - 1, fx_px + box_half), min(vy + vh - 1, fy_px + box_half)
+            face_col = (50, 225, 255)  # Bright amber/gold in BGR
+            cv2.rectangle(frame, (x0, y0), (x1, y1), face_col, 2, cv2.LINE_AA)
+            # Crosshair at exact (cx, cy)
+            cv2.line(frame, (fx_px - 6, fy_px), (fx_px + 6, fy_px), face_col, 1, cv2.LINE_AA)
+            cv2.line(frame, (fx_px, fy_px - 6), (fx_px, fy_px + 6), face_col, 1, cv2.LINE_AA)
+            lbl_y = max(vy + 14, y0 - 6)
+            cv2.putText(
+                frame,
+                f"FACE FRAME ({fcx:.2f},{fcy:.2f}) {fzoom:.2f}x",
+                (x0, lbl_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.35,
+                face_col,
+                1,
+                cv2.LINE_AA,
+            )
 
         return frame
 
