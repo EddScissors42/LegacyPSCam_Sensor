@@ -1999,15 +1999,16 @@ class TestTrackingMath(unittest.TestCase):
         self.assertIsNotNone(roi_320, "Dynamic Body ROI must auto-activate when adaptive tier <= 480px")
         self.assertLess(roi_320[2] - roi_320[0], 0.90, "Auto-ROI must zoom into dancer instead of full wide walls")
 
-        # Under 26.0ms CPU load (< 27.0ms threshold), 320px must recover to 384px in 30 frames
+        # Under 23.0ms CPU load (< 24.5ms threshold), 320px must recover to 384px in 30 frames
+        tr._infer_ms_ema = 23.0
         for _ in range(32):
-            w_cur = tr._update_adaptive_infer_width(26.0)
-        self.assertEqual(w_cur, 384, f"320px must recover to 384px at 26ms CPU, got {w_cur}")
-
-        # Under 23.0ms CPU load (< 24.5ms threshold), 384px must recover to 480px once EMA settles + 30 streak frames
-        for _ in range(42):
             w_cur = tr._update_adaptive_infer_width(23.0)
-        self.assertEqual(w_cur, 480, f"384px must recover to 480px at 23ms CPU, got {w_cur}")
+        self.assertEqual(w_cur, 384, f"320px must recover to 384px at 23ms CPU, got {w_cur}")
+
+        # Under 19.0ms CPU load (< 20.5ms threshold), 384px must recover to 480px once EMA settles + 30 streak frames
+        for _ in range(42):
+            w_cur = tr._update_adaptive_infer_width(19.0)
+        self.assertEqual(w_cur, 480, f"384px must recover to 480px at 19ms CPU, got {w_cur}")
 
         # At tier 0 (640px) with dynamic_body_roi_enabled=False, ROI stays off (full frame)
         tr._adaptive_tier_idx = 0
