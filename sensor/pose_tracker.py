@@ -195,12 +195,8 @@ class PoseTracker:
         self._roi_box: Optional[Tuple[float, float, float, float]] = None
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
-        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load).
-        # For Full AI in 1P auto mode, start directly at 480px (tier 1 + Auto-Dynamic Body ROI)
-        # for snappier responsiveness from frame 1 (strong CPUs still auto-promote to 640px).
-        self._adaptive_tier_idx = (
-            1 if (self.model_variant == "full" and self._adaptive_infer_enabled and self.max_players == 1) else 0
-        )
+        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load)
+        self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
         self._slow_streak = 0
         self._fast_streak = 0
@@ -559,15 +555,9 @@ class PoseTracker:
         more neural pixels on wrists/elbows/hands instead of empty side walls at zero extra CPU cost.
         Returns None (full frame) in 2P mode, when disabled, or immediately on any tracking miss.
         """
-        # Activate Dynamic Body ROI when explicitly enabled OR automatically whenever 1P adaptive
-        # width steps down (<= 480px) so MediaPipe keeps ~1.8x more neural pixels on hands/arms
-        # instead of wasting pixels on wide-angle room walls at zero extra CPU cost.
-        auto_roi = (
-            bool(getattr(self, "_adaptive_infer_enabled", False))
-            and int(getattr(self, "_adaptive_tier_idx", 0)) >= 1
-            and bool(self.cfg.get("auto_roi_on_downscale", True))
-        )
-        if self.max_players != 1 or (not self.cfg.get("dynamic_body_roi_enabled", False) and not auto_roi):
+        # Keep RunningMode.VIDEO on static full-frame by default so moving crops never break
+        # MediaPipe's internal video ROI tracker (opt-in only via dynamic_body_roi_enabled).
+        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", False):
             self._roi_box = None
             return None
         if getattr(self, "_roi_miss_streak", 0) > 0:

@@ -579,7 +579,6 @@ class PlayerSlotState:
                 )
             except Exception:
                 pass
-        self.calibrator.refine_scale_from_composite_height(self.body_cache.get_composite_height_m())
         stereo_active_arms = {
             j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
             if abs(corr) >= 0.015

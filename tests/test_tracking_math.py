@@ -2003,10 +2003,15 @@ class TestTrackingMath(unittest.TestCase):
         lm_mock[28] = SimpleNamespace(x=0.55, y=0.82, visibility=0.95, presence=0.95)
         tr.slots = [SimpleNamespace(last_norm_landmarks=lm_mock)]
 
-        # At tier 3 (320px), Dynamic Body ROI MUST auto-activate even with dynamic_body_roi_enabled=False
-        roi_320 = tr._compute_dynamic_body_roi()
-        self.assertIsNotNone(roi_320, "Dynamic Body ROI must auto-activate when adaptive tier <= 480px")
-        self.assertLess(roi_320[2] - roi_320[0], 0.90, "Auto-ROI must zoom into dancer instead of full wide walls")
+        # By default (dynamic_body_roi_enabled=False), static full-frame is preserved even at tier 3
+        # so moving crops never disrupt MediaPipe RunningMode.VIDEO's internal tracker
+        self.assertIsNone(tr._compute_dynamic_body_roi())
+        # When explicitly opted-in via dynamic_body_roi_enabled=True, ROI zooms cleanly around the dancer
+        tr.cfg["dynamic_body_roi_enabled"] = True
+        roi_opt = tr._compute_dynamic_body_roi()
+        self.assertIsNotNone(roi_opt)
+        self.assertLess(roi_opt[2] - roi_opt[0], 0.90)
+        tr.cfg["dynamic_body_roi_enabled"] = False
 
         # Under 23.0ms CPU load (< 24.5ms threshold), 320px must recover to 384px in 30 frames
         tr._infer_ms_ema = 23.0
