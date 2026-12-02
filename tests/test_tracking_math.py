@@ -2064,6 +2064,100 @@ class TestTrackingMath(unittest.TestCase):
         slot.process_detection(world_lm, lm_mock, None, frame, frame_l, dummy_stereo, "sparse_metric", _ext_2d, _mask_fn, 1.0 / 30.0, 320, 240, False, infer_ms_ema=31.5)
         self.assertEqual(recorded_cadences, [6, 18], f"Expected SGBM cadences [6, 18] (and paused at 31.5ms), got {recorded_cadences}")
 
+    def test_body_cache_v2_orthogonality_dancer_switch_snapshot_and_full_default(self):
+        """Verifies SessionBodyCache v2: Z-orthogonality guard, 10 bones, dancer switch, rotating snapshot, foot tether, and Full AI default."""
+        import math
+        import tempfile
+        from pathlib import Path
+        from sensor.body_cache import SessionBodyCache
+        from sensor.pose_filters import SkeletonCalibrator
+        from sensor.config_manager import DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["pose_model"], "full")
+
+        bc = SessionBodyCache()
+
+        def _make_frontal_pose(scale_k: float = 1.0, arm_z_foreshorten: float = 0.0):
+            # Upright frontal dancer in Kinect space
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 1.00, 2.00, 0.95)                                  # HipCenter
+            j[2] = (0.0, 1.00 + 0.50 * scale_k, 2.00, 0.95)                 # ShoulderCenter (torso=0.50*k)
+            j[3] = (0.0, 1.00 + 0.74 * scale_k, 2.00, 0.95)                 # Head (head_neck=0.24*k)
+            j[4] = (-0.20 * scale_k, 1.00 + 0.50 * scale_k, 2.00, 0.95)     # ShoulderLeft (sh_w=0.40*k)
+            j[8] = (+0.20 * scale_k, 1.00 + 0.50 * scale_k, 2.00, 0.95)     # ShoulderRight
+            # Right arm: either clean frontal (dz=0, len=0.30*k) or steeply foreshortened toward camera
+            if arm_z_foreshorten > 0.0:
+                j[9] = (j[8][0] + 0.05, j[8][1] - 0.05, 2.00 - arm_z_foreshorten, 0.95)
+            else:
+                j[9] = (j[8][0] + 0.30 * scale_k, j[8][1], 2.00, 0.95)
+            j[10] = (j[9][0] + 0.25 * scale_k, j[9][1], j[9][2], 0.95)
+            j[11] = (j[10][0] + 0.09 * scale_k, j[10][1], j[10][2], 0.95)
+            j[5] = (j[4][0] - 0.30 * scale_k, j[4][1], 2.00, 0.95)
+            j[6] = (j[5][0] - 0.25 * scale_k, j[5][1], 2.00, 0.95)
+            j[7] = (j[6][0] - 0.09 * scale_k, j[6][1], 2.00, 0.95)
+            # Hips & Legs
+            j[12] = (-0.12 * scale_k, 1.00, 2.00, 0.95)                     # HipLeft (hip_w=0.24*k)
+            j[16] = (+0.12 * scale_k, 1.00, 2.00, 0.95)                     # HipRight
+            j[13] = (-0.12 * scale_k, 1.00 - 0.42 * scale_k, 2.00, 0.95)    # KneeLeft (thigh=0.42*k)
+            j[17] = (+0.12 * scale_k, 1.00 - 0.42 * scale_k, 2.00, 0.95)    # KneeRight
+            j[14] = (-0.12 * scale_k, 1.00 - 0.82 * scale_k, 2.00, 0.95)    # AnkleLeft (calf=0.40*k)
+            j[18] = (+0.12 * scale_k, 1.00 - 0.82 * scale_k, 2.00, 0.95)    # AnkleRight
+            j[15] = (-0.12 * scale_k, 1.00 - 0.82 * scale_k, 2.00 - 0.14 * scale_k, 0.95)
+            j[19] = (+0.12 * scale_k, 1.00 - 0.82 * scale_k, 2.00 - 0.14 * scale_k, 0.95)
+            return j
+
+        # 1) Feed 28 clean frontal frames -> O(1) median buffer releases, all 10 bones learned accurately
+        clean_p = _make_frontal_pose(1.0)
+        for _ in range(28):
+            bc.observe(clean_p)
+        self.assertEqual(len(bc._bones["upper_arm"].buf), 0, "Median buffer must release after lock (O(1) RAM)")
+        self.assertAlmostEqual(bc.get_bone_length("upper_arm"), 0.30, delta=0.01)
+        self.assertAlmostEqual(bc.get_hip_width(), 0.24, delta=0.01)
+        self.assertAlmostEqual(bc.get_bone_length("head_neck"), 0.24, delta=0.01)
+        self.assertIsNotNone(bc.get_composite_height_m())
+        self.assertGreaterEqual(bc.get_learning_progress(), 0.85)
+
+        # 2) Steeply foreshortened right arm (pointing at camera, abs(dz) > 0.55*len) must NOT contaminate upper_arm!
+        before_ua = bc.get_bone_length("upper_arm")
+        foreshortened_p = _make_frontal_pose(1.0, arm_z_foreshorten=0.22)
+        for _ in range(15):
+            bc.observe(foreshortened_p)
+        self.assertAlmostEqual(bc.get_bone_length("upper_arm"), before_ua, delta=0.005)
+
+        # 3) Composite-height continuous scale refinement nudges SkeletonCalibrator toward target_height_m
+        calib = SkeletonCalibrator(target_height_m=1.75)
+        calib.is_calibrated = True
+        calib.scale = 1.00
+        self.assertTrue(calib.refine_scale_from_composite_height(1.50))
+        self.assertGreater(calib.scale, 1.00)
+
+        # 4) Dynamic learned foot tether in AdaptiveSmoother clamps detached foot to ~1.35 * learned_foot_length
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        sm.apply(clean_p, dt=1.0 / 30.0)
+        far_foot = list(clean_p)
+        far_foot[15] = (far_foot[14][0], far_foot[14][1], far_foot[14][2] - 0.50, 0.95)
+        out_ft = sm.apply(far_foot, dt=1.0 / 30.0, learned_foot_length=0.12)
+        self.assertLessEqual(math.dist(out_ft[14][:3], out_ft[15][:3]), 0.12 * 1.35 + 0.005)
+
+        # 5) Rotating per-session disk snapshot writes & clears cleanly
+        with tempfile.TemporaryDirectory() as tmpd:
+            td = Path(tmpd)
+            snap_path = bc.save_session_snapshot(slot_index=0, logs_dir=td)
+            self.assertIsNotNone(snap_path)
+            self.assertTrue(snap_path.exists())
+            SessionBodyCache.clear_session_snapshot(logs_dir=td)
+            self.assertFalse(snap_path.exists())
+
+        # 6) Automatic 1P dancer-switch detection resets cache after 30 consecutive >22% divergent frontal frames
+        smaller_dancer = _make_frontal_pose(0.75)  # 25% smaller torso & shoulders
+        switched = False
+        for _ in range(32):
+            bc.observe(smaller_dancer)
+            if bc.last_switch_detected:
+                switched = True
+                break
+        self.assertTrue(switched, "Sustained >22% torso/shoulder shift for 30 frames must auto-reset cache")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -338,7 +338,11 @@ class PlayerSlotState:
             syn_conf = max(0.48, min(sh_l[3], sh_r[3]) * 0.85)
             hip_center = (sh_c[0], syn_hip_y, sh_c[2], syn_conf)
             lat_sign = 1.0 if (sh_l[0] - sh_r[0]) >= 0.0 else -1.0
-            hip_half_w = sh_w * 0.38
+            learned_hip_w = self.body_cache.get_hip_width()
+            if learned_hip_w is not None and self.calibrator.is_calibrated:
+                hip_half_w = (learned_hip_w / max(0.75, min(1.50, self.calibrator.scale))) * 0.5
+            else:
+                hip_half_w = sh_w * 0.38
             hip_l = (hip_center[0] + lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
             hip_r = (hip_center[0] - lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
 
@@ -563,6 +567,19 @@ class PlayerSlotState:
         # hybrid fallback on PS4 Camera whenever stereo didn't actively correct that arm (e.g.
         # frontal arm flexes / hammer curls overlapping a plain shirt in front of the chest).
         self.body_cache.observe(kinect_space, norm_lm)
+        if self.body_cache.last_switch_detected:
+            try:
+                from sensor.session_logger import get_session_logger
+                get_session_logger().log_throttled(
+                    f"body_cache_switch_p{self.slot_index + 1}",
+                    "INFO",
+                    "TRACKING",
+                    f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — SessionBodyCache reset.",
+                    interval_s=5.0,
+                )
+            except Exception:
+                pass
+        self.calibrator.refine_scale_from_composite_height(self.body_cache.get_composite_height_m())
         stereo_active_arms = {
             j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
             if abs(corr) >= 0.015
@@ -582,9 +599,12 @@ class PlayerSlotState:
         if bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
             kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
 
-        # 4.1 Smooth anatomical gestures (with learned palm-length tether & percussive punch response)
+        # 4.1 Smooth anatomical gestures (with learned palm & foot tether + percussive punch response)
         smoothed_kinect = self.smoother.apply(
-            kinect_space, dt=dt_infer, learned_hand_length=self.body_cache.get_hand_length()
+            kinect_space,
+            dt=dt_infer,
+            learned_hand_length=self.body_cache.get_hand_length(),
+            learned_foot_length=self.body_cache.get_foot_length(),
         )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection

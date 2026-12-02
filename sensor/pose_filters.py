@@ -655,7 +655,7 @@ class AdaptiveSmoother:
                 )
         return guarded
 
-    def apply(self, joints, dt=None, learned_hand_length=None):
+    def apply(self, joints, dt=None, learned_hand_length=None, learned_foot_length=None):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
             self.prev_joints = [tuple(j) for j in joints]
@@ -1128,12 +1128,16 @@ class AdaptiveSmoother:
                         if changed:
                             target_list[hi] = (nhx, nhy, nhz, hd[3])
             if len(target_list) >= 20:
+                if learned_foot_length is not None and 0.07 <= float(learned_foot_length) <= 0.24:
+                    max_foot_tether = max(0.14, min(0.26, float(learned_foot_length) * 1.35))
+                else:
+                    max_foot_tether = 0.24
                 for ai, fi in ((14, 15), (18, 19)):
                     ank, ft = target_list[ai], target_list[fi]
                     ftdx, ftdy, ftdz = ft[0] - ank[0], ft[1] - ank[1], ft[2] - ank[2]
                     ft_len = math.sqrt(ftdx * ftdx + ftdy * ftdy + ftdz * ftdz)
-                    if ft_len > 0.24:
-                        scale_f = 0.24 / ft_len
+                    if ft_len > max_foot_tether:
+                        scale_f = max_foot_tether / ft_len
                         target_list[fi] = (
                             ank[0] + ftdx * scale_f,
                             ank[1] + ftdy * scale_f,
@@ -1423,6 +1427,25 @@ class SkeletonCalibrator:
             self._scale_samples += 1
             return True
         return False
+
+    def refine_scale_from_composite_height(self, composite_height_m: Optional[float]) -> bool:
+        """
+        Posture-invariant continuous scale refinement using the sum of individually learned
+        anatomical bone lengths (`head_neck + torso + thigh + calf`).
+        Immune to squats/kicks/raised arms and nudges `self.scale` ultracalmly (`alpha=0.006`)
+        toward `target_height_m` (1.75m) if initial calibration occurred in a crouched/partial pose.
+        """
+        if not self.is_calibrated or composite_height_m is None:
+            return False
+        ch = float(composite_height_m)
+        if not (1.25 <= ch <= 2.35):
+            return False
+        ratio = max(0.88, min(1.12, self.target_height_m / ch))
+        if abs(ratio - 1.0) < 0.015:
+            return False
+        target_scale = float(np.clip(self.scale * ratio, 0.82, 1.42))
+        self.scale = 0.994 * self.scale + 0.006 * target_scale
+        return True
 
     def calibrate(self, joints, legs_visible=True, hips_visible=True):
         # joints: list of 20 (x, y, z, conf)

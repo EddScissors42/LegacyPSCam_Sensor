@@ -62,8 +62,9 @@ block_cipher = None
 # Collect all required binaries, data and hidden imports for mediapipe
 mp_datas, mp_binaries, mp_hiddenimports = collect_all('mediapipe')
 
-# Option 1B: Bundle Lite AI offline (5.5 MB); Full AI (9.0 MB) downloads on-demand into %APPDATA%\LegacyPSCam_Sensor\models\
+# Bundle both Full AI (9.0 MB, default 1P) and Lite AI (5.5 MB, Performance/2P fallback) offline
 added_datas = [
+    (str(BASE_DIR / 'models' / 'pose_landmarker_full.task'), 'models'),
     (str(BASE_DIR / 'models' / 'pose_landmarker_lite.task'), 'models'),
     (str(BASE_DIR / 'assets'), 'assets'),
     (str(BASE_DIR / 'tools' / 'Legacy10.dll'), 'tools'),
@@ -90,6 +91,7 @@ a = Analysis(
         'PySide6.QtWidgets',
         'PySide6.QtSvg',
         'sensor',
+        'sensor.arm_surgery',
         'sensor.body_cache',
         'sensor.body_mask',
         'sensor.camera_capture',

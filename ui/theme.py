@@ -55,7 +55,7 @@ PALETTE = {
     "status_err_bg": "#FEE2E2",    # Soft red tint
 }
 
-# Hardware-Tier Tracking Quality Presets (Balanced with Lite AI is the default recommended preset)
+# Hardware-Tier Tracking Quality Presets (Balanced with Full AI is the default recommended preset)
 CALIB_PRESETS = {
     "performance": {
         "id": "performance",
@@ -63,7 +63,7 @@ CALIB_PRESETS = {
         "icon": "",
         "tag": "LOW-END PC",
         "subtitle": "Lite AI • 320p • Fast Silhouette",
-        "desc": "Maximum FPS for older or dual-core CPUs. Uses 320p inference and a fast geometric silhouette.",
+        "desc": "Maximum FPS for older or dual-core CPUs and 2P Duo. Uses Lite AI at 320p with a fast geometric silhouette.",
         "pose_model": "lite",
         "infer_quality_mode": "low",
         "segmentation_mode": "fast",
@@ -77,30 +77,30 @@ CALIB_PRESETS = {
         "title": "Balanced",
         "icon": "",
         "tag": "RECOMMENDED",
-        "subtitle": "Lite AI • Auto Scale • AI Mask",
-        "desc": "Best mix of 30–60 FPS speed and accuracy for 1P and 2P. Adapts resolution automatically under heavy CPU load.",
-        "pose_model": "lite",
+        "subtitle": "Full AI • Auto Scale • AI Mask",
+        "desc": "Best mix of Full AI skeletal accuracy and smooth FPS. Starts at 480p + Auto-ROI and adapts resolution automatically under CPU load.",
+        "pose_model": "full",
         "infer_quality_mode": "auto",
         "segmentation_mode": "accurate",
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Lite AI • Auto 640p–320p • AI Mask",
+        "specs": "Full AI • Auto 480p–320p • AI Mask",
     },
     "high": {
         "id": "high",
         "title": "High",
         "icon": "",
         "tag": "STRONG PC",
-        "subtitle": "Full AI • Auto Scale • AI Mask",
-        "desc": "Highest skeletal detail and crisp silhouette for solo dancing. Auto-scales resolution if needed to hold 30+ FPS.",
+        "subtitle": "Full AI • 640p • AI Mask",
+        "desc": "Maximum Full AI skeletal detail at fixed 640p with crisp neural silhouette for fast desktop CPUs.",
         "pose_model": "full",
-        "infer_quality_mode": "auto",
+        "infer_quality_mode": "high",
         "segmentation_mode": "accurate",
         "person_lock_enabled": True,
-        "smoothing_alpha": 0.65,
+        "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Full AI • Auto 640p–320p • AI Mask",
+        "specs": "Full AI • Fixed 640p • AI Mask",
     },
     "custom": {
         "id": "custom",

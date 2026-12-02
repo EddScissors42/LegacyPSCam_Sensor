@@ -17,12 +17,16 @@ Lifecycle:
 """
 from __future__ import annotations
 
+import json
 import math
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # MediaPipe 33-landmark indices corresponding to Kinect 20-joint endpoints
 # Used to verify that observed bone endpoints are safely inside the camera frame [0.04..0.96]
 _KINECT_TO_MP_NORM = {
+    3: 0,    # Head          -> NOSE
     4: 11,   # ShoulderLeft  -> LEFT_SHOULDER
     5: 13,   # ElbowLeft     -> LEFT_ELBOW
     6: 15,   # WristLeft     -> LEFT_WRIST
@@ -34,9 +38,11 @@ _KINECT_TO_MP_NORM = {
     12: 23,  # HipLeft       -> LEFT_HIP
     13: 25,  # KneeLeft      -> LEFT_KNEE
     14: 27,  # AnkleLeft     -> LEFT_ANKLE
+    15: 31,  # FootLeft      -> LEFT_FOOT_INDEX
     16: 24,  # HipRight      -> RIGHT_HIP
     17: 26,  # KneeRight     -> RIGHT_KNEE
     18: 28,  # AnkleRight    -> RIGHT_ANKLE
+    19: 32,  # FootRight     -> RIGHT_FOOT_INDEX
 }
 
 # Anatomical bounds (meters in calibrated Kinect v1 space)
@@ -46,8 +52,11 @@ _BONE_BOUNDS: Dict[str, Tuple[float, float]] = {
     "hand": (0.055, 0.145),
     "thigh": (0.30, 0.56),
     "calf": (0.28, 0.54),
+    "foot": (0.07, 0.24),
     "torso": (0.36, 0.65),
     "shoulder_width": (0.26, 0.56),
+    "hip_width": (0.14, 0.38),
+    "head_neck": (0.16, 0.36),
 }
 
 # Symmetric bone pairs to observe: (bone_name, parent_idx, child_idx)
@@ -62,9 +71,16 @@ _OBSERVED_SEGMENTS: Tuple[Tuple[str, int, int], ...] = (
     ("thigh", 16, 17),
     ("calf", 13, 14),
     ("calf", 17, 18),
+    ("foot", 14, 15),
+    ("foot", 18, 19),
     ("torso", 0, 2),
     ("shoulder_width", 4, 8),
+    ("hip_width", 12, 16),
+    ("head_neck", 2, 3),
 )
+
+_LIMB_BONES = frozenset({"upper_arm", "forearm", "hand", "thigh", "calf", "foot"})
+_TORSO_FRONTAL_BONES = frozenset({"torso", "shoulder_width", "hip_width", "head_neck"})
 
 # Hierarchical limb chains for soft rigid-limb constraint:
 # (bone_name, parent_idx, child_idx, downstream_indices_to_translate)
@@ -112,7 +128,7 @@ class _RunningBoneEstimator:
         if length < self.lo or length > self.hi:
             return
 
-        if len(self.buf) < self.median_window:
+        if self.count < self.median_window:
             self.buf.append(length)
             self.count += 1
             if self.count >= 4:
@@ -120,6 +136,9 @@ class _RunningBoneEstimator:
                 self.value = ordered[len(ordered) // 2]
             else:
                 self.value = sum(self.buf) / len(self.buf)
+            if self.count >= self.median_window:
+                # Release median buffer once locked into scalar EMA (strict O(1) RAM, zero leak)
+                self.buf.clear()
             return
 
         # Continuous online trimmed EMA refinement throughout the entire session:
@@ -149,6 +168,9 @@ class SessionBodyCache:
     FRAME_MARGIN = 0.04
     MIN_SAMPLES_ACTIVE = 8
     TOLERANCE_RATIO = 0.08  # +-8% natural bone tolerance untouched
+    FORESHORTEN_MAX_Z_RATIO = 0.55  # Reject limb bone obs pointing >~33 deg toward/away from camera
+    SWITCH_DIVERGENCE_RATIO = 0.22  # >22% sustained torso/shoulder mismatch -> new dancer
+    SWITCH_CONFIRM_FRAMES = 30      # ~1.0s consecutive frontal confirmation before auto-reset
 
     def __init__(self) -> None:
         self._bones: Dict[str, _RunningBoneEstimator] = {
@@ -158,6 +180,9 @@ class SessionBodyCache:
         self.floor_y_norm: Optional[float] = None
         self._room_samples: int = 0
         self._floor_samples: int = 0
+        # Automatic 1P dancer-switch detection state
+        self._switch_streak: int = 0
+        self.last_switch_detected: bool = False
         # Monocular apparent-scale room depth state (1D One-Euro)
         self._mono_scale_ref: Optional[float] = None
         self._mono_scale_samples: int = 0
@@ -173,6 +198,8 @@ class SessionBodyCache:
         self.floor_y_norm = None
         self._room_samples = 0
         self._floor_samples = 0
+        self._switch_streak = 0
+        self.last_switch_detected = False
         self._mono_scale_ref = None
         self._mono_scale_samples = 0
         self._mono_z_ema = None
@@ -191,6 +218,51 @@ class SessionBodyCache:
         y = float(lm.y)
         return (margin <= x <= 1.0 - margin) and (margin <= y <= 1.0 - margin)
 
+    def _check_dancer_switch(self, kinect_joints: List[Tuple[float, float, float, float]], is_frontal: bool) -> bool:
+        """
+        Detects when a physically different dancer (e.g., taller/shorter person) steps in front
+        of the camera in 1P mode without pressing `[C]` recalibrate.
+        Requires both `torso` and `shoulder_width` to be mature (>=24 samples) and at least one
+        of them to diverge >22% consistently for `SWITCH_CONFIRM_FRAMES` (30) frontal high-conf frames.
+        """
+        self.last_switch_detected = False
+        if not is_frontal:
+            self._switch_streak = max(0, self._switch_streak - 1)
+            return False
+        est_torso = self._bones["torso"]
+        est_sh = self._bones["shoulder_width"]
+        if (
+            est_torso.value is None or est_torso.count < 24
+            or est_sh.value is None or est_sh.count < 24
+        ):
+            self._switch_streak = 0
+            return False
+
+        hip, sh_c, sh_l, sh_r = kinect_joints[0], kinect_joints[2], kinect_joints[4], kinect_joints[8]
+        if min(hip[3], sh_c[3], sh_l[3], sh_r[3]) < 0.78:
+            self._switch_streak = max(0, self._switch_streak - 1)
+            return False
+
+        cur_torso = math.sqrt((sh_c[0] - hip[0]) ** 2 + (sh_c[1] - hip[1]) ** 2 + (sh_c[2] - hip[2]) ** 2)
+        cur_sh = math.sqrt((sh_r[0] - sh_l[0]) ** 2 + (sh_r[1] - sh_l[1]) ** 2 + (sh_r[2] - sh_l[2]) ** 2)
+        torso_in_bounds = _BONE_BOUNDS["torso"][0] <= cur_torso <= _BONE_BOUNDS["torso"][1]
+        sh_in_bounds = _BONE_BOUNDS["shoulder_width"][0] <= cur_sh <= _BONE_BOUNDS["shoulder_width"][1]
+        if not (torso_in_bounds and sh_in_bounds):
+            self._switch_streak = 0
+            return False
+
+        torso_div = abs(cur_torso - est_torso.value) / max(1e-4, est_torso.value)
+        sh_div = abs(cur_sh - est_sh.value) / max(1e-4, est_sh.value)
+        if torso_div > self.SWITCH_DIVERGENCE_RATIO or sh_div > self.SWITCH_DIVERGENCE_RATIO:
+            self._switch_streak += 1
+            if self._switch_streak >= self.SWITCH_CONFIRM_FRAMES:
+                self.reset()
+                self.last_switch_detected = True
+                return True
+        else:
+            self._switch_streak = 0
+        return False
+
     def observe(
         self,
         kinect_joints: List[Tuple[float, float, float, float]],
@@ -198,7 +270,8 @@ class SessionBodyCache:
     ) -> None:
         """
         Passively ingests clean high-confidence bone lengths and room context from a calibrated
-        20-joint Kinect frame. Runs in < 0.08 ms with zero heap/NumPy allocations.
+        20-joint Kinect frame, filtering out perspective-foreshortened limbs and side-profile
+        torso observations. Runs in < 0.08 ms with O(1) memory footprint.
         """
         if not kinect_joints or len(kinect_joints) < 20:
             return
@@ -206,10 +279,20 @@ class SessionBodyCache:
         min_conf = self.MIN_CONF_OBSERVE
         margin = self.FRAME_MARGIN
 
+        sh_l, sh_r = kinect_joints[4], kinect_joints[8]
+        sh_dx = abs(sh_r[0] - sh_l[0])
+        sh_dz = abs(sh_r[2] - sh_l[2])
+        # Frontal stance gate: prevents 360-degree side profiles from shrinking shoulder/hip/torso estimates
+        is_frontal_torso = (sh_l[3] >= 0.55 and sh_r[3] >= 0.55 and sh_dx >= 0.20 and sh_dz <= 0.14)
+
+        self._check_dancer_switch(kinect_joints, is_frontal_torso)
+
         for bone_name, p_idx, c_idx in _OBSERVED_SEGMENTS:
             pj = kinect_joints[p_idx]
             cj = kinect_joints[c_idx]
             if pj[3] < min_conf or cj[3] < min_conf:
+                continue
+            if bone_name in _TORSO_FRONTAL_BONES and not is_frontal_torso:
                 continue
             if norm_lm is not None:
                 if not self._is_in_frame(norm_lm, p_idx, margin) or not self._is_in_frame(norm_lm, c_idx, margin):
@@ -218,6 +301,11 @@ class SessionBodyCache:
             dy = cj[1] - pj[1]
             dz = cj[2] - pj[2]
             seg_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if seg_len < 1e-4:
+                continue
+            # Orthogonality guard: skip limbs pointing steeply toward/away from camera (monocular foreshortening)
+            if bone_name in _LIMB_BONES and abs(dz) > self.FORESHORTEN_MAX_Z_RATIO * seg_len:
+                continue
             self._bones[bone_name].observe(seg_len)
 
         # Continuously cache natural room standing distance (HipCenter Z)
@@ -456,16 +544,91 @@ class SessionBodyCache:
         calf_world = (cf / safe_scale) if cf is not None else (fallback_torso * 1.00)
         return thigh_world, calf_world
 
+    def get_foot_length(self) -> Optional[float]:
+        """Returns learned Ankle->Foot length (m) in calibrated Kinect space, or None."""
+        return self.get_bone_length("foot")
+
+    def get_hip_width(self) -> Optional[float]:
+        """Returns learned HipLeft<->HipRight span (m) in calibrated Kinect space, or None."""
+        return self.get_bone_length("hip_width")
+
+    def get_composite_height_m(self) -> Optional[float]:
+        """
+        Computes posture-invariant composite dancer stature (head_neck + torso + thigh + calf)
+        from individually learned bones once torso, thigh, and calf are active.
+        Immune to squats, kicks, or raised arms.
+        """
+        torso = self.get_bone_length("torso")
+        thigh = self.get_bone_length("thigh")
+        calf = self.get_bone_length("calf")
+        if torso is None or thigh is None or calf is None:
+            return None
+        head_neck = self.get_bone_length("head_neck")
+        # Include ~0.10m head-crown + ~0.07m ankle-to-sole anatomical margin -> full standing height
+        hn = head_neck if head_neck is not None else 0.24
+        return hn + torso + thigh + calf + 0.17
+
+    def get_learning_progress(self) -> float:
+        """Returns overall body-learning convergence in [0.0 .. 1.0] across core bones."""
+        core = ("upper_arm", "forearm", "hand", "thigh", "calf", "torso", "shoulder_width", "hip_width")
+        total = 0.0
+        for name in core:
+            est = self._bones.get(name)
+            if est is not None:
+                total += min(1.0, est.count / 24.0)
+        return round(total / float(len(core)), 3)
+
     def get_summary(self) -> Dict[str, Any]:
-        """Returns a compact diagnostic snapshot for session.log on session close."""
+        """Returns a compact diagnostic snapshot for debug HUD, session.log, and ephemeral cache JSON."""
         bones_cm = {
             name: round(est.value * 100.0, 1)
             for name, est in self._bones.items()
             if est.value is not None and est.count >= self.MIN_SAMPLES_ACTIVE
         }
+        comp_h = self.get_composite_height_m()
         return {
             "bones_cm": bones_cm,
             "samples": {name: est.count for name, est in self._bones.items() if est.count > 0},
+            "learning_pct": int(round(self.get_learning_progress() * 100.0)),
+            "composite_height_m": round(comp_h, 2) if comp_h is not None else None,
             "room_z_m": round(self.room_baseline_z, 2) if self.room_baseline_z is not None else None,
             "floor_y_norm": round(self.floor_y_norm, 3) if self.floor_y_norm is not None else None,
         }
+
+    @staticmethod
+    def get_session_snapshot_path(logs_dir: Optional[Path] = None) -> Path:
+        """Returns the single rotating ephemeral disk cache path (`<logs_dir>/body_cache_session.json`)."""
+        if logs_dir is None:
+            from sensor.config_manager import get_logs_dir
+            logs_dir = get_logs_dir()
+        return Path(logs_dir) / "body_cache_session.json"
+
+    @classmethod
+    def clear_session_snapshot(cls, logs_dir: Optional[Path] = None) -> None:
+        """Deletes any previous session's body cache file on new session start (prevents stale disk accumulation)."""
+        try:
+            path = cls.get_session_snapshot_path(logs_dir)
+            if path.exists():
+                path.unlink()
+        except Exception:
+            pass
+
+    def save_session_snapshot(self, slot_index: int = 0, logs_dir: Optional[Path] = None) -> Optional[Path]:
+        """
+        Atomically writes the current session's learned body proportions to `<logs_dir>/body_cache_session.json`
+        (overwriting on each session just like `session_telemetry.csv`, strictly < 2 KB, zero memory leak).
+        """
+        try:
+            path = self.get_session_snapshot_path(logs_dir)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "slot": int(slot_index),
+                "updated_ts": round(time.time(), 3),
+                "summary": self.get_summary(),
+            }
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.replace(path)
+            return path
+        except Exception:
+            return None

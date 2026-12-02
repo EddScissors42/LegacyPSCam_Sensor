@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     "phone_cam_lens": "user",
     "phone_cam_processing_mode": "pc_video",
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
-    "pose_model": "lite",
+    "pose_model": "full",
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
     "segmentation_mode": "accurate",  # "fast" (geometric) or "accurate" (MediaPipe neural mask)
     "smoothing_alpha": 0.75,

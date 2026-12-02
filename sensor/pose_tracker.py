@@ -195,8 +195,12 @@ class PoseTracker:
         self._roi_box: Optional[Tuple[float, float, float, float]] = None
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
-        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 only on overloaded CPUs)
-        self._adaptive_tier_idx = 0
+        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load).
+        # For Full AI in 1P auto mode, start directly at 480px (tier 1 + Auto-Dynamic Body ROI)
+        # for snappier responsiveness from frame 1 (strong CPUs still auto-promote to 640px).
+        self._adaptive_tier_idx = (
+            1 if (self.model_variant == "full" and self._adaptive_infer_enabled and self.max_players == 1) else 0
+        )
         self._infer_ms_ema: Optional[float] = None
         self._slow_streak = 0
         self._fast_streak = 0

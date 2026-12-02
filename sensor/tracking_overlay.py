@@ -565,14 +565,14 @@ class TrackingOverlay:
         if fill_w > 0:
             cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
 
+        pct_val = int(summ.get("learning_pct", 0))
         arm_s = f"Arm:{bones['upper_arm']:.0f}/{bones['forearm']:.0f}" if ("upper_arm" in bones and "forearm" in bones) else "Arm:..."
-        hand_s = f"Hand:{bones['hand']:.1f}cm" if "hand" in bones else "Hand:..."
         leg_s = f"Leg:{bones['thigh']:.0f}/{bones['calf']:.0f}" if ("thigh" in bones and "calf" in bones) else "Leg:..."
         gamma_s = f"Gam:{low_light_gamma:.2f}" if low_light_gamma < 0.96 else "Light:OK"
         pitch_s = f"Pitch:{camera_pitch_deg:+.1f}d" if abs(camera_pitch_deg) >= 0.5 else "Pitch:0d"
         lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean:0"
 
-        cv2.putText(frame, f"{arm_s} | {hand_s} | {leg_s}", (bx + 8, by + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"Body:{pct_val}% | {arm_s} | {leg_s}", (bx + 8, by + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
         cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}", (bx + 8, by + 63), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
         cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
 

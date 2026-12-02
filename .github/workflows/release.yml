@@ -84,6 +84,7 @@ jobs:
             exit 1
           }
           $requiredBundled = @(
+            "dist/LegacyPSCam/_internal/models/pose_landmarker_full.task",
             "dist/LegacyPSCam/_internal/models/pose_landmarker_lite.task",
             "dist/LegacyPSCam/_internal/tools/Legacy10.dll",
             "dist/LegacyPSCam/_internal/tools/Legacy10_x64.dll",

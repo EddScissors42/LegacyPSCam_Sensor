@@ -476,6 +476,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     phone_disconnect_since = None
     PHONE_RECONNECT_GRACE_S = 6.0
 
+    # Clear previous session's rotating body-cache disk snapshot (mirrors session_telemetry.csv lifecycle)
+    try:
+        from sensor.body_cache import SessionBodyCache
+        SessionBodyCache.clear_session_snapshot()
+    except Exception:
+        pass
+
     try:
         from sensor.session_logger import get_session_logger
         preset_name = str(config.get("tracking_preset", "balanced"))
@@ -882,17 +889,20 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         try:
             from sensor.session_logger import get_session_logger
             dur = round(time.time() - t_start_session, 2)
-            # Log ephemeral per-session body cache summary before discarding on session close
+            # Log & save rotating per-session body cache summary before discarding on session close
             for s_idx, slot in enumerate(tracker.slots[:max_players]):
                 bc = getattr(slot, "body_cache", None)
                 if bc is not None:
                     summ = bc.get_summary()
                     if summ.get("bones_cm"):
+                        if s_idx == 0:
+                            bc.save_session_snapshot(slot_index=s_idx)
                         get_session_logger().log_event(
                             "INFO",
                             "TRACKING",
-                            f"SessionBodyCache P{s_idx + 1} (ephemeral, cleared on close): "
-                            f"bones_cm={summ['bones_cm']}, room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
+                            f"SessionBodyCache P{s_idx + 1} (learned={summ.get('learning_pct', 0)}%): "
+                            f"bones_cm={summ['bones_cm']}, comp_h={summ.get('composite_height_m')}m, "
+                            f"room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
                         )
             get_session_logger().stop_telemetry_tracking({
                 "duration_s": dur,
