@@ -1513,6 +1513,65 @@ class TestTrackingMath(unittest.TestCase):
         out_px = s4.apply_pixel(px_fooled, frame_w=640, frame_h=480, dt=dt)
         self.assertGreater(out_px[6][0], 350, f"2D preview Left wrist must stay separated on left side: px={out_px[6][0]}")
 
+    def test_center_to_side_two_arm_sweeps_and_staccato_braking(self):
+        from sensor.pose_filters import AdaptiveSmoother
+
+        def _pose(el_l, wr_l, el_r, wr_r, conf=0.95):
+            j = [(0.0, 1.0, 2.0, conf) for _ in range(20)]
+            j[2] = (0.0, 1.50, 2.0, conf)
+            j[4] = (-0.19, 1.50, 2.0, conf)
+            j[8] = (0.19, 1.50, 2.0, conf)
+            j[5], j[6], j[7] = (*el_l, conf), (*wr_l, conf), (*wr_l, conf)
+            j[9], j[10], j[11] = (*el_r, conf), (*wr_r, conf), (*wr_r, conf)
+            return j
+
+        # 1) Frontal two-hand chest-center pose opening out to sides (e.g. Thumbs chorus/open/swim)
+        #    must NEVER falsely freeze either arm when both arms are visible & on own shoulder sides.
+        sm1 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        for _ in range(3):
+            sm1.apply(_pose((-0.24, 1.22, 1.95), (-0.22, 0.96, 1.90), (0.24, 1.22, 1.95), (0.22, 0.96, 1.90)), dt=1.0 / 30.0)
+        for step in range(8):
+            t = max(0.0, (step - 2) / 5.0)
+            el_l = (-0.11 - 0.28 * t, 1.26 + 0.16 * t, 1.85)
+            wr_l = (-0.05 - 0.55 * t, 1.32 + 0.14 * t, 1.72)
+            el_r = (0.11 + 0.28 * t, 1.26 + 0.16 * t, 1.85)
+            wr_r = (0.05 + 0.55 * t, 1.32 + 0.14 * t, 1.72)
+            out = sm1.apply(_pose(el_l, wr_l, el_r, wr_r), dt=1.0 / 30.0)
+            self.assertIsNone(sm1._entangled_arm, f"Chest-center open step={step} falsely froze arm")
+            if step >= 3:
+                self.assertAlmostEqual(out[6][0], wr_l[0], delta=0.04)
+                self.assertAlmostEqual(out[10][0], wr_r[0], delta=0.04)
+
+        # 2) Parallel two-arm center-to-side sweep (e.g. Thumbs pull / across) must NEVER freeze either arm
+        sm2 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        for _ in range(3):
+            sm2.apply(_pose((-0.16, 1.32, 1.82), (-0.04, 1.34, 1.75), (0.08, 1.32, 1.82), (0.10, 1.34, 1.78)), dt=1.0 / 30.0)
+        for step in range(1, 7):
+            t = step / 6.0
+            el_l = (-0.16 + 0.22 * t, 1.32, 1.82)
+            wr_l = (-0.04 + 0.42 * t, 1.34, 1.75)
+            el_r = (0.08 + 0.28 * t, 1.32, 1.82)
+            wr_r = (0.10 + 0.55 * t, 1.34, 1.78)
+            out = sm2.apply(_pose(el_l, wr_l, el_r, wr_r), dt=1.0 / 30.0)
+            self.assertIsNone(sm2._entangled_arm, f"Parallel center->side sweep step={step} falsely froze arm")
+            if step >= 2:
+                self.assertAlmostEqual(out[10][0], wr_r[0], delta=0.04)
+
+        # 3) Fast center-to-side sweep ending in an abrupt staccato stop must brake cleanly (< 1.5cm overshoot)
+        for fps in (30.0, 60.0):
+            dt = 1.0 / fps
+            sm3 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+            for _ in range(5):
+                sm3.apply(_pose((-0.30, 1.25, 1.90), (-0.45, 1.25, 1.85), (0.08, 1.25, 1.90), (-0.05, 1.25, 1.85)), dt=dt)
+            n_sw = max(3, int(round(0.18 * fps)))
+            max_over = 0.0
+            for k in range(1, n_sw + 5):
+                xr = -0.05 + 0.60 * min(1.0, k / float(n_sw))
+                out = sm3.apply(_pose((-0.30, 1.25, 1.90), (-0.45, 1.25, 1.85), (0.19 + (xr - 0.19) * 0.45, 1.25, 1.90), (xr, 1.25, 1.85)), dt=dt)
+                if k > n_sw:
+                    max_over = max(max_over, out[10][0] - xr)
+            self.assertLess(max_over, 0.015, f"Staccato stop overshoot too high at {fps} FPS: {max_over*100:.2f}cm")
+
     def test_coherent_rhythmic_taps_and_continuous_online_learning(self):
         import math
         from sensor.body_cache import SessionBodyCache

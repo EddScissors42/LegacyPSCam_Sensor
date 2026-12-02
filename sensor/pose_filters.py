@@ -288,6 +288,7 @@ class AdaptiveSmoother:
         self._entangled_anchor = None
         self._entangled_px_anchor = None
         self._entangle_unlock_streak = 0
+        self._just_unlocked_arm = None
         self._last_clean_arm_offsets = {}
         self._last_clean_px_arm_offsets = {}
         self._last_tick_swapped = False
@@ -317,6 +318,7 @@ class AdaptiveSmoother:
         self._entangled_anchor = None
         self._entangled_px_anchor = None
         self._entangle_unlock_streak = 0
+        self._just_unlocked_arm = None
         self._last_clean_arm_offsets = {}
         self._last_clean_px_arm_offsets = {}
         self._last_tick_swapped = False
@@ -389,6 +391,7 @@ class AdaptiveSmoother:
              the occluded arm never flickers between behind-the-back and the front arm.
         """
         self._last_tick_swapped = False
+        self._just_unlocked_arm = None
         prev = self.prev_joints
         if prev is None or len(joints) < 12 or len(prev) < 12:
             return joints
@@ -489,13 +492,25 @@ class AdaptiveSmoother:
             imp_r = own_r + 0.35 * (conf_l - conf_r) + 0.25 * (jump_r - jump_l) + 0.20 * z_back_r
             return "left" if imp_l >= imp_r else "right"
 
+        sh_l, sh_r = out[4], out[8]
+        # True cross-body elbow theft: an elbow moved closer to the OPPOSITE shoulder than its own shoulder
+        el_l_stolen = (_d3(out[5], sh_r) < _d3(out[5], sh_l) - 0.04) or (_dxy(out[5], sh_r) < _dxy(out[5], sh_l) - 0.04)
+        el_r_stolen = (_d3(out[9], sh_l) < _d3(out[9], sh_r) - 0.04) or (_dxy(out[9], sh_l) < _dxy(out[9], sh_r) - 0.04)
+        either_elbow_stolen = el_l_stolen or el_r_stolen
+        either_low_conf = min(conf_l, conf_r) < 0.70
+
         if self._entangled_arm is not None and self._entangled_anchor is not None:
             # Hysteresis unlock: stay anchored until arms cleanly separate in both XY and 3D
             # for 2 consecutive frames so occluded back arms never flicker onto the front arm.
             weak_conf = conf_l if self._entangled_arm == "left" else conf_r
-            double_still_collapsed = (el_sep < 0.28 and wr_sep < 0.26) or (el_sep_xy < 0.22 and wr_sep_xy < 0.22)
-            parallel_still_fused = (wr_sep_xy < 0.18 and el_sep_xy < 0.30 and f_dot > 0.55)
-            low_conf_still_glued = (wr_sep < 0.18 or el_sep < 0.18 or wr_sep_xy < 0.16 or el_sep_xy < 0.16) and weak_conf < 0.72
+            double_still_collapsed = (el_sep < 0.16 and wr_sep < 0.16) or (el_sep_xy < 0.14 and wr_sep_xy < 0.14)
+            parallel_still_fused = (
+                wr_sep_xy < 0.14
+                and el_sep_xy < 0.18
+                and f_dot > 0.70
+                and (weak_conf < 0.72 or either_elbow_stolen)
+            )
+            low_conf_still_glued = (wr_sep < 0.16 or el_sep < 0.16 or wr_sep_xy < 0.14 or el_sep_xy < 0.14) and weak_conf < 0.70
             if double_still_collapsed or parallel_still_fused or low_conf_still_glued:
                 self._entangle_unlock_streak = 0
                 _apply_anchor(self._entangled_arm)
@@ -504,24 +519,48 @@ class AdaptiveSmoother:
             if self._entangle_unlock_streak < 2:
                 _apply_anchor(self._entangled_arm)
                 return out
+            self._just_unlocked_arm = self._entangled_arm
             self._entangled_arm = None
             self._entangled_anchor = None
             self._entangled_px_anchor = None
             self._entangle_unlock_streak = 0
 
         # Trigger A: Geometric Double-Overlap in 3D OR camera XY
-        # Catches occluded back arms glued onto the visible front arm even if MediaPipe fabricates
-        # 25cm Z separation or fooled 0.85+ confidence. Never triggers on claps/X-cross (elbows >= 35cm apart).
+        # Catches occluded back arms glued onto the visible front arm (even with fooled 0.85+ conf),
+        # while NEVER freezing legitimate frontal two-hand chest poses (e.g. Thumbs chorus/open/swim,
+        # where elbows are 18-26cm apart on their own shoulder sides with high confidence).
         weak_side = None
-        if (el_sep < 0.26 and wr_sep < 0.24) or (el_sep_xy < 0.20 and wr_sep_xy < 0.20):
-            weak_side = _pick_impostor_side()
-        # Trigger B: Parallel-Forearm Fusion (wrists close in XY AND forearms pointing in the same direction)
-        # In real claps / fist-to-palm / X-cross, forearms converge in opposite directions (f_dot < 0.0)!
-        elif wr_sep_xy < 0.16 and el_sep_xy < 0.28 and f_dot > 0.62:
-            weak_side = _pick_impostor_side()
+        if either_low_conf:
+            if (el_sep < 0.20 and wr_sep < 0.18) or (el_sep_xy < 0.16 and wr_sep_xy < 0.16):
+                weak_side = _pick_impostor_side()
         else:
+            if (
+                ((el_sep < 0.14 and wr_sep < 0.14) or (el_sep_xy < 0.12 and wr_sep_xy < 0.12))
+                and (either_elbow_stolen or (el_sep < 0.09 and wr_sep < 0.09))
+            ):
+                weak_side = _pick_impostor_side()
+
+        # Trigger B: Parallel-Forearm Fusion (occluded or stolen arm glued parallel onto visible arm)
+        # Requires at least one occlusion/theft cue (low conf, elbow stolen across midline, or behind-torso
+        # Z-split where one elbow is behind torso >= 14cm behind the front elbow) so legitimate visible
+        # frontal parallel center-to-side sweeps (e.g. Thumbs pull / across) are NEVER frozen.
+        torso_z_ref = out[0][2] if len(out) > 0 else 2.0
+        behind_torso_z_split = (
+            abs(out[5][2] - out[9][2]) >= 0.14
+            and max(out[5][2], out[9][2]) > torso_z_ref + 0.04
+        )
+        if (
+            weak_side is None
+            and wr_sep_xy < 0.15
+            and el_sep_xy < 0.25
+            and f_dot > 0.65
+            and (either_low_conf or either_elbow_stolen or behind_torso_z_split)
+        ):
+            weak_side = _pick_impostor_side()
+
+        if weak_side is None:
             # Trigger C: Low-conf wrist/elbow theft (both 1-frame snap AND gradual multi-frame drift)
-            not_symmetric_clap = (el_sep_xy < 0.30 or f_dot > 0.35)
+            not_symmetric_clap = (el_sep_xy < 0.28 or f_dot > 0.35)
             close_hit = (wr_sep < 0.14 or el_sep < 0.14 or wr_sep_xy < 0.14 or el_sep_xy < 0.14)
             if close_hit and not_symmetric_clap:
                 disp_l = _d3(out[6], prev[6])
@@ -589,11 +628,15 @@ class AdaptiveSmoother:
             return joints
 
         prev_vel = self.prev_raw_vel or [(0.0, 0.0, 0.0)] * len(joints)
+        unlocked_ids = (
+            (5, 6, 7) if self._just_unlocked_arm == "left"
+            else ((9, 10, 11) if self._just_unlocked_arm == "right" else ())
+        )
         guarded = list(joints)
         for i, curr in enumerate(joints):
             # Whole-body translations are handled by the existing torso/calibrator
             # path.  Energy spikes are produced by a limb changing independently.
-            if i not in self.OCCLUDABLE_LIMB_JOINTS:
+            if i not in self.OCCLUDABLE_LIMB_JOINTS or i in unlocked_ids:
                 continue
             prev = self.prev_raw_joints[i]
             dx, dy, dz = curr[0] - prev[0], curr[1] - prev[1], curr[2] - prev[2]
@@ -789,9 +832,16 @@ class AdaptiveSmoother:
             rax_xy = (rvx - prvel[0]) * inv_dt
             ray_xy = (rvy - prvel[1]) * inv_dt
 
+            unlocked_arm_ids = (
+                (5, 6, 7) if self._just_unlocked_arm == "left"
+                else ((9, 10, 11) if self._just_unlocked_arm == "right" else ())
+            )
             is_glitch = (
-                (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
-                or i in self._kinematic_spike_joints
+                (i not in unlocked_arm_ids)
+                and (
+                    (i in EXTREMITY_JOINTS and disp > glitch_disp and hip_disp < 0.12)
+                    or i in self._kinematic_spike_joints
+                )
             )
             # If HandLeft(7)/HandRight(11) moves coherently with its own Wrist(6/10) during a fast arm swing
             # (within anatomical hand length <= 0.18m of the new wrist), do NOT stall the hand behind the wrist!
@@ -993,12 +1043,14 @@ class AdaptiveSmoother:
                         new_z = prev[2] + inst_vz * dt_sec
 
                     # Physical XY output acceleration ceiling:
-                    # - Unconfirmed light/medium twitches (<3.5 m/s) stay clamped at ~5.7g (56 m/s^2).
-                    # - Coherent fast swings & sharp attacks respect a ~12.7g (125 m/s^2) physical ceiling
-                    #   so 20-44g landmark snaps are blocked while genuine dance punches (5-11g) pass untouched.
+                    # - Unconfirmed light/medium UPWARD twitches (<3.5 m/s) stay clamped at ~5.7g (56 m/s^2).
+                    # - Active braking/stops (decelerating toward rest) and coherent fast swings respect the
+                    #   full ~17.8g physical ceiling so crisp staccato endpoints never coast/overshoot past stop.
+                    prev_out_vxy = math.hypot(povel[0], povel[1])
+                    is_braking_xy = (inst_vxy < prev_out_vxy * 0.95) or (raw_speed_xy < 0.35 and inst_vxy <= prev_out_vxy)
                     max_ax_xy = (
                         self.MAX_OUT_ACCEL_XY_UNCONF_MPS2
-                        if ((not xy_dir_coherent) and (not sharp_attack_xy) and raw_speed_xy < 3.5)
+                        if ((not xy_dir_coherent) and (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 3.5)
                         else self.MAX_OUT_ACCEL_XY_COH_MPS2
                     )
                     max_dv_xy = max_ax_xy * dt_sec
@@ -1012,7 +1064,12 @@ class AdaptiveSmoother:
                         new_x = prev[0] + inst_vx * dt_sec
                         new_y = prev[1] + inst_vy * dt_sec
 
-                    max_ax_z = self.MAX_OUT_ACCEL_Z_COH_MPS2 if z_dir_coherent else self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
+                    is_braking_z = abs(inst_vz) < abs(povel[2]) * 0.95
+                    max_ax_z = (
+                        self.MAX_OUT_ACCEL_Z_COH_MPS2
+                        if (z_dir_coherent or is_braking_z)
+                        else self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
+                    )
                     max_dv_z = max_ax_z * dt_sec
                     dvz_o = inst_vz - povel[2]
                     if abs(dvz_o) > max_dv_z:
