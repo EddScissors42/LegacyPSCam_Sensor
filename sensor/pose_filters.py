@@ -218,7 +218,7 @@ class AdaptiveSmoother:
     """
     REF_DT = 1.0 / 30.0
     VEL_DEADZONE = 0.010       # Backwards-compatible constant
-    VEL_DEADZONE_XY = 0.075    # m/s on filtered XY velocity (firm resting rigidity without hurting slow-ramp lag)
+    VEL_DEADZONE_XY = 0.055    # m/s on filtered XY velocity (smooth slow-move entry without stick-slip)
     VEL_DEADZONE_Z = 0.110     # m/s on filtered Z velocity (strong monocular Z stillness clamp)
     JITTER_RADIUS_XY = 0.015   # m: soft resting hysteresis radius (Kinect-grade stillness damping)
     JITTER_RADIUS_Z = 0.020    # m: soft resting hysteresis radius in Z
@@ -707,8 +707,8 @@ class AdaptiveSmoother:
         a_d_xy = self._cutoff_alpha(self.D_CUTOFF_XY, dt_sec)
         a_d_z = self._cutoff_alpha(self.D_CUTOFF_Z, dt_sec)
         min_fc_xy, min_fc_z = self._base_min_cutoffs()
-        # Firmer resting cutoff on extremities (wrists/hands/feet) for Kinect-grade stillness rigidity
-        ext_min_fc_xy = min(min_fc_xy, 1.15)
+        # Firmer resting cutoff on extremities (wrists/hands/feet), slightly smoother for slow moves (1.35 Hz)
+        ext_min_fc_xy = min(min_fc_xy, 1.35)
         ext_min_fc_z = min(min_fc_z, 0.65)
 
         # dt-scaled physical teleport guard (~10.5 m/s at 30 FPS = 0.35m/frame)
@@ -754,13 +754,18 @@ class AdaptiveSmoother:
 
         torso_z = joints[0][2] if len(joints) >= 20 else 2.0
 
-        # Precompute elbow raw XY velocities for anatomical coherence check in Jerk Sharp-Attack
+        # Precompute elbow & knee raw XY velocities for anatomical coherence check in Jerk Sharp-Attack
         elbow_vel_xy = {}
-        if len(joints) >= 12 and len(prev_raw_list) >= 12:
-            for e_idx in (5, 9):
-                evx = (joints[e_idx][0] - prev_raw_list[e_idx][0]) * inv_dt
-                evy = (joints[e_idx][1] - prev_raw_list[e_idx][1]) * inv_dt
-                elbow_vel_xy[e_idx] = (evx, evy, math.hypot(evx, evy), joints[e_idx][3])
+        if len(joints) >= 18 and len(prev_raw_list) >= 18:
+            for p_idx in (5, 9, 13, 17):
+                evx = (joints[p_idx][0] - prev_raw_list[p_idx][0]) * inv_dt
+                evy = (joints[p_idx][1] - prev_raw_list[p_idx][1]) * inv_dt
+                elbow_vel_xy[p_idx] = (evx, evy, math.hypot(evx, evy), joints[p_idx][3])
+        elif len(joints) >= 12 and len(prev_raw_list) >= 12:
+            for p_idx in (5, 9):
+                evx = (joints[p_idx][0] - prev_raw_list[p_idx][0]) * inv_dt
+                evy = (joints[p_idx][1] - prev_raw_list[p_idx][1]) * inv_dt
+                elbow_vel_xy[p_idx] = (evx, evy, math.hypot(evx, evy), joints[p_idx][3])
 
         smoothed = []
         output_joints = []
@@ -874,12 +879,12 @@ class AdaptiveSmoother:
                 fast_boost_z = (max(0.0, raw_speed_z - atk_z) * slope_z) if z_dir_coherent else 0.0
 
                 # Anatomical Jerk Sharp-Attack Boost (XY only — never touches monocular Z!):
-                # Opens alpha on the 1st frame of an intentional staccato snap/clap leaving TRUE rest
-                # (prev_rs_xy < 0.25 m/s) ONLY when jerk >= 450 m/s^3, high confidence (>= 0.65),
-                # and elbow moves coherently (never fires on light continuous waves or resting jitter).
+                # Opens alpha on the 1st frame of an intentional staccato snap/clap or snappy cha-cha/kick
+                # leaving TRUE rest (prev_rs_xy < 0.25 m/s) ONLY when jerk >= 450 m/s^3, high confidence
+                # (>= 0.65), and parent joint (elbow/knee) moves coherently.
                 sharp_attack_xy = False
                 if (
-                    i in self.HAND_WRIST_JOINTS
+                    (i in self.HAND_WRIST_JOINTS or i in self.ANKLE_FOOT_JOINTS)
                     and not xy_dir_coherent
                     and prev_rs_xy < 0.25
                     and raw_speed_xy >= self.JERK_ATTACK_MIN_SPEED_XY
@@ -887,13 +892,20 @@ class AdaptiveSmoother:
                 ):
                     jerk_xy = math.hypot(rax_xy - pracc[0], ray_xy - pracc[1]) * inv_dt
                     if jerk_xy >= self.JERK_ATTACK_XY_MPS3:
-                        e_idx = 5 if i in (6, 7) else 9
-                        ev_info = elbow_vel_xy.get(e_idx)
-                        elbow_coherent = False
-                        if ev_info is not None and ev_info[3] >= 0.55 and ev_info[2] >= 0.30:
+                        if i in (6, 7):
+                            p_idx = 5
+                        elif i in (10, 11):
+                            p_idx = 9
+                        elif i in (14, 15):
+                            p_idx = 13
+                        else:
+                            p_idx = 17
+                        ev_info = elbow_vel_xy.get(p_idx)
+                        parent_coherent = False
+                        if ev_info is not None and ev_info[3] >= 0.50 and ev_info[2] >= 0.28:
                             edot = (rvx * ev_info[0] + rvy * ev_info[1]) / (raw_speed_xy * ev_info[2])
-                            elbow_coherent = edot > 0.30
-                        if elbow_coherent or (raw_speed_xy >= 2.00 and curr[3] >= 0.80):
+                            parent_coherent = edot > 0.30
+                        if parent_coherent or (raw_speed_xy >= 2.00 and curr[3] >= 0.80):
                             sharp_attack_xy = True
                             fast_boost_xy += min(8.0, (jerk_xy - self.JERK_ATTACK_XY_MPS3) * 0.015)
 
@@ -903,15 +915,21 @@ class AdaptiveSmoother:
                 fc_xy = fc_base_xy + self.BETA_XY * eff_v_xy + fast_boost_xy
                 fc_z = fc_base_z + self.BETA_Z * eff_v_z + fast_boost_z
 
-                # Soft Kinect-style stillness jitter radius: strongly damps tiny micro-tremors (<15mm XY / <20mm Z)
-                # ONLY when stationary so resting hands stay rock-solid without hurting slow-ramp phase lag.
+                # C1-continuous Kinect stillness jitter blend: strongly damps micro-tremors (<15mm XY / <20mm Z)
+                # at rest while transitioning smoothly (zero stick-slip cliff!) into slow continuous moves (0.15-0.85 m/s).
                 if i in EXTREMITY_JOINTS:
                     d_xy_cur = math.hypot(dx, dy)
-                    if speed_hat_xy < 0.14 and raw_speed_xy < 0.50 and d_xy_cur < self.JITTER_RADIUS_XY:
-                        fc_xy *= 0.40 + 0.60 * (d_xy_cur / self.JITTER_RADIUS_XY)
+                    if d_xy_cur < self.JITTER_RADIUS_XY and speed_hat_xy < 0.18 and raw_speed_xy < 0.45:
+                        w_s = min(1.0, (0.18 - speed_hat_xy) / 0.12)
+                        w_r = min(1.0, (0.45 - raw_speed_xy) / 0.25)
+                        w_d = 1.0 - (d_xy_cur / self.JITTER_RADIUS_XY)
+                        fc_xy *= 1.0 - 0.60 * (w_s * w_r * w_d)
                     d_z_cur = abs(dz)
-                    if speed_hat_z < 0.18 and raw_speed_z < 0.55 and d_z_cur < self.JITTER_RADIUS_Z:
-                        fc_z *= 0.38 + 0.62 * (d_z_cur / self.JITTER_RADIUS_Z)
+                    if d_z_cur < self.JITTER_RADIUS_Z and speed_hat_z < 0.20 and raw_speed_z < 0.50:
+                        w_sz = min(1.0, (0.20 - speed_hat_z) / 0.12)
+                        w_rz = min(1.0, (0.50 - raw_speed_z) / 0.25)
+                        w_dz = 1.0 - (d_z_cur / self.JITTER_RADIUS_Z)
+                        fc_z *= 1.0 - 0.62 * (w_sz * w_rz * w_dz)
 
                 cap_xy = max_alpha_ext_xy if i in EXTREMITY_JOINTS else max_alpha_xy
                 cap_z = max_alpha_ext_z if i in EXTREMITY_JOINTS else max_alpha_xy

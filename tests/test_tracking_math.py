@@ -2163,6 +2163,67 @@ class TestTrackingMath(unittest.TestCase):
                 break
         self.assertTrue(switched, "Sustained >22% torso/shoulder shift for 30 frames must auto-reset cache")
 
+    def test_slow_move_c1_smoothness_and_knee_relative_foot_coasting(self):
+        """Verifies C1-continuous slow-move smoothness (no stick-slip) and knee-relative ankle/foot coasting on kicks/cha-cha."""
+        import math
+        from types import SimpleNamespace
+        import numpy as np
+        from sensor.player_slot import PlayerSlotState
+
+        # 1) Smooth slow hand sweep (0.35 m/s): C1 stillness blend must produce smooth velocity (|dv|/v < 0.35)
+        dt = 1.0 / 30.0
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+        xs = []
+        for k in range(25):
+            x = 0.35 * k * dt
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[8] = (0.20, 1.45, 2.0, 0.95)
+            pose[9] = (0.25 + x * 0.5, 1.25, 2.0, 0.95)
+            pose[10] = (0.25 + x, 1.15, 2.0, 0.95)
+            pose[11] = (0.32 + x, 1.15, 2.0, 0.95)
+            out = sm.apply(pose, dt=dt)
+            xs.append(out[11][0])
+        vels = [(xs[i] - xs[i - 1]) / dt for i in range(6, len(xs))]
+        dvs = [abs(vels[i] - vels[i - 1]) / max(0.15, abs(vels[i])) for i in range(1, len(vels))]
+        self.assertLess(max(dvs), 0.35, f"Slow move must be C1-smooth without stick-slip, got max |dv|/v={max(dvs):.2f}")
+
+        # 2) Knee-relative ankle/foot coasting: kicking foot momentarily occluded must NOT teleport straight down to floor
+        slot = PlayerSlotState(slot_index=0, cfg={"entry_confirm_frames": 1})
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        norm_lm = [SimpleNamespace(x=0.5, y=0.5, visibility=0.95, presence=0.95) for _ in range(33)]
+        norm_lm[11] = SimpleNamespace(x=0.42, y=0.35, visibility=0.95, presence=0.95)
+        norm_lm[12] = SimpleNamespace(x=0.58, y=0.35, visibility=0.95, presence=0.95)
+        norm_lm[23] = SimpleNamespace(x=0.45, y=0.58, visibility=0.95, presence=0.95)
+        norm_lm[24] = SimpleNamespace(x=0.55, y=0.58, visibility=0.95, presence=0.95)
+        world_lm = [SimpleNamespace(x=0.0, y=0.0, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+        world_lm[0] = SimpleNamespace(x=0.0, y=-0.70, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[11] = SimpleNamespace(x=-0.18, y=-0.45, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[12] = SimpleNamespace(x=0.18, y=-0.45, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[23] = SimpleNamespace(x=-0.12, y=0.0, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[24] = SimpleNamespace(x=0.12, y=0.0, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[25] = SimpleNamespace(x=-0.12, y=0.42, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[26] = SimpleNamespace(x=0.20, y=0.30, z=-0.15, visibility=0.95, presence=0.95)   # Raised right knee
+        world_lm[27] = SimpleNamespace(x=-0.12, y=0.82, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[28] = SimpleNamespace(x=0.45, y=0.35, z=-0.25, visibility=0.95, presence=0.95)   # Kicked right ankle (high/out!)
+        world_lm[32] = SimpleNamespace(x=0.52, y=0.35, z=-0.30, visibility=0.95, presence=0.95)   # Kicked right foot
+
+        _ext_2d = lambda nlm, fw, fh: {}
+        _mask_fn = lambda nlm, mw, mh: np.zeros((mh, mw), dtype=np.uint8)
+        pf1 = slot.process_detection(world_lm, norm_lm, None, frame, None, None, "disabled", _ext_2d, _mask_fn, dt, 320, 240, False)
+        self.assertIsNotNone(pf1)
+        ank_y_kicking = pf1.kinect_joints[18][1]
+
+        # Now occlude right ankle (vis=0.05) for 1 frame while knee stays visible -> must coast near kicked height, not drop ~40cm!
+        norm_occ = list(norm_lm)
+        norm_occ[28] = SimpleNamespace(x=0.5, y=0.5, visibility=0.05, presence=0.05)
+        pf2 = slot.process_detection(world_lm, norm_occ, None, frame, None, None, "disabled", _ext_2d, _mask_fn, dt, 320, 240, False)
+        self.assertIsNotNone(pf2)
+        self.assertLess(
+            abs(pf2.kinect_joints[18][1] - ank_y_kicking),
+            0.12,
+            f"Transiently occluded kicking ankle must coast near kicked height instead of teleporting to floor (before={ank_y_kicking:.2f}, after={pf2.kinect_joints[18][1]:.2f})",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

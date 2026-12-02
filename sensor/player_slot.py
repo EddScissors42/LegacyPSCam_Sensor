@@ -138,6 +138,8 @@ class PlayerSlotState:
         # Empty-room entry confirmation gate (prevents spinning fans/bedsheets from latching on 1-2 noisy frames)
         self._entry_confirm_streak: int = 0
         self._entry_prev_anchor: Optional[Tuple[float, float, float]] = None
+        # Short-term knee-relative ankle/foot coasting (prevents kicking/cha-cha feet from teleporting to floor)
+        self._last_leg_offsets: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], int]] = {}
 
     @property
     def is_currently_tracked(self) -> bool:
@@ -161,6 +163,7 @@ class PlayerSlotState:
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
+        self._last_leg_offsets.clear()
         if reset_identity:
             self.identity_profile.reset()
 
@@ -176,6 +179,7 @@ class PlayerSlotState:
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
+        self._last_leg_offsets.clear()
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -388,8 +392,11 @@ class PlayerSlotState:
         raw_ank_r = get_joint(RIGHT_ANKLE)
         raw_knee_l = get_joint(LEFT_KNEE)
         raw_knee_r = get_joint(RIGHT_KNEE)
-        left_leg_visible = raw_ank_l[3] >= 0.25
-        right_leg_visible = raw_ank_r[3] >= 0.25
+        # In full-body standing mode, accept fast kicking/cha-cha ankles down to 0.16 conf
+        # before falling back to knee-relative coasting (prevents raised feet teleporting to floor).
+        ank_thresh = 0.16 if (self.calibrator.is_calibrated and self.calibrator.calibration_tier == "full_body") else 0.25
+        left_leg_visible = raw_ank_l[3] >= ank_thresh
+        right_leg_visible = raw_ank_r[3] >= ank_thresh
         legs_visible = left_leg_visible and right_leg_visible
 
         thigh_len, calf_len = self.body_cache.get_leg_lengths(
@@ -397,33 +404,41 @@ class PlayerSlotState:
         )
         syn_leg_conf = 0.35
 
-        # Independent per-leg & per-segment synthesis: a single occluded ankle (e.g., kick or turn)
-        # never wipes out the opposite visible leg or a visible knee.
-        if left_leg_visible:
-            knee_l = raw_knee_l
-            ank_l = raw_ank_l
-            foot_l = get_joint(LEFT_FOOT_INDEX)
-        elif raw_knee_l[3] >= 0.25:
-            knee_l = raw_knee_l
-            ank_l = (knee_l[0], knee_l[1] + calf_len, knee_l[2], syn_leg_conf)
-            foot_l = (knee_l[0], knee_l[1] + calf_len + 0.05, knee_l[2] - 0.12, syn_leg_conf)
-        else:
-            knee_l = (hip_l[0], hip_l[1] + thigh_len, hip_l[2], syn_leg_conf)
-            ank_l = (hip_l[0], hip_l[1] + thigh_len + calf_len, hip_l[2], syn_leg_conf)
-            foot_l = (hip_l[0], hip_l[1] + thigh_len + calf_len + 0.05, hip_l[2] - 0.12, syn_leg_conf)
+        def _resolve_leg(side: str, is_vis: bool, hip_j, raw_knee_j, raw_ank_j, foot_mp_idx: int):
+            if is_vis:
+                kn = raw_knee_j
+                ak = raw_ank_j
+                ft = get_joint(foot_mp_idx)
+                a_off = (ak[0] - kn[0], ak[1] - kn[1], ak[2] - kn[2])
+                f_off = (ft[0] - ak[0], ft[1] - ak[1], ft[2] - ak[2])
+                if math.sqrt(a_off[0] ** 2 + a_off[1] ** 2 + a_off[2] ** 2) <= 0.70:
+                    self._last_leg_offsets[side] = (a_off, f_off, 0)
+                return kn, ak, ft
+            if raw_knee_j[3] >= 0.20:
+                kn = raw_knee_j
+                cached = self._last_leg_offsets.get(side)
+                if cached is not None and cached[2] < 6:
+                    a_off, f_off, miss = cached
+                    # Gently decay cached knee->ankle vector toward neutral vertical calf over ~200ms
+                    na_x = a_off[0] * 0.88
+                    na_y = a_off[1] * 0.88 + calf_len * 0.12
+                    na_z = a_off[2] * 0.88
+                    self._last_leg_offsets[side] = ((na_x, na_y, na_z), f_off, miss + 1)
+                    ak = (kn[0] + na_x, kn[1] + na_y, kn[2] + na_z, syn_leg_conf)
+                    ft = (ak[0] + f_off[0], ak[1] + f_off[1], ak[2] + f_off[2], syn_leg_conf)
+                    return kn, ak, ft
+                self._last_leg_offsets.pop(side, None)
+                ak = (kn[0], kn[1] + calf_len, kn[2], syn_leg_conf)
+                ft = (kn[0], kn[1] + calf_len + 0.05, kn[2] - 0.12, syn_leg_conf)
+                return kn, ak, ft
+            self._last_leg_offsets.pop(side, None)
+            kn = (hip_j[0], hip_j[1] + thigh_len, hip_j[2], syn_leg_conf)
+            ak = (hip_j[0], hip_j[1] + thigh_len + calf_len, hip_j[2], syn_leg_conf)
+            ft = (hip_j[0], hip_j[1] + thigh_len + calf_len + 0.05, hip_j[2] - 0.12, syn_leg_conf)
+            return kn, ak, ft
 
-        if right_leg_visible:
-            knee_r = raw_knee_r
-            ank_r = raw_ank_r
-            foot_r = get_joint(RIGHT_FOOT_INDEX)
-        elif raw_knee_r[3] >= 0.25:
-            knee_r = raw_knee_r
-            ank_r = (knee_r[0], knee_r[1] + calf_len, knee_r[2], syn_leg_conf)
-            foot_r = (knee_r[0], knee_r[1] + calf_len + 0.05, knee_r[2] - 0.12, syn_leg_conf)
-        else:
-            knee_r = (hip_r[0], hip_r[1] + thigh_len, hip_r[2], syn_leg_conf)
-            ank_r = (hip_r[0], hip_r[1] + thigh_len + calf_len, hip_r[2], syn_leg_conf)
-            foot_r = (hip_r[0], hip_r[1] + thigh_len + calf_len + 0.05, hip_r[2] - 0.12, syn_leg_conf)
+        knee_l, ank_l, foot_l = _resolve_leg("left", left_leg_visible, hip_l, raw_knee_l, raw_ank_l, LEFT_FOOT_INDEX)
+        knee_r, ank_r, foot_r = _resolve_leg("right", right_leg_visible, hip_r, raw_knee_r, raw_ank_r, RIGHT_FOOT_INDEX)
 
         raw_kinect = [
             hip_center,
