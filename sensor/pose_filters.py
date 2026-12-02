@@ -233,7 +233,7 @@ class AdaptiveSmoother:
     HAND_PERCUSSIVE_XY_UNCONF_MPS = 2.45  # m/s: unconfirmed 1-frame XY attack (blocks light-move twitches)
     HAND_PERCUSSIVE_Z_MPS = 1.00   # m/s: coherent frontal jab / hammer-flex Z attack (2-frame Z-coherent only!)
     FOOT_PERCUSSIVE_XY_MPS = 1.45  # m/s: coherent scissor-kick XY attack
-    FOOT_PERCUSSIVE_Z_MPS = 1.05   # m/s: coherent scissor-kick Z attack (2-frame Z-coherent only!)
+    FOOT_PERCUSSIVE_Z_MPS = 0.85   # m/s: coherent scissor-kick & skiing foot-lift Z attack (2-frame Z-coherent only!)
     HAND_WRIST_JOINTS = {6, 7, 10, 11}
     ANKLE_FOOT_JOINTS = {14, 15, 18, 19}
     # A pose sample can occasionally jump several decimetres when MediaPipe changes
@@ -698,7 +698,14 @@ class AdaptiveSmoother:
                 )
         return guarded
 
-    def apply(self, joints, dt=None, learned_hand_length=None, learned_foot_length=None):
+    def apply(
+        self,
+        joints,
+        dt=None,
+        learned_hand_length=None,
+        learned_foot_length=None,
+        learned_forearm_length=None,
+    ):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
             self.prev_joints = [tuple(j) for j in joints]
@@ -750,9 +757,10 @@ class AdaptiveSmoother:
         a_d_xy = self._cutoff_alpha(self.D_CUTOFF_XY, dt_sec)
         a_d_z = self._cutoff_alpha(self.D_CUTOFF_Z, dt_sec)
         min_fc_xy, min_fc_z = self._base_min_cutoffs()
-        # Firmer resting cutoff on extremities (wrists/hands/feet), slightly smoother for slow moves (1.35 Hz)
+        # Firmer resting cutoff on extremities (wrists/hands/feet), slightly crisper Z on ankles/feet for scissor kicks
         ext_min_fc_xy = min(min_fc_xy, 1.35)
         ext_min_fc_z = min(min_fc_z, 0.65)
+        foot_min_fc_z = min(min_fc_z, 0.82)
 
         # dt-scaled physical teleport guard (~10.5 m/s at 30 FPS = 0.35m/frame)
         glitch_disp = max(0.32, 0.35 * (dt_sec / self.REF_DT))
@@ -797,18 +805,27 @@ class AdaptiveSmoother:
 
         torso_z = joints[0][2] if len(joints) >= 20 else 2.0
 
-        # Precompute elbow & knee raw XY velocities for anatomical coherence check in Jerk Sharp-Attack
+        # Precompute elbow & knee raw XY velocities for anatomical coherence check in Jerk Sharp-Attack,
+        # and child wrist/ankle raw XY speeds for parent-child kinematic coupling (prevents elbow/knee lag
+        # from stretching forearms/calves during circular wheels, rapid flexes & skiing kicks).
         elbow_vel_xy = {}
-        if len(joints) >= 18 and len(prev_raw_list) >= 18:
-            for p_idx in (5, 9, 13, 17):
+        child_vel_xy = {}
+        if len(joints) >= 19 and len(prev_raw_list) >= 19:
+            for p_idx, c_idx in ((5, 6), (9, 10), (13, 14), (17, 18)):
                 evx = (joints[p_idx][0] - prev_raw_list[p_idx][0]) * inv_dt
                 evy = (joints[p_idx][1] - prev_raw_list[p_idx][1]) * inv_dt
                 elbow_vel_xy[p_idx] = (evx, evy, math.hypot(evx, evy), joints[p_idx][3])
+                cvx = (joints[c_idx][0] - prev_raw_list[c_idx][0]) * inv_dt
+                cvy = (joints[c_idx][1] - prev_raw_list[c_idx][1]) * inv_dt
+                child_vel_xy[p_idx] = (math.hypot(cvx, cvy), joints[c_idx][3])
         elif len(joints) >= 12 and len(prev_raw_list) >= 12:
-            for p_idx in (5, 9):
+            for p_idx, c_idx in ((5, 6), (9, 10)):
                 evx = (joints[p_idx][0] - prev_raw_list[p_idx][0]) * inv_dt
                 evy = (joints[p_idx][1] - prev_raw_list[p_idx][1]) * inv_dt
                 elbow_vel_xy[p_idx] = (evx, evy, math.hypot(evx, evy), joints[p_idx][3])
+                cvx = (joints[c_idx][0] - prev_raw_list[c_idx][0]) * inv_dt
+                cvy = (joints[c_idx][1] - prev_raw_list[c_idx][1]) * inv_dt
+                child_vel_xy[p_idx] = (math.hypot(cvx, cvy), joints[c_idx][3])
 
         smoothed = []
         output_joints = []
@@ -909,6 +926,12 @@ class AdaptiveSmoother:
                 eff_v_xy = max(0.0, max(speed_hat_xy, coh_speed_xy * 0.85) - self.VEL_DEADZONE_XY)
                 eff_v_z = max(0.0, max(speed_hat_z, coh_speed_z * 0.85) - self.VEL_DEADZONE_Z)
 
+                # Parent-child kinematic coupling: when a Wrist/Ankle is in a fast coherent swing,
+                # open its parent Elbow/Knee cutoff smoothly so forearms/calves never stretch out of phase.
+                c_info = child_vel_xy.get(i)
+                if c_info is not None and c_info[1] >= 0.55 and c_info[0] >= 1.25:
+                    eff_v_xy = max(eff_v_xy, (c_info[0] - 0.85) * 0.80)
+
                 # Instantaneous fast-attack boost:
                 # - On XY: opens early (1.40 m/s) for 2-frame coherent rhythmic punches/kicks, or above 2.45 m/s
                 #   for genuine fast swings (e.g. 6.0 m/s whip), while blocking 1-frame light-move twitches.
@@ -922,6 +945,10 @@ class AdaptiveSmoother:
                     atk_xy = self.FOOT_PERCUSSIVE_XY_MPS if xy_dir_coherent else self.HAND_PERCUSSIVE_XY_UNCONF_MPS
                     atk_z = self.FOOT_PERCUSSIVE_Z_MPS
                     slope_xy, slope_z = 3.2, 3.2
+                elif i in (5, 9, 13, 17):
+                    atk_xy = 1.65 if xy_dir_coherent else self.FAST_ATTACK_MPS
+                    atk_z = 1.45
+                    slope_xy, slope_z = 3.2, 2.4
                 else:
                     atk_xy, atk_z = self.FAST_ATTACK_MPS, 1.75
                     slope_xy, slope_z = 3.2, 2.2
@@ -960,7 +987,12 @@ class AdaptiveSmoother:
                             fast_boost_xy += min(8.0, (jerk_xy - self.JERK_ATTACK_XY_MPS3) * 0.015)
 
                 fc_base_xy = ext_min_fc_xy if i in EXTREMITY_JOINTS else min_fc_xy
-                fc_base_z = ext_min_fc_z if i in EXTREMITY_JOINTS else min_fc_z
+                if i in self.ANKLE_FOOT_JOINTS:
+                    fc_base_z = foot_min_fc_z
+                elif i in EXTREMITY_JOINTS:
+                    fc_base_z = ext_min_fc_z
+                else:
+                    fc_base_z = min_fc_z
 
                 fc_xy = fc_base_xy + self.BETA_XY * eff_v_xy + fast_boost_xy
                 fc_z = fc_base_z + self.BETA_Z * eff_v_z + fast_boost_z
@@ -1145,8 +1177,17 @@ class AdaptiveSmoother:
             next_trend.append((tvx, tvy, tvz))
             next_lead.append((lx, ly, lz))
 
-        # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
-        # damping from ever collapsing/stretching a hand beyond the dancer's learned palm length or detaching a foot.
+        # Post-smoothing anatomical Elbow->Wrist forearm tether + Wrist->Hand & Ankle->Foot tether:
+        # prevents decoupled EMA/lead/glitch damping from ever rubber-banding forearms (e.g. 22->35cm on fast wheels)
+        # or collapsing/stretching hands & feet beyond the dancer's learned proportions.
+        has_forearm_tether = (
+            learned_forearm_length is not None and 0.16 <= float(learned_forearm_length) <= 0.42
+        )
+        if has_forearm_tether:
+            lf = float(learned_forearm_length)
+            min_fore_tether = lf * 0.78
+            max_fore_tether = lf * 1.16
+
         if learned_hand_length is not None and 0.05 <= float(learned_hand_length) <= 0.15:
             lh = float(learned_hand_length)
             min_hand_tether = max(0.045, lh * 0.76)
@@ -1161,6 +1202,23 @@ class AdaptiveSmoother:
                     el, wr, hd = target_list[ei], target_list[wi], target_list[hi]
                     fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
                     f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
+                    if has_forearm_tether and 0.08 <= f_len <= 0.75:
+                        if f_len > max_fore_tether or f_len < min_fore_tether:
+                            target_f = max_fore_tether if f_len > max_fore_tether else min_fore_tether
+                            corr_f = (f_len - target_f) * 0.70
+                            inv_f = 1.0 / f_len
+                            ux_f, uy_f, uz_f = fdx * inv_f, fdy * inv_f, fdz * inv_f
+                            # Pull Elbow 55% toward Wrist (eliminating elbow lag) and Wrist 45% toward Elbow
+                            de = corr_f * 0.55
+                            dw = -corr_f * 0.45
+                            el = (el[0] + ux_f * de, el[1] + uy_f * de, el[2] + uz_f * de, el[3])
+                            wr = (wr[0] + ux_f * dw, wr[1] + uy_f * dw, wr[2] + uz_f * dw, wr[3])
+                            hd = (hd[0] + ux_f * dw, hd[1] + uy_f * dw, hd[2] + uz_f * dw, hd[3])
+                            target_list[ei] = el
+                            target_list[wi] = wr
+                            target_list[hi] = hd
+                            fdx, fdy, fdz = wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]
+                            f_len = math.sqrt(fdx * fdx + fdy * fdy + fdz * fdz)
                     if 0.06 <= f_len <= 0.65:
                         hdx, hdy, hdz = hd[0] - wr[0], hd[1] - wr[1], hd[2] - wr[2]
                         h_len = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)

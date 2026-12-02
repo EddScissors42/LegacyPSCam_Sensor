@@ -635,12 +635,13 @@ class PlayerSlotState:
         if bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
             kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
 
-        # 4.1 Smooth anatomical gestures (with learned palm & foot tether + percussive punch response)
+        # 4.1 Smooth anatomical gestures (with learned forearm, palm & foot tether + percussive punch response)
         smoothed_kinect = self.smoother.apply(
             kinect_space,
             dt=dt_infer,
             learned_hand_length=self.body_cache.get_hand_length(),
             learned_foot_length=self.body_cache.get_foot_length(),
+            learned_forearm_length=self.body_cache.get_bone_length("forearm"),
         )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection

@@ -2322,6 +2322,45 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(bgr_l.shape, (400, 640, 3))
         self.assertEqual(streamer._bgr_eye, "left")
 
+    def test_coupled_elbow_wrist_forearm_tether_on_circular_wheel(self):
+        """Fast circular arm wheels keep forearm rigidly near learned length (no 22->35cm rubber-band)."""
+        import math
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        l_fore = 0.265
+        max_fore_seen = 0.0
+        for k in range(36):
+            theta = (2.0 * math.pi * 1.4) * (k * dt)
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[2] = (0.0, 1.50, 2.0, 0.95)
+            j[4] = (-0.19, 1.50, 2.0, 0.95)
+            j[8] = (0.19, 1.50, 2.0, 0.95)
+            # Right elbow traces smaller circle, right wrist traces full wheel 26.5cm beyond elbow
+            ex = 0.19 + 0.14 * math.cos(theta)
+            ey = 1.22 + 0.12 * math.sin(theta)
+            ez = 1.88 - 0.05 * math.sin(theta)
+            wx = ex + l_fore * math.cos(theta + 0.35)
+            wy = ey + l_fore * math.sin(theta + 0.35)
+            wz = ez - 0.04 * math.cos(theta)
+            # Re-normalize exact forearm length in input
+            dx, dy, dz = wx - ex, wy - ey, wz - ez
+            d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            wx, wy, wz = ex + dx * (l_fore / d), ey + dy * (l_fore / d), ez + dz * (l_fore / d)
+            j[9] = (ex, ey, ez, 0.95)
+            j[10] = (wx, wy, wz, 0.95)
+            j[11] = (wx + (wx - ex) * 0.32, wy + (wy - ey) * 0.32, wz + (wz - ez) * 0.32, 0.95)
+            out = sm.apply(j, dt=dt, learned_hand_length=0.09, learned_forearm_length=l_fore)
+            if k >= 3:
+                f_out = math.dist(out[9][:3], out[10][:3])
+                max_fore_seen = max(max_fore_seen, f_out)
+        self.assertLess(
+            max_fore_seen,
+            l_fore * 1.19,
+            f"Forearm rubber-banded during fast circular wheel: {max_fore_seen*100:.1f}cm (expected <= {l_fore*119:.1f}cm)",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
