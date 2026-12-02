@@ -1909,6 +1909,15 @@ class TestTrackingMath(unittest.TestCase):
             "2-Bone IK must pull flipped/collapsed elbow back onto the natural anatomical triangle",
         )
 
+        # 3) Intentional high-confidence elbow rotation (e.g. circular arm sweep / rapid flex) must NEVER deadlock!
+        el_up = (0.20, 1.70, 2.00, 0.85)       # elbow raised upward (dist=0.30m)
+        wr_up = (0.46, 1.70, 2.00, 0.90)       # forearm horizontal (dist=0.26m)
+        up_pose = list(clean_pose)
+        up_pose[9], up_pose[10] = el_up, wr_up
+        out_up = ik.solve(up_pose, cache)
+        self.assertEqual(ik.last_solved_sides, (), "High-confidence intentional elbow rotation must never deadlock IK")
+        self.assertEqual(out_up[9][:3], el_up[:3])
+
     def test_debug_overlay_draws_auto_frame_face_square(self):
         """Debug overlay ([D]) renders a crisp square at the exact Auto-Frame Face (cx, cy) coordinate."""
         import numpy as np

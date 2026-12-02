@@ -272,10 +272,12 @@ class ArmTwoBoneIKSolver:
 
     def __init__(self) -> None:
         self._prev_pole: Dict[str, Tuple[float, float, float]] = {}
+        self._pole_flip_streak: Dict[str, int] = {}
         self.last_solved_sides: Tuple[str, ...] = ()
 
     def reset(self) -> None:
         self._prev_pole.clear()
+        self._pole_flip_streak.clear()
         self.last_solved_sides = ()
 
     @staticmethod
@@ -352,19 +354,40 @@ class ArmTwoBoneIKSolver:
             )
 
             # Healthy frame: update continuous pole vector memory and leave elbow untouched!
+            # IMPORTANT: Never treat a high-confidence elbow (el[3] >= 0.65) rotating in a circle
+            # or flexing upward as a pole flip, and use a 2-frame flip streak so intentional fast
+            # circular arm sweeps (`circle`) or flexes (`mugala`) can NEVER deadlock `prev_pole`!
             is_low_conf = el[3] < self.ANOMALY_ELBOW_CONF
             is_bone_broken = max_bone_err > self.BONE_ERR_TRIGGER
-            is_pole_flipped = (prev_pole is not None and pole_obs is not None and ext_ratio < 0.92 and pole_dot < self.POLE_FLIP_DOT_TRIGGER)
+            raw_pole_flipped = (
+                prev_pole is not None
+                and pole_obs is not None
+                and ext_ratio < 0.92
+                and pole_dot < self.POLE_FLIP_DOT_TRIGGER
+                and el[3] < 0.65
+            )
+            if raw_pole_flipped:
+                streak = self._pole_flip_streak.get(side, 0) + 1
+                self._pole_flip_streak[side] = streak
+                # Only treat as a 1-2 frame glitch; on 3rd consecutive frame accept the new intentional plane
+                is_pole_flipped = (streak <= 2)
+                if not is_pole_flipped and pole_obs is not None:
+                    self._prev_pole[side] = pole_obs
+                    self._pole_flip_streak[side] = 0
+            else:
+                self._pole_flip_streak[side] = 0
+                is_pole_flipped = False
 
             if not (is_low_conf or is_bone_broken or is_pole_flipped):
                 if el[3] >= self.HEALTHY_ELBOW_CONF and pole_obs is not None and 0.18 <= ext_ratio <= 0.94:
                     if prev_pole is None:
                         self._prev_pole[side] = pole_obs
                     else:
+                        # Responsive continuous pole tracking (0.55 new / 0.45 prev) for circular sweeps & fast flexes
                         blended = self._unit3(
-                            prev_pole[0] * 0.75 + pole_obs[0] * 0.25,
-                            prev_pole[1] * 0.75 + pole_obs[1] * 0.25,
-                            prev_pole[2] * 0.75 + pole_obs[2] * 0.25,
+                            prev_pole[0] * 0.45 + pole_obs[0] * 0.55,
+                            prev_pole[1] * 0.45 + pole_obs[1] * 0.55,
+                            prev_pole[2] * 0.45 + pole_obs[2] * 0.55,
                         )
                         if blended is not None:
                             self._prev_pole[side] = blended
