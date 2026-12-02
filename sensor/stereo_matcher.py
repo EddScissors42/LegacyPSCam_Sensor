@@ -300,31 +300,45 @@ class StereoDepthEngine:
 
             u_p = int(round(u_p_f))
             v_p = int(round(v_p_f))
+            is_arm_joint = j_id in (5, 6, 9, 10)
+            eff_p_sz = p_sz
 
             # Boundary safety check for patch
-            if u_p < p_sz or u_p >= w - p_sz or v_p < p_sz or v_p >= h - p_sz:
+            if u_p < eff_p_sz or u_p >= w - eff_p_sz or v_p < eff_p_sz or v_p >= h - eff_p_sz:
                 continue
 
-            patch = mono_pri[v_p - p_sz : v_p + p_sz + 1, u_p - p_sz : u_p + p_sz + 1]
-            # Texture / contrast gate: reject flat untextured surfaces (plain walls / solid shirts)
-            # where NCC + PyrLK disparity is ambiguous and prone to background-lock popping.
+            patch = mono_pri[v_p - eff_p_sz : v_p + eff_p_sz + 1, u_p - eff_p_sz : u_p + eff_p_sz + 1]
+            # Texture / contrast gate: reject flat untextured surfaces (plain walls / solid shirts).
+            # For elbows & wrists, fall back to a wider 19x19 patch to capture the skin<->shirt/edge border.
             if float(patch.std()) < 8.0:
-                continue
+                if is_arm_joint:
+                    wide_p_sz = max(eff_p_sz + 3, 9)
+                    if u_p >= wide_p_sz and u_p < w - wide_p_sz and v_p >= wide_p_sz and v_p < h - wide_p_sz:
+                        wide_patch = mono_pri[v_p - wide_p_sz : v_p + wide_p_sz + 1, u_p - wide_p_sz : u_p + wide_p_sz + 1]
+                        if float(wide_patch.std()) >= 6.5:
+                            patch = wide_patch
+                            eff_p_sz = wide_p_sz
+                        else:
+                            continue
+                    else:
+                        continue
+                else:
+                    continue
 
             # 2D Epipolar Search Band:
             # Right primary -> match in Left eye at u_l >= u_r, v_l = v_r + v_off
             # Left primary  -> match in Right eye at u_r <= u_l, v_r = v_l - v_off
             if is_left_primary:
-                u_s_start = max(0, u_p - max_d - p_sz)
-                u_s_end = min(w, u_p + p_sz + 1)
+                u_s_start = max(0, u_p - max_d - eff_p_sz)
+                u_s_end = min(w, u_p + eff_p_sz + 1)
                 v_s_center = v_p - v_off_int
             else:
-                u_s_start = max(0, u_p - p_sz)
-                u_s_end = min(w, u_p + max_d + p_sz + 1)
+                u_s_start = max(0, u_p - eff_p_sz)
+                u_s_end = min(w, u_p + max_d + eff_p_sz + 1)
                 v_s_center = v_p + v_off_int
 
-            v_s_start = max(0, v_s_center - p_sz - v_tol)
-            v_s_end = min(h, v_s_center + p_sz + v_tol + 1)
+            v_s_start = max(0, v_s_center - eff_p_sz - v_tol)
+            v_s_end = min(h, v_s_center + eff_p_sz + v_tol + 1)
 
             if (u_s_end - u_s_start) < patch.shape[1] or (v_s_end - v_s_start) < patch.shape[0]:
                 continue
@@ -359,13 +373,13 @@ class StereoDepthEngine:
                 if abs(denom_y) > 1e-5:
                     sub_dy = max(-0.5, min(0.5, (c_up - c_down) / denom_y))
 
-            u_s_final = float(u_s_start + mx + p_sz) + sub_dx
-            v_s_final = float(v_s_start + my + p_sz) + sub_dy
+            u_s_final = float(u_s_start + mx + eff_p_sz) + sub_dx
+            v_s_final = float(v_s_start + my + eff_p_sz) + sub_dy
 
             # Local ROI Pyramidal Lucas-Kanade sub-pixel refinement (avoids full-frame pyramid cost)
             u_s_int = int(round(u_s_final))
             v_s_int = int(round(v_s_final))
-            lk_r = p_sz + 2
+            lk_r = eff_p_sz + 2
             if (
                 u_p >= lk_r and u_p < w - lk_r and v_p >= lk_r and v_p < h - lk_r
                 and u_s_int >= lk_r and u_s_int < w - lk_r and v_s_int >= lk_r and v_s_int < h - lk_r
@@ -377,7 +391,7 @@ class StereoDepthEngine:
                 try:
                     pt_lk, st, _ = cv2.calcOpticalFlowPyrLK(
                         roi_p, roi_s, pt_center, pt_init,
-                        winSize=(p_sz * 2 + 1, p_sz * 2 + 1),
+                        winSize=(eff_p_sz * 2 + 1, eff_p_sz * 2 + 1),
                         maxLevel=1,
                         criteria=self._lk_criteria,
                         flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
@@ -390,6 +404,30 @@ class StereoDepthEngine:
                             v_s_final = float(v_s_int) + dlk_y
                 except Exception:
                     pass
+
+            # Bidirectional Left<->Right consistency check on arm joints to reject false wall/background locks
+            if is_arm_joint:
+                u_s_chk = int(round(u_s_final))
+                v_s_chk = int(round(v_s_final))
+                if (
+                    u_s_chk >= eff_p_sz and u_s_chk < w - eff_p_sz
+                    and v_s_chk >= eff_p_sz and v_s_chk < h - eff_p_sz
+                ):
+                    rev_patch = mono_sec[
+                        v_s_chk - eff_p_sz : v_s_chk + eff_p_sz + 1,
+                        u_s_chk - eff_p_sz : u_s_chk + eff_p_sz + 1,
+                    ]
+                    rev_half_x = max(24, min(max_d // 2, 48))
+                    bu0 = max(0, u_p - rev_half_x - eff_p_sz)
+                    bu1 = min(w, u_p + rev_half_x + eff_p_sz + 1)
+                    bv0 = max(0, v_p - 2 - eff_p_sz)
+                    bv1 = min(h, v_p + 2 + eff_p_sz + 1)
+                    if (bu1 - bu0) >= rev_patch.shape[1] and (bv1 - bv0) >= rev_patch.shape[0]:
+                        corr_b = cv2.matchTemplate(mono_pri[bv0:bv1, bu0:bu1], rev_patch, cv2.TM_CCOEFF_NORMED)
+                        _, max_b, _, loc_b = cv2.minMaxLoc(corr_b)
+                        u_back = float(bu0 + loc_b[0] + eff_p_sz)
+                        if max_b < 0.45 or abs(u_back - float(u_p)) > 2.0:
+                            continue
 
             # Patch and PyrLK reference were centered on integer pixel (u_p, v_p), so compute
             # disparity and vertical epipolar residual against (float(u_p), float(v_p)) to avoid +-0.5 px bias.

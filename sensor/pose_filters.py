@@ -1746,8 +1746,10 @@ class SkeletonCalibrator:
         self._head_z_ema = None         # Stabilized monocular Head Z (prevents Just Dance face box zoom breathing)
         self._scale_samples = 0         # Progressive upright full-body scale refinement count
         self._stereo_lean_z_ema = 0.0   # Smoothed forward/backward torso lean (shoulders Z - hips Z)
+        self._last_raw_torso_z = None   # Persistent torso stereo Z reference for express wrist-only ticks
         self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}  # Soft temporal Z correction for elbows/wrists
         self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}        # 2-frame consistency gate against single-frame pops
+        self._stereo_limb_hold = {5: 0, 6: 0, 9: 0, 10: 0}          # 0.5s stereo->mono bias hold across plain shirts
         self.camera_pitch_rad = 0.0     # Auto-estimated camera tilt angle (rad) for gravity/floor leveling
         self._pitch_samples = []        # Upright standing pitch buffer (median-filtered, locked after ~40 frames)
 
@@ -1764,8 +1766,10 @@ class SkeletonCalibrator:
         self._head_z_ema = None
         self._scale_samples = 0
         self._stereo_lean_z_ema = 0.0
+        self._last_raw_torso_z = None
         self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}
         self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}
+        self._stereo_limb_hold = {5: 0, 6: 0, 9: 0, 10: 0}
         self.camera_pitch_rad = 0.0
         self._pitch_samples = []
 
@@ -2036,6 +2040,7 @@ class SkeletonCalibrator:
                                 lower_zs.append(cz_f)
             if torso_zs:
                 raw_torso_z = float(np.median(torso_zs))
+                self._last_raw_torso_z = raw_torso_z
                 # Clamp stereo baseline into Kinect v1's valid Just Dance play-zone [1.75m, 3.40m]:
                 # Real Kinect v1 rejects/delays lobby recognition below ~1.65m, while bedrooms with
                 # wide-angle PS4 Camera often measure 1.1m-1.6m physically.
@@ -2063,18 +2068,21 @@ class SkeletonCalibrator:
             self._stereo_lean_z_ema *= 0.90
 
         # Soft temporal stereo Z-fusion for Elbows(5,9) & Wrists(6,10) during frontal arm thrusts:
-        # requires high stereo confidence (>=0.72), anatomical reach bounds [-0.68..+0.45m],
+        # requires L<->R verified stereo confidence (>=0.72), anatomical reach bounds [-0.68..+0.45m],
         # strict coherence against MediaPipe monocular Z (<=0.30m to reject wall locks),
-        # and 2 consecutive coherent frames before nudging (zero popping on single-frame outliers).
+        # and persists the learned Stereo->Mono Z bias for up to 15 frames (~0.5s) across plain shirts
+        # or cadenced express wrist ticks (preventing 15 Hz streak deadlock).
+        ref_torso_z = raw_torso_z if raw_torso_z is not None else self._last_raw_torso_z
         for j_limb in (5, 6, 9, 10):
             accepted = False
-            if stereo_depths and raw_torso_z is not None and j_limb in stereo_depths:
+            rejected_outlier = False
+            if stereo_depths and ref_torso_z is not None and j_limb in stereo_depths:
                 _, _, lz, lconf = stereo_depths[j_limb]
                 # Allow stereo arm rescue (lconf >= 0.52) when primary-eye visibility is degraded (< 0.52)
                 is_rescued = joints[j_limb][3] < 0.52
                 min_lconf = 0.52 if is_rescued else 0.72
                 if lconf >= min_lconf and 0.6 <= lz <= 4.5:
-                    rel_stereo_dz = float(lz) - raw_torso_z
+                    rel_stereo_dz = float(lz) - ref_torso_z
                     if -0.68 <= rel_stereo_dz <= 0.45:
                         rel_mono_dz = (joints[j_limb][2] - origin_z) * scale * depth_gain
                         diff_z = rel_stereo_dz - rel_mono_dz
@@ -2082,16 +2090,30 @@ class SkeletonCalibrator:
                         if abs(diff_z) <= max_diff_z:
                             accepted = True
                             self._stereo_limb_streak[j_limb] += 1
+                            self._stereo_limb_hold[j_limb] = 15
                             req_streak = 1 if is_rescued else 2
                             if self._stereo_limb_streak[j_limb] >= req_streak:
-                                gain_corr = 0.45 if is_rescued else 0.32
-                                target_corr = float(np.clip(diff_z * gain_corr, -0.14 if is_rescued else -0.10, 0.14 if is_rescued else 0.10))
+                                gain_corr = 0.45
+                                max_corr = 0.16
+                                target_corr = float(np.clip(diff_z * gain_corr, -max_corr, max_corr))
                                 prev_c = self._stereo_limb_corr[j_limb]
                                 step_c = max(-0.024, min(0.024, target_corr - prev_c))
-                                self._stereo_limb_corr[j_limb] = prev_c + 0.32 * step_c
+                                self._stereo_limb_corr[j_limb] = prev_c + 0.35 * step_c
+                        else:
+                            rejected_outlier = True
+                    else:
+                        rejected_outlier = True
             if not accepted:
-                self._stereo_limb_streak[j_limb] = 0
-                self._stereo_limb_corr[j_limb] *= 0.85
+                if rejected_outlier:
+                    self._stereo_limb_streak[j_limb] = 0
+                    self._stereo_limb_hold[j_limb] = 0
+                    self._stereo_limb_corr[j_limb] *= 0.85
+                elif self._stereo_limb_hold[j_limb] > 0:
+                    self._stereo_limb_hold[j_limb] -= 1
+                    self._stereo_limb_corr[j_limb] *= 0.965
+                else:
+                    self._stereo_limb_streak[j_limb] = 0
+                    self._stereo_limb_corr[j_limb] *= 0.85
 
         # Persist smoothed stereo baseline even when a frame misses stereo triangulation
         # (fixes ±0.70m single-frame Z teleports back to default baseline_z_m=2.2m!)

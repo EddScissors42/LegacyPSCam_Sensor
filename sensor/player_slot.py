@@ -505,6 +505,27 @@ class PlayerSlotState:
             )
             if skip_stereo_this_frame:
                 stereo_bg_mask = self._cached_stereo_bg_mask
+                # Express 30 Hz wrist-only stereo triangulation (~0.10 ms, zero-copy on identity rectify):
+                # keeps frontal jab/punch Z metric even while full torso + SGBM are cadenced at 15 Hz.
+                try:
+                    mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+                    is_left_pri = str(primary_eye or "right").strip().lower() == "left"
+                    if is_left_pri:
+                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                    else:
+                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
+                    joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
+                    joints_2d_wrists = {
+                        j_id: joints_2d_all[j_id]
+                        for j_id in (6, 10)
+                        if j_id in joints_2d_all
+                    }
+                    if joints_2d_wrists:
+                        stereo_depths = stereo_engine.triangulate_sparse_joints(
+                            rect_left_frame, rect_right_frame, joints_2d_wrists, primary_eye=primary_eye
+                        )
+                except Exception:
+                    stereo_depths = None
             else:
                 try:
                     mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr

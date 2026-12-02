@@ -2614,6 +2614,149 @@ class TestTrackingMath(unittest.TestCase):
             sm.apply(j, dt=dt)
             self.assertEqual(len(sm._rear_occ_anchor), 0)
 
+    def test_stereo_adaptive_wrist_patch_and_lr_consistency(self):
+        """Adaptive 19x19 fallback recovers smooth-center wrists, while L<->R consistency rejects false background locks."""
+        import numpy as np
+        from sensor.stereo_matcher import StereoDepthEngine
+
+        h, w = 400, 640
+        rng = np.random.RandomState(7)
+        right = np.full((h, w, 3), 120, dtype=np.uint8)
+        left = np.full((h, w, 3), 120, dtype=np.uint8)
+
+        # Wrist 6 at (300, 200) in right eye: flat 13x13 center (std=0), rich border at radius 7..9 px
+        # Shifted by exact disparity d=20 px in left eye (320, 200)
+        border_tex = rng.randint(20, 240, (21, 21), dtype=np.uint8)
+        border_tex[4:17, 4:17] = 128  # 13x13 center is completely flat (std=0.0)
+        for ch in range(3):
+            right[190:211, 290:311, ch] = border_tex
+            left[190:211, 310:331, ch] = border_tex
+
+        # Wrist 10 at (180, 200) in right eye: weak noisy copy of a patch that actually belongs to u_r=165!
+        # Left eye has the clean patch at u_l=205 (so forward match from 180 lands on 205,
+        # but reverse match from 205 in left eye locks onto the exact copy at 165 in right eye -> |165-180|=15 > 2px!)
+        pat = rng.randint(30, 230, (13, 13), dtype=np.uint8)
+        weak_pat = (pat.astype(np.float32) * 0.7 + rng.randint(0, 50, (13, 13))).clip(0, 255).astype(np.uint8)
+        for ch in range(3):
+            right[194:207, 174:187, ch] = weak_pat
+            right[194:207, 159:172, ch] = pat
+            left[194:207, 199:212, ch] = pat
+
+        eng = StereoDepthEngine()
+        res = eng.triangulate_sparse_joints(
+            left, right, {6: (300.0, 200.0, 0.92), 10: (180.0, 200.0, 0.92)}, primary_eye="right"
+        )
+        self.assertIn(6, res, "Adaptive 19x19 wrist patch must recover smooth-center wrist with textured border")
+        expected_z = (eng.calibrator.fx * eng.baseline_m) / 20.0
+        self.assertAlmostEqual(res[6][2], expected_z, delta=0.12)
+        self.assertNotIn(10, res, "Bidirectional L<->R check must reject ambiguous false background lock")
+
+    def test_stereo_limb_z_bias_persists_across_plain_shirt_and_express_ticks(self):
+        """Continuous Stereo->Mono Z bias activates across alternating full/express ticks and survives plain-shirt misses."""
+        from sensor.pose_filters import SkeletonCalibrator
+
+        cal = SkeletonCalibrator(target_height_m=1.75)
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints[0] = (0.0, 0.0, 0.0, 0.95)     # HipCenter
+        joints[2] = (0.0, -0.50, 0.0, 0.95)   # ShoulderCenter
+        joints[3] = (0.0, -0.75, 0.0, 0.95)   # Head
+        joints[4] = (-0.20, -0.45, 0.0, 0.95)
+        joints[6] = (-0.25, -0.35, -0.06, 0.92)  # MediaPipe underestimates frontal jab Z (-6 cm)
+        joints[8] = (0.20, -0.45, 0.0, 0.95)
+        joints[14] = (-0.10, 0.85, 0.0, 0.95)
+        joints[18] = (0.10, 0.85, 0.0, 0.95)
+        cal.calibrate(joints, legs_visible=True, hips_visible=True)
+
+        # Alternate full-torso stereo ticks and express wrist-only ticks (true wrist is 26 cm forward of torso!)
+        full_stereo = {
+            0: (0.0, 0.0, 2.00, 0.85),
+            2: (0.0, 0.5, 2.00, 0.85),
+            6: (-0.25, 0.35, 1.74, 0.85),
+        }
+        express_wrist = {6: (-0.25, 0.35, 1.74, 0.85)}
+        for k in range(10):
+            cal.transform(joints, stereo_depths=(full_stereo if k % 2 == 0 else express_wrist))
+
+        self.assertGreaterEqual(cal._stereo_limb_streak[6], 8, "Express wrist ticks must never deadlock streak")
+        bias_before_miss = cal._stereo_limb_corr[6]
+        self.assertLess(bias_before_miss, -0.04, f"Stereo limb bias must pull frontal jab forward, got {bias_before_miss:.4f}")
+
+        # 6 consecutive plain-shirt frames with stereo_depths=None must retain >= 75% of learned Stereo->Mono bias
+        for _ in range(6):
+            cal.transform(joints, stereo_depths=None)
+        self.assertGreaterEqual(
+            abs(cal._stereo_limb_corr[6]),
+            abs(bias_before_miss) * 0.75,
+            f"Stereo->Mono bias decayed too fast across plain shirt: {cal._stereo_limb_corr[6]:.4f} vs {bias_before_miss:.4f}",
+        )
+
+    def test_express_wrist_stereo_runs_on_cadenced_load_ticks(self):
+        """Under load (infer_ms_ema > 26ms), odd stereo ticks still triangulate wrists {6, 10} while skipping torso/SGBM."""
+        import numpy as np
+        from sensor.player_slot import PlayerSlotState
+
+        class _LM:
+            def __init__(self, x, y, z=0.0, v=0.95):
+                self.x, self.y, self.z, self.visibility, self.presence = x, y, z, v, v
+
+        class _MockCal:
+            def rectify(self, l, r):
+                return l, r
+
+        class _MockStereo:
+            def __init__(self):
+                self.calibrator = _MockCal()
+                self.calls = []
+                self.sgbm_calls = 0
+
+            def triangulate_sparse_joints(self, rl, rr, joints_2d, primary_eye="right"):
+                self.calls.append(set(joints_2d.keys()))
+                return {j: (0.0, 0.0, 2.0, 0.85) for j in joints_2d}
+
+            def compute_confirmed_background_mask_cached(self, *args, **kwargs):
+                self.sgbm_calls += 1
+                return None
+
+        slot = PlayerSlotState(slot_index=0, cfg={"stereo_depth_gate_enabled": True})
+        slot.calibrator.stereo_baseline_z = 2.0
+        slot._stereo_tick = 0  # Next tick will be 1 (odd -> skip_stereo_this_frame=True under load)
+
+        norm_lm = [_LM(0.5, 0.5) for _ in range(33)]
+        world_lm = [_LM(0.0, 0.0, 0.0) for _ in range(33)]
+        world_lm[0] = _LM(0.0, -0.75, 0.0)
+        world_lm[11], world_lm[12] = _LM(-0.2, -0.45, 0.0), _LM(0.2, -0.45, 0.0)
+        world_lm[23], world_lm[24] = _LM(-0.1, 0.0, 0.0), _LM(0.1, 0.0, 0.0)
+        world_lm[27], world_lm[28] = _LM(-0.1, 0.85, 0.0), _LM(0.1, 0.85, 0.0)
+
+        frame_bgr = np.zeros((400, 640, 3), dtype=np.uint8)
+        frame_left = np.zeros((400, 640), dtype=np.uint8)
+        mock_stereo = _MockStereo()
+
+        def _extract_2d(_lm, _w, _h):
+            return {j: (320.0, 200.0, 0.95) for j in (0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 14, 16, 18)}
+
+        def _build_mask(*args, **kwargs):
+            return np.zeros((240, 320), dtype=np.uint8)
+
+        slot.process_detection(
+            world_lm,
+            norm_lm,
+            None,
+            frame_bgr,
+            frame_left,
+            mock_stereo,
+            "sparse_metric",
+            _extract_2d,
+            _build_mask,
+            1.0 / 30.0,
+            640,
+            400,
+            infer_ms_ema=28.0,
+        )
+        self.assertEqual(len(mock_stereo.calls), 1)
+        self.assertEqual(mock_stereo.calls[0], {6, 10}, f"Odd load tick must triangulate only wrists {{6, 10}}, got {mock_stereo.calls[0]}")
+        self.assertEqual(mock_stereo.sgbm_calls, 0, "Odd load tick must skip SGBM background mask")
+
 
 if __name__ == "__main__":
     unittest.main()
