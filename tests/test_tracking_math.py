@@ -1083,34 +1083,57 @@ class TestTrackingMath(unittest.TestCase):
     def test_zero_lag_kinematic_lead_and_reversal_brake(self):
         import math
 
-        dt = 1.0 / 30.0
+        # 1) High-FPS (60 FPS): lead filter must be 100% active and track strictly ahead of 0ms baseline
+        dt_60 = 1.0 / 60.0
         s_lead = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=20.0)
         s_base = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
 
-        # 1) Continuous 1.2 m/s sweep: lead filter must track strictly ahead of 0ms baseline
         lead_x = base_x = 0.0
-        for k in range(20):
-            x = 1.2 * k * dt
+        for k in range(36):
+            x = 1.2 * k * dt_60
             pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
             pose[8] = (0.20, 1.45, 2.0, 0.95)
             pose[9] = (x - 0.25, 1.20, 2.0, 0.95)
             pose[10] = (x - 0.10, 1.10, 2.0, 0.95)
             pose[11] = (x, 1.10, 2.0, 0.95)
-            out_l = s_lead.apply(pose, dt=dt)
-            out_b = s_base.apply(pose, dt=dt)
+            out_l = s_lead.apply(pose, dt=dt_60)
+            out_b = s_base.apply(pose, dt=dt_60)
             lead_x = out_l[11][0]
             base_x = out_b[11][0]
-        self.assertGreater(lead_x, base_x + 0.010, f"Lead must advance fast sweep: lead={lead_x:.3f}, base={base_x:.3f}")
+        self.assertGreater(s_lead._last_effective_lead_sec, 0.018)
+        self.assertGreater(lead_x, base_x + 0.010, f"Lead must advance 60 FPS sweep: lead={lead_x:.3f}, base={base_x:.3f}")
 
-        # 2) Instant reversal: lead must brake immediately with no wild overshoot
+        # 2) Instant reversal at 60 FPS: slew-smoothed lead must brake cleanly without wild overshoot
+        # (over 2x 16.7ms frames = 1x 33.3ms Kinect tick, physical deceleration reverses cleanly below peak_x)
         rev_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
-        peak_x = 1.2 * 19 * dt
+        peak_x = 1.2 * 35 * dt_60
         rev_pose[8] = (0.20, 1.45, 2.0, 0.95)
         rev_pose[9] = (peak_x - 0.30, 1.20, 2.0, 0.95)
         rev_pose[10] = (peak_x - 0.15, 1.10, 2.0, 0.95)
         rev_pose[11] = (peak_x - 0.05, 1.10, 2.0, 0.95)
-        out_rev = s_lead.apply(rev_pose, dt=dt)
-        self.assertLessEqual(out_rev[11][0], peak_x + 0.005, "Lead must brake immediately on reversal without overshoot")
+        out_rev1 = s_lead.apply(rev_pose, dt=dt_60)
+        self.assertLessEqual(out_rev1[11][0], peak_x + 0.012, "Lead must brake cleanly on 1st 60 FPS reversal tick")
+        rev_pose2 = list(rev_pose)
+        rev_pose2[10] = (peak_x - 0.20, 1.10, 2.0, 0.95)
+        rev_pose2[11] = (peak_x - 0.10, 1.10, 2.0, 0.95)
+        out_rev2 = s_lead.apply(rev_pose2, dt=dt_60)
+        self.assertLessEqual(out_rev2[11][0], peak_x, "Lead must reverse strictly below peak within 1 Kinect tick (33ms)")
+
+        # 3) Low-FPS (30 FPS real inference): lead must auto-taper to 0ms (zero sawtooth reversals!)
+        dt_30 = 1.0 / 30.0
+        s_30 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=14.0)
+        s_30_base = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+        for k in range(15):
+            x = 1.4 * k * dt_30
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose[8] = (0.20, 1.45, 2.0, 0.95)
+            pose[9] = (x - 0.25, 1.20, 2.0, 0.95)
+            pose[10] = (x - 0.10, 1.10, 2.0, 0.95)
+            pose[11] = (x, 1.10, 2.0, 0.95)
+            out_30 = s_30.apply(pose, dt=dt_30)
+            out_30_b = s_30_base.apply(pose, dt=dt_30)
+        self.assertAlmostEqual(s_30._last_effective_lead_sec, 0.0, delta=1e-6)
+        self.assertAlmostEqual(out_30[11][0], out_30_b[11][0], delta=1e-5)
 
     def test_spin_occlusion_inferred_and_leg_guards(self):
         import math
@@ -1909,6 +1932,127 @@ class TestTrackingMath(unittest.TestCase):
         )
         # Exact center crosshair at (320, 144) must be painted bright amber (50, 225, 255)
         self.assertGreater(int(out[144, 320, 2]), 200, "Face Frame debug crosshair/square must render at exact (cx, cy)")
+
+    def test_buscando_tracking_fixes_xy_ceiling_adaptive_roi_and_sgbm_backoff(self):
+        """Verifies Buscando diagnosis fixes: physical XY accel ceiling, adaptive 320->384->480 recovery + Auto-ROI, and SGBM CPU backoff."""
+        import math
+        from types import SimpleNamespace
+        import numpy as np
+        from sensor.pose_tracker import PoseTracker
+        from sensor.player_slot import PlayerSlotState
+
+        # 1) Physical XY coherent acceleration ceiling (~12.7g = 125 m/s^2) blocks 35g snaps while preserving real 8g punches
+        dt = 1.0 / 30.0
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+        p_rest = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p_rest[8] = (0.20, 1.45, 2.0, 0.95)
+        p_rest[9] = (0.35, 1.25, 2.0, 0.95)
+        p_rest[10] = (0.45, 1.15, 2.0, 0.95)
+        p_rest[11] = (0.52, 1.15, 2.0, 0.95)
+        prev_out = sm.apply(p_rest, dt=dt)
+        prev_out = sm.apply(p_rest, dt=dt)
+        # Build a 2-frame coherent fast snap exceeding 25g (250 m/s^2)
+        p_fast1 = list(p_rest)
+        p_fast1[9] = (0.48, 1.25, 2.0, 0.95)
+        p_fast1[10] = (0.62, 1.15, 2.0, 0.95)
+        p_fast1[11] = (0.69, 1.15, 2.0, 0.95)
+        out1 = sm.apply(p_fast1, dt=dt)
+        v1 = (out1[10][0] - prev_out[10][0]) / dt
+        p_fast2 = list(p_fast1)
+        p_fast2[9] = (0.65, 1.25, 2.0, 0.95)
+        p_fast2[10] = (0.98, 1.15, 2.0, 0.95)  # +0.36m in 33ms -> raw ~10.8 m/s (huge spike)
+        p_fast2[11] = (1.06, 1.15, 2.0, 0.95)
+        out2 = sm.apply(p_fast2, dt=dt)
+        v2 = (out2[10][0] - out1[10][0]) / dt
+        acc_xy_g = abs(v2 - v1) / dt / 9.81
+        self.assertLessEqual(
+            acc_xy_g,
+            18.4,
+            f"Physical XY coherent accel ceiling must cap impossible bursts <= ~17.8g, got {acc_xy_g:.1f}g",
+        )
+
+        # 2) Adaptive 1P width recovers 320 -> 384 -> 480 under realistic 26ms / 23ms load + auto-enables Dynamic Body ROI
+        tr = PoseTracker.__new__(PoseTracker)
+        tr.max_players = 1
+        tr.INFER_MAX_W = 640
+        tr.cfg = {"dynamic_body_roi_enabled": False}
+        tr._adaptive_infer_enabled = True
+        tr._ADAPTIVE_WIDTH_TIERS = (640, 480, 384, 320)
+        tr._adaptive_tier_idx = 3  # Trapped at 320px
+        tr._infer_ms_ema = 26.0
+        tr._slow_streak = 0
+        tr._fast_streak = 0
+        tr._roi_miss_streak = 0
+        tr._roi_box = None
+
+        # Create realistic centered dancer landmarks for ROI test
+        lm_mock = [SimpleNamespace(x=0.50, y=0.50, visibility=0.95, presence=0.95) for _ in range(33)]
+        lm_mock[0] = SimpleNamespace(x=0.50, y=0.22, visibility=0.95, presence=0.95)
+        lm_mock[11] = SimpleNamespace(x=0.42, y=0.35, visibility=0.95, presence=0.95)
+        lm_mock[12] = SimpleNamespace(x=0.58, y=0.35, visibility=0.95, presence=0.95)
+        lm_mock[27] = SimpleNamespace(x=0.45, y=0.82, visibility=0.95, presence=0.95)
+        lm_mock[28] = SimpleNamespace(x=0.55, y=0.82, visibility=0.95, presence=0.95)
+        tr.slots = [SimpleNamespace(last_norm_landmarks=lm_mock)]
+
+        # At tier 3 (320px), Dynamic Body ROI MUST auto-activate even with dynamic_body_roi_enabled=False
+        roi_320 = tr._compute_dynamic_body_roi()
+        self.assertIsNotNone(roi_320, "Dynamic Body ROI must auto-activate when adaptive tier <= 480px")
+        self.assertLess(roi_320[2] - roi_320[0], 0.90, "Auto-ROI must zoom into dancer instead of full wide walls")
+
+        # Under 26.0ms CPU load (< 27.0ms threshold), 320px must recover to 384px in 30 frames
+        for _ in range(32):
+            w_cur = tr._update_adaptive_infer_width(26.0)
+        self.assertEqual(w_cur, 384, f"320px must recover to 384px at 26ms CPU, got {w_cur}")
+
+        # Under 23.0ms CPU load (< 24.5ms threshold), 384px must recover to 480px once EMA settles + 30 streak frames
+        for _ in range(42):
+            w_cur = tr._update_adaptive_infer_width(23.0)
+        self.assertEqual(w_cur, 480, f"384px must recover to 480px at 23ms CPU, got {w_cur}")
+
+        # At tier 0 (640px) with dynamic_body_roi_enabled=False, ROI stays off (full frame)
+        tr._adaptive_tier_idx = 0
+        self.assertIsNone(tr._compute_dynamic_body_roi())
+
+        # 3) SGBM Depth-Gate CPU backoff: cadence stretches at >26ms and pauses at >30ms
+        recorded_cadences = []
+
+        class _DummyStereo:
+            class _Calib:
+                def rectify(self, l, r):
+                    return l, r
+
+            calibrator = _Calib()
+
+            def triangulate_sparse_joints(self, rl, rr, j2d, primary_eye="right"):
+                return {j: (0.0, 0.0, 2.1, 0.90) for j in (0, 1, 2, 4, 8, 12, 16)}
+
+            def compute_confirmed_background_mask_cached(self, rl, rr, **kwargs):
+                recorded_cadences.append(kwargs.get("cadence"))
+                return None
+
+        slot = PlayerSlotState(slot_index=0, cfg={"stereo_depth_gate_enabled": True, "stereo_depth_gate_cadence": 6, "entry_confirm_frames": 1})
+        world_lm = [SimpleNamespace(x=0.0, y=0.0, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+        world_lm[11] = SimpleNamespace(x=-0.18, y=-0.35, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[12] = SimpleNamespace(x=0.18, y=-0.35, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[23] = SimpleNamespace(x=-0.12, y=0.05, z=0.0, visibility=0.95, presence=0.95)
+        world_lm[24] = SimpleNamespace(x=0.12, y=0.05, z=0.0, visibility=0.95, presence=0.95)
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        frame_l = np.zeros((240, 320), dtype=np.uint8)
+        dummy_stereo = _DummyStereo()
+
+        def _ext_2d(nlm, fw, fh):
+            return {j: (fw // 2, fh // 2, 0.95) for j in (0, 1, 2, 4, 8, 12, 16)}
+
+        def _mask_fn(nlm, mw, mh):
+            return np.zeros((mh, mw), dtype=np.uint8)
+
+        # Normal CPU (20ms) -> cadence 6
+        slot.process_detection(world_lm, lm_mock, None, frame, frame_l, dummy_stereo, "sparse_metric", _ext_2d, _mask_fn, 1.0 / 30.0, 320, 240, False, infer_ms_ema=20.0)
+        # Tight CPU (27.5ms) -> cadence stretched >= 18
+        slot.process_detection(world_lm, lm_mock, None, frame, frame_l, dummy_stereo, "sparse_metric", _ext_2d, _mask_fn, 1.0 / 30.0, 320, 240, False, infer_ms_ema=27.5)
+        # Overloaded CPU (31.5ms) -> SGBM paused (not called)
+        slot.process_detection(world_lm, lm_mock, None, frame, frame_l, dummy_stereo, "sparse_metric", _ext_2d, _mask_fn, 1.0 / 30.0, 320, 240, False, infer_ms_ema=31.5)
+        self.assertEqual(recorded_cadences, [6, 18], f"Expected SGBM cadences [6, 18] (and paused at 31.5ms), got {recorded_cadences}")
 
 
 if __name__ == "__main__":

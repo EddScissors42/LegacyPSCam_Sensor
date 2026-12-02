@@ -704,21 +704,32 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 except Exception:
                     pass
 
-            # Skip OpenCV overlay & imshow when tracking window is minimized, and throttle to 4 Hz
-            # when hidden behind fullscreen Just Dance (not foreground and not PiP always-on-top),
-            # recovering +8-12 ms/frame so Lite/Full AI sustains >= 30 FPS above Legacy10's pacer.
+            # Report pure tracking + IPC CPU latency (MediaPipe + stereo + Arm Surgery + filters + bridge IPC,
+            # strictly excluding camera arrival wait and optional HD preview rendering) so foreground preview
+            # overhead never starves 1P MediaPipe down to 320x200 px before switching to fullscreen Just Dance.
+            tracking_cpu_ms = (time.perf_counter() - t_loop_cpu_start) * 1000.0
+            tracker.report_loop_cpu_ms(tracking_cpu_ms)
+
+            # Skip OpenCV overlay & imshow when tracking window is minimized, and throttle heavily (~0.67 Hz
+            # lightweight refresh using already-scaled display_frame) when hidden behind fullscreen Just Dance
+            # (not foreground and not PiP always-on-top) to eliminate 4 Hz (+20 ms) frame-pacer stutters.
             if not window_hwnd:
                 window_hwnd = _find_window_hwnd(window_name)
             should_render_preview = False
+            is_bg_preview = False
             if not is_window_minimized(window_hwnd):
                 if overlay.pip_mode or not is_window_background(window_hwnd):
                     should_render_preview = True
                 else:
                     now_prev = time.perf_counter()
-                    if (now_prev - _last_bg_preview_ts) >= 0.25:
+                    if (now_prev - _last_bg_preview_ts) >= 1.50:
                         _last_bg_preview_ts = now_prev
                         should_render_preview = True
-            if should_render_preview:
+                        is_bg_preview = True
+            if should_render_preview and is_bg_preview:
+                # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
+                cv2.imshow(window_name, display_frame)
+            elif should_render_preview:
                 # Independent HD UI canvas that follows the *window* aspect (never stretching text/HUD).
                 # When the camera image aspect changes (e.g. phone rotated), resize the window to match
                 # the image aspect so the video fills the window cleanly without black borders.
@@ -828,11 +839,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         )
 
                 cv2.imshow(window_name, display_frame)
-
-            # Report full active loop CPU (MediaPipe + stereo + filters + IPC + preview, excluding camera wait)
-            # so adaptive 1P resolution/silhouette protection reliably holds >= 30 FPS above Legacy10's 33ms pacer.
-            loop_cpu_ms = (time.perf_counter() - t_loop_cpu_start) * 1000.0
-            tracker.report_loop_cpu_ms(loop_cpu_ms)
 
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord('q'), ord('Q')):  # ESC or Q

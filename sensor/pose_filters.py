@@ -244,8 +244,10 @@ class AdaptiveSmoother:
     UNCONFIRMED_LIMB_Z_MPS = 2.35
     CONFIRMED_LIMB_Z_MPS = 5.2
     # Output acceleration limiter (Kinect-grade physical rigidity for Legacy Lab CurrentEnergyFactor):
-    # caps unconfirmed/noisy 1-frame acceleration bursts while leaving coherent punches, kicks & fast swings untouched.
+    # caps unconfirmed/noisy 1-frame acceleration bursts (~5.7g XY / ~3.4g Z) and enforces a physical
+    # upper ceiling (~17.8g XY / ~6.8g Z) so 20-44g landmark snaps never pass while real 6 m/s whips stay intact.
     MAX_OUT_ACCEL_XY_UNCONF_MPS2 = 56.0  # ~5.7g cap on unconfirmed light/medium XY twitches
+    MAX_OUT_ACCEL_XY_COH_MPS2 = 175.0    # ~17.8g physical ceiling on coherent fast XY swings & sharp attacks
     MAX_OUT_ACCEL_Z_UNCONF_MPS2 = 33.4   # ~3.4g cap on unconfirmed 1-frame monocular Z snaps
     MAX_OUT_ACCEL_Z_COH_MPS2 = 66.7      # ~6.8g physical ceiling on sustained coherent Z punches/kicks
     LEAD_SEC_DEFAULT = 0.000   # Default 0ms: 2nd-order Holt trend already cancels lag without force spikes
@@ -253,6 +255,11 @@ class AdaptiveSmoother:
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
     LEAD_MAX_DISP_XY = 0.045   # m: hard cap on XY feedforward projection
     LEAD_MAX_DISP_Z = 0.028    # m: hard cap on Z feedforward projection
+    LEAD_FULL_FPS_DT = 0.021   # s (~47.6 FPS): full feedforward lead enabled only on true high-FPS inference
+    LEAD_ZERO_FPS_DT = 0.026   # s (~38.5 FPS): auto-tapers feedforward lead to 0ms at <=38 FPS (zero sawtooth)
+    LEAD_SLEW_ALPHA = 0.50     # Smooth ON/OFF slew factor for feedforward lead vector
+    LEAD_MAX_STEP_XY = 0.012   # m/tick: max single-frame XY lead transition step (blocks reversal sawtooth spikes)
+    LEAD_MAX_STEP_Z = 0.008    # m/tick: max single-frame Z lead transition step
     OCCLUDABLE_LIMB_JOINTS = {5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19}
     # 360° Spin Continuity (shoulder yaw angular-velocity tracker)
     SPIN_YAW_VEL_RPS = 2.2     # rad/s (~126 deg/s) triggers spin continuity
@@ -291,6 +298,9 @@ class AdaptiveSmoother:
         self._yaw_vel_rps = 0.0
         self._spin_hold_sec = 0.0
         self._last_spin_active = False
+        self._dt_ema = None
+        self._prev_lead = None
+        self._last_effective_lead_sec = 0.0
 
     def reset(self):
         self.prev_joints = None
@@ -317,6 +327,9 @@ class AdaptiveSmoother:
         self._yaw_vel_rps = 0.0
         self._spin_hold_sec = 0.0
         self._last_spin_active = False
+        self._dt_ema = None
+        self._prev_lead = None
+        self._last_effective_lead_sec = 0.0
 
     def _update_spin_state(self, joints, dt_sec: float) -> tuple[bool, bool]:
         """
@@ -652,6 +665,9 @@ class AdaptiveSmoother:
             self.prev_raw_acc_xy = [(0.0, 0.0) for _ in joints]
             self.prev_out_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.trend_vel = [(0.0, 0.0, 0.0) for _ in joints]
+            self._prev_lead = [(0.0, 0.0, 0.0) for _ in joints]
+            self._dt_ema = None
+            self._last_effective_lead_sec = 0.0
             self.last_time = now
             self._update_spin_state(joints, self.REF_DT)
             # Seed clean arm-offset cache on initial frame if both arms start cleanly separated
@@ -714,6 +730,27 @@ class AdaptiveSmoother:
         prev_racc_list = self.prev_raw_acc_xy if (self.prev_raw_acc_xy and len(self.prev_raw_acc_xy) == len(joints)) else [(0.0, 0.0)] * len(joints)
         prev_ovel_list = self.prev_out_vel if (self.prev_out_vel and len(self.prev_out_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
         trend_vel_list = self.trend_vel if (self.trend_vel and len(self.trend_vel) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+        prev_lead_list = self._prev_lead if (self._prev_lead and len(self._prev_lead) == len(joints)) else [(0.0, 0.0, 0.0)] * len(joints)
+
+        # Live inference cadence EMA: feedforward Velocity-Lead is ONLY active when real inference
+        # sustains high FPS (>= 48 FPS -> 100%, tapering smoothly to 0ms at <= 38 FPS) so 28-32 FPS
+        # laptops never suffer +/-15-38g feedforward sawtooth reversals.
+        if self._dt_ema is None:
+            self._dt_ema = dt_sec
+        else:
+            self._dt_ema = 0.88 * self._dt_ema + 0.12 * dt_sec
+        if self.latency_lead_sec > 1e-4:
+            fps_scale = max(
+                0.0,
+                min(
+                    1.0,
+                    (self.LEAD_ZERO_FPS_DT - self._dt_ema) / max(1e-6, self.LEAD_ZERO_FPS_DT - self.LEAD_FULL_FPS_DT),
+                ),
+            )
+            lead_sec = self.latency_lead_sec * fps_scale
+        else:
+            lead_sec = 0.0
+        self._last_effective_lead_sec = lead_sec
 
         torso_z = joints[0][2] if len(joints) >= 20 else 2.0
 
@@ -732,8 +769,8 @@ class AdaptiveSmoother:
         next_raw_acc_xy = []
         next_out_vel = []
         next_trend = []
-        lead_sec = self.latency_lead_sec
-        for i, (curr, prev, prev_raw, pvel, prvel, pracc, povel, tvel) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_racc_list, prev_ovel_list, trend_vel_list)):
+        next_lead = []
+        for i, (curr, prev, prev_raw, pvel, prvel, pracc, povel, tvel, plead) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_racc_list, prev_ovel_list, trend_vel_list, prev_lead_list)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
@@ -772,6 +809,7 @@ class AdaptiveSmoother:
                     is_occluded = True
 
             lx = ly = lz = 0.0
+            target_lx = target_ly = target_lz = 0.0
             new_conf = curr[3]
 
             if is_glitch or is_occluded:
@@ -936,17 +974,25 @@ class AdaptiveSmoother:
                         inst_vz = math.copysign(max_catchup_z, inst_vz)
                         new_z = prev[2] + inst_vz * dt_sec
 
-                    if (not xy_dir_coherent) and (not sharp_attack_xy) and raw_speed_xy < 3.5:
-                        max_dv_xy = self.MAX_OUT_ACCEL_XY_UNCONF_MPS2 * dt_sec
-                        dvx_o = inst_vx - povel[0]
-                        dvy_o = inst_vy - povel[1]
-                        dv_xy_mag = math.hypot(dvx_o, dvy_o)
-                        if dv_xy_mag > max_dv_xy and dv_xy_mag > 1e-6:
-                            sc_a = max_dv_xy / dv_xy_mag
-                            inst_vx = povel[0] + dvx_o * sc_a
-                            inst_vy = povel[1] + dvy_o * sc_a
-                            new_x = prev[0] + inst_vx * dt_sec
-                            new_y = prev[1] + inst_vy * dt_sec
+                    # Physical XY output acceleration ceiling:
+                    # - Unconfirmed light/medium twitches (<3.5 m/s) stay clamped at ~5.7g (56 m/s^2).
+                    # - Coherent fast swings & sharp attacks respect a ~12.7g (125 m/s^2) physical ceiling
+                    #   so 20-44g landmark snaps are blocked while genuine dance punches (5-11g) pass untouched.
+                    max_ax_xy = (
+                        self.MAX_OUT_ACCEL_XY_UNCONF_MPS2
+                        if ((not xy_dir_coherent) and (not sharp_attack_xy) and raw_speed_xy < 3.5)
+                        else self.MAX_OUT_ACCEL_XY_COH_MPS2
+                    )
+                    max_dv_xy = max_ax_xy * dt_sec
+                    dvx_o = inst_vx - povel[0]
+                    dvy_o = inst_vy - povel[1]
+                    dv_xy_mag = math.hypot(dvx_o, dvy_o)
+                    if dv_xy_mag > max_dv_xy and dv_xy_mag > 1e-6:
+                        sc_a = max_dv_xy / dv_xy_mag
+                        inst_vx = povel[0] + dvx_o * sc_a
+                        inst_vy = povel[1] + dvy_o * sc_a
+                        new_x = prev[0] + inst_vx * dt_sec
+                        new_y = prev[1] + inst_vy * dt_sec
 
                     max_ax_z = self.MAX_OUT_ACCEL_Z_COH_MPS2 if z_dir_coherent else self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
                     max_dv_z = max_ax_z * dt_sec
@@ -962,9 +1008,10 @@ class AdaptiveSmoother:
                 tvy = tvel[1] + a_t_xy * (inst_vy - tvel[1])
                 tvz = (tvel[2] * 0.5) if (i in self._kinematic_spike_z_joints) else (tvel[2] + a_t_z * (inst_vz - tvel[2]))
 
-                # Feedforward Zero-Lag Kinematic Lead (+20ms default, strictly outside feedback state):
-                # neutralizes USB camera + MediaPipe latency delta vs hardware Kinect v1 during
-                # coherent continuous motion, with instant brake on reversals and 0 lead at rest.
+                # Feedforward Zero-Lag Kinematic Lead (high-FPS gated & slew-smoothed outside feedback state):
+                # neutralizes USB camera + MediaPipe latency delta vs hardware Kinect v1 during coherent
+                # high-FPS motion (>= 48 FPS), with slew-rate smoothing so ON/OFF transitions never inject sawtooth spikes.
+                target_lx = target_ly = target_lz = 0.0
                 if lead_sec > 1e-4 and new_conf >= 0.40:
                     tv_new_xy = math.hypot(tvx, tvy)
                     inst_xy = math.hypot(inst_vx, inst_vy)
@@ -972,16 +1019,47 @@ class AdaptiveSmoother:
                         coh_xy = (inst_vx * tvel[0] + inst_vy * tvel[1]) / (inst_xy * tv_xy_mag)
                         if coh_xy > 0.45:
                             ramp_xy = min(1.0, (tv_new_xy - self.LEAD_MIN_SPEED_XY) / 0.50) * min(1.0, (coh_xy - 0.45) / 0.55)
-                            lx = tvx * lead_sec * ramp_xy
-                            ly = tvy * lead_sec * ramp_xy
-                            l_mag = math.hypot(lx, ly)
+                            target_lx = tvx * lead_sec * ramp_xy
+                            target_ly = tvy * lead_sec * ramp_xy
+                            l_mag = math.hypot(target_lx, target_ly)
                             if l_mag > self.LEAD_MAX_DISP_XY:
                                 sc_l = self.LEAD_MAX_DISP_XY / l_mag
-                                lx *= sc_l
-                                ly *= sc_l
+                                target_lx *= sc_l
+                                target_ly *= sc_l
                     if abs(tvz) > self.LEAD_MIN_SPEED_Z and abs(tvel[2]) > 0.12 and (inst_vz * tvel[2]) > 0.0:
                         ramp_z = min(1.0, (abs(tvz) - self.LEAD_MIN_SPEED_Z) / 0.55)
-                        lz = max(-self.LEAD_MAX_DISP_Z, min(self.LEAD_MAX_DISP_Z, tvz * lead_sec * 0.75 * ramp_z))
+                        target_lz = max(-self.LEAD_MAX_DISP_Z, min(self.LEAD_MAX_DISP_Z, tvz * lead_sec * 0.75 * ramp_z))
+                lx, ly, lz = target_lx, target_ly, target_lz
+
+            # Slew-smooth feedforward lead transitions (including fast brake on reversal, smooth decay on stop/low-FPS)
+            plx, ply, plz = plead
+            if (lx != 0.0 or ly != 0.0 or lz != 0.0) or (plx != 0.0 or ply != 0.0 or plz != 0.0):
+                reversing_xy = (
+                    (target_lx == 0.0 and target_ly == 0.0)
+                    and (
+                        (plx * rvx + ply * rvy < 0.0)
+                        or (plx * (new_x - prev[0]) + ply * (new_y - prev[1]) < 0.0)
+                    )
+                )
+                slew_a = 0.85 if reversing_xy else self.LEAD_SLEW_ALPHA
+                max_step_xy = 0.022 if reversing_xy else self.LEAD_MAX_STEP_XY
+                dlx = slew_a * (lx - plx)
+                dly = slew_a * (ly - ply)
+                dlz = slew_a * (lz - plz)
+                step_xy = math.hypot(dlx, dly)
+                if step_xy > max_step_xy and step_xy > 1e-6:
+                    sc_s = max_step_xy / step_xy
+                    dlx *= sc_s
+                    dly *= sc_s
+                if abs(dlz) > self.LEAD_MAX_STEP_Z:
+                    dlz = math.copysign(self.LEAD_MAX_STEP_Z, dlz)
+                lx = plx + dlx
+                ly = ply + dly
+                lz = plz + dlz
+                if abs(lx) < 1e-4 and abs(ly) < 1e-4 and target_lx == 0.0 and target_ly == 0.0:
+                    lx = ly = 0.0
+                if abs(lz) < 1e-4 and target_lz == 0.0:
+                    lz = 0.0
 
             smoothed.append((new_x, new_y, new_z, new_conf))
             output_joints.append((new_x + lx, new_y + ly, new_z + lz, new_conf))
@@ -990,6 +1068,7 @@ class AdaptiveSmoother:
             next_raw_acc_xy.append((0.0, 0.0) if (is_glitch or is_occluded) else (rax_xy, ray_xy))
             next_out_vel.append(((new_x - prev[0]) * inv_dt, (new_y - prev[1]) * inv_dt, (new_z - prev[2]) * inv_dt))
             next_trend.append((tvx, tvy, tvz))
+            next_lead.append((lx, ly, lz))
 
         # Post-smoothing anatomical Wrist->Hand & Ankle->Foot tether: prevents decoupled EMA/lead/glitch
         # damping from ever collapsing/stretching a hand beyond the dancer's learned palm length or detaching a foot.
@@ -1069,6 +1148,7 @@ class AdaptiveSmoother:
         self.prev_raw_acc_xy = next_raw_acc_xy
         self.prev_out_vel = next_out_vel
         self.trend_vel = next_trend
+        self._prev_lead = next_lead
         return output_joints
 
     def apply_pixel(self, pixel_joints, frame_w=640, frame_h=480, dt=None):

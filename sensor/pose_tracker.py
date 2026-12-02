@@ -376,9 +376,10 @@ class PoseTracker:
 
     def report_loop_cpu_ms(self, loop_cpu_ms: float) -> int:
         """
-        Reports true end-to-end active frame CPU time from tracking_session (MediaPipe + stereo +
-        filters + bridge IPC + preview overlay, strictly excluding camera arrival wait) so adaptive
-        1P scaling protects >= 30 FPS against Legacy10's 33.33ms pacer without starving on preview load.
+        Reports pure tracking + IPC active CPU latency from tracking_session (MediaPipe + stereo +
+        Arm Surgery + filters + bridge IPC, strictly excluding camera wait and preview rendering)
+        so adaptive 1P scaling protects >= 30 FPS against Legacy10's 33.33ms pacer without letting
+        foreground preview load starve neural resolution down to 320x200 px.
         """
         self._external_loop_timing = True
         return self._update_adaptive_infer_width(loop_cpu_ms)
@@ -387,7 +388,7 @@ class PoseTracker:
         """
         Adapts 1P MediaPipe input width (640 -> 480 -> 384 -> 320) when active frame CPU latency
         approaches the 33.33ms Kinect v1 tick budget, preventing below-30-FPS staircasing while
-        preserving the user's chosen silhouette mode (never silently downgrading AI Mask to geometric).
+        using realistic per-tier recovery thresholds so loaded laptops never stay trapped at 320px.
         """
         if not self._adaptive_infer_enabled or self.max_players >= 2:
             return self.INFER_MAX_W
@@ -399,7 +400,12 @@ class PoseTracker:
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
         _step_down_thresholds = (28.5, 31.0, 36.0)
+        # Per-tier realistic recovery thresholds (index = current tier: 1=480->640, 2=384->480, 3=320->384)
+        _step_up_thresholds = (0.0, 21.5, 24.5, 27.0)
+        _step_up_streaks = (0, 35, 30, 30)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
+        step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
+        step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]
         if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
             self._slow_streak += 1
             self._fast_streak = 0
@@ -415,10 +421,10 @@ class PoseTracker:
                     f"Adaptive 1P inference width stepped down: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
                     interval_s=10.0,
                 )
-        elif self._infer_ms_ema < 22.0 and self._adaptive_tier_idx > 0:
+        elif self._adaptive_tier_idx > 0 and self._infer_ms_ema < step_up_ms:
             self._fast_streak += 1
             self._slow_streak = 0
-            if self._fast_streak >= 45:
+            if self._fast_streak >= step_up_req:
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx -= 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
@@ -547,7 +553,15 @@ class PoseTracker:
         more neural pixels on wrists/elbows/hands instead of empty side walls at zero extra CPU cost.
         Returns None (full frame) in 2P mode, when disabled, or immediately on any tracking miss.
         """
-        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", False):
+        # Activate Dynamic Body ROI when explicitly enabled OR automatically whenever 1P adaptive
+        # width steps down (<= 480px) so MediaPipe keeps ~1.8x more neural pixels on hands/arms
+        # instead of wasting pixels on wide-angle room walls at zero extra CPU cost.
+        auto_roi = (
+            bool(getattr(self, "_adaptive_infer_enabled", False))
+            and int(getattr(self, "_adaptive_tier_idx", 0)) >= 1
+            and bool(self.cfg.get("auto_roi_on_downscale", True))
+        )
+        if self.max_players != 1 or (not self.cfg.get("dynamic_body_roi_enabled", False) and not auto_roi):
             self._roi_box = None
             return None
         if getattr(self, "_roi_miss_streak", 0) > 0:
@@ -947,6 +961,7 @@ class PoseTracker:
                 enforce_single_person_gate=True,
                 sample_bgr=sample_bgr,
                 primary_eye=primary_eye,
+                infer_ms_ema=self._infer_ms_ema,
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:

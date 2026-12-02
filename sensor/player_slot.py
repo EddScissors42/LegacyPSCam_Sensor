@@ -259,6 +259,7 @@ class PlayerSlotState:
         primary_eye: str = "right",
         other_norm_lm: Any = None,
         is_crowded: bool = False,
+        infer_ms_ema: Optional[float] = None,
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
@@ -515,12 +516,21 @@ class PlayerSlotState:
                             stereo_depths.update(rescued_arms)
 
                 # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 15 Hz -> ~0.6 ms avg):
-                # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m)
+                # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m),
+                # with CPU-aware backoff so SGBM never pushes a loaded laptop over Legacy10's 33.3ms pacer.
+                sgbm_paused = (infer_ms_ema is not None and float(infer_ms_ema) > 30.0)
                 if (
-                    est_player_z is not None
+                    not sgbm_paused
+                    and est_player_z is not None
                     and bool(self.cfg.get("stereo_depth_gate_enabled", True))
                     and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
                 ):
+                    base_cadence = max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6)))
+                    eff_cadence = (
+                        max(18, base_cadence * 3)
+                        if (infer_ms_ema is not None and float(infer_ms_ema) > 26.0)
+                        else base_cadence
+                    )
                     stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
                         rect_left_frame,
                         rect_right_frame,
@@ -528,7 +538,7 @@ class PlayerSlotState:
                         target_w=self.MASK_INTERNAL_W,
                         target_h=self.MASK_INTERNAL_H,
                         margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
-                        cadence=max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6))),
+                        cadence=eff_cadence,
                         align_to_right=(not is_left_pri),
                     )
             except Exception as exc:
