@@ -572,13 +572,18 @@ class AdaptiveSmoother:
                         for j_id in ids
                     )
 
-        def _apply_anchor(side: str):
+        def _apply_anchor(side: str, blend: float = 1.0):
             sh_i = 4 if side == "left" else 8
             ids = (5, 6, 7) if side == "left" else (9, 10, 11)
             sh = out[sh_i]
             for j_id, off in zip(ids, self._entangled_anchor):
                 dx, dy, dz = self._torso_to_world(off)
-                out[j_id] = (sh[0] + dx, sh[1] + dy, sh[2] + dz, 0.28)
+                anc = (sh[0] + dx, sh[1] + dy, sh[2] + dz, 0.28)
+                if blend >= 0.99:
+                    out[j_id] = anc
+                else:
+                    bl = lerp(out[j_id], anc, blend)
+                    out[j_id] = (bl[0], bl[1], bl[2], max(out[j_id][3], 0.28))
 
         def _make_anchor(side: str):
             sh_i = 4 if side == "left" else 8
@@ -623,9 +628,25 @@ class AdaptiveSmoother:
             return "left" if imp_l >= imp_r else "right"
 
         sh_l, sh_r = out[4], out[8]
+        torso_z_ref = out[0][2] if len(out) > 0 else 2.0
+        # Frontal cross-body guard: when BOTH elbows (>6cm) and BOTH wrists (>8cm) are clearly in front
+        # of the torso with solid confidence (>=0.55) — e.g. Thumbs cross-body digging/swimming
+        # (`thumbs_swim_l`/`r`) — neither arm is occluded behind the back, so cross-midline elbow
+        # reach is legitimate and must NEVER freeze the visible front arm.
+        both_arms_frontal = (
+            out[5][2] < torso_z_ref - 0.06
+            and out[9][2] < torso_z_ref - 0.06
+            and out[6][2] < torso_z_ref - 0.08
+            and out[10][2] < torso_z_ref - 0.08
+            and min(conf_l, conf_r) >= 0.55
+        )
         # True cross-body elbow theft: an elbow moved closer to the OPPOSITE shoulder than its own shoulder
-        el_l_stolen = (_d3(out[5], sh_r) < _d3(out[5], sh_l) - 0.04) or (_dxy(out[5], sh_r) < _dxy(out[5], sh_l) - 0.04)
-        el_r_stolen = (_d3(out[9], sh_l) < _d3(out[9], sh_r) - 0.04) or (_dxy(out[9], sh_l) < _dxy(out[9], sh_r) - 0.04)
+        if both_arms_frontal:
+            el_l_stolen = False
+            el_r_stolen = False
+        else:
+            el_l_stolen = (_d3(out[5], sh_r) < _d3(out[5], sh_l) - 0.04) or (_dxy(out[5], sh_r) < _dxy(out[5], sh_l) - 0.04)
+            el_r_stolen = (_d3(out[9], sh_l) < _d3(out[9], sh_r) - 0.04) or (_dxy(out[9], sh_l) < _dxy(out[9], sh_r) - 0.04)
         either_elbow_stolen = el_l_stolen or el_r_stolen
         either_low_conf = min(conf_l, conf_r) < 0.70
 
@@ -641,13 +662,14 @@ class AdaptiveSmoother:
                 and (weak_conf < 0.72 or either_elbow_stolen)
             )
             low_conf_still_glued = (wr_sep < 0.16 or el_sep < 0.16 or wr_sep_xy < 0.14 or el_sep_xy < 0.14) and weak_conf < 0.70
-            if double_still_collapsed or parallel_still_fused or low_conf_still_glued:
+            if (double_still_collapsed or parallel_still_fused or low_conf_still_glued) and not both_arms_frontal:
                 self._entangle_unlock_streak = 0
                 _apply_anchor(self._entangled_arm)
                 return out
             self._entangle_unlock_streak += 1
             if self._entangle_unlock_streak < 2:
-                _apply_anchor(self._entangled_arm)
+                # C1-smooth 50% halfway release on 1st clean frame to prevent 7 m/s unlock teleports
+                _apply_anchor(self._entangled_arm, blend=0.50)
                 return out
             self._just_unlocked_arm = self._entangled_arm
             self._entangled_arm = None
@@ -658,9 +680,12 @@ class AdaptiveSmoother:
         # Trigger A: Geometric Double-Overlap in 3D OR camera XY
         # Catches occluded back arms glued onto the visible front arm (even with fooled 0.85+ conf),
         # while NEVER freezing legitimate frontal two-hand chest poses (e.g. Thumbs chorus/open/swim,
-        # where elbows are 18-26cm apart on their own shoulder sides with high confidence).
+        # where elbows are clearly in front of the torso with solid confidence).
         weak_side = None
-        if either_low_conf:
+        if both_arms_frontal:
+            if el_sep < 0.09 and wr_sep < 0.09:
+                weak_side = _pick_impostor_side()
+        elif either_low_conf:
             if (el_sep < 0.20 and wr_sep < 0.18) or (el_sep_xy < 0.16 and wr_sep_xy < 0.16):
                 weak_side = _pick_impostor_side()
         else:
@@ -673,14 +698,14 @@ class AdaptiveSmoother:
         # Trigger B: Parallel-Forearm Fusion (occluded or stolen arm glued parallel onto visible arm)
         # Requires at least one occlusion/theft cue (low conf, elbow stolen across midline, or behind-torso
         # Z-split where one elbow is behind torso >= 14cm behind the front elbow) so legitimate visible
-        # frontal parallel center-to-side sweeps (e.g. Thumbs pull / across) are NEVER frozen.
-        torso_z_ref = out[0][2] if len(out) > 0 else 2.0
+        # frontal parallel center-to-side sweeps (e.g. Thumbs pull / across / swim) are NEVER frozen.
         behind_torso_z_split = (
             abs(out[5][2] - out[9][2]) >= 0.14
             and max(out[5][2], out[9][2]) > torso_z_ref + 0.04
         )
         if (
             weak_side is None
+            and not both_arms_frontal
             and wr_sep_xy < 0.15
             and el_sep_xy < 0.25
             and f_dot > 0.65
@@ -688,7 +713,7 @@ class AdaptiveSmoother:
         ):
             weak_side = _pick_impostor_side()
 
-        if weak_side is None:
+        if weak_side is None and not both_arms_frontal:
             # Trigger C: Low-conf wrist/elbow theft (both 1-frame snap AND gradual multi-frame drift)
             not_symmetric_clap = (el_sep_xy < 0.28 or f_dot > 0.35)
             close_hit = (wr_sep < 0.14 or el_sep < 0.14 or wr_sep_xy < 0.14 or el_sep_xy < 0.14)

@@ -2757,6 +2757,37 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(mock_stereo.calls[0], {6, 10}, f"Odd load tick must triangulate only wrists {{6, 10}}, got {mock_stereo.calls[0]}")
         self.assertEqual(mock_stereo.sgbm_calls, 0, "Odd load tick must skip SGBM background mask")
 
+    def test_thumbs_swim_frontal_cross_body_arms_never_freeze(self):
+        """Frontal cross-body digging/swimming (Thumbs swim_l/swim_r) must NEVER be frozen by _guard_arm_entanglement."""
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        dt = 1.0 / 30.0
+        # Sweep both arms in front of the chest across to the left (exact Thumbs swim_l geometry:
+        # right elbow crosses midline 15cm in front of torso, parallel to left forearm, conf ~0.62..0.85)
+        for k in range(12):
+            t = k / 11.0
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)
+            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[4] = (-0.20, 1.45, 2.0, 0.95)
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            # Left arm reaching left-front
+            j[5] = (-0.24 - 0.04 * t, 1.24, 1.84, 0.78)
+            j[6] = (-0.42 - 0.06 * t, 1.18, 1.72, 0.75)
+            j[7] = (-0.50 - 0.06 * t, 1.16, 1.68, 0.72)
+            # Right arm crossing midline in front of chest (e_r.x -> -0.03, closer to sh_l than sh_r, 15cm in front!)
+            j[9] = (0.12 - 0.16 * t, 1.26, 1.85, 0.62)
+            j[10] = (0.02 - 0.36 * t, 1.20, 1.73, 0.62)
+            j[11] = (-0.04 - 0.40 * t, 1.18, 1.70, 0.60)
+            out = sm.apply(j, dt=dt)
+            self.assertIsNone(
+                sm._entangled_arm,
+                f"Frontal cross-body Thumbs swim falsely triggered entanglement at frame {k}!",
+            )
+        # Right hand must actually reach across to the left (not stay frozen near right shoulder)
+        self.assertLess(out[11][0], -0.35, f"Right hand failed to complete frontal cross-body swim: x={out[11][0]:.3f}")
+
 
 if __name__ == "__main__":
     unittest.main()
