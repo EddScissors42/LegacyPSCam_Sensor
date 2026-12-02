@@ -21,6 +21,58 @@ LEGACY_LAB_PROCESS_NAMES = frozenset({
     "legacylaboffline.exe",
 })
 
+# Exact executable names for Just Dance Legacy 2018 (32-bit) that actually need virtual ENTER.
+# Used as a strict foreground-window whitelist so arm-raise ENTER NEVER types into PowerShell,
+# VS Code, browsers, Desktop, or Legacy Lab.
+LEGACY_2018_PROCESS_NAMES = frozenset({
+    "legacy.exe",
+    "justdance.exe",
+    "justdance2017.exe",
+    "justdance2018.exe",
+    "jdlegacy.exe",
+})
+
+
+def get_foreground_process_name() -> str:
+    """
+    Fast (< 0.1 ms) Win32 lookup of the lowercase executable filename (e.g. 'legacy.exe')
+    owning the currently focused foreground window. Returns '' on failure or non-Windows.
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not h_proc:
+            return ""
+        try:
+            buf_len = wintypes.DWORD(512)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if k32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len)):
+                return os.path.basename(buf.value).strip().lower()
+        finally:
+            k32.CloseHandle(h_proc)
+    except Exception:
+        return ""
+    return ""
+
+
+def is_legacy_2018_foreground() -> bool:
+    """Returns True ONLY when a Just Dance Legacy 2018 game window is currently focused."""
+    exe = get_foreground_process_name()
+    return bool(exe and exe in LEGACY_2018_PROCESS_NAMES)
+
 
 def is_legacy_lab_running() -> bool:
     """
@@ -158,6 +210,9 @@ class ArmRaiseGestureDetector:
         auto_disable_on_legacy_lab: bool = False,
         legacy_lab_check_interval: float = 1.5,
         legacy_lab_checker: Optional[Callable[[], bool]] = None,
+        require_legacy_2018_foreground: bool = False,
+        foreground_check_interval: float = 0.25,
+        foreground_checker: Optional[Callable[[], bool]] = None,
     ):
         self.enabled = bool(enabled)
         self.hold_seconds = max(0.5, float(hold_seconds))
@@ -168,6 +223,11 @@ class ArmRaiseGestureDetector:
         self._legacy_lab_checker = legacy_lab_checker or is_legacy_lab_running
         self._last_lab_check_time: float = -1e9
         self._legacy_lab_active: bool = False
+        self.require_legacy_2018_foreground = bool(require_legacy_2018_foreground)
+        self._fg_check_interval = max(0.10, float(foreground_check_interval))
+        self._fg_checker = foreground_checker or is_legacy_2018_foreground
+        self._last_fg_check_time: float = -1e9
+        self._legacy_2018_focused: bool = False
 
         self.start_time: Optional[float] = None
         self.triggered: bool = False
@@ -175,6 +235,17 @@ class ArmRaiseGestureDetector:
         self.feedback_duration: float = 1.4
         self.active_player_idx: Optional[int] = None
         self.last_hand_pos: Optional[Tuple[int, int]] = None
+
+    def _is_legacy_2018_focused(self, now: float, force: bool = False) -> bool:
+        if not self.require_legacy_2018_foreground:
+            return True
+        if force or (now - self._last_fg_check_time) >= self._fg_check_interval:
+            self._last_fg_check_time = now
+            try:
+                self._legacy_2018_focused = bool(self._fg_checker())
+            except Exception:
+                self._legacy_2018_focused = False
+        return self._legacy_2018_focused
 
     def _is_suppressed_by_legacy_lab(self, now: float) -> bool:
         if not self.auto_disable_on_legacy_lab:
@@ -229,18 +300,20 @@ class ArmRaiseGestureDetector:
         ]
 
         suppressed_lab = self._is_suppressed_by_legacy_lab(now)
-        if not self.enabled or suppressed_lab or not is_tracked or not valid_players:
+        fg_allowed = self._is_legacy_2018_focused(now)
+        if not self.enabled or suppressed_lab or not fg_allowed or not is_tracked or not valid_players:
             self.reset()
             return {
-                "enabled": self.enabled and not suppressed_lab,
+                "enabled": self.enabled and not suppressed_lab and fg_allowed,
                 "suppressed_by_legacy_lab": suppressed_lab,
+                "suppressed_by_foreground": not fg_allowed,
                 "holding": False,
                 "progress": 0.0,
                 "elapsed": 0.0,
                 "target": self.hold_seconds,
                 "triggered": False,
                 "player_idx": None,
-                "feedback_active": (not suppressed_lab) and (now - self.last_trigger_time < self.feedback_duration),
+                "feedback_active": (not suppressed_lab and fg_allowed) and (now - self.last_trigger_time < self.feedback_duration),
                 "hand_pos": None,
             }
 
@@ -276,6 +349,23 @@ class ArmRaiseGestureDetector:
                 holding = True
 
                 if elapsed >= self.hold_seconds and not self.triggered:
+                    # Final live foreground re-check right before keystroke injection so Alt-Tabbing
+                    # away during the hold window can never leak an ENTER into PowerShell/other apps.
+                    if not self._is_legacy_2018_focused(now, force=True):
+                        self.reset()
+                        return {
+                            "enabled": False,
+                            "suppressed_by_legacy_lab": False,
+                            "suppressed_by_foreground": True,
+                            "holding": False,
+                            "progress": 0.0,
+                            "elapsed": 0.0,
+                            "target": self.hold_seconds,
+                            "triggered": False,
+                            "player_idx": None,
+                            "feedback_active": False,
+                            "hand_pos": None,
+                        }
                     self.triggered = True
                     just_triggered = True
                     self.last_trigger_time = now

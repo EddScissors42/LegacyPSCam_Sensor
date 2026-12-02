@@ -594,6 +594,31 @@ class TestAuditRegressionFixes(unittest.TestCase):
         info1 = det.update(raised_px, is_tracked=True, now=14.1)
         self.assertTrue(info1["triggered"])
 
+        # Strict Legacy 2018 foreground whitelist: NEVER triggers into PowerShell/other apps
+        from sensor.gesture_detector import LEGACY_2018_PROCESS_NAMES
+
+        self.assertIn("legacy.exe", LEGACY_2018_PROCESS_NAMES)
+        self.assertNotIn("powershell.exe", LEGACY_2018_PROCESS_NAMES)
+        self.assertNotIn("legacy lab.exe", LEGACY_2018_PROCESS_NAMES)
+        fg_2018 = [False]
+        det_fg = ArmRaiseGestureDetector(
+            enabled=True,
+            hold_seconds=1.0,
+            cooldown_seconds=1.5,
+            dispatch_keystroke=False,
+            require_legacy_2018_foreground=True,
+            foreground_check_interval=0.1,
+            foreground_checker=lambda: fg_2018[0],
+        )
+        for t in (20.0, 20.6, 21.5):
+            info_bg = det_fg.update(raised_px, is_tracked=True, now=t)
+            self.assertFalse(info_bg["triggered"])
+            self.assertTrue(info_bg.get("suppressed_by_foreground"))
+        fg_2018[0] = True
+        det_fg.update(raised_px, is_tracked=True, now=22.0)
+        info_ok = det_fg.update(raised_px, is_tracked=True, now=23.2)
+        self.assertTrue(info_ok["triggered"])
+
     def test_tracking_ui_canvas_is_independent_of_camera_resolution_and_orientation(self):
         """Preview UI renders on an independent window-aspect canvas; video is letterboxed, never stretched."""
         import numpy as np

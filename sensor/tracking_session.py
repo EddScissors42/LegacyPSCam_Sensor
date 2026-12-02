@@ -444,6 +444,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         hold_seconds=float(config.get("arm_raise_hold_seconds", 2.0)),
         cooldown_seconds=2.5,
         auto_disable_on_legacy_lab=True,
+        require_legacy_2018_foreground=True,
     )
 
     window_name = "Legacy PSCam Sensor"
