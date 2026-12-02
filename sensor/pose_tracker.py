@@ -403,7 +403,9 @@ class PoseTracker:
         # for wide-angle 3m PS4 Camera dancers (only drop to 320px if CPU genuinely exceeds 38ms).
         _step_down_thresholds = (25.0, 25.5, 38.0)
         # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
-        _step_up_thresholds = (0.0, 19.5, 20.5, 24.5)
+        # Keep 320->384 recovery generous (32.0ms vs 38.0ms step-down) so a transient startup CPU spike
+        # never traps wide-angle 3m PS4 Camera dancers at blurry 320px for an entire song.
+        _step_up_thresholds = (0.0, 19.5, 20.5, 32.0)
         _step_up_streaks = (0, 35, 30, 30)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]

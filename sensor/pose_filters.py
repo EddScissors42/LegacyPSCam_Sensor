@@ -998,20 +998,21 @@ class AdaptiveSmoother:
                 fc_z = fc_base_z + self.BETA_Z * eff_v_z + fast_boost_z
 
                 # C1-continuous Kinect stillness jitter blend: strongly damps micro-tremors (<15mm XY / <20mm Z)
-                # at rest while transitioning smoothly (zero stick-slip cliff!) into slow continuous moves (0.15-0.85 m/s).
+                # at true rest (down to ~0.30 Hz for frozen held poses like 7 Rings) while transitioning smoothly
+                # (zero stick-slip cliff!) into slow continuous moves (0.15-0.85 m/s).
                 if i in EXTREMITY_JOINTS:
                     d_xy_cur = math.hypot(dx, dy)
                     if d_xy_cur < self.JITTER_RADIUS_XY and speed_hat_xy < 0.18 and raw_speed_xy < 0.45:
                         w_s = min(1.0, (0.18 - speed_hat_xy) / 0.12)
                         w_r = min(1.0, (0.45 - raw_speed_xy) / 0.25)
                         w_d = 1.0 - (d_xy_cur / self.JITTER_RADIUS_XY)
-                        fc_xy *= 1.0 - 0.60 * (w_s * w_r * w_d)
+                        fc_xy *= 1.0 - 0.78 * (w_s * w_r * w_d)
                     d_z_cur = abs(dz)
                     if d_z_cur < self.JITTER_RADIUS_Z and speed_hat_z < 0.20 and raw_speed_z < 0.50:
                         w_sz = min(1.0, (0.20 - speed_hat_z) / 0.12)
                         w_rz = min(1.0, (0.50 - raw_speed_z) / 0.25)
                         w_dz = 1.0 - (d_z_cur / self.JITTER_RADIUS_Z)
-                        fc_z *= 1.0 - 0.62 * (w_sz * w_rz * w_dz)
+                        fc_z *= 1.0 - 0.78 * (w_sz * w_rz * w_dz)
 
                 cap_xy = max_alpha_ext_xy if i in EXTREMITY_JOINTS else max_alpha_xy
                 cap_z = max_alpha_ext_z if i in EXTREMITY_JOINTS else max_alpha_xy
@@ -1718,9 +1719,14 @@ class SkeletonCalibrator:
                 if self.stereo_baseline_z is None:
                     self.stereo_baseline_z = ref_z
                 else:
-                    # Physical human walk speed clamp (~2.1 m/s at 60 FPS -> max 0.035m per frame)
-                    dz = max(-0.035, min(0.035, ref_z - self.stereo_baseline_z))
-                    self.stereo_baseline_z = self.stereo_baseline_z + 0.12 * dz
+                    # Smooth 4.5cm deadzone eliminates +-4cm whole-body stereo Z breathing during frozen held poses
+                    # while keeping deliberate forward/backward steps responsive.
+                    raw_dz = ref_z - self.stereo_baseline_z
+                    if abs(raw_dz) > 0.045:
+                        eff_dz = math.copysign(abs(raw_dz) - 0.045, raw_dz)
+                        # Physical human walk speed clamp (~2.1 m/s at 60 FPS -> max 0.035m per frame)
+                        dz = max(-0.035, min(0.035, eff_dz))
+                        self.stereo_baseline_z = self.stereo_baseline_z + 0.12 * dz
 
                 # Soft stereo forward/backward torso lean (shoulders Z minus hips Z)
                 if upper_zs and lower_zs:
