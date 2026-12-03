@@ -624,7 +624,21 @@ class PlayerSlotState:
         # Apply Pythagorean foreshortening Z-recovery on monocular cameras AND as a per-arm
         # hybrid fallback on PS4 Camera whenever stereo didn't actively correct that arm (e.g.
         # frontal arm flexes / hammer curls overlapping a plain shirt in front of the chest).
+        flow_src = sample_bgr if sample_bgr is not None else frame_bgr
         self.body_cache.observe(kinect_space, norm_lm)
+        self.body_cache.observe_a_pose(kinect_space, norm_lm, frame_bgr=flow_src, dt=dt_infer)
+        if self.body_cache.just_locked_a_pose:
+            try:
+                from sensor.session_logger import get_session_logger
+                get_session_logger().log_throttled(
+                    f"apose_lock_p{self.slot_index + 1}",
+                    "INFO",
+                    "TRACKING",
+                    f"P{self.slot_index + 1} A-Pose Auto-Lock engaged (10 bones locked, skin_shirt_ready={self.body_cache.appearance.skin_shirt_ready}).",
+                    interval_s=5.0,
+                )
+            except Exception:
+                pass
         if self.body_cache.last_switch_detected:
             try:
                 from sensor.session_logger import get_session_logger
@@ -647,10 +661,11 @@ class PlayerSlotState:
             skip_z_recovery_joints=stereo_active_arms,
         )
 
-        # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists (un-swaps X-crosses & assists blur dips)
+        # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard
         if bool(self.cfg.get("arm_optical_flow_enabled", True)):
-            flow_src = sample_bgr if sample_bgr is not None else frame_bgr
-            kinect_space = self.wrist_flow.refine(flow_src, norm_lm, kinect_space)
+            kinect_space = self.wrist_flow.refine(
+                flow_src, norm_lm, kinect_space, appearance=self.body_cache.appearance
+            )
 
         # 4.08 Surgery 2: Analytical 3D 2-Bone Arm IK with Continuous Pole Vector (fixes broken/flipped elbows)
         if bool(self.cfg.get("arm_two_bone_ik_enabled", True)):

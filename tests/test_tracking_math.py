@@ -2900,6 +2900,126 @@ class TestTrackingMath(unittest.TestCase):
         # Single-frame Z step must be tightly capped (<= 7.5 cm vs 18.6 cm raw explosion!)
         self.assertLess(max_step_z, 0.075, f"Stationary-XY Z-flip escaped clamp: max_step_z={max_step_z*100:.1f}cm")
 
+    def test_apose_auto_lock_locks_bones_and_appearance_within_1s(self):
+        """Holding a clean frontal A-Pose for ~0.9s locks all core bones (100%) and Skin vs Shirt HSV signature."""
+        import numpy as np
+        import cv2
+        from sensor.body_cache import SessionBodyCache
+
+        class _LM:
+            def __init__(self, x, y, v=0.95):
+                self.x, self.y, self.z, self.visibility, self.presence = x, y, 0.0, v, v
+
+        # Synthetic 320x240 BGR frame: dark blue shirt in center + warm skin-tone hands at left/right sides
+        frame = np.full((240, 320, 3), (40, 40, 40), dtype=np.uint8)
+        cv2.rectangle(frame, (120, 60), (200, 155), (165, 55, 25), -1)   # Blue shirt (BGR)
+        cv2.circle(frame, (70, 130), 14, (135, 175, 225), -1)           # Left hand (warm skin BGR)
+        cv2.circle(frame, (250, 130), 14, (135, 175, 225), -1)          # Right hand (warm skin BGR)
+
+        lms = [_LM(0.5, 0.5) for _ in range(33)]
+        lms[0] = _LM(0.50, 0.20)
+        lms[11], lms[12] = _LM(0.42, 0.30), _LM(0.58, 0.30)
+        lms[13], lms[14] = _LM(0.32, 0.42), _LM(0.68, 0.42)
+        lms[15], lms[16] = _LM(0.22, 0.54), _LM(0.78, 0.54)
+        lms[19], lms[20] = _LM(0.21, 0.55), _LM(0.79, 0.55)
+        lms[23], lms[24] = _LM(0.44, 0.58), _LM(0.56, 0.58)
+        lms[25], lms[26] = _LM(0.44, 0.76), _LM(0.56, 0.76)
+        lms[27], lms[28] = _LM(0.44, 0.92), _LM(0.56, 0.92)
+        lms[31], lms[32] = _LM(0.43, 0.95), _LM(0.57, 0.95)
+
+        j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        j[0] = (0.0, 0.95, 2.0, 0.95)
+        j[2] = (0.0, 1.45, 2.0, 0.95)
+        j[3] = (0.0, 1.68, 2.0, 0.95)
+        j[4] = (-0.20, 1.45, 2.0, 0.95)
+        j[5] = (-0.36, 1.22, 2.0, 0.95)
+        j[6] = (-0.50, 1.02, 2.0, 0.95)
+        j[7] = (-0.55, 0.95, 2.0, 0.95)
+        j[8] = (0.20, 1.45, 2.0, 0.95)
+        j[9] = (0.36, 1.22, 2.0, 0.95)
+        j[10] = (0.50, 1.02, 2.0, 0.95)
+        j[11] = (0.55, 0.95, 2.0, 0.95)
+        j[12], j[16] = (-0.13, 0.95, 2.0, 0.95), (0.13, 0.95, 2.0, 0.95)
+        j[13], j[17] = (-0.13, 0.50, 2.0, 0.95), (0.13, 0.50, 2.0, 0.95)
+        j[14], j[18] = (-0.13, 0.08, 2.0, 0.95), (0.13, 0.08, 2.0, 0.95)
+        j[15], j[19] = (-0.13, 0.02, 1.90, 0.95), (0.13, 0.02, 1.90, 0.95)
+
+        cache = SessionBodyCache()
+        dt = 1.0 / 30.0
+        for _ in range(28):
+            cache.observe(j, lms)
+            cache.observe_a_pose(j, lms, frame_bgr=frame, dt=dt)
+
+        self.assertTrue(cache.a_pose_locked, "0.93s clean A-Pose must engage A-Pose Auto-Lock")
+        self.assertTrue(cache.appearance.skin_shirt_ready, "Contrasting skin vs blue shirt must activate Skin/Shirt signature")
+        summ = cache.get_summary()
+        self.assertTrue(summ["a_pose_locked"])
+        self.assertTrue(summ["skin_shirt_ready"])
+        self.assertEqual(summ["learning_pct"], 100)
+
+    def test_appearance_signature_detects_shirt_slip_and_finds_hand_centroid(self):
+        """BodyAppearanceSignature flags wrist slipped onto shirt pixels and recovers nearby skin hand centroid."""
+        import numpy as np
+        import cv2
+        from sensor.body_cache import BodyAppearanceSignature
+
+        class _LM:
+            def __init__(self, x, y, v=0.95):
+                self.x, self.y, self.z, self.visibility, self.presence = x, y, 0.0, v, v
+
+        # Capture phase: dark blue shirt center + warm skin hands outside torso
+        f_cap = np.full((240, 320, 3), (30, 30, 30), dtype=np.uint8)
+        cv2.rectangle(f_cap, (115, 55), (205, 165), (170, 50, 20), -1)  # Blue shirt
+        cv2.circle(f_cap, (65, 130), 14, (130, 175, 230), -1)          # Skin left
+        cv2.circle(f_cap, (255, 130), 14, (130, 175, 230), -1)         # Skin right
+
+        lms = [_LM(0.5, 0.5) for _ in range(33)]
+        lms[11], lms[12] = _LM(0.40, 0.28), _LM(0.60, 0.28)
+        lms[15], lms[16] = _LM(0.20, 0.54), _LM(0.80, 0.54)
+        lms[19], lms[20] = _LM(0.20, 0.54), _LM(0.80, 0.54)
+        lms[23], lms[24] = _LM(0.42, 0.62), _LM(0.58, 0.62)
+
+        sig = BodyAppearanceSignature()
+        for _ in range(5):
+            sig.capture_from_frame(f_cap, lms)
+        self.assertTrue(sig.skin_shirt_ready)
+
+        # Query phase: hand is in front of the blue shirt at pixel (168, 110),
+        # while MediaPipe wrist slipped 12px left onto pure blue shirt at (156, 110)!
+        f_q = np.full((240, 320, 3), (30, 30, 30), dtype=np.uint8)
+        cv2.rectangle(f_q, (115, 55), (205, 165), (170, 50, 20), -1)
+        cv2.circle(f_q, (168, 110), 7, (130, 175, 230), -1)  # Real skin hand
+
+        d_hand, d_shirt = sig.score_wrist_patch(f_q, 152.0 / 320.0, 110.0 / 240.0)
+        self.assertLess(d_shirt, 0.35, f"Shirt patch must match shirt_hist closely, got {d_shirt:.3f}")
+        self.assertGreater(d_hand, 0.58, f"Shirt patch must diverge from hand_hist, got {d_hand:.3f}")
+
+        centroid = sig.find_local_hand_centroid(f_q, 156.0 / 320.0, 110.0 / 240.0, radius_px=20)
+        self.assertIsNotNone(centroid, "Must locate nearby real skin hand centroid")
+        self.assertAlmostEqual(centroid[0] * 320.0, 168.0, delta=4.0)
+        self.assertAlmostEqual(centroid[1] * 240.0, 110.0, delta=4.0)
+
+    def test_apose_lock_never_triggers_during_active_dancing(self):
+        """Fast moving arms during dancing never falsely engage A-Pose Auto-Lock."""
+        from sensor.body_cache import SessionBodyCache
+
+        cache = SessionBodyCache()
+        dt = 1.0 / 30.0
+        for k in range(35):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)
+            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
+            j[5], j[9] = (-0.34, 1.24, 2.0, 0.95), (0.34, 1.24, 2.0, 0.95)
+            # Wrists oscillating quickly (> 6cm/frame)
+            osc = 0.08 * (1 if k % 2 == 0 else -1)
+            j[6] = (-0.48, 1.08 + osc, 2.0, 0.95)
+            j[10] = (0.48, 1.08 - osc, 2.0, 0.95)
+            j[12], j[16] = (-0.13, 0.95, 2.0, 0.95), (0.13, 0.95, 2.0, 0.95)
+            cache.observe(j)
+            cache.observe_a_pose(j, dt=dt)
+        self.assertFalse(cache.a_pose_locked)
+
 
 if __name__ == "__main__":
     unittest.main()

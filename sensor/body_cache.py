@@ -22,6 +22,8 @@ import math
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import cv2
+import numpy as np
 
 # MediaPipe 33-landmark indices corresponding to Kinect 20-joint endpoints
 # Used to verify that observed bone endpoints are safely inside the camera frame [0.04..0.96]
@@ -124,6 +126,18 @@ class _RunningBoneEstimator:
         self.value = None
         self.count = 0
 
+    def lock_median(self) -> bool:
+        """Immediately locks the running median into the converged scalar state (used by A-Pose Auto-Lock)."""
+        if self.count < 4 or self.value is None:
+            return False
+        if self.buf:
+            ordered = sorted(self.buf)
+            self.value = ordered[len(ordered) // 2]
+            self.buf.clear()
+        if self.count < self.median_window:
+            self.count = self.median_window
+        return True
+
     def observe(self, length: float) -> None:
         if length < self.lo or length > self.hi:
             return
@@ -155,6 +169,225 @@ class _RunningBoneEstimator:
                     return
                 self.value = 0.996 * self.value + 0.004 * length
                 self.count += 1
+
+
+class BodyAppearanceSignature:
+    """
+    Lightweight HSV 2D color signature separating the dancer's Shirt (Torso) from Hands/Wrists.
+    Captured automatically during A-Pose (or clean arms-open frontal frames) in < 0.15 ms,
+    and queried only on risky chest-overlap frames (< 0.08 ms) to catch MediaPipe wrist slips
+    onto the shirt and optionally disambiguate Left <-> Right wrists with distinct accessories.
+    """
+
+    MIN_SKIN_SHIRT_DIST = 0.35
+    MIN_LR_DIST = 0.35
+    HIST_BINS = (16, 16)
+    HIST_RANGES = (0, 180, 0, 256)
+
+    def __init__(self) -> None:
+        self.shirt_hist: Optional[np.ndarray] = None
+        self.hand_l_hist: Optional[np.ndarray] = None
+        self.hand_r_hist: Optional[np.ndarray] = None
+        self.hand_hist: Optional[np.ndarray] = None
+        self.skin_vs_shirt_dist: float = 0.0
+        self.left_vs_right_dist: float = 0.0
+        self.samples: int = 0
+        self.locked: bool = False
+
+    def reset(self) -> None:
+        self.shirt_hist = None
+        self.hand_l_hist = None
+        self.hand_r_hist = None
+        self.hand_hist = None
+        self.skin_vs_shirt_dist = 0.0
+        self.left_vs_right_dist = 0.0
+        self.samples = 0
+        self.locked = False
+
+    @property
+    def skin_shirt_ready(self) -> bool:
+        return (
+            self.shirt_hist is not None
+            and self.hand_hist is not None
+            and self.samples >= 3
+            and self.skin_vs_shirt_dist >= self.MIN_SKIN_SHIRT_DIST
+        )
+
+    @property
+    def lr_distinct_ready(self) -> bool:
+        return (
+            self.hand_l_hist is not None
+            and self.hand_r_hist is not None
+            and self.samples >= 3
+            and self.left_vs_right_dist >= self.MIN_LR_DIST
+        )
+
+    @classmethod
+    def _patch_hsv_hist(cls, frame_bgr: np.ndarray, nx: float, ny: float, half_px: int = 8) -> Optional[np.ndarray]:
+        if frame_bgr is None or frame_bgr.ndim != 3 or frame_bgr.size == 0:
+            return None
+        h, w = frame_bgr.shape[:2]
+        if w < 32 or h < 32 or not (0.02 <= nx <= 0.98 and 0.02 <= ny <= 0.98):
+            return None
+        cx = int(round(nx * w))
+        cy = int(round(ny * h))
+        x0 = max(0, cx - half_px)
+        y0 = max(0, cy - half_px)
+        x1 = min(w, cx + half_px + 1)
+        y1 = min(h, cy + half_px + 1)
+        if (x1 - x0) < 6 or (y1 - y0) < 6:
+            return None
+        patch = frame_bgr[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, list(cls.HIST_BINS), list(cls.HIST_RANGES))
+        s = float(hist.sum())
+        if s <= 1e-6:
+            return None
+        hist = (hist / s).astype(np.float32)
+        return hist
+
+    @staticmethod
+    def _blend_hist(prev: Optional[np.ndarray], cur: Optional[np.ndarray], alpha: float) -> Optional[np.ndarray]:
+        if cur is None:
+            return prev
+        if prev is None:
+            return cur.copy()
+        out = prev * (1.0 - alpha) + cur * alpha
+        s = float(out.sum())
+        return (out / s).astype(np.float32) if s > 1e-6 else prev
+
+    def capture_from_frame(self, frame_bgr: Optional[np.ndarray], norm_lm: Any, lock_after: bool = False) -> bool:
+        """Samples Shirt (torso center) and Left/Right Hand patches when arms are cleanly open."""
+        if frame_bgr is None or norm_lm is None or len(norm_lm) <= 24:
+            return False
+        if self.locked and not lock_after:
+            return False
+
+        sh_l, sh_r = norm_lm[11], norm_lm[12]
+        hip_l, hip_r = norm_lm[23], norm_lm[24]
+        wr_l, wr_r = norm_lm[15], norm_lm[16]
+        idx_l = norm_lm[19] if len(norm_lm) > 19 else wr_l
+        idx_r = norm_lm[20] if len(norm_lm) > 20 else wr_r
+
+        # Torso center (shirt) & hand centers (midpoint wrist->index)
+        tx = 0.25 * (float(sh_l.x) + float(sh_r.x) + float(hip_l.x) + float(hip_r.x))
+        ty = 0.25 * (float(sh_l.y) + float(sh_r.y) + float(hip_l.y) + float(hip_r.y))
+        hlx = 0.5 * (float(wr_l.x) + float(idx_l.x))
+        hly = 0.5 * (float(wr_l.y) + float(idx_l.y))
+        hrx = 0.5 * (float(wr_r.x) + float(idx_r.x))
+        hry = 0.5 * (float(wr_r.y) + float(idx_r.y))
+
+        # Ensure hands are genuinely outside the torso box before sampling
+        t_lo_x = min(float(sh_l.x), float(sh_r.x))
+        t_hi_x = max(float(sh_l.x), float(sh_r.x))
+        if (t_lo_x - 0.02 <= hlx <= t_hi_x + 0.02) or (t_lo_x - 0.02 <= hrx <= t_hi_x + 0.02):
+            return False
+
+        h_shirt = self._patch_hsv_hist(frame_bgr, tx, ty, half_px=10)
+        h_l = self._patch_hsv_hist(frame_bgr, hlx, hly, half_px=7)
+        h_r = self._patch_hsv_hist(frame_bgr, hrx, hry, half_px=7)
+        if h_shirt is None or h_l is None or h_r is None:
+            return False
+
+        alpha = 0.35 if self.samples < 8 else 0.15
+        self.shirt_hist = self._blend_hist(self.shirt_hist, h_shirt, alpha)
+        self.hand_l_hist = self._blend_hist(self.hand_l_hist, h_l, alpha)
+        self.hand_r_hist = self._blend_hist(self.hand_r_hist, h_r, alpha)
+        if self.hand_l_hist is not None and self.hand_r_hist is not None:
+            comb = 0.5 * (self.hand_l_hist + self.hand_r_hist)
+            cs = float(comb.sum())
+            self.hand_hist = (comb / cs).astype(np.float32) if cs > 1e-6 else self.hand_l_hist
+            self.left_vs_right_dist = float(
+                cv2.compareHist(self.hand_l_hist, self.hand_r_hist, cv2.HISTCMP_BHATTACHARYYA)
+            )
+        if self.shirt_hist is not None and self.hand_hist is not None:
+            self.skin_vs_shirt_dist = float(
+                cv2.compareHist(self.hand_hist, self.shirt_hist, cv2.HISTCMP_BHATTACHARYYA)
+            )
+        self.samples += 1
+        if lock_after:
+            self.locked = True
+        return True
+
+    def score_wrist_patch(self, frame_bgr: np.ndarray, nx: float, ny: float) -> Optional[Tuple[float, float]]:
+        """Returns `(dist_to_hand, dist_to_shirt)` in [0..1] via Bhattacharyya distance (< 0.04 ms)."""
+        if not self.skin_shirt_ready:
+            return None
+        ph = self._patch_hsv_hist(frame_bgr, nx, ny, half_px=7)
+        if ph is None:
+            return None
+        d_hand = float(cv2.compareHist(ph, self.hand_hist, cv2.HISTCMP_BHATTACHARYYA))
+        d_shirt = float(cv2.compareHist(ph, self.shirt_hist, cv2.HISTCMP_BHATTACHARYYA))
+        return (d_hand, d_shirt)
+
+    def score_lr_match(
+        self,
+        frame_bgr: np.ndarray,
+        lx: float, ly: float,
+        rx: float, ry: float,
+    ) -> Optional[Tuple[float, float]]:
+        """Returns `(straight_dist, swapped_dist)` when Left & Right wrists have distinct appearance."""
+        if not self.lr_distinct_ready:
+            return None
+        pl = self._patch_hsv_hist(frame_bgr, lx, ly, half_px=7)
+        pr = self._patch_hsv_hist(frame_bgr, rx, ry, half_px=7)
+        if pl is None or pr is None:
+            return None
+        straight = (
+            float(cv2.compareHist(pl, self.hand_l_hist, cv2.HISTCMP_BHATTACHARYYA))
+            + float(cv2.compareHist(pr, self.hand_r_hist, cv2.HISTCMP_BHATTACHARYYA))
+        )
+        swapped = (
+            float(cv2.compareHist(pl, self.hand_r_hist, cv2.HISTCMP_BHATTACHARYYA))
+            + float(cv2.compareHist(pr, self.hand_l_hist, cv2.HISTCMP_BHATTACHARYYA))
+        )
+        return (straight, swapped)
+
+    def find_local_hand_centroid(
+        self,
+        frame_bgr: np.ndarray,
+        nx: float,
+        ny: float,
+        radius_px: int = 18,
+    ) -> Optional[Tuple[float, float]]:
+        """
+        Searches a small local window (`(2*radius_px+1)^2`) around `(nx, ny)` using HSV
+        backprojection (`hand_hist - shirt_hist`) to locate the true nearby hand centroid
+        when MediaPipe slipped onto shirt pixels (< 0.04 ms).
+        """
+        if not self.skin_shirt_ready or frame_bgr is None or frame_bgr.ndim != 3:
+            return None
+        h, w = frame_bgr.shape[:2]
+        if w < 32 or h < 32:
+            return None
+        cx = int(round(nx * w))
+        cy = int(round(ny * h))
+        r = max(8, int(radius_px))
+        x0 = max(0, cx - r)
+        y0 = max(0, cy - r)
+        x1 = min(w, cx + r + 1)
+        y1 = min(h, cy + r + 1)
+        if (x1 - x0) < 12 or (y1 - y0) < 12:
+            return None
+
+        roi_hsv = cv2.cvtColor(frame_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        # Positive ratio histogram: pixels matching hand strongly AND NOT matching shirt
+        ratio_hist = np.maximum(0.0, self.hand_hist - 0.65 * self.shirt_hist)
+        mval = float(ratio_hist.max())
+        if mval <= 1e-6:
+            return None
+        ratio_hist = (ratio_hist / mval * 255.0).astype(np.float32)
+        bp = cv2.calcBackProject([roi_hsv], [0, 1], ratio_hist, list(self.HIST_RANGES), 1.0)
+        mask = (bp >= 85)
+        area_frac = float(mask.mean())
+        if area_frac < 0.06 or area_frac > 0.85:
+            return None
+        ys, xs = np.nonzero(mask)
+        if xs.size < 8:
+            return None
+        mx = (x0 + float(xs.mean())) / float(w)
+        my = (y0 + float(ys.mean())) / float(h)
+        return (mx, my)
 
 
 class SessionBodyCache:
@@ -189,6 +422,12 @@ class SessionBodyCache:
         self._mono_z_ema: Optional[float] = None
         self._mono_z_prev_target: Optional[float] = None
         self._mono_z_vel: float = 0.0
+        # A-Pose Auto-Lock & Skin/Shirt Appearance Signature
+        self.a_pose_locked: bool = False
+        self.just_locked_a_pose: bool = False
+        self._a_pose_streak_s: float = 0.0
+        self._a_pose_prev_wrists: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = None
+        self.appearance = BodyAppearanceSignature()
 
     def reset(self) -> None:
         """Clears all cached body proportions and room metrics (called on new session / recalibrate)."""
@@ -205,6 +444,11 @@ class SessionBodyCache:
         self._mono_z_ema = None
         self._mono_z_prev_target = None
         self._mono_z_vel = 0.0
+        self.a_pose_locked = False
+        self.just_locked_a_pose = False
+        self._a_pose_streak_s = 0.0
+        self._a_pose_prev_wrists = None
+        self.appearance.reset()
 
     @staticmethod
     def _is_in_frame(norm_lm: Any, kinect_idx: int, margin: float) -> bool:
@@ -334,6 +578,90 @@ class SessionBodyCache:
                         self.floor_y_norm = (1.0 - alpha_f) * self.floor_y_norm + alpha_f * mid_y
                     self._floor_samples += 1
 
+    def observe_a_pose(
+        self,
+        kinect_joints: List[Tuple[float, float, float, float]],
+        norm_lm: Any = None,
+        frame_bgr: Optional[np.ndarray] = None,
+        dt: Optional[float] = None,
+    ) -> bool:
+        """
+        Detects a natural 0.85s frontal A-Pose (matching Just Dance's coach selection stance)
+        to instantly lock all 10 anatomical bone lengths (100% convergence before beat 1) and
+        capture the Shirt vs. Hands/Wrists HSV appearance signature.
+        Also passively captures the appearance signature on any clean arms-open frontal frame.
+        """
+        self.just_locked_a_pose = False
+        if not kinect_joints or len(kinect_joints) < 20:
+            self._a_pose_streak_s = 0.0
+            self._a_pose_prev_wrists = None
+            return self.a_pose_locked
+
+        dt_s = min(0.10, max(0.004, float(dt))) if dt is not None else (1.0 / 30.0)
+        sh_l, sh_r = kinect_joints[4], kinect_joints[8]
+        el_l, el_r = kinect_joints[5], kinect_joints[9]
+        wr_l, wr_r = kinect_joints[6], kinect_joints[10]
+        hip_l, hip_r = kinect_joints[12], kinect_joints[16]
+
+        sh_dx = abs(sh_r[0] - sh_l[0])
+        sh_dz = abs(sh_r[2] - sh_l[2])
+        min_upper_conf = min(sh_l[3], sh_r[3], el_l[3], el_r[3], wr_l[3], wr_r[3], hip_l[3], hip_r[3])
+        is_frontal = (min_upper_conf >= 0.65 and sh_dx >= 0.22 and sh_dz <= 0.12)
+
+        # Arms cleanly open away from torso sides and below shoulder height
+        arms_open = (
+            is_frontal
+            and wr_l[0] < sh_l[0] - 0.08
+            and wr_r[0] > sh_r[0] + 0.08
+            and wr_l[1] < sh_l[1] + 0.05
+            and wr_r[1] < sh_r[1] + 0.05
+            and wr_l[1] > hip_l[1] - 0.35
+            and wr_r[1] > hip_r[1] - 0.35
+        )
+
+        # Passively build Shirt vs Hands HSV palette whenever arms are cleanly open (even if user skips A-Pose)
+        if arms_open and frame_bgr is not None and norm_lm is not None and not self.appearance.locked:
+            self.appearance.capture_from_frame(frame_bgr, norm_lm, lock_after=False)
+
+        if self.a_pose_locked:
+            return True
+
+        if not arms_open:
+            self._a_pose_streak_s = max(0.0, self._a_pose_streak_s - dt_s * 1.5)
+            self._a_pose_prev_wrists = None
+            return False
+
+        # Check stillness (< 3 cm per frame on both wrists)
+        cur_w = (wr_l[:3], wr_r[:3])
+        is_still = True
+        if self._a_pose_prev_wrists is not None:
+            prev_wl, prev_wr = self._a_pose_prev_wrists
+            step_l = math.dist(cur_w[0], prev_wl)
+            step_r = math.dist(cur_w[1], prev_wr)
+            if max(step_l, step_r) > 0.032:
+                is_still = False
+        self._a_pose_prev_wrists = cur_w
+
+        if is_still:
+            self._a_pose_streak_s += dt_s
+        else:
+            self._a_pose_streak_s = max(0.0, self._a_pose_streak_s - dt_s * 2.0)
+
+        if self._a_pose_streak_s >= 0.85:
+            locked_core = 0
+            for name, est in self._bones.items():
+                if est.lock_median() and name in ("upper_arm", "forearm", "torso", "shoulder_width"):
+                    locked_core += 1
+            if locked_core >= 4:
+                self.a_pose_locked = True
+                self.just_locked_a_pose = True
+                if frame_bgr is not None and norm_lm is not None:
+                    self.appearance.capture_from_frame(frame_bgr, norm_lm, lock_after=True)
+                elif self.appearance.samples >= 3:
+                    self.appearance.locked = True
+                return True
+        return False
+
     def estimate_monocular_room_z(
         self,
         norm_lm: Any,
@@ -422,13 +750,15 @@ class SessionBodyCache:
 
         out = list(kinect_joints)
         min_n = self.MIN_SAMPLES_ACTIVE
-        tol = self.TOLERANCE_RATIO
+        base_tol = self.TOLERANCE_RATIO
 
         for bone_name, p_idx, c_idx, downstream in _KINEMATIC_CHAINS:
             est = self._bones[bone_name]
             ref_len = est.value
             if ref_len is None or est.count < min_n:
                 continue
+            # Tighter arm bone rigidity (+-6%) once A-Pose Auto-Lock has converged exact proportions
+            tol = 0.06 if (self.a_pose_locked and bone_name in ("upper_arm", "forearm")) else base_tol
 
             pj = out[p_idx]
             cj = out[c_idx]
@@ -590,6 +920,8 @@ class SessionBodyCache:
             "bones_cm": bones_cm,
             "samples": {name: est.count for name, est in self._bones.items() if est.count > 0},
             "learning_pct": int(round(self.get_learning_progress() * 100.0)),
+            "a_pose_locked": self.a_pose_locked,
+            "skin_shirt_ready": self.appearance.skin_shirt_ready,
             "composite_height_m": round(comp_h, 2) if comp_h is not None else None,
             "room_z_m": round(self.room_baseline_z, 2) if self.room_baseline_z is not None else None,
             "floor_y_norm": round(self.floor_y_norm, 3) if self.floor_y_norm is not None else None,

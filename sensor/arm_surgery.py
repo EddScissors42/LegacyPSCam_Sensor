@@ -106,10 +106,12 @@ class WristOpticalFlowTracker:
         frame_bgr: Optional[np.ndarray],
         norm_lm: Any,
         kinect_joints: List[Tuple[float, float, float, float]],
+        appearance: Any = None,
     ) -> List[Tuple[float, float, float, float]]:
         """
         Refines Left & Right wrists/arms in `kinect_joints` using forward-backward validated
-        PyrLK optical flow from `frame_bgr`. Returns updated 20-joint list.
+        PyrLK optical flow from `frame_bgr` (and optional Skin/Shirt appearance verification).
+        Returns updated 20-joint list.
         """
         self.last_optical_unswapped = False
         self.last_assisted_sides = ()
@@ -152,6 +154,29 @@ class WristOpticalFlowTracker:
                 or jump_r > 0.10
             ):
                 needs_flow = True
+
+        # Optional Shirt-Slip Check (only when wrist is inside torso box with conf < 0.62)
+        shirt_slipped: set = set()
+        if (
+            appearance is not None
+            and getattr(appearance, "skin_shirt_ready", False)
+            and len(norm_lm) > 24
+        ):
+            sh_l_n, sh_r_n = norm_lm[11], norm_lm[12]
+            hip_l_n, hip_r_n = norm_lm[23], norm_lm[24]
+            t_x0 = min(float(sh_l_n.x), float(sh_r_n.x), float(hip_l_n.x), float(hip_r_n.x))
+            t_x1 = max(float(sh_l_n.x), float(sh_r_n.x), float(hip_l_n.x), float(hip_r_n.x))
+            t_y0 = min(float(sh_l_n.y), float(sh_r_n.y))
+            t_y1 = max(float(hip_l_n.y), float(hip_r_n.y))
+            for side, wi, cur_w in (("left", 6, cur_l), ("right", 10, cur_r)):
+                if cur_w is None:
+                    continue
+                wc = min(cur_w[2], float(kinect_joints[wi][3]))
+                if wc < 0.62 and t_x0 <= cur_w[0] <= t_x1 and t_y0 <= cur_w[1] <= t_y1:
+                    sc = appearance.score_wrist_patch(frame_bgr, cur_w[0], cur_w[1])
+                    if sc is not None and sc[1] < 0.35 and sc[0] > 0.58:
+                        shirt_slipped.add(side)
+                        needs_flow = True
 
         if not needs_flow:
             self.last_flow_skipped = True
@@ -249,14 +274,20 @@ class WristOpticalFlowTracker:
                     math.hypot(cur_l[0] - pred_r[0], cur_l[1] - pred_r[1])
                     + math.hypot(cur_r[0] - pred_l[0], cur_r[1] - pred_l[1])
                 )
-                if straight_err >= 0.10 and swapped_err < straight_err * 0.55:
+                swap_ratio_lim = 0.55
+                # If Left & Right wrists have distinct accessories/sleeves, reinforce borderline optical un-swap
+                if appearance is not None and getattr(appearance, "lr_distinct_ready", False):
+                    lr_sc = appearance.score_lr_match(frame_bgr, cur_l[0], cur_l[1], cur_r[0], cur_r[1])
+                    if lr_sc is not None and lr_sc[1] < lr_sc[0] - 0.18:
+                        swap_ratio_lim = 0.72
+                if straight_err >= 0.10 and swapped_err < straight_err * swap_ratio_lim:
                     out[5], out[9] = out[9], out[5]
                     out[6], out[10] = out[10], out[6]
                     out[7], out[11] = out[11], out[7]
                     cur_l, cur_r = cur_r, cur_l
                     self.last_optical_unswapped = True
 
-        # 1B) Low-Confidence / Motion-Blur Optical XY Assist (strict FB error <= 2.2 px)
+        # 1B) Low-Confidence / Motion-Blur / Shirt-Slip Optical XY Assist (strict FB error <= 2.2 px)
         # Estimate meters-per-normalized-unit from current shoulder width in Kinect space vs norm_lm
         m_per_norm_x = 1.80
         m_per_norm_y = 1.35
@@ -273,46 +304,63 @@ class WristOpticalFlowTracker:
             ("left", 6, 7, cur_l, pred_l),
             ("right", 10, 11, cur_r, pred_r),
         ):
-            if cur_w is None or pred_w is None:
-                continue
-            if pred_w[2] > self.MAX_FB_ERR_ASSIST_PX:
+            if cur_w is None:
                 continue
             w_conf = min(cur_w[2], out[wi][3])
-            if w_conf >= self.LOW_CONF_ASSIST_THRESH:
-                continue
+            is_slipped = side in shirt_slipped
+            if is_slipped:
+                w_conf = min(w_conf, 0.32)
 
-            # Delta in image-normalized space -> Kinect X (inverted from raw un-mirrored X) and Y (inverted)
-            dnx = pred_w[0] - cur_w[0]
-            dny = pred_w[1] - cur_w[1]
-            # Kinect X = -raw_norm_X, Kinect Y = -raw_norm_Y
-            dx_m = -dnx * m_per_norm_x
-            dy_m = -dny * m_per_norm_y
-            d_mag = math.hypot(dx_m, dy_m)
-            if d_mag < 0.008:
-                continue
-            if d_mag > self.MAX_ASSIST_STEP_M:
-                sc = self.MAX_ASSIST_STEP_M / d_mag
-                dx_m *= sc
-                dy_m *= sc
+            used_pyrlk = False
+            if pred_w is not None and pred_w[2] <= self.MAX_FB_ERR_ASSIST_PX and w_conf < self.LOW_CONF_ASSIST_THRESH:
+                # Delta in image-normalized space -> Kinect X (inverted from raw un-mirrored X) and Y (inverted)
+                dnx = pred_w[0] - cur_w[0]
+                dny = pred_w[1] - cur_w[1]
+                dx_m = -dnx * m_per_norm_x
+                dy_m = -dny * m_per_norm_y
+                d_mag = math.hypot(dx_m, dy_m)
+                if d_mag >= 0.008:
+                    if d_mag > self.MAX_ASSIST_STEP_M:
+                        sc = self.MAX_ASSIST_STEP_M / d_mag
+                        dx_m *= sc
+                        dy_m *= sc
+                    blend = min(0.75, max(0.15, (self.LOW_CONF_ASSIST_THRESH - w_conf) / self.LOW_CONF_ASSIST_THRESH))
+                    sx = dx_m * blend
+                    sy = dy_m * blend
+                    wj = out[wi]
+                    hj = out[hi]
+                    out[wi] = (wj[0] + sx, wj[1] + sy, wj[2], max(wj[3], 0.42))
+                    out[hi] = (hj[0] + sx, hj[1] + sy, hj[2], max(hj[3], 0.40))
+                    assisted.append(side)
+                    used_pyrlk = True
+                    new_nx = cur_w[0] + dnx * blend
+                    new_ny = cur_w[1] + dny * blend
+                    if side == "left":
+                        cur_l = (new_nx, new_ny, cur_w[2])
+                    else:
+                        cur_r = (new_nx, new_ny, cur_w[2])
 
-            # Smooth blend proportional to how weak MediaPipe's confidence is
-            blend = min(0.75, max(0.15, (self.LOW_CONF_ASSIST_THRESH - w_conf) / self.LOW_CONF_ASSIST_THRESH))
-            sx = dx_m * blend
-            sy = dy_m * blend
-
-            wj = out[wi]
-            hj = out[hi]
-            out[wi] = (wj[0] + sx, wj[1] + sy, wj[2], max(wj[3], 0.42))
-            out[hi] = (hj[0] + sx, hj[1] + sy, hj[2], max(hj[3], 0.40))
-            assisted.append(side)
-
-            # Update tracked norm anchor using blended optical position so next frame tracks cleanly
-            new_nx = cur_w[0] + dnx * blend
-            new_ny = cur_w[1] + dny * blend
-            if side == "left":
-                cur_l = (new_nx, new_ny, cur_w[2])
-            else:
-                cur_r = (new_nx, new_ny, cur_w[2])
+            # Fallback when wrist slipped onto shirt pixels and PyrLK had no valid track:
+            # gently nudge toward the nearest local hand-colored centroid (+-18px, max 8cm step).
+            if (not used_pyrlk) and is_slipped and appearance is not None:
+                c_hand = appearance.find_local_hand_centroid(frame_bgr, cur_w[0], cur_w[1], radius_px=18)
+                if c_hand is not None:
+                    dnx = c_hand[0] - cur_w[0]
+                    dny = c_hand[1] - cur_w[1]
+                    dx_m = -dnx * m_per_norm_x
+                    dy_m = -dny * m_per_norm_y
+                    d_mag = math.hypot(dx_m, dy_m)
+                    if 0.010 <= d_mag <= 0.22:
+                        if d_mag > 0.08:
+                            sc = 0.08 / d_mag
+                            dx_m *= sc
+                            dy_m *= sc
+                        blend = 0.42
+                        wj = out[wi]
+                        hj = out[hi]
+                        out[wi] = (wj[0] + dx_m * blend, wj[1] + dy_m * blend, wj[2], max(wj[3], 0.40))
+                        out[hi] = (hj[0] + dx_m * blend, hj[1] + dy_m * blend, hj[2], max(hj[3], 0.38))
+                        assisted.append(side)
 
         self.last_assisted_sides = tuple(assisted)
         self._prev_gray = gray
