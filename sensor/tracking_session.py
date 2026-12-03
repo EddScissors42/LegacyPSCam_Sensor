@@ -584,7 +584,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             frame_secondary = st_data.get("left_bgr")
 
             # Process 1 or 2 poses on pristine RAW frame with MediaPipe (guarantees correct anatomical limbs)
-            multi_res = tracker.process_frame_multi(frame, frame_left=frame_secondary, primary_eye=ps4_eye)
+            capture_ts = getattr(camera, "last_read_capture_ts", None)
+            multi_res = tracker.process_frame_multi(
+                frame, frame_left=frame_secondary, primary_eye=ps4_eye, capture_ts=capture_ts
+            )
             is_tracked = multi_res.any_tracked
             primary_p = multi_res.primary_player
             kinect_joints = primary_p.kinect_joints if primary_p else None

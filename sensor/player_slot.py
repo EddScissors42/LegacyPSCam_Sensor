@@ -678,6 +678,7 @@ class PlayerSlotState:
             learned_hand_length=self.body_cache.get_hand_length(),
             learned_foot_length=self.body_cache.get_foot_length(),
             learned_forearm_length=self.body_cache.get_bone_length("forearm"),
+            a_pose_locked=self.body_cache.a_pose_locked,
         )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection

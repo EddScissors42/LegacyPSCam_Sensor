@@ -69,6 +69,8 @@ class LatestFrameCamera:
 
         self.latest_frame = None
         self.latest_ret = False
+        self.latest_capture_ts = None
+        self.last_read_capture_ts = None
         self.frame_seq = 0
         self.last_consumed_seq = 0
         self.actual_w = target_w
@@ -264,10 +266,12 @@ class LatestFrameCamera:
 
             # Apply camera orientation rotation if configured
             frame = self._apply_orientation(frame)
+            cap_ts = time.perf_counter()
 
             with self.lock:
                 self.latest_frame = frame
                 self.latest_ret = True
+                self.latest_capture_ts = cap_ts
                 self.frame_seq += 1
                 self.actual_w = frame.shape[1]
                 self.actual_h = frame.shape[0]
@@ -294,6 +298,7 @@ class LatestFrameCamera:
                 if only_new and self.frame_seq == self.last_consumed_seq:
                     return False, None, self.measured_fps
                 self.last_consumed_seq = self.frame_seq
+                self.last_read_capture_ts = self.latest_capture_ts
                 return self.latest_ret, self.latest_frame, self.measured_fps
             return False, None, 0.0
 

@@ -3108,6 +3108,67 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLessEqual(max_acc_xy, 180.0, f"Post-tether XY accel must stay <=180 m/s^2, got {max_acc_xy:.1f}")
         self.assertLessEqual(max_acc_z, 70.0, f"Post-tether Z accel must stay <=70 m/s^2, got {max_acc_z:.1f}")
 
+    def test_capture_ts_dt_and_gold_move_ascent_and_apose_forearm_tether(self):
+        """Real capture_ts prevents 60Hz/34Hz aliasing, Gold Move ascent stays crisp, and A-Pose forearm tether resists collapse."""
+        import math
+        from sensor.pose_filters import CameraSpaceYTracker
+        from sensor.pose_tracker import PoseTracker
+
+        # 1) _next_monotonic_timestamp uses real capture_ts deltas (16.7ms / 33.3ms) instead of inference wall-clock
+        dummy = object.__new__(PoseTracker)
+        dummy.frame_index = 0
+        dummy.last_timestamp_ms = 0
+        dummy.last_infer_perf = None
+        dummy._last_capture_ts = None
+        dummy._start_perf = 0.0
+        _, dt0, _ = PoseTracker._next_monotonic_timestamp(dummy, capture_ts=10.000)
+        _, dt1, _ = PoseTracker._next_monotonic_timestamp(dummy, capture_ts=10.0167)
+        _, dt2, _ = PoseTracker._next_monotonic_timestamp(dummy, capture_ts=10.0500)
+        self.assertIsNone(dt0)
+        self.assertAlmostEqual(dt1, 0.0167, delta=1e-4)
+        self.assertAlmostEqual(dt2, 0.0333, delta=1e-4)
+
+        # 2) A-Pose locked forearm tether resists collapse (19cm) and over-stretch (34cm) + vertical Z-balloon guard
+        dt = 1.0 / 30.0
+        smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base_j[4], base_j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
+        base_j[9] = (0.20, 1.18, 1.92, 0.95)
+        base_j[10] = (0.20, 0.91, 1.92, 0.95)  # 27cm forearm
+        base_j[11] = (0.20, 0.82, 1.92, 0.95)
+        smoother.apply(base_j, dt=dt, learned_forearm_length=0.27, learned_hand_length=0.09, a_pose_locked=True)
+
+        # Sudden collapsed forearm (17cm) during X-cross must be pulled back up >= 22cm
+        collapsed = list(base_j)
+        collapsed[9] = (0.05, 1.18, 1.85, 0.95)
+        collapsed[10] = (0.05, 1.01, 1.85, 0.95)  # 17cm raw
+        collapsed[11] = (0.05, 0.93, 1.85, 0.95)
+        out_c = smoother.apply(collapsed, dt=dt, learned_forearm_length=0.27, learned_hand_length=0.09, a_pose_locked=True)
+        fa_c = math.dist(out_c[9][:3], out_c[10][:3])
+        self.assertGreaterEqual(fa_c, 0.22, f"A-Pose locked forearm should resist collapse to 17cm, got {fa_c*100:.1f}cm")
+
+        # 3) CameraSpaceYTracker rises promptly from deep squat (-0.50m)
+        class _LM:
+            def __init__(self, x, y, v=0.95):
+                self.x, self.y, self.visibility = x, y, v
+
+        def _norm(sh_y, hip_y):
+            l = [_LM(0.5, 0.5) for _ in range(33)]
+            l[11], l[12] = _LM(0.58, sh_y), _LM(0.42, sh_y)
+            l[23], l[24] = _LM(0.56, hip_y), _LM(0.44, hip_y)
+            return l
+
+        yt = CameraSpaceYTracker()
+        for _ in range(5):
+            yt.update(_norm(0.25, 0.45), dt=dt)
+        for _ in range(18):
+            yt.update(_norm(0.47, 0.67), dt=dt)  # deep squat ~ -0.55m
+        self.assertLess(yt.offset, -0.35)
+        # Rise back to standing in 10 frames (~0.33s): must recover > 85% of height
+        for _ in range(10):
+            yt.update(_norm(0.25, 0.45), dt=dt)
+        self.assertGreater(yt.offset, -0.08, f"Squat-to-stand Gold Move ascent lagged: offset={yt.offset:.3f}m")
+
 
 if __name__ == "__main__":
     unittest.main()

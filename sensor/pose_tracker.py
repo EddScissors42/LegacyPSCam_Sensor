@@ -186,6 +186,7 @@ class PoseTracker:
         self.frame_index = 0
         self.last_timestamp_ms = 0
         self.last_infer_perf = None
+        self._last_capture_ts = None
         self._infer_bgr = None
         self._infer_rgb = None
         self._low_light_lut: Optional[np.ndarray] = None
@@ -708,12 +709,22 @@ class PoseTracker:
 
         return sample_bgr
 
-    def _next_monotonic_timestamp(self) -> tuple[int, Optional[float], float]:
-        """Advances strictly monotonic VIDEO-mode timestamp in ms and returns (ts_ms, dt_infer, now_perf)."""
+    def _next_monotonic_timestamp(self, capture_ts: Optional[float] = None) -> tuple[int, Optional[float], float]:
+        """Advances strictly monotonic VIDEO-mode timestamp in ms and returns (ts_ms, dt_infer, now_perf).
+        When real hardware capture_ts is provided, uses the true inter-capture delta for kinematic dt_infer
+        to eliminate 60Hz-camera vs ~34Hz-inference temporal aliasing (2x velocity sawtooth).
+        """
         self.frame_index += 1
         now_perf = time.perf_counter()
         dt_infer = (now_perf - self.last_infer_perf) if self.last_infer_perf is not None else None
         self.last_infer_perf = now_perf
+
+        if capture_ts is not None:
+            if self._last_capture_ts is not None:
+                dt_cap = float(capture_ts) - self._last_capture_ts
+                if 0.004 <= dt_cap <= 0.25:
+                    dt_infer = dt_cap
+            self._last_capture_ts = float(capture_ts)
 
         now_ms = int((now_perf - self._start_perf) * 1000)
         timestamp_ms = max(now_ms, self.frame_index)
@@ -903,7 +914,9 @@ class PoseTracker:
                     )
         return players_out
 
-    def process_frame_multi(self, frame_bgr, frame_left=None, primary_eye: str = "right") -> MultiPoseFrame:
+    def process_frame_multi(
+        self, frame_bgr, frame_left=None, primary_eye: str = "right", capture_ts: Optional[float] = None
+    ) -> MultiPoseFrame:
         """
         Processes a BGR camera frame (or stereo pair) for 1 or 2 simultaneous players.
         Returns a MultiPoseFrame containing per-slot PlayerFrames, tracked_mask bitmask (bit 0 = P1, bit 1 = P2),
@@ -917,7 +930,7 @@ class PoseTracker:
         t_infer_start = time.perf_counter()
         sample_bgr = self._prepare_inference_buffer(frame_bgr)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._infer_rgb)
-        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp()
+        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
         active_slots = self.slots[: self.max_players]
         is_acquiring_1p = (self.max_players == 1 and not active_slots[0].is_currently_tracked)

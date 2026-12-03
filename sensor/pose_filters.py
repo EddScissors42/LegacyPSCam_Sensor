@@ -1103,13 +1103,18 @@ class AdaptiveSmoother:
                 # in 1 frame; cap spurious cross-chest Z bursts without touching frontal jabs.
                 vx_abs = abs(dx) / max(1e-6, dt_sec)
                 vy_abs = abs(dy) / max(1e-6, dt_sec)
+                sh_ref_z = joints[4][2] if i in (5, 6, 7) else joints[8][2]
                 if vx_abs >= 1.60 and vx_abs > 1.35 * vy_abs and speed_z > 1.85:
                     sh_l_x, sh_r_x = joints[4][0], joints[8][0]
-                    sh_ref_z = joints[4][2] if i in (5, 6, 7) else joints[8][2]
                     x_lo = min(sh_l_x, sh_r_x) - 0.25
                     x_hi = max(sh_l_x, sh_r_x) + 0.25
                     if x_lo <= curr[0] <= x_hi and curr[2] < sh_ref_z - 0.04:
                         limit_z = min(limit_z, 1.85)
+                elif dy > 0.0 and vy_abs >= 1.50 and vy_abs > 1.35 * vx_abs and dz < 0.0 and speed_z > 1.65:
+                    # Vertical upward-throw Z-balloon guard (e.g. floor-pickup to overhead Gold Moves):
+                    # stops monocular Z from pushing raised hands -45..-50 cm forward while rising.
+                    if curr[2] < sh_ref_z - 0.28:
+                        limit_z = min(limit_z, 1.65)
 
             clamped_dx, clamped_dy, clamped_dz = dx, dy, dz
             clamped_z = False
@@ -1153,6 +1158,7 @@ class AdaptiveSmoother:
         learned_hand_length=None,
         learned_foot_length=None,
         learned_forearm_length=None,
+        a_pose_locked: bool = False,
     ):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
@@ -1648,8 +1654,14 @@ class AdaptiveSmoother:
         )
         if has_forearm_tether:
             lf = float(learned_forearm_length)
-            min_fore_tether = lf * 0.78
-            max_fore_tether = lf * 1.16
+            if a_pose_locked:
+                min_fore_tether = lf * 0.86
+                max_fore_tether = lf * 1.12
+                fore_pull_gain = 0.85
+            else:
+                min_fore_tether = lf * 0.78
+                max_fore_tether = lf * 1.16
+                fore_pull_gain = 0.70
 
         if learned_hand_length is not None and 0.05 <= float(learned_hand_length) <= 0.15:
             lh = float(learned_hand_length)
@@ -1668,7 +1680,7 @@ class AdaptiveSmoother:
                     if has_forearm_tether and 0.08 <= f_len <= 0.75:
                         if f_len > max_fore_tether or f_len < min_fore_tether:
                             target_f = max_fore_tether if f_len > max_fore_tether else min_fore_tether
-                            corr_f = (f_len - target_f) * 0.70
+                            corr_f = (f_len - target_f) * fore_pull_gain
                             inv_f = 1.0 / f_len
                             ux_f, uy_f, uz_f = fdx * inv_f, fdy * inv_f, fdz * inv_f
                             # Pull Elbow 55% toward Wrist (eliminating elbow lag) and Wrist 45% toward Elbow
@@ -2635,13 +2647,16 @@ class CameraSpaceYTracker:
             self._vel_y = self._vel_y + a_d * (raw_vy - self._vel_y)
             self._prev_target = target
 
+            is_rising_from_squat = (self.offset < -0.22 and raw_vy > 0.65)
             eff_v = max(0.0, abs(self._vel_y) - 0.08)
             fc_y = 1.2 + 5.5 * eff_v + max(0.0, abs(raw_vy) - 0.8) * 3.0
             if is_airborne:
                 fc_y = max(fc_y, 7.5)
-            cap_alpha = 0.92 if is_airborne else 0.85
+            elif is_rising_from_squat:
+                fc_y = max(fc_y, 7.0)
+            cap_alpha = 0.92 if (is_airborne or is_rising_from_squat) else 0.85
             eff_alpha = min(cap_alpha, AdaptiveSmoother._cutoff_alpha(fc_y, dt_sec))
-            step_base = 0.22 if is_airborne else 0.14
+            step_base = 0.22 if (is_airborne or is_rising_from_squat) else 0.14
             max_step = max(0.05, step_base * (dt_sec / self.REF_DT))
             delta = float(np.clip(target - self.offset, -max_step, max_step))
             self.offset = self.offset + delta * eff_alpha
