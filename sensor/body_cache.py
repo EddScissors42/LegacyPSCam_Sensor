@@ -192,6 +192,7 @@ class BodyAppearanceSignature:
         self.skin_vs_shirt_dist: float = 0.0
         self.left_vs_right_dist: float = 0.0
         self.samples: int = 0
+        self.revalidations: int = 0
         self.locked: bool = False
 
     def reset(self) -> None:
@@ -202,6 +203,7 @@ class BodyAppearanceSignature:
         self.skin_vs_shirt_dist = 0.0
         self.left_vs_right_dist = 0.0
         self.samples = 0
+        self.revalidations = 0
         self.locked = False
 
     @property
@@ -240,6 +242,9 @@ class BodyAppearanceSignature:
         patch = frame_bgr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
         hist = cv2.calcHist([hsv], [0, 1], None, list(cls.HIST_BINS), list(cls.HIST_RANGES))
+        # Light 3x3 smoothing over the 16x16 HS bins prevents hard bin-edge quantization jumps
+        # under webcam auto-exposure or TV lighting shifts (< 0.005 ms).
+        hist = cv2.GaussianBlur(hist, (3, 3), 1.0)
         s = float(hist.sum())
         if s <= 1e-6:
             return None
@@ -257,10 +262,13 @@ class BodyAppearanceSignature:
         return (out / s).astype(np.float32) if s > 1e-6 else prev
 
     def capture_from_frame(self, frame_bgr: Optional[np.ndarray], norm_lm: Any, lock_after: bool = False) -> bool:
-        """Samples Shirt (torso center) and Left/Right Hand patches when arms are cleanly open."""
+        """
+        Samples Shirt (torso center) and Left/Right Hand patches when arms are cleanly open.
+        After A-Pose lock (`self.locked == True`), continues ultra-calm coherence-gated revalidation
+        (`alpha = 0.03`) so the HSV palette adapts smoothly to TV/room lighting shifts while rejecting
+        outliers or sudden occlusions.
+        """
         if frame_bgr is None or norm_lm is None or len(norm_lm) <= 24:
-            return False
-        if self.locked and not lock_after:
             return False
 
         sh_l, sh_r = norm_lm[11], norm_lm[12]
@@ -289,7 +297,19 @@ class BodyAppearanceSignature:
         if h_shirt is None or h_l is None or h_r is None:
             return False
 
-        alpha = 0.35 if self.samples < 8 else 0.15
+        if self.locked and not lock_after:
+            # Coherence-gated continuous revalidation (adapts to TV lighting, rejects sudden glitches)
+            if self.shirt_hist is not None and self.hand_hist is not None:
+                d_s = float(cv2.compareHist(h_shirt, self.shirt_hist, cv2.HISTCMP_BHATTACHARYYA))
+                d_l = float(cv2.compareHist(h_l, self.hand_hist, cv2.HISTCMP_BHATTACHARYYA))
+                d_r = float(cv2.compareHist(h_r, self.hand_hist, cv2.HISTCMP_BHATTACHARYYA))
+                if d_s > 0.65 or d_l > 0.68 or d_r > 0.68:
+                    return False
+            alpha = 0.03
+            self.revalidations += 1
+        else:
+            alpha = 0.35 if self.samples < 8 else 0.15
+
         self.shirt_hist = self._blend_hist(self.shirt_hist, h_shirt, alpha)
         self.hand_l_hist = self._blend_hist(self.hand_l_hist, h_l, alpha)
         self.hand_r_hist = self._blend_hist(self.hand_r_hist, h_r, alpha)
@@ -427,6 +447,7 @@ class SessionBodyCache:
         self.just_locked_a_pose: bool = False
         self._a_pose_streak_s: float = 0.0
         self._a_pose_prev_wrists: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = None
+        self._appearance_reval_tick: int = 0
         self.appearance = BodyAppearanceSignature()
 
     def reset(self) -> None:
@@ -448,6 +469,7 @@ class SessionBodyCache:
         self.just_locked_a_pose = False
         self._a_pose_streak_s = 0.0
         self._a_pose_prev_wrists = None
+        self._appearance_reval_tick = 0
         self.appearance.reset()
 
     @staticmethod
@@ -619,9 +641,14 @@ class SessionBodyCache:
             and wr_r[1] > hip_r[1] - 0.35
         )
 
-        # Passively build Shirt vs Hands HSV palette whenever arms are cleanly open (even if user skips A-Pose)
-        if arms_open and frame_bgr is not None and norm_lm is not None and not self.appearance.locked:
-            self.appearance.capture_from_frame(frame_bgr, norm_lm, lock_after=False)
+        # Passively build & continuously revalidate Shirt vs Hands HSV palette whenever arms are cleanly open
+        if arms_open and frame_bgr is not None and norm_lm is not None:
+            if not self.appearance.locked:
+                self.appearance.capture_from_frame(frame_bgr, norm_lm, lock_after=False)
+            elif min_upper_conf >= 0.78:
+                self._appearance_reval_tick += 1
+                if self._appearance_reval_tick % 6 == 0:
+                    self.appearance.capture_from_frame(frame_bgr, norm_lm, lock_after=False)
 
         if self.a_pose_locked:
             return True

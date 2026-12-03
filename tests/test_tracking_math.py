@@ -3020,6 +3020,46 @@ class TestTrackingMath(unittest.TestCase):
             cache.observe_a_pose(j, dt=dt)
         self.assertFalse(cache.a_pose_locked)
 
+    def test_appearance_continuous_revalidation_adapts_lighting_and_rejects_glitches(self):
+        """Post-A-Pose appearance revalidation gently adapts to lighting shifts while rejecting sudden glitches."""
+        import numpy as np
+        import cv2
+        from sensor.body_cache import BodyAppearanceSignature
+
+        class _LM:
+            def __init__(self, x, y, v=0.95):
+                self.x, self.y, self.z, self.visibility, self.presence = x, y, 0.0, v, v
+
+        def _make_frame(shirt_bgr, hand_bgr):
+            f = np.full((240, 320, 3), (30, 30, 30), dtype=np.uint8)
+            cv2.rectangle(f, (115, 55), (205, 165), shirt_bgr, -1)
+            cv2.circle(f, (65, 130), 14, hand_bgr, -1)
+            cv2.circle(f, (255, 130), 14, hand_bgr, -1)
+            return f
+
+        lms = [_LM(0.5, 0.5) for _ in range(33)]
+        lms[11], lms[12] = _LM(0.40, 0.28), _LM(0.60, 0.28)
+        lms[15], lms[16] = _LM(0.20, 0.54), _LM(0.80, 0.54)
+        lms[19], lms[20] = _LM(0.20, 0.54), _LM(0.80, 0.54)
+        lms[23], lms[24] = _LM(0.42, 0.62), _LM(0.58, 0.62)
+
+        sig = BodyAppearanceSignature()
+        f_orig = _make_frame((170, 50, 20), (130, 175, 230))
+        for k in range(5):
+            sig.capture_from_frame(f_orig, lms, lock_after=(k == 4))
+        self.assertTrue(sig.locked)
+        self.assertEqual(sig.revalidations, 0)
+
+        # Sudden total glitch (bright green shirt) must be rejected by coherence gate
+        f_glitch = _make_frame((20, 220, 20), (130, 175, 230))
+        self.assertFalse(sig.capture_from_frame(f_glitch, lms, lock_after=False))
+        self.assertEqual(sig.revalidations, 0)
+
+        # Gentle TV lighting shift (slightly dimmer blue shirt + warmer skin) must be accepted
+        f_dim = _make_frame((145, 45, 20), (120, 165, 215))
+        self.assertTrue(sig.capture_from_frame(f_dim, lms, lock_after=False))
+        self.assertEqual(sig.revalidations, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
