@@ -3060,6 +3060,54 @@ class TestTrackingMath(unittest.TestCase):
         self.assertTrue(sig.capture_from_frame(f_dim, lms, lock_after=False))
         self.assertEqual(sig.revalidations, 1)
 
+    def test_cross_chest_z_belly_guard_and_post_tether_energy_ceiling(self):
+        """Fast horizontal X-crosses clamp spurious Z-belly jumps and post-tether never leaks >8.5 m/s or >180 m/s^2."""
+        import math
+
+        dt = 1.0 / 30.0
+        smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+
+        def _make_pose(hx, hy, hz, wx=None, wy=None, wz=None):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[4] = (-0.20, 1.45, 2.0, 0.95)
+            j[8] = (0.20, 1.45, 2.0, 0.95)
+            j[9] = (0.18, 1.18, 1.92, 0.95)
+            j[10] = (wx if wx is not None else hx * 0.85, wy if wy is not None else hy, wz if wz is not None else hz + 0.04, 0.95)
+            j[11] = (hx, hy, hz, 0.95)
+            return j
+
+        # Warm up on right side
+        prev_out = smoother.apply(_make_pose(0.45, 1.15, 1.85), dt=dt, learned_forearm_length=0.27, learned_hand_length=0.09)
+        prev_v = (0.0, 0.0, 0.0)
+
+        # Simulate a fast horizontal cross-chest X-sweep with a sudden -14cm monocular Z-belly snap & whip reversal
+        sweep = [
+            (0.28, 1.15, 1.78),
+            (0.05, 1.15, 1.64),   # -14cm Z belly snap during horizontal cross!
+            (-0.22, 1.15, 1.62),
+            (0.25, 1.15, 1.80),   # violent whip reversal that could trigger post-tether spike
+        ]
+        max_dz_step = 0.0
+        max_spd = 0.0
+        max_acc_xy = 0.0
+        max_acc_z = 0.0
+        for hx, hy, hz in sweep:
+            out = smoother.apply(_make_pose(hx, hy, hz), dt=dt, learned_forearm_length=0.27, learned_hand_length=0.09)
+            vx = (out[11][0] - prev_out[11][0]) / dt
+            vy = (out[11][1] - prev_out[11][1]) / dt
+            vz = (out[11][2] - prev_out[11][2]) / dt
+            max_dz_step = max(max_dz_step, abs(out[11][2] - prev_out[11][2]))
+            max_spd = max(max_spd, math.sqrt(vx * vx + vy * vy + vz * vz))
+            max_acc_xy = max(max_acc_xy, math.hypot((vx - prev_v[0]) / dt, (vy - prev_v[1]) / dt))
+            max_acc_z = max(max_acc_z, abs((vz - prev_v[2]) / dt))
+            prev_v = (vx, vy, vz)
+            prev_out = out
+
+        self.assertLess(max_dz_step, 0.075, f"Cross-chest Z-belly step should be damped <7.5cm, got {max_dz_step*100:.1f}cm")
+        self.assertLessEqual(max_spd, 8.45, f"Post-tether hand speed must stay <=8.45 m/s, got {max_spd:.2f}")
+        self.assertLessEqual(max_acc_xy, 180.0, f"Post-tether XY accel must stay <=180 m/s^2, got {max_acc_xy:.1f}")
+        self.assertLessEqual(max_acc_z, 70.0, f"Post-tether Z accel must stay <=70 m/s^2, got {max_acc_z:.1f}")
+
 
 if __name__ == "__main__":
     unittest.main()

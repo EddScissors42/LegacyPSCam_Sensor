@@ -1097,6 +1097,19 @@ class AdaptiveSmoother:
                 sh_ref_z = joints[4][2] if i in (5, 6, 7) else joints[8][2]
                 if curr[2] > sh_ref_z + 0.03 or (prev[2] < sh_ref_z - 0.15 and curr[2] > prev[2] + 0.14):
                     limit_z = min(limit_z, 1.65)
+            elif i in (5, 6, 7, 9, 10, 11) and len(joints) >= 9:
+                # Horizontal cross-chest Z-belly guard: during fast lateral X-crosses in front
+                # of the torso (dominant horizontal sweep), monocular Z often balloons +/-10-12 cm
+                # in 1 frame; cap spurious cross-chest Z bursts without touching frontal jabs.
+                vx_abs = abs(dx) / max(1e-6, dt_sec)
+                vy_abs = abs(dy) / max(1e-6, dt_sec)
+                if vx_abs >= 1.60 and vx_abs > 1.35 * vy_abs and speed_z > 1.85:
+                    sh_l_x, sh_r_x = joints[4][0], joints[8][0]
+                    sh_ref_z = joints[4][2] if i in (5, 6, 7) else joints[8][2]
+                    x_lo = min(sh_l_x, sh_r_x) - 0.25
+                    x_hi = max(sh_l_x, sh_r_x) + 0.25
+                    if x_lo <= curr[0] <= x_hi and curr[2] < sh_ref_z - 0.04:
+                        limit_z = min(limit_z, 1.85)
 
             clamped_dx, clamped_dy, clamped_dz = dx, dy, dz
             clamped_z = False
@@ -1727,6 +1740,57 @@ class AdaptiveSmoother:
                             ank[2] + ftdz * scale_f,
                             ft[3],
                         )
+
+        # Post-tether physical velocity & acceleration ceiling for wrists/hands:
+        # guarantees anatomical forearm/hand re-projection never injects >8.4 m/s or >17.8g XY /
+        # >6.8g Z spikes into Legacy Lab's CurrentEnergyFactor, and keeps prev_out_vel synchronized.
+        if len(smoothed) >= 12 and self.prev_joints is not None and len(self.prev_joints) >= 12:
+            max_post_spd = self.CONFIRMED_LIMB_SPEED_MPS + 0.20  # 8.40 m/s
+            max_post_vz = self.CONFIRMED_LIMB_Z_MPS + 0.05       # 3.85 m/s
+            max_post_dv_xy = self.MAX_OUT_ACCEL_XY_COH_MPS2 * dt_sec
+            max_post_dv_z = self.MAX_OUT_ACCEL_Z_COH_MPS2 * dt_sec
+            for j_idx in (6, 7, 10, 11):
+                prev_j = self.prev_joints[j_idx]
+                povel_j = self.prev_out_vel[j_idx] if (self.prev_out_vel is not None and j_idx < len(self.prev_out_vel)) else (0.0, 0.0, 0.0)
+                for is_out, t_list in ((False, smoothed), (True, output_joints)):
+                    cur_j = t_list[j_idx]
+                    ivx = (cur_j[0] - prev_j[0]) * inv_dt
+                    ivy = (cur_j[1] - prev_j[1]) * inv_dt
+                    ivz = (cur_j[2] - prev_j[2]) * inv_dt
+                    clamped_post = False
+                    # 1) Acceleration ceiling (XY and Z)
+                    dvx_p = ivx - povel_j[0]
+                    dvy_p = ivy - povel_j[1]
+                    dv_xy_p = math.hypot(dvx_p, dvy_p)
+                    if dv_xy_p > max_post_dv_xy and dv_xy_p > 1e-6:
+                        sc_p = max_post_dv_xy / dv_xy_p
+                        ivx = povel_j[0] + dvx_p * sc_p
+                        ivy = povel_j[1] + dvy_p * sc_p
+                        clamped_post = True
+                    dvz_p = ivz - povel_j[2]
+                    if abs(dvz_p) > max_post_dv_z:
+                        ivz = povel_j[2] + math.copysign(max_post_dv_z, dvz_p)
+                        clamped_post = True
+                    # 2) Velocity ceiling (Z and total 3D)
+                    if abs(ivz) > max_post_vz:
+                        ivz = math.copysign(max_post_vz, ivz)
+                        clamped_post = True
+                    spd_p = math.sqrt(ivx * ivx + ivy * ivy + ivz * ivz)
+                    if spd_p > max_post_spd and spd_p > 1e-6:
+                        sc_v = max_post_spd / spd_p
+                        ivx *= sc_v
+                        ivy *= sc_v
+                        ivz *= sc_v
+                        clamped_post = True
+                    if clamped_post:
+                        t_list[j_idx] = (
+                            prev_j[0] + ivx * dt_sec,
+                            prev_j[1] + ivy * dt_sec,
+                            prev_j[2] + ivz * dt_sec,
+                            cur_j[3],
+                        )
+                    if not is_out:
+                        next_out_vel[j_idx] = (ivx, ivy, ivz)
 
         self.prev_joints = smoothed
         self.prev_raw_joints = [tuple(j) for j in joints]
