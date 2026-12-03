@@ -24,7 +24,7 @@ DEFAULT_CONFIG = {
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
     "pose_model": "full",
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
-    "segmentation_mode": "accurate",  # "fast" (geometric) or "accurate" (MediaPipe neural mask)
+    "segmentation_mode": "fast",  # "fast" (geometric, zero neural seg overhead) or "accurate" (MediaPipe neural mask)
     "smoothing_alpha": 0.75,
     "detection_confidence": 0.50,
     "max_players": 1,
@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     "slot_snap_enabled": False,
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
-    "tracking_tuning_version": 4,
+    "tracking_tuning_version": 5,
     "face_follow_enabled": True,
     "face_follow_zoom": 1.22,
     "face_follow_smoothing": 0.20,
@@ -259,7 +259,7 @@ class ConfigManager:
             ver = int(loaded_data.get("tracking_tuning_version", 1))
         except (ValueError, TypeError):
             ver = 1
-        if ver >= 4:
+        if ver >= 5:
             return False
         if ver < 2:
             try:
@@ -283,13 +283,22 @@ class ConfigManager:
             except (ValueError, TypeError):
                 pass
         # v4: Differentiated torso/limb Z depth_gain=0.78 (torso 0.72x calm, limbs 1.0x for Legacy Lab EnergyFactor)
-        try:
-            cur_dg = float(self.config.get("depth_gain", 0.78))
-            if any(abs(cur_dg - prev_def) < 1e-4 for prev_def in (0.65, 0.68, 0.80)):
+        if ver < 4:
+            try:
+                cur_dg = float(self.config.get("depth_gain", 0.78))
+                if any(abs(cur_dg - prev_def) < 1e-4 for prev_def in (0.65, 0.68, 0.80)):
+                    self.config["depth_gain"] = 0.78
+            except (ValueError, TypeError):
                 self.config["depth_gain"] = 0.78
-        except (ValueError, TypeError):
-            self.config["depth_gain"] = 0.78
-        self.config["tracking_tuning_version"] = 4
+        # v5: Disable MediaPipe neural segmentation head on Balanced preset (matching LegacyLab Controller)
+        # to gain +5..10 FPS and lower latency while keeping geometric silhouette in HUD.
+        if ver < 5:
+            if (
+                str(self.config.get("tracking_preset", "balanced")).strip().lower() == "balanced"
+                and str(self.config.get("segmentation_mode", "accurate")).strip().lower() == "accurate"
+            ):
+                self.config["segmentation_mode"] = "fast"
+        self.config["tracking_tuning_version"] = 5
         return True
 
     def save(self):

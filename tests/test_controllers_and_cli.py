@@ -177,7 +177,7 @@ class TestControllersAndCLI(unittest.TestCase):
                     win._select_calib_preset("balanced")
                     self.assertEqual(win.cfg["tracking_preset"], "balanced")
                     self.assertEqual(win.cfg["infer_quality_mode"], "auto")
-                    self.assertEqual(win.cfg["segmentation_mode"], "accurate")
+                    self.assertEqual(win.cfg["segmentation_mode"], "fast")
                     self.assertTrue(win.cfg["person_lock_enabled"])
                     self.assertTrue(win.calib_cards["balanced"]._is_active)
                 finally:

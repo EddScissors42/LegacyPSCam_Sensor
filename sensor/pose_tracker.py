@@ -277,12 +277,12 @@ class PoseTracker:
             track_c = max(0.22, min(0.42, det_c * 0.58))
             detector_num_poses = 3
         else:
-            # 1-Player mode: strict detection/presence/tracking floor prevents MediaPipe from
-            # latching onto bedsheets, curtains, or spinning fans in an empty room while remaining
-            # rock-solid on real human dancers.
+            # 1-Player mode: strict 0.50/0.50/0.50 detection/presence/tracking floor (matching
+            # LegacyLab Controller's CameraPose) prevents low-confidence melted arm tracking during
+            # fast X-crosses/deep squats and forces crisp re-detection instead of drifting.
             det_c = max(0.50, min(0.72, float(self.detection_confidence)))
-            pres_c = max(0.42, min(0.62, det_c * 0.84))
-            track_c = max(0.35, min(0.55, det_c * 0.70))
+            pres_c = max(0.50, min(0.68, det_c))
+            track_c = max(0.50, min(0.65, det_c))
             detector_num_poses = 1
         use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "fast")
         options = vision.PoseLandmarkerOptions(
