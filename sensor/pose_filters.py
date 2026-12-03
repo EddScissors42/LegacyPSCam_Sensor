@@ -1554,16 +1554,18 @@ class AdaptiveSmoother:
                         new_z = prev[2] + inst_vz * dt_sec
 
                     # Physical XY output acceleration ceiling:
-                    # - Unconfirmed light/medium UPWARD twitches (<3.5 m/s) stay clamped at ~5.7g (56 m/s^2).
-                    # - Active braking/stops (decelerating toward rest) and coherent fast swings respect the
-                    #   full ~17.8g physical ceiling so crisp staccato endpoints never coast/overshoot past stop.
+                    # - Soft/gentle moves (<1.45 m/s) stay calm at ~2.4g (24 m/s^2) so Legacy Lab's
+                    #   CurrentEnergyFactor stays smooth instead of spiking to 4-10g on slow gestures.
+                    # - Unconfirmed medium twitches (<3.5 m/s) stay clamped at ~5.7g (56 m/s^2).
+                    # - Active braking/stops and coherent fast swings respect the full ~17.8g ceiling.
                     prev_out_vxy = math.hypot(povel[0], povel[1])
                     is_braking_xy = (inst_vxy < prev_out_vxy * 0.95) or (raw_speed_xy < 0.35 and inst_vxy <= prev_out_vxy)
-                    max_ax_xy = (
-                        self.MAX_OUT_ACCEL_XY_UNCONF_MPS2
-                        if ((not xy_dir_coherent) and (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 3.5)
-                        else self.MAX_OUT_ACCEL_XY_COH_MPS2
-                    )
+                    if (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 1.45 and prev_out_vxy < 1.65:
+                        max_ax_xy = 24.0
+                    elif (not xy_dir_coherent) and (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 3.5:
+                        max_ax_xy = self.MAX_OUT_ACCEL_XY_UNCONF_MPS2
+                    else:
+                        max_ax_xy = self.MAX_OUT_ACCEL_XY_COH_MPS2
                     max_dv_xy = max_ax_xy * dt_sec
                     dvx_o = inst_vx - povel[0]
                     dvy_o = inst_vy - povel[1]
@@ -1576,11 +1578,12 @@ class AdaptiveSmoother:
                         new_y = prev[1] + inst_vy * dt_sec
 
                     is_braking_z = abs(inst_vz) < abs(povel[2]) * 0.95
-                    max_ax_z = (
-                        self.MAX_OUT_ACCEL_Z_COH_MPS2
-                        if (z_dir_coherent or is_braking_z)
-                        else self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
-                    )
+                    if (not z_dir_coherent) and (not is_braking_z) and raw_speed_xy < 1.45 and raw_speed_z < 1.60:
+                        max_ax_z = 16.0
+                    elif z_dir_coherent or is_braking_z:
+                        max_ax_z = self.MAX_OUT_ACCEL_Z_COH_MPS2
+                    else:
+                        max_ax_z = self.MAX_OUT_ACCEL_Z_UNCONF_MPS2
                     max_dv_z = max_ax_z * dt_sec
                     dvz_o = inst_vz - povel[2]
                     if abs(dvz_o) > max_dv_z:
