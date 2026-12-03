@@ -23,6 +23,7 @@
 #include <mmsystem.h>
 #include <oleauto.h>
 #include <unknwn.h>
+#include <cmath>
 #include <stdint.h>
 #include <string.h>
 
@@ -882,7 +883,7 @@ public:
         }
 
         DWORD frameNum = static_cast<DWORD>(InterlockedIncrement(&m_skelFrameNumber));
-        LONGLONG nowMs = nextMonotonicSkelTsMs();
+        LONGLONG nowMs = nextMonotonicSkelTsMs(frameNum);
 
         memset(pSkeletonFrame, 0, sizeof(NUI_SKELETON_FRAME));
         pSkeletonFrame->liTimeStamp.QuadPart = nowMs;
@@ -937,10 +938,127 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE NuiTransformSmooth(
-        NUI_SKELETON_FRAME* /*pSkeletonFrame*/,
-        const NUI_TRANSFORM_SMOOTH_PARAMETERS* /*pSmoothingParams*/
+        NUI_SKELETON_FRAME* pSkeletonFrame,
+        const NUI_TRANSFORM_SMOOTH_PARAMETERS* pSmoothingParams
     ) override {
-        // Adaptive One-Euro smoothing is already applied by PoseTracker
+        if (!pSkeletonFrame) return E_POINTER;
+
+        // Official Kinect SDK v1 Holt Double-Exponential smoothing (Microsoft JointFilter),
+        // gently scaled to avoid double-lag on top of PoseTracker's AdaptiveSmoother while
+        // reproducing the exact Kinect v1 phase/jitter-radius/prediction signature expected
+        // by UbiArt's GestureDetectorDurango & CurrentEnergyFactor.
+        const float rawSmooth   = pSmoothingParams ? clampf(pSmoothingParams->fSmoothing, 0.0f, 0.99f) : 0.5f;
+        const float rawCorr     = pSmoothingParams ? clampf(pSmoothingParams->fCorrection, 0.0f, 1.0f) : 0.5f;
+        const float rawPred     = pSmoothingParams ? clampf(pSmoothingParams->fPrediction, 0.0f, 2.0f) : 0.5f;
+        const float rawJitter   = pSmoothingParams ? (pSmoothingParams->fJitterRadius > 0.0f ? pSmoothingParams->fJitterRadius : 0.0f) : 0.05f;
+        const float rawMaxDev   = pSmoothingParams ? (pSmoothingParams->fMaxDeviationRadius > 0.0f ? pSmoothingParams->fMaxDeviationRadius : 0.0f) : 0.04f;
+
+        const float fSmooth   = clampf(rawSmooth * 0.45f, 0.0f, 0.45f);
+        const float fCorr     = clampf(rawCorr, 0.15f, 1.0f);
+        const float fPred     = clampf(rawPred * 0.45f, 0.0f, 0.45f);
+        const float fJitter   = rawJitter * 0.40f;
+        const float fMaxDev   = (rawMaxDev > 0.0f) ? ((rawMaxDev * 1.25f > 0.03f) ? (rawMaxDev * 1.25f) : 0.03f) : 0.0f;
+
+        if (fSmooth <= 1e-4f && fJitter <= 1e-4f && fPred <= 1e-4f) {
+            return S_OK;
+        }
+
+        EnterCriticalSection(&m_cs);
+        for (int s = 0; s < NUI_SKELETON_COUNT; ++s) {
+            NUI_SKELETON_DATA& skel = pSkeletonFrame->SkeletonData[s];
+            HoltSlotState& st = m_holtSlots[s];
+            if (skel.eTrackingState != NUI_SKELETON_TRACKED) {
+                st.active = false;
+                st.trackingId = 0;
+                continue;
+            }
+            if (!st.active || st.trackingId != skel.dwTrackingID) {
+                memset(&st, 0, sizeof(st));
+                st.active = true;
+                st.trackingId = skel.dwTrackingID;
+            }
+
+            for (int j = 0; j < NUI_SKELETON_POSITION_COUNT; ++j) {
+                if (skel.eSkeletonPositionTrackingState[j] == NUI_SKELETON_POSITION_NOT_TRACKED) {
+                    st.joints[j].frameCount = 0;
+                    continue;
+                }
+                Vector4 rawPos = skel.SkeletonPositions[j];
+                if (rawPos.z <= 0.05f) {
+                    st.joints[j].frameCount = 0;
+                    continue;
+                }
+                HoltJointState& js = st.joints[j];
+
+                float fx, fy, fz;
+                float tx, ty, tz;
+
+                if (js.frameCount == 0) {
+                    fx = rawPos.x; fy = rawPos.y; fz = rawPos.z;
+                    tx = 0.0f;     ty = 0.0f;     tz = 0.0f;
+                    js.frameCount = 1;
+                } else if (js.frameCount == 1) {
+                    fx = 0.5f * (rawPos.x + js.rawX);
+                    fy = 0.5f * (rawPos.y + js.rawY);
+                    fz = 0.5f * (rawPos.z + js.rawZ);
+                    tx = fCorr * (fx - js.filtX) + (1.0f - fCorr) * js.trendX;
+                    ty = fCorr * (fy - js.filtY) + (1.0f - fCorr) * js.trendY;
+                    tz = fCorr * (fz - js.filtZ) + (1.0f - fCorr) * js.trendZ;
+                    js.frameCount = 2;
+                } else {
+                    // 1) Jitter-radius soft blend (suppresses resting micro-tremors)
+                    float dx = rawPos.x - js.filtX;
+                    float dy = rawPos.y - js.filtY;
+                    float dz = rawPos.z - js.filtZ;
+                    float diffLen = sqrtf(dx * dx + dy * dy + dz * dz);
+                    if (fJitter > 1e-4f && diffLen <= fJitter) {
+                        float w = diffLen / fJitter;
+                        fx = rawPos.x * w + js.filtX * (1.0f - w);
+                        fy = rawPos.y * w + js.filtY * (1.0f - w);
+                        fz = rawPos.z * w + js.filtZ * (1.0f - w);
+                    } else {
+                        fx = rawPos.x;
+                        fy = rawPos.y;
+                        fz = rawPos.z;
+                    }
+
+                    // 2) Holt Double-Exponential recurrence
+                    fx = (1.0f - fSmooth) * fx + fSmooth * (js.filtX + js.trendX);
+                    fy = (1.0f - fSmooth) * fy + fSmooth * (js.filtY + js.trendY);
+                    fz = (1.0f - fSmooth) * fz + fSmooth * (js.filtZ + js.trendZ);
+
+                    tx = fCorr * (fx - js.filtX) + (1.0f - fCorr) * js.trendX;
+                    ty = fCorr * (fy - js.filtY) + (1.0f - fCorr) * js.trendY;
+                    tz = fCorr * (fz - js.filtZ) + (1.0f - fCorr) * js.trendZ;
+                }
+
+                // 3) Linear trend prediction + max deviation clamp
+                float px = fx + tx * fPred;
+                float py = fy + ty * fPred;
+                float pz = fz + tz * fPred;
+                if (fMaxDev > 1e-4f) {
+                    float ex = px - rawPos.x;
+                    float ey = py - rawPos.y;
+                    float ez = pz - rawPos.z;
+                    float errLen = sqrtf(ex * ex + ey * ey + ez * ez);
+                    if (errLen > fMaxDev) {
+                        float sc = fMaxDev / errLen;
+                        px = rawPos.x + ex * sc;
+                        py = rawPos.y + ey * sc;
+                        pz = rawPos.z + ez * sc;
+                    }
+                }
+
+                js.rawX = rawPos.x; js.rawY = rawPos.y; js.rawZ = rawPos.z;
+                js.filtX = fx;      js.filtY = fy;      js.filtZ = fz;
+                js.trendX = tx;     js.trendY = ty;     js.trendZ = tz;
+
+                skel.SkeletonPositions[j].x = px;
+                skel.SkeletonPositions[j].y = py;
+                skel.SkeletonPositions[j].z = pz;
+            }
+        }
+        LeaveCriticalSection(&m_cs);
         return S_OK;
     }
 
@@ -1133,15 +1251,31 @@ private:
         return (delta * 1000LL) / m_qpcFreq.QuadPart;
     }
 
-    LONGLONG nextMonotonicSkelTsMs() {
-        LONGLONG ts = getElapsedMsQpc();
+    // Hardware-exact 30.000 Hz Kinect v1 timestamp generator (33 / 33 / 34 ms cadence):
+    // eliminates OS wake-up jitter (24..42 ms) in liTimeStamp so UbiArt's velocity/energy
+    // derivatives see a rock-solid 33.333 ms denominator, resyncing cleanly after pauses > 120 ms.
+    LONGLONG nextMonotonicSkelTsMs(DWORD frameNum) {
+        LONGLONG qpcMs = getElapsedMsQpc();
         EnterCriticalSection(&m_cs);
-        if (m_lastSkelTsMs >= 0 && ts <= m_lastSkelTsMs) {
-            ts = m_lastSkelTsMs + 1;
+        if (!m_hasSkelClock) {
+            m_skelClockOriginMs = qpcMs;
+            m_skelClockBaseFrame = frameNum;
+            m_hasSkelClock = true;
         }
-        m_lastSkelTsMs = ts;
+        LONGLONG relFrames = static_cast<LONGLONG>(frameNum) - static_cast<LONGLONG>(m_skelClockBaseFrame);
+        LONGLONG idealTs = m_skelClockOriginMs + ((relFrames * 1000LL + 15LL) / 30LL);
+        LONGLONG drift = qpcMs - idealTs;
+        if (drift > 120LL || drift < -120LL) {
+            m_skelClockOriginMs = qpcMs;
+            m_skelClockBaseFrame = frameNum;
+            idealTs = qpcMs;
+        }
+        if (m_lastSkelTsMs >= 0 && idealTs <= m_lastSkelTsMs) {
+            idealTs = m_lastSkelTsMs + 1;
+        }
+        m_lastSkelTsMs = idealTs;
         LeaveCriticalSection(&m_cs);
-        return ts;
+        return idealTs;
     }
 
     static inline bool isLimbJoint(int j) {
@@ -1299,6 +1433,23 @@ private:
     LARGE_INTEGER     m_qpcFreq           = {};
     LARGE_INTEGER     m_qpcStart          = {};
     LONGLONG          m_lastSkelTsMs      = -1;
+    bool              m_hasSkelClock      = false;
+    LONGLONG          m_skelClockOriginMs = 0;
+    DWORD             m_skelClockBaseFrame = 0;
+
+    // Official Kinect SDK v1 Holt Double-Exponential filter state for NuiTransformSmooth
+    struct HoltJointState {
+        float rawX, rawY, rawZ;
+        float filtX, filtY, filtZ;
+        float trendX, trendY, trendZ;
+        int   frameCount;
+    };
+    struct HoltSlotState {
+        bool           active;
+        DWORD          trackingId;
+        HoltJointState joints[NUI_SKELETON_POSITION_COUNT];
+    };
+    HoltSlotState     m_holtSlots[NUI_SKELETON_COUNT] = {};
 
     // Anti-stutter 1-tick velocity bridge state
     bool              m_hasPoseSeq        = false;
