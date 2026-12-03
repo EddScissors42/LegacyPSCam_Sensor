@@ -3169,6 +3169,36 @@ class TestTrackingMath(unittest.TestCase):
             yt.update(_norm(0.25, 0.45), dt=dt)
         self.assertGreater(yt.offset, -0.08, f"Squat-to-stand Gold Move ascent lagged: offset={yt.offset:.3f}m")
 
+    def test_light_move_bidirectional_z_gate_blocks_1frame_snap_and_keeps_jab(self):
+        """Light XY moves block unconfirmed 1-frame +/-Z snaps (preventing insta-X MALUS) while multi-frame jabs pass."""
+        dt = 1.0 / 30.0
+        smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+
+        def _pose(hx, hy, hz):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
+            j[9] = (0.22, 1.18, 1.92, 0.95)
+            j[10] = (hx * 0.9, hy + 0.04, hz + 0.04, 0.95)
+            j[11] = (hx, hy, hz, 0.95)
+            return j
+
+        p0 = smoother.apply(_pose(0.35, 1.05, 1.85), dt=dt)
+        # 1-frame sudden -14cm forward Z snap while XY barely moved (1cm) -> must be strongly damped
+        p1 = smoother.apply(_pose(0.36, 1.05, 1.71), dt=dt)
+        dz1 = abs(p1[11][2] - p0[11][2])
+        self.assertLess(dz1, 0.045, f"Unconfirmed 1-frame -14cm Z snap on light XY move must be <4.5cm, got {dz1*100:.1f}cm")
+
+        # Sustained genuine frontal jab (4 coherent frames forward) -> must unlock and travel forward cleanly
+        cur_z = 1.85
+        smoother_jab = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        j0 = smoother_jab.apply(_pose(0.35, 1.05, cur_z), dt=dt)
+        last_j = j0
+        for step in range(1, 5):
+            cur_z -= 0.08
+            last_j = smoother_jab.apply(_pose(0.35, 1.05, cur_z), dt=dt)
+        total_jab = j0[11][2] - last_j[11][2]
+        self.assertGreater(total_jab, 0.16, f"Sustained frontal jab must unlock cleanly, moved only {total_jab*100:.1f}cm")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1090,6 +1090,15 @@ class AdaptiveSmoother:
             limit_z = self.CONFIRMED_LIMB_Z_MPS if (coherent or z_coherent) else self.UNCONFIRMED_LIMB_Z_MPS
             speed_xy = math.hypot(dx, dy) / max(1e-6, dt_sec)
             speed_z = abs(dz) / max(1e-6, dt_sec)
+            # Bidirectional Light-Move Z Confirmation Gate:
+            # When XY hand motion is light (< 0.85 m/s), unconfirmed 1-frame monocular Z snaps
+            # (both forward -Z and backward +Z) would otherwise inject 3..5 m/s spikes and cause
+            # insta-X EnergyFactor MALUS on gentle moves. Cap 1st-frame Z cleanly while probing
+            # velocity so genuine multi-frame frontal jabs confirm on frame 2 at full 3.80 m/s.
+            if i in (5, 6, 7, 9, 10, 11) and speed_xy < 0.85 and not z_coherent:
+                light_z_cap = 1.05 if speed_xy < 0.35 else 1.35
+                limit_z = min(limit_z, light_z_cap)
+
             # Stationary-XY monocular Z-flip brake: a limb held nearly still in XY (< 0.50 m/s)
             # cannot physically flip backward PAST the shoulder/torso plane (+Z depth-sign inversion),
             # while genuine frontal jabs & pull-backs in front of the chest stay 100% full-energy.
@@ -2305,16 +2314,20 @@ class SkeletonCalibrator:
                     else:
                         rejected_outlier = True
             if not accepted:
+                prev_c = self._stereo_limb_corr[j_limb]
                 if rejected_outlier:
                     self._stereo_limb_streak[j_limb] = 0
                     self._stereo_limb_hold[j_limb] = 0
-                    self._stereo_limb_corr[j_limb] *= 0.85
+                    decay_c = prev_c * 0.85
+                    self._stereo_limb_corr[j_limb] = prev_c + max(-0.012, min(0.012, decay_c - prev_c))
                 elif self._stereo_limb_hold[j_limb] > 0:
                     self._stereo_limb_hold[j_limb] -= 1
-                    self._stereo_limb_corr[j_limb] *= 0.965
+                    decay_c = prev_c * 0.965
+                    self._stereo_limb_corr[j_limb] = prev_c + max(-0.012, min(0.012, decay_c - prev_c))
                 else:
                     self._stereo_limb_streak[j_limb] = 0
-                    self._stereo_limb_corr[j_limb] *= 0.85
+                    decay_c = prev_c * 0.85
+                    self._stereo_limb_corr[j_limb] = prev_c + max(-0.012, min(0.012, decay_c - prev_c))
 
         # Persist smoothed stereo baseline even when a frame misses stereo triangulation
         # (fixes ±0.70m single-frame Z teleports back to default baseline_z_m=2.2m!)
