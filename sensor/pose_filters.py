@@ -996,12 +996,13 @@ class AdaptiveSmoother:
         f_wr = 10 if back_side == "left" else 6
 
         # Gentle Z-only separation: keep Back Layer wrist >= 6 cm behind Front Layer wrist (max 5cm nudge/tick)
+        # and demote the occluded back wrist/hand to INFERRED (conf <= 0.32 -> NUI_SKELETON_POSITION_INFERRED)
+        # so Kinect classifiers don't apply full-confidence penalty while the rear hand passes behind the front hand.
         min_back_z = min(torso_z_ref + 0.02, out[f_wr][2] + 0.06)
         cur_bz = out[b_wr][2]
-        if cur_bz < min_back_z:
-            nudge_z = min(0.05, (min_back_z - cur_bz) * 0.65)
-            out[b_wr] = (out[b_wr][0], out[b_wr][1], cur_bz + nudge_z, out[b_wr][3])
-            out[b_hd] = (out[b_hd][0], out[b_hd][1], out[b_hd][2] + nudge_z, out[b_hd][3])
+        nudge_z = min(0.05, (min_back_z - cur_bz) * 0.65) if cur_bz < min_back_z else 0.0
+        out[b_wr] = (out[b_wr][0], out[b_wr][1], cur_bz + nudge_z, min(out[b_wr][3], 0.32))
+        out[b_hd] = (out[b_hd][0], out[b_hd][1], out[b_hd][2] + nudge_z, min(out[b_hd][3], 0.32))
 
         return out
 

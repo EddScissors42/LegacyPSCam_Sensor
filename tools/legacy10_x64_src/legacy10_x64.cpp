@@ -1022,10 +1022,13 @@ public:
                         fz = rawPos.z;
                     }
 
-                    // 2) Holt Double-Exponential recurrence
-                    fx = (1.0f - fSmooth) * fx + fSmooth * (js.filtX + js.trendX);
-                    fy = (1.0f - fSmooth) * fy + fSmooth * (js.filtY + js.trendY);
-                    fz = (1.0f - fSmooth) * fz + fSmooth * (js.filtZ + js.trendZ);
+                    // 2) Holt Double-Exponential recurrence (extra stability on INFERRED joints)
+                    float jSmooth = (skel.eSkeletonPositionTrackingState[j] == NUI_SKELETON_POSITION_INFERRED)
+                        ? ((fSmooth > 0.28f) ? fSmooth : 0.28f)
+                        : fSmooth;
+                    fx = (1.0f - jSmooth) * fx + jSmooth * (js.filtX + js.trendX);
+                    fy = (1.0f - jSmooth) * fy + jSmooth * (js.filtY + js.trendY);
+                    fz = (1.0f - jSmooth) * fz + jSmooth * (js.filtZ + js.trendZ);
 
                     tx = fCorr * (fx - js.filtX) + (1.0f - fCorr) * js.trendX;
                     ty = fCorr * (fy - js.filtY) + (1.0f - fCorr) * js.trendY;
@@ -1355,6 +1358,10 @@ private:
                         dst[p][j].x += clampf(m_lastVel[p][j].x * kStepDt * gainXy, -capXy, capXy);
                         dst[p][j].y += clampf(m_lastVel[p][j].y * kStepDt * gainXy, -capXy, capXy);
                         dst[p][j].z += clampf(m_lastVel[p][j].z * kStepDt * gainZ,  -capZ,  capZ);
+                        // Mark extrapolated limbs as INFERRED (conf <= 0.35) during bridged ticks
+                        if (limb && dst[p][j].conf > 0.35f) {
+                            dst[p][j].conf = 0.35f;
+                        }
                     }
                 }
             }
