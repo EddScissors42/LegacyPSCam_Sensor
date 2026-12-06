@@ -133,12 +133,12 @@ class UICameraHandlersMixin:
     def _disabled_tab_css(self) -> str:
         return f"""
             QPushButton {{
-                background-color: #F1F5F9;
-                color: #94A3B8;
+                background-color: transparent;
+                color: #AEAEB2;
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 12px;
-                font-weight: bold;
-                border: 1px solid #CBD5E1;
+                font-weight: 600;
+                border: 1px solid transparent;
                 border-radius: 10px;
             }}
         """
@@ -172,28 +172,28 @@ class UICameraHandlersMixin:
     def _apply_tab_styles(self, tab_id: str):
         act_css = f"""
             QPushButton {{
-                background-color: {PALETTE["tab_gray_act"]};
-                color: #0F172A;
+                background-color: #FFFFFF;
+                color: {PALETTE["text_main"]};
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 12px;
-                font-weight: bold;
-                border: 1px solid {PALETTE["tab_gray_border"]};
+                font-weight: 600;
+                border: 1px solid {PALETTE["input_border"]};
                 border-radius: 10px;
             }}
         """
         inact_css = f"""
             QPushButton {{
-                background-color: #FFFFFF;
-                color: #64748B;
+                background-color: transparent;
+                color: {PALETTE["text_muted"]};
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 12px;
-                font-weight: bold;
-                border: 1px solid {PALETTE["border_subtle"]};
+                font-weight: 600;
+                border: 1px solid transparent;
                 border-radius: 10px;
             }}
             QPushButton:hover {{
                 background-color: {PALETTE["tab_gray_hover"]};
-                border-color: {PALETTE["tab_gray_border"]};
+                color: {PALETTE["text_main"]};
             }}
         """
         accessible = self.is_camera_accessible()
@@ -507,15 +507,15 @@ class UICameraHandlersMixin:
         if state in ("NOT_INSTALLED", "DISCONNECTED"):
             self.lbl_pscam_icon.setPixmap(self.pix_status_err)
             self.lbl_pscam_conn_title.setText("PlayStation Camera not connected")
-            self.lbl_pscam_info.setText("Connect camera to USB 3.0 Port (AUX adapter required)")
+            self.lbl_pscam_info.setText("Plug your camera into a USB 3.0 port using an AUX adapter.")
             self.lbl_pscam_info.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
 
         elif state in ("DRIVER_STOPPED", "BOOTLOADER_UPLOADING", "WAITING_VCAM"):
             self.lbl_pscam_icon.setPixmap(self.pix_status_warn)
-            self.lbl_pscam_conn_title.setText("PlayStation Camera initializing")
-            self.lbl_pscam_info.setText("Camera detected! Initializing high-speed 60 FPS video stream...")
+            self.lbl_pscam_conn_title.setText("Setting up PlayStation Camera")
+            self.lbl_pscam_info.setText("Camera found — getting your 60 FPS video stream ready...")
             self.lbl_pscam_info.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
             )
@@ -523,14 +523,7 @@ class UICameraHandlersMixin:
         elif state == "READY":
             self.lbl_pscam_icon.setPixmap(self.pix_status_ok)
             self.lbl_pscam_conn_title.setText("PlayStation Camera connected")
-            cams = getattr(self, "camera_list", [])
-            ps_cams = [c for c in cams if c.is_pscam]
-            if ps_cams:
-                cam_idx = ps_cams[0].index
-                txt = f"PlayStation®Camera connected (Index {cam_idx} • 60 FPS • Stereo Vision)"
-            else:
-                txt = "PlayStation®Camera connected (60 FPS • Stereo Vision)"
-            self.lbl_pscam_ready_info.setText(txt)
+            self.lbl_pscam_ready_info.setText("Connected and ready to dance • 60 FPS Depth Mode")
 
         self._update_video_view_visibility()
 

@@ -15,20 +15,20 @@ import numpy as np
 from typing import Optional, List, Tuple, Dict, Any
 from sensor.pose_filters import KINECT_CONNECTIONS
 
-# Color Palette (BGR) — Player 1 (PlayStation Blue) & Player 2 (Light Orange / Amber)
+# Color Palette (BGR) — Player 1 (Refined Azure Blue) & Player 2 (Warm Amber Coral)
 COLOR_P1_SILHOUETTE = (255, 150, 30)   # Vibrant Blue (#1E96FF)
-COLOR_P1_SPINE = (255, 210, 90)        # Sky Blue
-COLOR_P1_LEFT = (240, 120, 20)         # Royal Blue
-COLOR_P1_RIGHT = (255, 185, 50)        # Cyan-Blue
-COLOR_P1_HAND_L = (255, 225, 120)      # Bright Ice Blue
-COLOR_P1_HAND_R = (255, 205, 90)       # Glowing Cyan-Blue
+COLOR_P1_SPINE = (255, 224, 130)       # Soft Sky Highlight
+COLOR_P1_LEFT = (248, 146, 36)         # Clean Cobalt
+COLOR_P1_RIGHT = (255, 198, 72)        # Luminous Cyan-Azure
+COLOR_P1_HAND_L = (255, 236, 165)      # Ice Blue Core
+COLOR_P1_HAND_R = (255, 222, 125)      # Glowing Azure Core
 
 COLOR_P2_SILHOUETTE = (95, 185, 255)   # Light Orange (#FFB95F)
-COLOR_P2_SPINE = (140, 220, 255)       # Soft Amber Gold
-COLOR_P2_LEFT = (65, 160, 255)         # Warm Orange
-COLOR_P2_RIGHT = (120, 195, 255)       # Light Peach Orange
-COLOR_P2_HAND_L = (160, 225, 255)      # Glowing Light Orange
-COLOR_P2_HAND_R = (140, 210, 255)      # Glowing Amber
+COLOR_P2_SPINE = (165, 230, 255)       # Soft Golden Highlight
+COLOR_P2_LEFT = (78, 168, 255)         # Warm Coral Orange
+COLOR_P2_RIGHT = (135, 206, 255)       # Soft Peach Gold
+COLOR_P2_HAND_L = (180, 235, 255)      # Glowing Light Amber
+COLOR_P2_HAND_R = (160, 222, 255)      # Glowing Warm Gold
 
 PLAYER_PALETTES = {
     0: {
@@ -734,7 +734,8 @@ class TrackingOverlay:
         pal = PLAYER_PALETTES.get(int(player_idx), PLAYER_PALETTES[0])
         now = time.time()
 
-        # 1. Draw bones with antialiasing
+        # 1. Draw bones with subtle contrast under-stroke + crisp luminous core (dual-pass anti-aliased)
+        shadow_col = (24, 28, 38)
         for start_idx, end_idx in KINECT_CONNECTIONS:
             p1 = pixel_joints[start_idx]
             p2 = pixel_joints[end_idx]
@@ -742,59 +743,84 @@ class TrackingOverlay:
             if not (0 <= p1[0] < w and 0 <= p1[1] < h and 0 <= p2[0] < w and 0 <= p2[1] < h):
                 continue
 
+            pt1 = (int(p1[0]), int(p1[1]))
+            pt2 = (int(p2[0]), int(p2[1]))
+
             if end_idx in (1, 2, 3):
                 color = pal["spine"]
-                thickness = 4
+                core_t = 3
+                outer_t = 6
             elif end_idx in (4, 5, 6, 7, 12, 13, 14, 15):
                 color = pal["left"]
-                thickness = 3
+                core_t = 3 if end_idx in (5, 6, 7) else 2
+                outer_t = core_t + 3
             else:
                 color = pal["right"]
-                thickness = 3
+                core_t = 3 if end_idx in (9, 10, 11) else 2
+                outer_t = core_t + 3
 
-            cv2.line(frame, (p1[0], p1[1]), (p2[0], p2[1]), color, thickness, lineType=cv2.LINE_AA)
+            # Subtle dark backdrop stroke for contrast over bright rooms/clothes, then clean colored bone
+            cv2.line(frame, pt1, pt2, shadow_col, outer_t, lineType=cv2.LINE_AA)
+            cv2.line(frame, pt1, pt2, color, core_t, lineType=cv2.LINE_AA)
+            # Fine bright inner specular thread on spine & active forearms
+            if end_idx in (1, 2, 3, 6, 7, 10, 11):
+                cv2.line(frame, pt1, pt2, (245, 250, 255), 1, lineType=cv2.LINE_AA)
 
         # Determine scoring hand index (Right hand by default: 11, Left: 7)
         scoring_idx = 7 if str(scoring_hand).lower() == "left" else 11
 
-        # 2. Draw joints
+        # 2. Draw refined VisionOS-inspired joints (clean crisp white cores with colored rings)
         for i, (px, py, conf) in enumerate(pixel_joints):
-            if not (0 <= px < w and 0 <= py < h):
+            px_i, py_i = int(px), int(py)
+            if not (0 <= px_i < w and 0 <= py_i < h):
                 continue
 
-            if i == 3:  # Head
-                cv2.circle(frame, (px, py), 12, COLOR_HEAD, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px, py), 15, pal["silhouette"], 2, lineType=cv2.LINE_AA)
+            if i == 3:  # Head — sleek dual-ring halo (never covers the face solidly)
+                cv2.circle(frame, (px_i, py_i), 14, shadow_col, 3, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 13, pal["silhouette"], 2, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 8, (248, 252, 255), -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 9, pal["spine"], 1, lineType=cv2.LINE_AA)
                 if show_badge:
                     tag = pal["label"]
-                    bx = max(8, min(w - 42, px - 16))
-                    by = max(24, py - 20)
-                    draw_rounded_glass_pill(frame, bx - 2, by - 18, 36, 22, radius=6, bg_color=(15, 18, 26), alpha=0.85, border_color=pal["silhouette"])
+                    bx = max(8, min(w - 42, px_i - 16))
+                    by = max(24, py_i - 22)
+                    draw_rounded_glass_pill(frame, bx - 2, by - 18, 36, 22, radius=7, bg_color=(18, 22, 30), alpha=0.82, border_color=pal["silhouette"])
                     cv2.putText(
                         frame, tag, (bx + 5, by - 2),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.46, pal["silhouette"], 1, cv2.LINE_AA
+                        cv2.FONT_HERSHEY_DUPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA
                     )
             elif i in (7, 11):  # Hands
                 is_scoring = (i == scoring_idx)
                 hand_color = pal["hand_l"] if i == 7 else pal["hand_r"]
 
                 if is_scoring:
-                    # Scoring Hand Aura: pulsing aura reacting to dance speed
-                    pulse_r = int(14 + (math.sin(now * 5.0) + 1.0) * 2.5)
-                    speed_boost = min(12, int(hand_speed * 4.5))
+                    # Scoring Hand Aura: smooth pulsing ring reacting to movement speed
+                    pulse_r = int(14 + (math.sin(now * 4.5) + 1.0) * 2.2)
+                    speed_boost = min(11, int(hand_speed * 4.2))
                     total_r = pulse_r + speed_boost
-                    aura_color = (40, 210, 255) if hand_speed > 1.2 else pal["silhouette"]
+                    aura_color = (70, 220, 255) if hand_speed > 1.2 else pal["silhouette"]
 
-                    # Translucent halo ring
-                    cv2.circle(frame, (px, py), total_r, aura_color, 2, lineType=cv2.LINE_AA)
-                    cv2.circle(frame, (px, py), max(8, total_r - 4), (255, 255, 255), 1, lineType=cv2.LINE_AA)
+                    cv2.circle(frame, (px_i, py_i), total_r + 1, shadow_col, 2, lineType=cv2.LINE_AA)
+                    cv2.circle(frame, (px_i, py_i), total_r, aura_color, 2, lineType=cv2.LINE_AA)
+                    cv2.circle(frame, (px_i, py_i), max(9, total_r - 4), (255, 255, 255), 1, lineType=cv2.LINE_AA)
 
-                cv2.circle(frame, (px, py), 9, hand_color, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px, py), 11, (255, 255, 255), 2, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 9, shadow_col, -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 8, hand_color, -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 4, (255, 255, 255), -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 9, (255, 255, 255), 1, lineType=cv2.LINE_AA)
             else:
-                color = pal["left"] if i in (4, 5, 6, 12, 13, 14, 15) else pal["right"]
-                cv2.circle(frame, (px, py), 5, color, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px, py), 6, (0, 0, 0), 1, lineType=cv2.LINE_AA)
+                if i in (0, 1, 2):
+                    color = pal["spine"]
+                    r_outer = 5
+                elif i in (4, 5, 6, 12, 13, 14, 15):
+                    color = pal["left"]
+                    r_outer = 5 if i in (4, 5, 12, 13) else 4
+                else:
+                    color = pal["right"]
+                    r_outer = 5 if i in (8, 9, 16, 17) else 4
+                cv2.circle(frame, (px_i, py_i), r_outer + 1, shadow_col, -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), r_outer, color, -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), max(2, r_outer - 2), (250, 252, 255), -1, lineType=cv2.LINE_AA)
 
         return frame
 
@@ -1045,10 +1071,10 @@ class TrackingOverlay:
                 bridge_text = "GAME: Check Antivirus/AV!"
             elif emu_conn:
                 ipc_dot_color = COLOR_STATUS_OK
-                bridge_text = "IPC: 2P Active • Game OK" if max_players >= 2 else "IPC: Active • Game Linked"
+                bridge_text = "Just Dance Linked (2P)" if max_players >= 2 else "Connected to Just Dance"
             else:
                 ipc_dot_color = COLOR_STATUS_OK
-                bridge_text = "IPC: JDP2 & JMI2 Active" if max_players >= 2 else "IPC: JDP1 & JMI1 Active"
+                bridge_text = "Ready for Just Dance (2P)" if max_players >= 2 else "Ready for Just Dance"
 
             ipc_dot_x, ipc_dot_y = right_x + 18, right_y + 22
             cv2.circle(frame, (ipc_dot_x, ipc_dot_y), 4, ipc_dot_color, -1, cv2.LINE_AA)

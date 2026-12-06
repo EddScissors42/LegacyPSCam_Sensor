@@ -17,41 +17,41 @@ FONT_TITLE = "Kanit"
 FONT_HEADING = "National Park"
 FONT_BODY = "Inter Tight"
 
-# --- Modern PlayStation Blue & Crisp White Palette ---
+# --- Refined Apple-Inspired Crisp Light & PlayStation Blue Palette ---
 PALETTE = {
-    # Brand Accents — Official PlayStation Blue Theme
-    "ps_blue": "#00439C",          # Iconic PlayStation dark blue
-    "ps_blue_hover": "#00367A",    # Deeper blue hover state
-    "ps_blue_active": "#00295C",   # Clicked / pressed state
-    "ps_blue_tint": "#E8F0FE",     # Soft light blue tint
-    "blue_pastel": "#DDF0F7",      # Soft baby blue secondary accent
-    "blue_pastel_hover": "#CEEAF5",# Hover for blue elements
-    "blue_dark": "#1D3557",        # Deep navy blue for headings & icons
+    # Brand Accents — PlayStation Blue softened for Apple-like clarity
+    "ps_blue": "#0052B4",          # Clean vibrant PlayStation/Apple blue
+    "ps_blue_hover": "#004296",    # Refined hover state
+    "ps_blue_active": "#003377",   # Pressed state
+    "ps_blue_tint": "#EDF4FF",     # Airy soft blue tint
+    "blue_pastel": "#EAF2FA",      # Soft icy secondary surface
+    "blue_pastel_hover": "#DCEAF8",# Gentle hover tint
+    "blue_dark": "#1D3557",        # Deep slate navy for section headers
 
-    # Surfaces & Backgrounds (Crisp White Theme)
-    "bg_window": "#F8F9FC",        # Near-white clean canvas
-    "bg_sidebar": "#FFFFFF",       # Crisp white sidebar
-    "bg_card": "#FFFFFF",          # Crisp white card surfaces
-    "border_subtle": "#E2E8F0",    # Clean 1px structural borders
-    "border_active": "#00439C",    # Active PlayStation blue border
-    "input_bg": "#F1F5F9",         # Light field / balloon background
-    "input_border": "#CBD5E1",     # Input border color
-    "tab_gray_act": "#E2E8F0",     # Active gray selection tab pill
-    "tab_gray_border": "#CBD5E1",  # Active gray border
-    "tab_gray_hover": "#F1F5F9",   # Hover state for inactive tab
+    # Surfaces & Backgrounds (macOS System Grouped Light)
+    "bg_window": "#F5F5F7",        # Signature Apple light neutral canvas
+    "bg_sidebar": "#FBFBFD",       # Clean airy sidebar surface
+    "bg_card": "#FFFFFF",          # Pure white elevated cards
+    "border_subtle": "#E6E6EB",    # Ultra-clean 1px hairline borders
+    "border_active": "#0052B4",    # Active focus border
+    "input_bg": "#F5F5F7",         # Soft grouped control fill
+    "input_border": "#D2D2D7",     # Apple-style hairline control border
+    "tab_gray_act": "#FFFFFF",     # Crisp active floating tab surface
+    "tab_gray_border": "#D2D2D7",  # Active hairline border
+    "tab_gray_hover": "#EFEFF4",   # Soft hover pill
 
-    # Typography
-    "text_main": "#292929",        # Extra dark gray for high readability
-    "text_muted": "#6E7787",       # Neutral medium gray for secondary info
-    "text_dim": "#94A3B8",         # Slate light gray for footer/metadata
-    "text_white": "#FFFFFF",       # Crisp white
+    # Typography (Apple HIG Neutral Labels)
+    "text_main": "#1D1D1F",        # Primary label ink
+    "text_muted": "#6E6E73",       # Secondary label neutral gray
+    "text_dim": "#8E8E93",         # Tertiary metadata gray
+    "text_white": "#FFFFFF",       # Pure white
 
     # Status Pills
-    "status_ok": "#059669",        # Modern emerald green
-    "status_ok_bg": "#D1FAE5",     # Soft green tint
-    "status_warn": "#D97706",      # Warm amber yellow
-    "status_warn_bg": "#FEF3C7",   # Soft amber tint
-    "status_err": "#DC2626",       # Red
+    "status_ok": "#16A34A",        # Clean Apple-style green
+    "status_ok_bg": "#DCFCE7",     # Soft green tint
+    "status_warn": "#D97706",      # Warm amber
+    "status_warn_bg": "#FFFBEB",   # Soft amber tint
+    "status_err": "#DC2626",       # Clean red
     "status_err_bg": "#FEE2E2",    # Soft red tint
 }
 
@@ -61,54 +61,54 @@ CALIB_PRESETS = {
         "id": "performance",
         "title": "Performance",
         "icon": "",
-        "tag": "LOW-END PC",
-        "subtitle": "Lite AI • 320p • Fast Silhouette",
-        "desc": "Maximum FPS for older or dual-core CPUs and 2P Duo. Uses Lite AI at 320p with a fast geometric silhouette.",
+        "tag": "LIGHTWEIGHT",
+        "subtitle": "Fastest Speed • Lower CPU Load",
+        "desc": "Best for older laptops or 2-player sessions. Keeps tracking smooth and lightweight.",
         "pose_model": "lite",
         "infer_quality_mode": "low",
         "segmentation_mode": "fast",
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Lite AI • 320p • Fast Mask",
+        "specs": "Fast Model • 320p • Fast Silhouette",
     },
     "balanced": {
         "id": "balanced",
         "title": "Balanced",
         "icon": "",
         "tag": "RECOMMENDED",
-        "subtitle": "Full AI • Auto Scale • Fast Silhouette",
-        "desc": "Best mix of Full AI skeletal accuracy and high FPS. Uses fast geometric silhouette (zero neural mask overhead).",
+        "subtitle": "High Accuracy • Smooth Speed",
+        "desc": "Best mix of precise move detection and smooth framerate for most PCs.",
         "pose_model": "full",
         "infer_quality_mode": "auto",
         "segmentation_mode": "fast",
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Full AI • Auto 640p–320p • Fast Mask",
+        "specs": "Detailed Model • Auto Scale • Fast Silhouette",
     },
     "high": {
         "id": "high",
         "title": "High",
         "icon": "",
-        "tag": "STRONG PC",
-        "subtitle": "Full AI • 640p • AI Mask",
-        "desc": "Maximum Full AI skeletal detail at fixed 640p with crisp neural silhouette for fast desktop CPUs.",
+        "tag": "MAX DETAIL",
+        "subtitle": "Full Detail • Crisp Cutout",
+        "desc": "Maximum skeletal detail and refined silhouette cutout for faster desktop PCs.",
         "pose_model": "full",
         "infer_quality_mode": "high",
         "segmentation_mode": "accurate",
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Full AI • Fixed 640p • AI Mask",
+        "specs": "Detailed Model • 640p • Accurate Cutout",
     },
     "custom": {
         "id": "custom",
         "title": "Custom",
         "icon": "",
         "tag": "",
-        "subtitle": "User-Defined Configuration",
-        "desc": "Automatically selected when you customize AI Model, Inference Quality, Silhouette, or Player Lock below.",
+        "subtitle": "Your Own Settings",
+        "desc": "Selected automatically whenever you adjust any tracking option below.",
         "pose_model": None,
         "infer_quality_mode": None,
         "segmentation_mode": None,

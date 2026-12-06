@@ -162,30 +162,29 @@ class DeviceNavCard(QFrame):
             self.setStyleSheet(f"""
                 DeviceNavCard {{
                     background-color: {PALETTE["ps_blue"]};
-                    border: 1px solid {PALETTE["ps_blue"]};
-                    border-radius: 12px;
+                    border: none;
+                    border-radius: 11px;
                 }}
             """)
             self.lbl_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['text_white']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_white']}; background: transparent; border: none;"
             )
             self.lbl_sub.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['blue_pastel']}; background: transparent; border: none;"
+                f"font-family: '{self.font_body}'; font-size: 10px; color: #D8E8FF; background: transparent; border: none;"
             )
             if not self._pix_act.isNull():
                 self.lbl_icon.setPixmap(self._pix_act)
         else:
-            bg = "#F1F5F9" if hovered else "#F8FAFC"
-            bdr = "#CBD5E1" if hovered else PALETTE["border_subtle"]
+            bg = "#EFEFF4" if hovered else "transparent"
             self.setStyleSheet(f"""
                 DeviceNavCard {{
                     background-color: {bg};
-                    border: 1px solid {bdr};
-                    border-radius: 12px;
+                    border: none;
+                    border-radius: 11px;
                 }}
             """)
             self.lbl_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
             )
             self.lbl_sub.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
@@ -280,47 +279,47 @@ class CalibPresetCard(QFrame):
             self.setStyleSheet(f"""
                 CalibPresetCard {{
                     background-color: {bg};
-                    border: 2px solid {PALETTE["ps_blue"]};
-                    border-radius: 10px;
+                    border: 1.5px solid {PALETTE["ps_blue"]};
+                    border-radius: 12px;
                 }}
             """)
             self.lbl_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
             )
             self.lbl_tag.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 8px; font-weight: bold; color: #FFFFFF; background-color: {PALETTE['ps_blue']}; padding: 2px 6px; border-radius: 4px; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 8px; font-weight: 600; color: #FFFFFF; background-color: {PALETTE['ps_blue']}; padding: 2px 7px; border-radius: 6px; border: none;"
             )
             self.lbl_sub.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
             )
             self.lbl_desc.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_main']}; background: transparent; border: none;"
             )
         else:
             has_icon = not self.pix_inact.isNull()
             self.lbl_icon.setVisible(has_icon)
             if has_icon:
                 self.lbl_icon.setPixmap(self.pix_inact)
-            bg = PALETTE["bg_card"]
+            bg = "#FAFAFC" if hovered else PALETTE["bg_card"]
             bdr = PALETTE["input_border"] if hovered else PALETTE["border_subtle"]
             self.setStyleSheet(f"""
                 CalibPresetCard {{
                     background-color: {bg};
                     border: 1px solid {bdr};
-                    border-radius: 10px;
+                    border-radius: 12px;
                 }}
             """)
             self.lbl_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
             )
             self.lbl_tag.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 8px; font-weight: bold; color: {PALETTE['text_muted']}; background-color: {PALETTE['input_bg']}; padding: 2px 6px; border-radius: 4px; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 8px; font-weight: 600; color: {PALETTE['text_muted']}; background-color: {PALETTE['input_bg']}; padding: 2px 7px; border-radius: 6px; border: none;"
             )
             self.lbl_sub.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
             self.lbl_desc.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+                f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
 
     def enterEvent(self, event):
@@ -372,24 +371,25 @@ class SettingBlock(QFrame):
             """
         self.setStyleSheet(f"""
             QFrame#{object_name} {{
-                background-color: #FFFFFF;
+                background-color: #FAFAFC;
                 border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 10px;
+                border-radius: 12px;
             }}
             QFrame#{object_name}:hover {{
+                background-color: #FFFFFF;
                 border-color: {PALETTE["input_border"]};
             }}
             {disabled_qss}
         """)
 
         self.content_layout = QVBoxLayout(self)
-        self.content_layout.setContentsMargins(14, 10, 14, 10)
+        self.content_layout.setContentsMargins(14, 11, 14, 11)
         self.content_layout.setSpacing(spacing)
 
         self.lbl_title = QLabel(title, self)
         self.lbl_title.setStyleSheet(
-            f"font-family: '{font_heading}'; font-size: 11px; font-weight: bold; "
-            f"color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{font_heading}'; font-size: 11px; font-weight: 600; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         self.content_layout.addWidget(self.lbl_title)
 
@@ -398,7 +398,7 @@ class SettingBlock(QFrame):
             self.lbl_subtitle = QLabel(subtitle, self)
             self.lbl_subtitle.setWordWrap(True)
             self.lbl_subtitle.setStyleSheet(
-                f"font-family: '{font_body}'; font-size: 10px; "
+                f"font-family: '{font_body}'; font-size: 10.5px; "
                 f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
             self.content_layout.addWidget(self.lbl_subtitle)

@@ -69,14 +69,14 @@ class UIDS4PageMixin:
         ds4_layout.setContentsMargins(16, 16, 16, 16)
         ds4_layout.setSpacing(12)
 
-        lbl_title = QLabel("DUALSHOCK® 4 CONTROLLER SETTINGS", ds4_card)
+        lbl_title = QLabel("DualShock® 4 Controller", ds4_card)
         lbl_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         ds4_layout.addWidget(lbl_title)
 
         lbl_sub = QLabel(
-            "Emulate a native PlayStation Move (ZCM2) motion controller using your DualShock 4's 6-axis IMU.",
+            "Use your DualShock 4 as a wireless motion controller to dance — no camera required.",
             ds4_card,
         )
         lbl_sub.setStyleSheet(
@@ -88,25 +88,25 @@ class UIDS4PageMixin:
         warn_box = QFrame(ds4_card)
         warn_box.setStyleSheet("""
             QFrame {
-                background-color: #FEF3C7;
-                border: 1px solid #FCD34D;
-                border-radius: 8px;
+                background-color: #FFFBEB;
+                border: 1px solid #FDE68A;
+                border-radius: 11px;
             }
         """)
         warn_layout = QHBoxLayout(warn_box)
-        warn_layout.setContentsMargins(14, 12, 14, 12)
-        warn_layout.setSpacing(12)
+        warn_layout.setContentsMargins(14, 11, 14, 11)
+        warn_layout.setSpacing(10)
 
-        lbl_warn_icon = QLabel("[!]", warn_box)
+        lbl_warn_icon = QLabel("!", warn_box)
+        lbl_warn_icon.setFixedSize(20, 20)
+        lbl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl_warn_icon.setStyleSheet(
-            "font-family: monospace; font-size: 14px; font-weight: bold; color: #92400E; background: transparent; border: none;"
+            "font-size: 11px; font-weight: bold; color: #FFFFFF; background-color: #D97706; border-radius: 10px; border: none;"
         )
         warn_layout.addWidget(lbl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         lbl_warn_text = QLabel(
-            "SAFETY & EXPERIMENTAL NOTICE: DualShock 4 motion tracking is experimental. "
-            "Always keep a firm grip on the controller and clear your play area of breakable objects "
-            "and bystanders before dancing.",
+            "Play safely: DualShock 4 motion play is experimental. Hold the controller firmly and make sure there is clear space around you before dancing.",
             warn_box,
         )
         lbl_warn_text.setWordWrap(True)
@@ -120,29 +120,29 @@ class UIDS4PageMixin:
         perm_box = QFrame(ds4_card)
         perm_box.setStyleSheet(f"""
             QFrame {{
-                background-color: {PALETTE["input_bg"]};
-                border: 1px solid {PALETTE["tab_gray_border"]};
-                border-radius: 8px;
+                background-color: #FAFAFC;
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 11px;
             }}
         """)
         perm_layout = QHBoxLayout(perm_box)
         perm_layout.setContentsMargins(14, 10, 14, 10)
         perm_layout.setSpacing(10)
 
-        self.chk_ds4_permissive = QCheckBox("Permissive Discovery Mode (Third-Party && Clone PS4 Controllers)", perm_box)
+        self.chk_ds4_permissive = QCheckBox("Allow third-party && compatible PS4 controllers", perm_box)
         self.chk_ds4_permissive.setStyleSheet(f"""
             QCheckBox {{
                 font-family: '{self.font_body}';
-                font-size: 11px;
-                font-weight: 600;
+                font-size: 11.5px;
+                font-weight: 500;
                 color: {PALETTE['text_main']};
                 background: transparent;
             }}
             QCheckBox::indicator {{
-                width: 15px;
-                height: 15px;
-                border-radius: 3px;
-                border: 1px solid {PALETTE['tab_gray_border']};
+                width: 16px;
+                height: 16px;
+                border-radius: 5px;
+                border: 1px solid {PALETTE['input_border']};
             }}
             QCheckBox::indicator:checked {{
                 background-color: {PALETTE['ps_blue']};
@@ -151,8 +151,7 @@ class UIDS4PageMixin:
         """)
         self.chk_ds4_permissive.setChecked(bool(self.cfg.get("ds4_permissive_mode", True)))
         self.chk_ds4_permissive.setToolTip(
-            "Enables discovery of licensed third-party controllers (Hori, Nacon, Razer, Astro, Scuf) "
-            "and generic DS4 clone chipsets (ShanWan, DragonRise, etc.)."
+            "Also detect licensed and third-party PS4-style controllers (Hori, Nacon, Razer, Scuf, and replicas)."
         )
         self.chk_ds4_permissive.stateChanged.connect(self._on_ds4_permissive_changed)
         perm_layout.addWidget(self.chk_ds4_permissive)
@@ -185,7 +184,7 @@ class UIDS4PageMixin:
         self.lbl_ds4_conn_title.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        self.lbl_ds4_conn_info = QLabel("No Wireless Controller detected via Bluetooth HID or USB Port", self.ds4_status_card)
+        self.lbl_ds4_conn_info = QLabel("Connect via USB cable or pair in Windows Bluetooth settings.", self.ds4_status_card)
         self.lbl_ds4_conn_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -213,8 +212,8 @@ class UIDS4PageMixin:
 
         # Block 1: Active Controller Device & Refresh
         block_ds4_dev = SettingBlock(
-            "CONTROLLER HARDWARE",
-            "Active Wireless / USB Motion Device",
+            "Connected Controller",
+            "Active wireless or USB controller",
             object_name="settingBlockDs4Dev",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -262,8 +261,8 @@ class UIDS4PageMixin:
         row_settings.setSpacing(10)
 
         block_hand = SettingBlock(
-            "TRACKED HAND",
-            "Holding Controller",
+            "Dance Hand",
+            "Which hand holds the controller",
             object_name="settingBlockDs4Hand",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -274,7 +273,7 @@ class UIDS4PageMixin:
 
         self.cb_ds4_hand = QComboBox(block_hand)
         self.cb_ds4_hand.setFixedHeight(32)
-        self.cb_ds4_hand.addItem("Right Hand (Standard)")
+        self.cb_ds4_hand.addItem("Right Hand (Recommended)")
         self.cb_ds4_hand.addItem("Left Hand")
         current_hand = self.cfg.get("ds4_hand", "right").lower()
         self.cb_ds4_hand.setCurrentIndex(0 if current_hand == "right" else 1)
@@ -283,8 +282,8 @@ class UIDS4PageMixin:
         row_settings.addWidget(block_hand, stretch=1)
 
         block_sens = SettingBlock(
-            "MOTION SENSITIVITY",
-            "Hardware IMU Gain",
+            "Motion Sensitivity",
+            "How strongly your moves register",
             object_name="settingBlockDs4Sens",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -295,9 +294,9 @@ class UIDS4PageMixin:
 
         self.cb_ds4_sens = QComboBox(block_sens)
         self.cb_ds4_sens.setFixedHeight(32)
-        self.cb_ds4_sens.addItem("1.00x (Standard Hardware Scale)")
-        self.cb_ds4_sens.addItem("1.25x (High Energy / Fast Dances)")
-        self.cb_ds4_sens.addItem("0.85x (Smooth / Gentle Gestures)")
+        self.cb_ds4_sens.addItem("Standard (Recommended)")
+        self.cb_ds4_sens.addItem("High (Fast & Energetic)")
+        self.cb_ds4_sens.addItem("Gentle (Smoother Moves)")
         current_sens = float(self.cfg.get("ds4_sensitivity", 1.0))
         if abs(current_sens - 1.25) < 0.05:
             self.cb_ds4_sens.setCurrentIndex(1)
@@ -375,11 +374,12 @@ class UIDS4PageMixin:
         self.psmove_bridge_box.setObjectName("settingBlockPSMoveBridge")
         self.psmove_bridge_box.setStyleSheet(f"""
             QFrame#settingBlockPSMoveBridge {{
-                background-color: #FFFFFF;
+                background-color: #FAFAFC;
                 border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 10px;
+                border-radius: 12px;
             }}
             QFrame#settingBlockPSMoveBridge:hover {{
+                background-color: #FFFFFF;
                 border-color: {PALETTE["input_border"]};
             }}
         """)
@@ -387,15 +387,14 @@ class UIDS4PageMixin:
         pm_layout.setContentsMargins(14, 12, 14, 12)
         pm_layout.setSpacing(8)
 
-        lbl_pm_title = QLabel("PLAYSTATION MOVE EMULATOR (NATIVE ZCM2)", self.psmove_bridge_box)
+        lbl_pm_title = QLabel("Just Dance Motion Link", self.psmove_bridge_box)
         lbl_pm_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         pm_layout.addWidget(lbl_pm_title)
 
         self.lbl_ds4_pm_desc = QLabel(
-            "Exposes a virtual PlayStation Move (ZCM2) controller directly in memory to Just Dance PC "
-            "(6-axis accelerometer + gyroscope, native menu buttons, Light Bar color sync, and Gold Move rumble).",
+            "Connects your DualShock 4 directly to Just Dance as a PlayStation Move controller, with menu buttons, matching Light Bar color, and vibration on Gold Moves.",
             self.psmove_bridge_box,
         )
         self.lbl_ds4_pm_desc.setWordWrap(True)
@@ -483,11 +482,12 @@ class UIDS4PageMixin:
         self.ds4_grip_guide_box.setObjectName("settingBlockDs4GripGuide")
         self.ds4_grip_guide_box.setStyleSheet(f"""
             QFrame#settingBlockDs4GripGuide {{
-                background-color: #FFFFFF;
+                background-color: #FAFAFC;
                 border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 10px;
+                border-radius: 12px;
             }}
             QFrame#settingBlockDs4GripGuide:hover {{
+                background-color: #FFFFFF;
                 border-color: {PALETTE["input_border"]};
             }}
         """)
@@ -497,7 +497,7 @@ class UIDS4PageMixin:
 
         self.lbl_ds4_grip_img = QLabel(self.ds4_grip_guide_box)
         self.lbl_ds4_grip_img.setFixedSize(196, 128)
-        self.lbl_ds4_grip_img.setPixmap(_load_rounded_grip_pixmap(196, 128, radius=8.0))
+        self.lbl_ds4_grip_img.setPixmap(_load_rounded_grip_pixmap(196, 128, radius=10.0))
         self.lbl_ds4_grip_img.setStyleSheet("background: transparent; border: none;")
         grip_layout.addWidget(self.lbl_ds4_grip_img, alignment=Qt.AlignmentFlag.AlignVCenter)
 
@@ -505,15 +505,14 @@ class UIDS4PageMixin:
         grip_text_col.setContentsMargins(0, 2, 0, 2)
         grip_text_col.setSpacing(6)
 
-        lbl_grip_title = QLabel("HOW TO HOLD YOUR DUALSHOCK® 4", self.ds4_grip_guide_box)
+        lbl_grip_title = QLabel("How to Hold Your Controller", self.ds4_grip_guide_box)
         lbl_grip_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         grip_text_col.addWidget(lbl_grip_title)
 
         lbl_grip_body = QLabel(
-            "Hold the controller vertically like a PlayStation Move wand — face buttons on top, "
-            "D-pad on the bottom, fingers curled along the touchpad, and your thumb resting along the right grip.",
+            "Hold the controller upright like a wand — buttons facing up, fingers wrapped around the touchpad, and your thumb resting along the side.",
             self.ds4_grip_guide_box,
         )
         lbl_grip_body.setWordWrap(True)
@@ -523,20 +522,20 @@ class UIDS4PageMixin:
         grip_text_col.addWidget(lbl_grip_body)
 
         lbl_grip_tip = QLabel(
-            "Tip: Keep a firm grip while dancing! Press R2 for Trigger (T) and Cross / R1 to confirm in menus.",
+            "Tip: Keep a firm grip while dancing. Use R2 as the trigger and Cross / R1 to confirm in menus.",
             self.ds4_grip_guide_box,
         )
         lbl_grip_tip.setWordWrap(True)
         lbl_grip_tip.setStyleSheet(f"""
             QLabel {{
                 font-family: '{self.font_body}';
-                font-size: 10px;
-                font-weight: 600;
+                font-size: 10.5px;
+                font-weight: 500;
                 color: {PALETTE["ps_blue"]};
-                background-color: #EFF6FF;
-                border: 1px solid #BFDBFE;
-                border-radius: 6px;
-                padding: 5px 9px;
+                background-color: {PALETTE["ps_blue_tint"]};
+                border: 1px solid #D7E7FF;
+                border-radius: 8px;
+                padding: 6px 10px;
             }}
         """)
         grip_text_col.addWidget(lbl_grip_tip)

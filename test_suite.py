@@ -867,7 +867,7 @@ def test_project_structure():
         assert not win.btn_refresh.icon().isNull(), "Webcam reload button must use reload.svg icon"
         assert not win.btn_refresh_phone_qr.icon().isNull(), "Phone QR reload button must use reload.svg icon"
         assert not win.btn_refresh_ds4_icon.icon().isNull(), "DS4 reload button must use reload.svg icon"
-        assert "border: 1px solid #94A3B8" in win.styleSheet(), "Dropdown menus must have crisp visible thin border"
+        assert "border: 1px solid #D2D2D7" in win.styleSheet(), "Dropdown menus must have crisp visible thin border"
         assert win.font_title == "Kanit", f"Expected Kanit title font, got {win.font_title}"
         assert win.font_heading == "National Park", f"Expected National Park heading font, got {win.font_heading}"
         assert win.font_body == "Inter Tight", f"Expected Inter Tight body font, got {win.font_body}"

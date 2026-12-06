@@ -142,20 +142,20 @@ class UIDeviceReadoutMixin:
             if st.get("imu_frozen", False):
                 self._set_text_if_changed(
                     self.lbl_ds4_status,
-                    f"Status: {ctrl_name} ({conn_type}) — [!] IMU SENSOR FROZEN (0G): Connect via USB cable!",
+                    f"{ctrl_name} ({conn_type}) — Motion sensor paused over Bluetooth; plug in via USB cable.",
                 )
                 self._set_style_if_changed(
                     self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['status_err']}; background: transparent; border: none;",
+                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_err']}; background: transparent; border: none;",
                 )
             else:
                 self._set_text_if_changed(
                     self.lbl_ds4_status,
-                    f"Status: {ctrl_name} ({conn_type} • {rate:.0f} Hz • Battery: {batt}%{charging_str})",
+                    f"{ctrl_name} • {conn_type} • Battery {batt}%{charging_str}",
                 )
                 self._set_style_if_changed(
                     self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;",
+                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;",
                 )
 
             if self.lbl_ds4_accel.isVisible():

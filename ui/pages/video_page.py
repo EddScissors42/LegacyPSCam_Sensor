@@ -59,7 +59,7 @@ class UIVideoPageMixin:
         self.lbl_pscam_conn_title.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        self.lbl_pscam_info = QLabel("Connect camera to USB 3.0 Port (AUX adapter required)", self.pscam_status_card)
+        self.lbl_pscam_info = QLabel("Plug your camera into a USB 3.0 port using an AUX adapter.", self.pscam_status_card)
         self.lbl_pscam_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -80,13 +80,13 @@ class UIVideoPageMixin:
         ps_conn_layout.setContentsMargins(16, 14, 16, 14)
         ps_conn_layout.setSpacing(8)
 
-        lbl_ps_title = QLabel("PLAYSTATION®CAMERA INTEGRATION", self.pscam_card)
+        lbl_ps_title = QLabel("PlayStation®Camera", self.pscam_card)
         lbl_ps_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         ps_conn_layout.addWidget(lbl_ps_title)
 
-        self.lbl_pscam_ready_info = QLabel("PlayStation®Camera connected and ready (60 FPS)", self.pscam_card)
+        self.lbl_pscam_ready_info = QLabel("Connected and ready to dance at 60 FPS", self.pscam_card)
         self.lbl_pscam_ready_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['status_ok']}; background: transparent; border: none;"
         )
@@ -95,14 +95,14 @@ class UIVideoPageMixin:
         spec_badge = QFrame(self.pscam_card)
         spec_badge.setProperty("class", "spec_badge")
         spec_layout = QVBoxLayout(spec_badge)
-        spec_layout.setContentsMargins(12, 8, 12, 8)
-        spec_layout.setSpacing(2)
-        lbl_spec_title = QLabel("Optimized Auto Mode: 1280x800 @ 60 FPS (OV580 Stereo Vision)", spec_badge)
+        spec_layout.setContentsMargins(14, 10, 14, 10)
+        spec_layout.setSpacing(3)
+        lbl_spec_title = QLabel("Ready to Dance — 60 FPS Depth Mode", spec_badge)
         lbl_spec_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
         )
         lbl_spec_sub = QLabel(
-            "Dual OV9713 stereo depth, fast-shutter anti-blur, depth-gated silhouette & 60 FPS latency lead active automatically.",
+            "Automatically tuned for smooth 60 FPS tracking, natural depth sensing, and a clean in-game silhouette — no extra setup needed.",
             spec_badge,
         )
         lbl_spec_sub.setWordWrap(True)
@@ -141,7 +141,7 @@ class UIVideoPageMixin:
         self.lbl_webcam_conn_title.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        self.lbl_webcam_info = QLabel("Camera disconnected from USB Port", self.webcam_status_card)
+        self.lbl_webcam_info = QLabel("Plug in a USB webcam or enable your built-in camera.", self.webcam_status_card)
         self.lbl_webcam_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -166,13 +166,13 @@ class UIVideoPageMixin:
         web_conn_layout.setContentsMargins(16, 14, 16, 14)
         web_conn_layout.setSpacing(10)
 
-        lbl_wc_title = QLabel("WEBCAM VIDEO SETTINGS", self.webcam_card)
+        lbl_wc_title = QLabel("Webcam", self.webcam_card)
         lbl_wc_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         web_conn_layout.addWidget(lbl_wc_title)
 
-        lbl_wc_sub = QLabel("Select your camera device, resolution and target framerate.", self.webcam_card)
+        lbl_wc_sub = QLabel("Choose your camera, picture quality, and capture speed.", self.webcam_card)
         lbl_wc_sub.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -180,8 +180,8 @@ class UIVideoPageMixin:
 
         # 1. Row 1: Camera Device (Full width block)
         block_dev = SettingBlock(
-            "CAMERA DEVICE",
-            "Active Video Source",
+            "Camera",
+            "Active video source",
             object_name="settingBlockDev",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -215,8 +215,8 @@ class UIVideoPageMixin:
 
         # Block 2: Resolution
         block_res = SettingBlock(
-            "RESOLUTION",
-            "Sharper picture, but higher CPU usage. The game still receives as 640x480.",
+            "Resolution",
+            "Higher quality looks sharper in the preview, while 640x480 keeps your PC cool and fast.",
             object_name="settingBlockRes",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -234,8 +234,8 @@ class UIVideoPageMixin:
 
         # Block 3: FPS
         block_fps = SettingBlock(
-            "FRAMERATE (FPS)",
-            "Target capture speed. 60 FPS requires camera support and more CPU.",
+            "Framerate",
+            "30 FPS works great on most webcams; pick 60 FPS if your camera supports it.",
             object_name="settingBlockFps",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -302,9 +302,9 @@ class UIVideoPageMixin:
         qr_card_layout.setContentsMargins(16, 14, 16, 14)
         qr_card_layout.setSpacing(10)
 
-        lbl_qr_hdr = QLabel("CONNECT SMARTPHONE CAMERA (NO APP INSTALL REQUIRED)", self.phone_cam_qr_card)
+        lbl_qr_hdr = QLabel("Connect Phone Camera — No App Needed", self.phone_cam_qr_card)
         lbl_qr_hdr.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         qr_card_layout.addWidget(lbl_qr_hdr)
 
@@ -337,10 +337,10 @@ class UIVideoPageMixin:
         instr_col.setSpacing(8)
 
         lbl_steps = QLabel(
-            "<b>1. Same Wi-Fi Network:</b> Connect your Android or iPhone to the same local Wi-Fi as this PC (disable VPN & avoid Guest Wi-Fi).<br>"
-            "<b>2. Scan QR Code:</b> Point your phone's Camera at the QR Code (or open the URL below in Safari / Chrome).<br>"
-            "<b>3. Allow Access:</b> Tap <b>Advanced → Proceed</b> on the local HTTPS prompt and grant camera permission.<br>"
-            "<span style='color:#64748B;'>Getting <b>ERR_CONNECTION_TIMED_OUT</b>? Click <b>Allow Firewall</b> below or pick your Wi-Fi/Ethernet IP.</span>",
+            "<b>1. Same Wi-Fi:</b> Connect your iPhone or Android to the same Wi-Fi network as this PC.<br>"
+            "<b>2. Scan the QR Code:</b> Point your phone's camera at the code (or open the link below).<br>"
+            "<b>3. Allow Camera:</b> Tap <b>Advanced → Proceed</b> if your browser asks, then allow camera access.<br>"
+            "<span style='color:#6E6E73;'>Page won't load? Click <b>Allow Firewall</b> below or pick another network address.</span>",
             self.phone_cam_qr_card
         )
         lbl_steps.setWordWrap(True)
@@ -413,15 +413,15 @@ class UIVideoPageMixin:
         ph_conn_layout.setContentsMargins(16, 14, 16, 14)
         ph_conn_layout.setSpacing(10)
 
-        lbl_ph_title = QLabel("PHONE CAMERA VIDEO SETTINGS", self.phone_cam_card)
+        lbl_ph_title = QLabel("Phone Camera", self.phone_cam_card)
         lbl_ph_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         ph_conn_layout.addWidget(lbl_ph_title)
 
         # Row 1: Connected Smartphone Info (Pulled to the top)
         block_ph_dev = SettingBlock(
-            "CONNECTED SMARTPHONE",
+            "Connected Phone",
             object_name="settingBlockPhoneDev",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -430,7 +430,7 @@ class UIVideoPageMixin:
         )
         ph_dev_layout = block_ph_dev.content_layout
 
-        self.lbl_phone_cam_ready_info = QLabel("Smartphone connected and ready (Wi-Fi WebApp)", block_ph_dev)
+        self.lbl_phone_cam_ready_info = QLabel("Phone connected and ready over Wi-Fi", block_ph_dev)
         self.lbl_phone_cam_ready_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_ok']}; background: transparent; border: none;"
         )
@@ -443,8 +443,8 @@ class UIVideoPageMixin:
         row_ph_res_fps.setSpacing(10)
 
         block_ph_res = SettingBlock(
-            "RESOLUTION",
-            "640x480 provides the lowest Wi-Fi latency. The game receives 640x480.",
+            "Resolution",
+            "640x480 gives the fastest response over Wi-Fi.",
             object_name="settingBlockPhoneRes",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -461,8 +461,8 @@ class UIVideoPageMixin:
         row_ph_res_fps.addWidget(block_ph_res, stretch=1)
 
         block_ph_fps = SettingBlock(
-            "FRAMERATE (FPS)",
-            "Target wireless stream speed. 60 FPS requires strong 5 GHz Wi-Fi signal.",
+            "Framerate",
+            "30 FPS is steady on any Wi-Fi; 60 FPS works best on fast 5 GHz Wi-Fi.",
             object_name="settingBlockPhoneFps",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -490,13 +490,13 @@ class UIVideoPageMixin:
         disp_layout.setContentsMargins(16, 14, 16, 14)
         disp_layout.setSpacing(10)
 
-        lbl_disp_title = QLabel("ADDITIONAL DISPLAY OPTIONS", self.display_card)
+        lbl_disp_title = QLabel("Display Options", self.display_card)
         lbl_disp_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         disp_layout.addWidget(lbl_disp_title)
 
-        lbl_disp_sub = QLabel("Configure camera image rotation and in-game visual overlays.", self.display_card)
+        lbl_disp_sub = QLabel("Adjust camera rotation and what appears in the preview window.", self.display_card)
         lbl_disp_sub.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -504,8 +504,8 @@ class UIVideoPageMixin:
 
         # Block: Camera Orientation
         block_orient = SettingBlock(
-            "CAMERA ORIENTATION",
-            "Rotation angle if your camera is physically mounted sideways or inverted.",
+            "Camera Rotation",
+            "Rotate the picture if your camera is mounted sideways or upside down.",
             object_name="settingBlockOrient",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -525,7 +525,7 @@ class UIVideoPageMixin:
 
         disp_layout.addWidget(block_orient)
 
-        self.chk_hud = QCheckBox("Display HUD Overlay in Tracking Window (FPS, IPC & Shortcuts)", self.display_card)
+        self.chk_hud = QCheckBox("Show on-screen status and shortcuts in the tracking window", self.display_card)
         self.chk_hud.setChecked(self.cfg.get("show_hud", True))
         self.chk_hud.stateChanged.connect(self._on_display_options_changed)
         disp_layout.addWidget(self.chk_hud)

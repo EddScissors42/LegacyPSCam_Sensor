@@ -31,11 +31,11 @@ class UITrackingPageMixin:
         card_layout.setContentsMargins(16, 14, 16, 14)
         card_layout.setSpacing(10)
 
-        lbl_head = QLabel("TRACKING QUALITY PRESETS", main_card)
+        lbl_head = QLabel("Tracking Quality", main_card)
         lbl_head.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        lbl_sub = QLabel("Choose a hardware preset or customize individual tracking options below.", main_card)
+        lbl_sub = QLabel("Pick a preset that matches your PC, or fine-tune individual options below.", main_card)
         lbl_sub.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -84,23 +84,25 @@ class UITrackingPageMixin:
         self.two_player_warn_box.setObjectName("twoPlayerWarnBox")
         self.two_player_warn_box.setStyleSheet("""
             QFrame#twoPlayerWarnBox {
-                background-color: #FEF3C7;
-                border: 1px solid #FCD34D;
-                border-radius: 8px;
+                background-color: #FFFBEB;
+                border: 1px solid #FDE68A;
+                border-radius: 11px;
             }
         """)
         tp_warn_layout = QHBoxLayout(self.two_player_warn_box)
-        tp_warn_layout.setContentsMargins(12, 8, 12, 8)
+        tp_warn_layout.setContentsMargins(12, 9, 12, 9)
         tp_warn_layout.setSpacing(10)
 
-        lbl_tp_icon = QLabel("[!]", self.two_player_warn_box)
+        lbl_tp_icon = QLabel("!", self.two_player_warn_box)
+        lbl_tp_icon.setFixedSize(20, 20)
+        lbl_tp_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl_tp_icon.setStyleSheet(
-            "font-family: monospace; font-size: 13px; font-weight: bold; color: #92400E; background: transparent; border: none;"
+            "font-size: 11px; font-weight: bold; color: #FFFFFF; background-color: #D97706; border-radius: 10px; border: none;"
         )
         tp_warn_layout.addWidget(lbl_tp_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_2p_model_warning = QLabel(
-            "2-Player Mode Active: Lite AI (Balanced or Performance) is strongly recommended to sustain stable 30–60 FPS on the CPU when tracking two dancers simultaneously.",
+            "Tip for 2 Players: Performance mode is recommended to keep both dancers smooth and responsive.",
             self.two_player_warn_box,
         )
         self.lbl_2p_model_warning.setWordWrap(True)
@@ -113,8 +115,8 @@ class UITrackingPageMixin:
 
         # Players Mode Selector Block (1 Player Solo / 2 Players Duo)
         self.block_players_mode = SettingBlock(
-            "PLAYERS MODE",
-            "Choose whether to play by yourself or dance with a friend. The sensor tracks both players smoothly without mixing anyone up, even when dancing close together.",
+            "Players",
+            "Dance solo or with a friend — both players stay tracked cleanly without swapping places.",
             object_name="settingBlockPlayersMode",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -142,23 +144,22 @@ class UITrackingPageMixin:
             QFrame {{
                 background-color: {PALETTE["input_bg"]};
                 border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 8px;
+                border-radius: 11px;
             }}
         """)
         ah_layout = QHBoxLayout(auto_h)
-        ah_layout.setContentsMargins(12, 8, 12, 8)
+        ah_layout.setContentsMargins(14, 10, 14, 10)
         ah_layout.setSpacing(10)
         lbl_ruler = QLabel("", auto_h)
-        lbl_ruler.setStyleSheet("font-size: 16px; background: transparent; border: none;")
-        ah_layout.addWidget(lbl_ruler)
+        lbl_ruler.setVisible(False)
         ah_text = QVBoxLayout()
-        ah_text.setSpacing(1)
-        ah_title = QLabel("Automatic Height Calibration (1.75m default)", auto_h)
+        ah_text.setSpacing(2)
+        ah_title = QLabel("Automatic Height Adjustment", auto_h)
         ah_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         ah_sub = QLabel(
-            "The sensor dynamically normalizes body proportions to the Just Dance full-body metric standard. No manual adjustment needed.",
+            "Automatically adapts to your height and room distance while you dance — no manual calibration needed.",
             auto_h
         )
         ah_sub.setWordWrap(True)
@@ -238,12 +239,12 @@ class UITrackingPageMixin:
         cust_layout.setContentsMargins(16, 14, 16, 14)
         cust_layout.setSpacing(10)
 
-        lbl_cust_head = QLabel("CUSTOM TRACKING OPTIONS", self.custom_tracking_card)
+        lbl_cust_head = QLabel("Fine-Tune Tracking", self.custom_tracking_card)
         lbl_cust_head.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
         lbl_cust_sub = QLabel(
-            "Fine-tune individual tracking parameters. Any manual change automatically switches the preset to Custom.",
+            "Adjust individual options below. Changing any setting switches your preset to Custom.",
             self.custom_tracking_card,
         )
         lbl_cust_sub.setStyleSheet(
@@ -252,13 +253,13 @@ class UITrackingPageMixin:
         cust_layout.addWidget(lbl_cust_head)
         cust_layout.addWidget(lbl_cust_sub)
 
-        # Row 1: AI Model + Inference Quality
+        # Row 1: Tracking Model + Video Detail
         row_opt_1 = QHBoxLayout()
         row_opt_1.setSpacing(10)
 
         self.block_ai_model = SettingBlock(
-            "AI MODEL",
-            "Lite is fastest for 30–60 FPS and 2P; Full adds extra skeletal detail on strong CPUs.",
+            "Tracking Model",
+            "Fast keeps older PCs smooth; Detailed captures subtler hand and arm moves.",
             object_name="settingBlockAiModel",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -267,14 +268,14 @@ class UITrackingPageMixin:
         )
         self.cb_ai_model = QComboBox(self.block_ai_model)
         self.cb_ai_model.setFixedHeight(32)
-        self.cb_ai_model.addItems(["Lite (Fast — Recommended)", "Full (High Detail)"])
+        self.cb_ai_model.addItems(["Fast (Lite)", "Detailed (Full)"])
         self.cb_ai_model.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
         self.block_ai_model.content_layout.addWidget(self.cb_ai_model)
         row_opt_1.addWidget(self.block_ai_model, stretch=1)
 
         self.block_infer_quality = SettingBlock(
-            "INFERENCE QUALITY",
-            "Resolution sent to pose AI. Low (320p) maximizes FPS; Auto scales down only if CPU lags.",
+            "Tracking Detail",
+            "Auto adjusts quality on the fly to keep your framerate smooth.",
             object_name="settingBlockInferQuality",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -283,20 +284,20 @@ class UITrackingPageMixin:
         )
         self.cb_infer_quality = QComboBox(self.block_infer_quality)
         self.cb_infer_quality.setFixedHeight(32)
-        self.cb_infer_quality.addItems(["Low (320p — Max FPS)", "Auto (Adaptive)", "High (640p)"])
+        self.cb_infer_quality.addItems(["Low (Fastest)", "Auto (Recommended)", "High (Sharpest)"])
         self.cb_infer_quality.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
         self.block_infer_quality.content_layout.addWidget(self.cb_infer_quality)
         row_opt_1.addWidget(self.block_infer_quality, stretch=1)
 
         cust_layout.addLayout(row_opt_1)
 
-        # Row 2: Silhouette Cutout + Player Lock
+        # Row 2: Body Silhouette + Dancer Lock
         row_opt_2 = QHBoxLayout()
         row_opt_2.setSpacing(10)
 
         self.block_silhouette = SettingBlock(
-            "SILHOUETTE CUTOUT",
-            "Fast uses a lightweight geometric silhouette (lowest CPU); Accurate uses AI background cutout.",
+            "Body Silhouette",
+            "Fast uses less PC power; Accurate creates a tighter cutout around you.",
             object_name="settingBlockSilhouette",
             font_heading=self.font_heading,
             font_body=self.font_body,
@@ -305,14 +306,14 @@ class UITrackingPageMixin:
         )
         self.cb_silhouette_mode = QComboBox(self.block_silhouette)
         self.cb_silhouette_mode.setFixedHeight(32)
-        self.cb_silhouette_mode.addItems(["Fast (Geometric — Low CPU)", "Accurate (AI Mask)"])
+        self.cb_silhouette_mode.addItems(["Fast (Recommended)", "Accurate (Detailed)"])
         self.cb_silhouette_mode.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
         self.block_silhouette.content_layout.addWidget(self.cb_silhouette_mode)
         row_opt_2.addWidget(self.block_silhouette, stretch=1)
 
         self.block_player_lock = SettingBlock(
-            "PLAYER LOCK",
-            "Locks tracking onto the active dancer to ignore bystanders passing in the background.",
+            "Dancer Lock",
+            "Stays focused on you even if someone walks behind you.",
             object_name="settingBlockPlayerLock",
             font_heading=self.font_heading,
             font_body=self.font_body,

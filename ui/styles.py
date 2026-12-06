@@ -17,10 +17,10 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             font-family: '{font_body}', 'Segoe UI', sans-serif;
         }}
         QToolTip {{
-            background-color: #0F172A;
+            background-color: #1D1D1F;
             color: #FFFFFF;
-            border: 1px solid #334155;
-            border-radius: 6px;
+            border: 1px solid #3A3A3C;
+            border-radius: 8px;
             padding: 6px 10px;
             font-family: '{font_body}', sans-serif;
             font-size: 11px;
@@ -33,26 +33,27 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
         QFrame[class="card"] {{
             background-color: {PALETTE["bg_card"]};
             border: 1px solid {PALETTE["border_subtle"]};
-            border-radius: 10px;
+            border-radius: 14px;
         }}
         QFrame[class="status_balloon"] {{
-            background-color: {PALETTE["input_bg"]};
+            background-color: #FFFFFF;
             border: 1px solid {PALETTE["border_subtle"]};
-            border-radius: 12px;
+            border-radius: 14px;
         }}
         QFrame[class="spec_badge"] {{
-            background-color: {PALETTE["blue_pastel"]};
-            border: none;
-            border-radius: 8px;
+            background-color: {PALETTE["ps_blue_tint"]};
+            border: 1px solid #D7E7FF;
+            border-radius: 11px;
         }}
         QPushButton[class="btn_cta"] {{
             background-color: {PALETTE["ps_blue"]};
             color: #FFFFFF;
             font-family: '{font_heading}', sans-serif;
-            font-weight: bold;
+            font-weight: 600;
             font-size: 14px;
-            border-radius: 8px;
-            padding: 12px;
+            letter-spacing: 0.4px;
+            border-radius: 12px;
+            padding: 12px 18px;
             border: none;
         }}
         QPushButton[class="btn_cta"]:hover {{
@@ -62,63 +63,64 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             background-color: {PALETTE["ps_blue_active"]};
         }}
         QPushButton[class="btn_cta"]:disabled {{
-            background-color: #CBD5E1;
-            color: #64748B;
+            background-color: #D2D2D7;
+            color: #8E8E93;
         }}
         QPushButton[class="btn_secondary"] {{
-            background-color: {PALETTE["blue_pastel"]};
-            color: {PALETTE["blue_dark"]};
+            background-color: {PALETTE["input_bg"]};
+            color: {PALETTE["text_main"]};
             font-family: '{font_heading}', sans-serif;
-            font-weight: bold;
+            font-weight: 600;
             font-size: 11px;
-            border-radius: 8px;
-            padding: 8px 12px;
-            border: none;
+            border-radius: 10px;
+            padding: 8px 14px;
+            border: 1px solid {PALETTE["border_subtle"]};
         }}
         QPushButton[class="btn_secondary"]:hover {{
-            background-color: {PALETTE["blue_pastel_hover"]};
+            background-color: #EAEAF0;
+            border-color: {PALETTE["input_border"]};
         }}
         QPushButton[class="btn_secondary"]:pressed {{
-            background-color: #B8E2F2;
+            background-color: #DFDFE6;
         }}
         QPushButton[class="btn_secondary"]:disabled {{
             background-color: {PALETTE["input_bg"]};
             color: {PALETTE["text_muted"]};
         }}
         QPushButton[class="btn_update_pill"] {{
-            background-color: #E0F2FE;
+            background-color: {PALETTE["ps_blue_tint"]};
             color: {PALETTE["ps_blue"]};
             font-family: '{font_heading}', sans-serif;
-            font-weight: bold;
+            font-weight: 600;
             font-size: 10px;
-            border: 1px solid #7DD3FC;
-            border-radius: 10px;
-            padding: 2px 10px;
+            border: 1px solid #BFDBFE;
+            border-radius: 11px;
+            padding: 2px 11px;
         }}
         QPushButton[class="btn_update_pill"]:hover {{
-            background-color: #BAE6FD;
+            background-color: #DCEBFF;
             border-color: {PALETTE["ps_blue"]};
         }}
         QPushButton[class="btn_update_pill"]:pressed {{
-            background-color: #7DD3FC;
+            background-color: #C7E0FF;
         }}
         QPushButton[class="btn_balloon_action"] {{
-            background-color: #F8FAFC;
-            color: {PALETTE["blue_dark"]};
+            background-color: #FFFFFF;
+            color: {PALETTE["ps_blue"]};
             font-family: '{font_heading}', sans-serif;
-            font-weight: bold;
+            font-weight: 600;
             font-size: 12px;
             border: 1px solid {PALETTE["border_subtle"]};
             border-radius: 12px;
-            padding: 10px 16px;
+            padding: 10px 18px;
             text-align: center;
         }}
         QPushButton[class="btn_balloon_action"]:hover {{
-            background-color: #F1F5F9;
-            border-color: {PALETTE["input_border"]};
+            background-color: {PALETTE["ps_blue_tint"]};
+            border-color: #BFDBFE;
         }}
         QPushButton[class="btn_balloon_action"]:pressed {{
-            background-color: {PALETTE["blue_pastel"]};
+            background-color: #DCEBFF;
         }}
         QPushButton[class="btn_balloon_action"]:disabled {{
             background-color: {PALETTE["input_bg"]};
@@ -129,12 +131,13 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             background-color: {PALETTE["input_bg"]};
             color: {PALETTE["text_main"]};
             font-family: '{font_body}', sans-serif;
-            border: 1px solid #94A3B8;
-            border-radius: 6px;
+            border: 1px solid {PALETTE["input_border"]};
+            border-radius: 9px;
             padding: 5px 12px;
             font-size: 12px;
         }}
         QComboBox:hover, QComboBox:on {{
+            background-color: #FFFFFF;
             border-color: {PALETTE["ps_blue"]};
         }}
         QComboBox:disabled {{
@@ -144,19 +147,19 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
         QComboBox::drop-down {{
             subcontrol-origin: padding;
             subcontrol-position: top right;
-            width: 24px;
-            border-left: 1px solid #94A3B8;
-            background-color: {PALETTE["blue_pastel"]};
-            border-top-right-radius: 5px;
-            border-bottom-right-radius: 5px;
+            width: 26px;
+            border: none;
+            background: transparent;
+            border-top-right-radius: 8px;
+            border-bottom-right-radius: 8px;
         }}
         QComboBox::drop-down:hover {{
-            background-color: {PALETTE["blue_pastel_hover"]};
+            background: transparent;
         }}
         QComboBox::down-arrow {{
             image: url("{arrow_url}");
-            width: 10px;
-            height: 7px;
+            width: 9px;
+            height: 6px;
         }}
         QComboBox QAbstractItemView {{
             background-color: #FFFFFF;
@@ -164,15 +167,17 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             selection-background-color: {PALETTE["ps_blue"]};
             selection-color: #FFFFFF;
             border: 1px solid {PALETTE["input_border"]};
-            border-radius: 6px;
+            border-radius: 10px;
+            padding: 4px;
+            outline: none;
         }}
         QLineEdit {{
             background-color: {PALETTE["input_bg"]};
             color: {PALETTE["text_main"]};
             font-family: '{font_body}', sans-serif;
             border: 1px solid {PALETTE["input_border"]};
-            border-radius: 6px;
-            padding: 6px 10px;
+            border-radius: 9px;
+            padding: 6px 11px;
             font-size: 12px;
         }}
         QLineEdit:focus {{
@@ -187,9 +192,9 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             background: transparent;
         }}
         QCheckBox::indicator {{
-            width: 18px;
-            height: 18px;
-            border-radius: 4px;
+            width: 17px;
+            height: 17px;
+            border-radius: 5px;
             border: 1px solid {PALETTE["input_border"]};
             background-color: #FFFFFF;
         }}
@@ -201,20 +206,22 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             border-color: {PALETTE["ps_blue"]};
         }}
         QSlider::groove:horizontal {{
-            height: 6px;
-            background: {PALETTE["blue_pastel"]};
-            border-radius: 3px;
+            height: 4px;
+            background: #E5E5EA;
+            border-radius: 2px;
         }}
         QSlider::sub-page:horizontal {{
             background: {PALETTE["ps_blue"]};
-            border-radius: 3px;
+            border-radius: 2px;
         }}
         QSlider::handle:horizontal {{
-            background: {PALETTE["ps_blue"]};
-            width: 16px;
-            margin-top: -5px;
-            margin-bottom: -5px;
-            border-radius: 8px;
+            background: #FFFFFF;
+            border: 2px solid {PALETTE["ps_blue"]};
+            width: 14px;
+            height: 14px;
+            margin-top: -7px;
+            margin-bottom: -7px;
+            border-radius: 9px;
         }}
         QScrollArea {{
             background: transparent;
@@ -223,16 +230,16 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
         QScrollBar:vertical {{
             border: none;
             background: transparent;
-            width: 8px;
-            margin: 0px;
+            width: 6px;
+            margin: 2px 0px;
         }}
         QScrollBar::handle:vertical {{
-            background: #CBD5E1;
+            background: #D1D1D6;
             min-height: 28px;
-            border-radius: 4px;
+            border-radius: 3px;
         }}
         QScrollBar::handle:vertical:hover {{
-            background: #94A3B8;
+            background: #AEAEB2;
         }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
             height: 0px;

@@ -454,18 +454,18 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(div_line)
         sidebar_layout.addSpacing(14)
 
-        lbl_devices_hdr = QLabel("CAPTURE DEVICE", self.sidebar_frame)
+        lbl_devices_hdr = QLabel("DEVICES", self.sidebar_frame)
         lbl_devices_hdr.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['blue_dark']}; background: transparent;"
+            f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
         )
         sidebar_layout.addWidget(lbl_devices_hdr)
         sidebar_layout.addSpacing(8)
 
         nav_specs = [
-            ("card_pscam", "PlayStation®Camera", "USB Adapter", self.pix_ps_act, self.pix_ps_inact, "pscam"),
-            ("card_webcam", "Standard Webcam", "USB or Integrated", self.pix_web_act, self.pix_web_inact, "webcam"),
-            ("card_ds4", "DualShock 4", "USB or Bluetooth", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
-            ("card_phone_cam", "Phone Camera", "Android or iOS with Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
+            ("card_pscam", "PlayStation®Camera", "60 FPS Depth Camera", self.pix_ps_act, self.pix_ps_inact, "pscam"),
+            ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
+            ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
+            ("card_phone_cam", "Phone Camera", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
         ]
         for attr, title, sub, pix_a, pix_i, mode_key in nav_specs:
             card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
