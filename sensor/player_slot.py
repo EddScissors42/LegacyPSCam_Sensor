@@ -1325,6 +1325,48 @@ class PlayerSlotState:
                                             neural_mask[cut_bot:, :], my_anat_cache[cut_bot:, :]
                                         )
 
+                        # Surgical arm recovery: if motion blur (e.g., low-FPS webcam) causes neural
+                        # segmentation to drop a visible arm while landmarks are still confident, restore
+                        # only the missing arm segments so the player silhouette never loses an arm.
+                        sh_l_a = norm_lm[LEFT_SHOULDER]
+                        sh_r_a = norm_lm[RIGHT_SHOULDER]
+                        sh_w_a = max(
+                            14.0,
+                            math.hypot(
+                                (float(sh_r_a.x) - float(sh_l_a.x)) * mw,
+                                (float(sh_r_a.y) - float(sh_l_a.y)) * mh,
+                            ),
+                        )
+                        arm_thick = max(4, min(14, int(round(sh_w_a * 0.15))))
+                        for s_i, e_i, w_i, h_i in (
+                            (LEFT_SHOULDER, LEFT_ELBOW, LEFT_WRIST, LEFT_INDEX),
+                            (RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_WRIST, RIGHT_INDEX),
+                        ):
+                            if max(s_i, e_i, w_i, h_i) >= len(norm_lm):
+                                continue
+                            lm_s, lm_e, lm_w, lm_h = norm_lm[s_i], norm_lm[e_i], norm_lm[w_i], norm_lm[h_i]
+                            if min(float(getattr(lm_e, "visibility", 1.0)), float(getattr(lm_w, "visibility", 1.0))) < 0.35:
+                                continue
+                            ex = int(round(float(lm_e.x) * (mw - 1)))
+                            ey = int(round(float(lm_e.y) * (mh - 1)))
+                            wx = int(round(float(lm_w.x) * (mw - 1)))
+                            wy = int(round(float(lm_w.y) * (mh - 1)))
+                            if not (0 <= ex < mw and 0 <= ey < mh and 0 <= wx < mw and 0 <= wy < mh):
+                                continue
+                            mx, my = (ex + wx) // 2, (ey + wy) // 2
+                            patch_w = neural_mask[max(0, wy - 2) : min(mh, wy + 3), max(0, wx - 2) : min(mw, wx + 3)]
+                            patch_m = neural_mask[max(0, my - 2) : min(mh, my + 3), max(0, mx - 2) : min(mw, mx + 3)]
+                            if int(np.count_nonzero(patch_w)) < 2 or int(np.count_nonzero(patch_m)) < 2:
+                                sx = max(0, min(mw - 1, int(round(float(lm_s.x) * (mw - 1)))))
+                                sy = max(0, min(mh - 1, int(round(float(lm_s.y) * (mh - 1)))))
+                                cv2.line(neural_mask, (sx, sy), (ex, ey), 255, arm_thick + 2, lineType=cv2.LINE_AA)
+                                cv2.line(neural_mask, (ex, ey), (wx, wy), 255, arm_thick, lineType=cv2.LINE_AA)
+                                cv2.circle(neural_mask, (wx, wy), max(3, arm_thick // 2 + 1), 255, -1, lineType=cv2.LINE_AA)
+                                if float(getattr(lm_h, "visibility", 1.0)) >= 0.30:
+                                    hx_a = max(0, min(mw - 1, int(round(float(lm_h.x) * (mw - 1)))))
+                                    hy_a = max(0, min(mh - 1, int(round(float(lm_h.y) * (mh - 1)))))
+                                    cv2.line(neural_mask, (wx, wy), (hx_a, hy_a), 255, max(3, arm_thick - 1), lineType=cv2.LINE_AA)
+
                 # PS4 Camera Depth-Gated Background Subtraction (Kinect-grade silhouette):
                 # Carves out ONLY external background leaks (chairs/curtains/walls outside the dancer's
                 # full anatomical torso+limbs envelope) so noisy SGBM patches on solid shirts/pants

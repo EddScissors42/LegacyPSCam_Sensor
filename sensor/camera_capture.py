@@ -157,14 +157,19 @@ class LatestFrameCamera:
                 else:
                     raise RuntimeError(f"Não foi possível abrir a câmera índice {self.camera_index}.")
             else:
+                # For standard USB webcams, request MJPG BEFORE resolution/FPS at >= 30 FPS
+                # so DirectShow unlocks real 30/60 FPS instead of falling back to 15 FPS YUY2.
+                # PlayStation 4 Camera (is_pscam=True) MUST ALWAYS preserve native YUY2/NV12.
+                if not self.is_pscam and self.target_fps >= 30:
+                    try:
+                        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    except Exception:
+                        pass
+
                 # Request resolution & FPS
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_w)
                 self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_h)
                 self.cap.set(cv2.CAP_PROP_FPS, self.target_fps)
-
-                # For USB webcams needing MJPG for high FPS (PSCam MUST preserve native YUY2/NV12)
-                if not self.is_pscam and self.target_fps >= 50:
-                    self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
 
                 # Minimize buffer size to 1 frame to eliminate latency
                 try:

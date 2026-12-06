@@ -674,7 +674,13 @@ class PoseTracker:
         else:
             max_infer_w = int(getattr(self, "_fixed_infer_max_w", self.cfg.get("infer_max_w", self.INFER_MAX_W)))
 
-        roi_box = self._compute_dynamic_body_roi()
+        # Dynamic Body ROI cropping only benefits HD cameras (w > 640); on 640x480 webcams it adds
+        # zero resolution gain and risks clipping outstretched arms near the narrower 4:3 edges.
+        if w > 640:
+            roi_box = self._compute_dynamic_body_roi()
+        else:
+            self._roi_box = None
+            roi_box = None
         self._active_roi_box = roi_box
         if roi_box is not None:
             rx0, ry0, rx1, ry1 = roi_box
