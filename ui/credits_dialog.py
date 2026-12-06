@@ -216,7 +216,26 @@ class CreditsInfoPage(QWidget):
         hero_row.addWidget(lbl_badge, 0, Qt.AlignmentFlag.AlignTop)
         col.addLayout(hero_row)
 
-        # Card 1 — Credits & Inspiration
+        # Card 1 — Unofficial Disclaimer (top, right above Credits)
+        c_disc, l_disc = self._make_card("disclaimerCard")
+        lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
+        lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
+        lbl_dh.setStyleSheet("color: #B45309; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;")
+        l_disc.addWidget(lbl_dh)
+
+        lbl_disc = QLabel(
+            "Legacy PSCam Sensor is an independent, fan-made open-source project. "
+            "It is <b>not official</b> and has no involvement, endorsement, or affiliation with the "
+            "Just Dance Legacy or Legacy Lab teams, Ubisoft, Sony, or Microsoft. "
+            "All trademarks belong to their respective owners."
+        )
+        lbl_disc.setWordWrap(True)
+        lbl_disc.setTextFormat(Qt.TextFormat.RichText)
+        lbl_disc.setStyleSheet("color: #78350F; font-size: 12px; background: transparent;")
+        l_disc.addWidget(lbl_disc)
+        col.addWidget(c_disc)
+
+        # Card 2 — Credits & Inspiration
         c_cred, l_cred = self._make_card()
         self._add_kicker(l_cred, "Credits")
         lbl_cred = QLabel(
@@ -230,7 +249,7 @@ class CreditsInfoPage(QWidget):
         l_cred.addWidget(lbl_cred)
         col.addWidget(c_cred)
 
-        # Card 2 — Motion & AI Engine (clean Apple-style summary)
+        # Card 3 — Motion & AI Engine (clean Apple-style summary)
         c_eng, l_eng = self._make_card()
         eng_hdr = QHBoxLayout()
         eng_hdr.setSpacing(8)
@@ -248,9 +267,7 @@ class CreditsInfoPage(QWidget):
             f"<b>{self.info['engine_name']}</b> — Custom 60 FPS tracking engine built for "
             f"smooth movement, natural hand response, PlayStation 4 Camera depth, and automatic room calibration.<br><br>"
             f"<b>MediaPipe Pose ({self.info['mediapipe']})</b> — Google's BlazePose 3D body tracking running "
-            f"locally on your PC with bundled offline Lite &amp; Full models.<br><br>"
-            f"<b>Zero-File Game Bridge</b> — Connects directly to Just Dance PC in memory (Kinect &amp; PlayStation Move) "
-            f"without replacing any files in your game folder."
+            f"locally on your PC with bundled offline Lite &amp; Full models."
         )
         lbl_eng.setWordWrap(True)
         lbl_eng.setTextFormat(Qt.TextFormat.RichText)
@@ -258,7 +275,20 @@ class CreditsInfoPage(QWidget):
         l_eng.addWidget(lbl_eng)
         col.addWidget(c_eng)
 
-        # Card 3 — Core Libraries (3x2 airy chips)
+        # Card 4 — Other Tools (Zero-File Game Bridge)
+        c_tools, l_tools = self._make_card()
+        self._add_kicker(l_tools, "Other Tools")
+        lbl_tools = QLabel(
+            "<b>Zero-File Game Bridge</b> — Connects directly to Just Dance PC in memory "
+            "(Kinect &amp; PlayStation Move) without replacing any files in your game folder."
+        )
+        lbl_tools.setWordWrap(True)
+        lbl_tools.setTextFormat(Qt.TextFormat.RichText)
+        lbl_tools.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
+        l_tools.addWidget(lbl_tools)
+        col.addWidget(c_tools)
+
+        # Card 5 — Core Libraries (3x2 airy chips)
         c_libs, l_libs = self._make_card()
         self._add_kicker(l_libs, "Built With")
         grid = QGridLayout()
@@ -278,25 +308,6 @@ class CreditsInfoPage(QWidget):
             grid.addWidget(chip, idx // 3, idx % 3)
         l_libs.addLayout(grid)
         col.addWidget(c_libs)
-
-        # Card 4 — Unofficial Disclaimer
-        c_disc, l_disc = self._make_card("disclaimerCard")
-        lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
-        lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
-        lbl_dh.setStyleSheet("color: #B45309; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;")
-        l_disc.addWidget(lbl_dh)
-
-        lbl_disc = QLabel(
-            "Legacy PSCam Sensor is an independent, fan-made open-source project. "
-            "It is <b>not official</b> and has no involvement, endorsement, or affiliation with the "
-            "Just Dance Legacy or Legacy Lab teams, Ubisoft, Sony, or Microsoft. "
-            "All trademarks belong to their respective owners."
-        )
-        lbl_disc.setWordWrap(True)
-        lbl_disc.setTextFormat(Qt.TextFormat.RichText)
-        lbl_disc.setStyleSheet("color: #78350F; font-size: 12px; background: transparent;")
-        l_disc.addWidget(lbl_disc)
-        col.addWidget(c_disc)
 
         col.addStretch()
         host_lay.addWidget(col_widget, 10)
