@@ -39,7 +39,7 @@ LegacyPSCam_Sensor/
 │   ├── body_mask.py            # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
 │   ├── model_manager.py        # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
 │   ├── player_reid.py          # Memória de identidade anti-swap (AppearanceSignature, LongTermIdentityProfile, MultiPlayerAssociator) e Pose NMS
-│   ├── player_slot.py          # Estado por jogador (PlayerSlotState), pipeline 20 joints e compositor de máscara indexada (com re-exports de player_reid)
+│   ├── player_slot.py          # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e compositor de máscara indexada
 │   ├── pose_filters.py         # Filtros cinemáticos (HandAnchor, AdaptiveSmoother, SkeletonCalibrator, Smart Body PTZ)
 │   ├── person_lock.py          # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Reconhecimento de gesto de braço levantado (ENTER em 1P e 2P)
@@ -49,8 +49,8 @@ LegacyPSCam_Sensor/
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
 │   ├── telemetry_benchmark.py  # Utilitários de benchmark comparativo de telemetria CSV e alinhamento temporal
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
-│   ├── kinect_emulator.py      # Emulador in-memory de Kinect (Legacy10*.dll) e PS Move (LegacyMove*.dll) para x86 e x64
-│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge (JDP1 344B + JDP2 664B + JMI1/2 1.3MB + JXC1 28B)
+│   ├── kinect_emulator.py      # Emulador in-memory de Kinect (Legacy10.dll x86 / Legacy20_x64.dll Durango x64) e PS Move (LegacyMove*.dll)
+│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge (JDP1 344B + JDP2 664B + JDB2 1680B + JMI1/2 1.3MB + JXC1 28B)
 │   ├── tracking_session.py     # Orquestrador do loop de rastreamento (1P/2P) e eventos de teclado
 │   ├── tracking_overlay.py     # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, stdlib pura)
@@ -89,8 +89,10 @@ LegacyPSCam_Sensor/
 │   ├── pose_landmarker_lite.task  # Modelo MediaPipe Pose Lite (Perfil Competitivo — embutido offline)
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full (Perfil Equilibrado — cache sob demanda em %APPDATA%\models)
 └── tools/
-    ├── Legacy10.dll               # DLL proxy Kinect de 32 bits injetada em memória (Legacy.exe)
-    ├── Legacy10_x64.dll           # DLL proxy Kinect de 64 bits injetada em memória (Legacy Lab.exe / LegacyLab_Offline.exe)
+    ├── Legacy10.dll               # DLL proxy Kinect v1 de 32 bits injetada em memória (Legacy.exe)
+    ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango (Kinect20.dll COM, 25 joints + quatérnios) exclusiva para Legacy Lab / Offline 64-bit
+    ├── legacy20_x64_src/          # Código-fonte C++ e ABI COM vtable-exact da Legacy20_x64.dll (Kinect SDK v2.0 x64)
+    ├── Legacy10_x64.dll           # DLL proxy Kinect v1 64-bit legada (preservada para compatibilidade de testes)
     ├── legacy10_x64_src/          # Código-fonte C++ e arquivo .def da Legacy10_x64.dll (ABI Kinect SDK v1.8 x64)
     ├── LegacyMove.dll             # DLL proxy PlayStation Move ZCM2 de 32 bits injetada em memória (Legacy.exe)
     ├── LegacyMove_x64.dll         # DLL proxy PlayStation Move ZCM2 de 64 bits injetada em memória (Legacy Lab / Offline)

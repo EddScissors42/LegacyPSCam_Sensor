@@ -42,6 +42,230 @@ from sensor.player_reid import (
     MultiPlayerAssociator,
 )
 
+# MediaPipe Pose thumb landmark indices (used for Kinect v2 / Durango 25-joint extraction & palm centroid)
+LEFT_THUMB = 21
+RIGHT_THUMB = 22
+
+# Kinect v2 (Durango) 25-joint parent hierarchy for canonical bone-aligned JointOrientations
+_DURANGO_BONE_PARENTS = {
+    1: 0,    # SpineMid <- SpineBase
+    20: 1,   # SpineShoulder <- SpineMid
+    2: 20,   # Neck <- SpineShoulder
+    3: 2,    # Head <- Neck
+    4: 20,   # ShoulderLeft <- SpineShoulder
+    5: 4,    # ElbowLeft <- ShoulderLeft
+    6: 5,    # WristLeft <- ElbowLeft
+    7: 6,    # HandLeft <- WristLeft
+    21: 7,   # HandTipLeft <- HandLeft
+    22: 6,   # ThumbLeft <- WristLeft
+    8: 20,   # ShoulderRight <- SpineShoulder
+    9: 8,    # ElbowRight <- ShoulderRight
+    10: 9,   # WristRight <- ElbowRight
+    11: 10,  # HandRight <- WristRight
+    23: 11,  # HandTipRight <- HandRight
+    24: 10,  # ThumbRight <- WristRight
+    12: 0,   # HipLeft <- SpineBase
+    13: 12,  # KneeLeft <- HipLeft
+    14: 13,  # AnkleLeft <- KneeLeft
+    15: 14,  # FootLeft <- AnkleLeft
+    16: 0,   # HipRight <- SpineBase
+    17: 16,  # KneeRight <- HipRight
+    18: 17,  # AnkleRight <- KneeRight
+    19: 18,  # FootRight <- AnkleRight
+}
+
+
+def _quat_from_basis(rx, ry, rz, ux, uy, uz, fx, fy, fz) -> Tuple[float, float, float, float]:
+    """Converts orthonormal right(+X)/up(+Y)/forward(+Z) basis columns to unit quaternion (x, y, z, w)."""
+    m00, m01, m02 = rx, ux, fx
+    m10, m11, m12 = ry, uy, fy
+    m20, m21, m22 = rz, uz, fz
+    tr = m00 + m11 + m22
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        qw = 0.25 * s
+        qx = (m21 - m12) / s
+        qy = (m02 - m20) / s
+        qz = (m10 - m01) / s
+    elif m00 > m11 and m00 > m22:
+        s = math.sqrt(max(1e-8, 1.0 + m00 - m11 - m22)) * 2.0
+        qw = (m21 - m12) / s
+        qx = 0.25 * s
+        qy = (m01 + m10) / s
+        qz = (m02 + m20) / s
+    elif m11 > m22:
+        s = math.sqrt(max(1e-8, 1.0 + m11 - m00 - m22)) * 2.0
+        qw = (m02 - m20) / s
+        qx = (m01 + m10) / s
+        qy = 0.25 * s
+        qz = (m12 + m21) / s
+    else:
+        s = math.sqrt(max(1e-8, 1.0 + m22 - m00 - m11)) * 2.0
+        qw = (m10 - m01) / s
+        qx = (m02 + m20) / s
+        qy = (m12 + m21) / s
+        qz = 0.25 * s
+    inv_n = 1.0 / max(1e-8, math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw))
+    return (qx * inv_n, qy * inv_n, qz * inv_n, qw * inv_n)
+
+
+def _bone_orientation_quat(
+    p_xyz: Tuple[float, float, float],
+    c_xyz: Tuple[float, float, float],
+    ref_fwd: Tuple[float, float, float],
+) -> Tuple[float, float, float, float]:
+    """Builds canonical Kinect v2 bone quaternion (+Y from parent->child, +Z near ref_fwd)."""
+    ux, uy, uz = c_xyz[0] - p_xyz[0], c_xyz[1] - p_xyz[1], c_xyz[2] - p_xyz[2]
+    un = math.sqrt(ux * ux + uy * uy + uz * uz)
+    if un < 1e-5:
+        return (0.0, 0.0, 0.0, 1.0)
+    ux /= un
+    uy /= un
+    uz /= un
+    rx = uy * ref_fwd[2] - uz * ref_fwd[1]
+    ry = uz * ref_fwd[0] - ux * ref_fwd[2]
+    rz = ux * ref_fwd[1] - uy * ref_fwd[0]
+    rn = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if rn < 1e-4:
+        alt = (1.0, 0.0, 0.0) if abs(ux) < 0.85 else (0.0, 1.0, 0.0)
+        rx = uy * alt[2] - uz * alt[1]
+        ry = uz * alt[0] - ux * alt[2]
+        rz = ux * alt[1] - uy * alt[0]
+        rn = max(1e-6, math.sqrt(rx * rx + ry * ry + rz * rz))
+    rx /= rn
+    ry /= rn
+    rz /= rn
+    fx = ry * uz - rz * uy
+    fy = rz * ux - rx * uz
+    fz = rx * uy - ry * ux
+    return _quat_from_basis(rx, ry, rz, ux, uy, uz, fx, fy, fz)
+
+
+def build_durango_body25(
+    joints_20: List[Tuple[float, float, float, float]],
+    world_lm: Any = None,
+    norm_lm: Any = None,
+    scale: float = 1.0,
+    depth_gain: float = 0.78,
+) -> Optional[Dict[str, Any]]:
+    """
+    Constructs a full Kinect v2 / Xbox One Durango 25-joint body dictionary:
+      - 25 Joints in official JointType order (including Neck, SpineShoulder, HandTipL/R, ThumbL/R)
+      - 25 canonical JointOrientations quaternions (qx, qy, qz, qw)
+      - Torso Lean (x, y) in [-1..1] and HandState/Confidence metadata
+    """
+    if not joints_20 or len(joints_20) < 20:
+        return None
+    j20 = list(joints_20[:20])
+    spine_base = j20[0]
+    spine_sh = j20[2]
+    head = j20[3]
+
+    neck = (
+        spine_sh[0] + 0.52 * (head[0] - spine_sh[0]),
+        spine_sh[1] + 0.52 * (head[1] - spine_sh[1]),
+        spine_sh[2] + 0.52 * (head[2] - spine_sh[2]),
+        min(spine_sh[3], head[3]),
+    )
+
+    def _build_hand_tip_and_thumb(
+        wrist_j: Tuple[float, float, float, float],
+        hand_j: Tuple[float, float, float, float],
+        mp_wrist_idx: int,
+        mp_index_idx: int,
+        mp_pinky_idx: int,
+        mp_thumb_idx: int,
+        side_sign: float,
+    ) -> Tuple[Tuple[float, float, float, float], Tuple[float, float, float, float]]:
+        dx, dy, dz = hand_j[0] - wrist_j[0], hand_j[1] - wrist_j[1], hand_j[2] - wrist_j[2]
+        hn = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if hn > 1e-4:
+            ux, uy, uz = dx / hn, dy / hn, dz / hn
+        else:
+            ux, uy, uz = 0.0, -1.0, 0.0
+
+        tip_dir = (ux, uy, uz)
+        thumb_pt = None
+        if world_lm is not None and norm_lm is not None and len(world_lm) > mp_thumb_idx and len(norm_lm) > mp_thumb_idx:
+            mw = world_lm[mp_wrist_idx]
+            mi = world_lm[mp_index_idx]
+            mpk = world_lm[mp_pinky_idx]
+            mt = world_lm[mp_thumb_idx]
+            ni_v = min(float(getattr(norm_lm[mp_index_idx], "visibility", 1.0)), float(getattr(norm_lm[mp_index_idx], "presence", 1.0)))
+            np_v = min(float(getattr(norm_lm[mp_pinky_idx], "visibility", 1.0)), float(getattr(norm_lm[mp_pinky_idx], "presence", 1.0)))
+            nt_v = min(float(getattr(norm_lm[mp_thumb_idx], "visibility", 1.0)), float(getattr(norm_lm[mp_thumb_idx], "presence", 1.0)))
+            if ni_v >= 0.30 or np_v >= 0.30:
+                tx_w = 0.55 * (float(mi.x) - float(mw.x)) + 0.45 * (float(mpk.x) - float(mw.x))
+                ty_w = 0.55 * (float(mi.y) - float(mw.y)) + 0.45 * (float(mpk.y) - float(mw.y))
+                tz_w = 0.55 * (float(mi.z) - float(mw.z)) + 0.45 * (float(mpk.z) - float(mw.z))
+                kx, ky, kz = -tx_w * scale, -ty_w * scale, tz_w * scale * depth_gain
+                kn = math.sqrt(kx * kx + ky * ky + kz * kz)
+                if kn > 0.02:
+                    tip_dir = (kx / kn, ky / kn, kz / kn)
+            if nt_v >= 0.25:
+                kx = -(float(mt.x) - float(mw.x)) * scale
+                ky = -(float(mt.y) - float(mw.y)) * scale
+                kz = (float(mt.z) - float(mw.z)) * scale * depth_gain
+                t_len = math.sqrt(kx * kx + ky * ky + kz * kz)
+                if t_len > 1e-4:
+                    clamped_t = max(0.052, min(0.105, t_len))
+                    sc_t = clamped_t / t_len
+                    thumb_pt = (
+                        wrist_j[0] + kx * sc_t,
+                        wrist_j[1] + ky * sc_t,
+                        wrist_j[2] + kz * sc_t,
+                        min(hand_j[3], max(0.42, nt_v)),
+                    )
+
+        hand_tip = (
+            hand_j[0] + tip_dir[0] * 0.075,
+            hand_j[1] + tip_dir[1] * 0.075,
+            hand_j[2] + tip_dir[2] * 0.075,
+            hand_j[3],
+        )
+        if thumb_pt is None:
+            thumb_pt = (
+                wrist_j[0] + dx * 0.65 + side_sign * 0.032,
+                wrist_j[1] + dy * 0.65 + 0.015,
+                wrist_j[2] + dz * 0.65 - 0.015,
+                hand_j[3],
+            )
+        return hand_tip, thumb_pt
+
+    tip_l, thumb_l = _build_hand_tip_and_thumb(j20[6], j20[7], LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0)
+    tip_r, thumb_r = _build_hand_tip_and_thumb(j20[10], j20[11], RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0)
+
+    j25 = list(j20)
+    j25[2] = neck
+    j25.extend([spine_sh, tip_l, thumb_l, tip_r, thumb_r])
+
+    sh_l, sh_r = j25[4], j25[8]
+    srx, sry, srz = sh_r[0] - sh_l[0], sh_r[1] - sh_l[1], sh_r[2] - sh_l[2]
+    sux, suy, suz = spine_sh[0] - spine_base[0], spine_sh[1] - spine_base[1], spine_sh[2] - spine_base[2]
+    tfx = sry * suz - srz * suy
+    tfy = srz * sux - srx * suz
+    tfz = srx * suy - sry * sux
+    tfn = math.sqrt(tfx * tfx + tfy * tfy + tfz * tfz)
+    torso_fwd = (tfx / tfn, tfy / tfn, tfz / tfn) if tfn > 1e-4 else (0.0, 0.0, -1.0)
+
+    orients: List[Tuple[float, float, float, float]] = [(0.0, 0.0, 0.0, 1.0)] * 25
+    orients[0] = _bone_orientation_quat(j25[0][:3], j25[1][:3], torso_fwd)
+    for child_idx, parent_idx in _DURANGO_BONE_PARENTS.items():
+        orients[child_idx] = _bone_orientation_quat(j25[parent_idx][:3], j25[child_idx][:3], torso_fwd)
+
+    lean_x = max(-1.0, min(1.0, (spine_sh[0] - spine_base[0]) / 0.35))
+    lean_y = max(-1.0, min(1.0, (spine_base[2] - spine_sh[2]) / 0.35))
+
+    return {
+        "joints": j25,
+        "orientations": orients,
+        "lean": (lean_x, lean_y),
+        "hand_left_state": 2,
+        "hand_right_state": 2,
+        "hand_left_conf": 1,
+        "hand_right_conf": 1,
+    }
+
 
 @dataclass
 class PlayerFrame:
@@ -50,6 +274,7 @@ class PlayerFrame:
     tracked: bool
     coasting: bool = False
     kinect_joints: Optional[List[Tuple[float, float, float, float]]] = None
+    body25: Optional[Dict[str, Any]] = None
     pixel_joints: Optional[List[Tuple[int, int, float]]] = None
     body_mask: Optional[np.ndarray] = None
     norm_landmarks: Any = None
@@ -359,21 +584,30 @@ class PlayerSlotState:
 
         spine = lerp(hip_center, sh_c, 0.52)
 
-        def get_palm_joint(idx_index: int, idx_pinky: int) -> Tuple[float, float, float, float]:
-            """Synthesizes Kinect-aligned palm center from INDEX + PINKY landmarks (cuts hand jitter ~30%)."""
+        def get_palm_joint(idx_index: int, idx_pinky: int, idx_thumb: Optional[int] = None) -> Tuple[float, float, float, float]:
+            """Synthesizes Kinect-aligned palm center from INDEX + PINKY + THUMB landmarks."""
             j_idx = get_joint(idx_index)
+            pts = []
+            if j_idx[3] >= 0.25:
+                pts.append((j_idx, 0.42 * j_idx[3]))
             if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
                 j_pnk = get_joint(idx_pinky)
-                if j_idx[3] >= 0.25 and j_pnk[3] >= 0.25:
-                    w_sum = j_idx[3] + j_pnk[3]
-                    wi = j_idx[3] / w_sum
-                    wp = j_pnk[3] / w_sum
-                    return (
-                        j_idx[0] * wi + j_pnk[0] * wp,
-                        j_idx[1] * wi + j_pnk[1] * wp,
-                        j_idx[2] * wi + j_pnk[2] * wp,
-                        max(j_idx[3], j_pnk[3]),
-                    )
+                if j_pnk[3] >= 0.25:
+                    pts.append((j_pnk, 0.36 * j_pnk[3]))
+            if idx_thumb is not None and idx_thumb < len(world_lm) and idx_thumb < len(norm_lm):
+                j_thm = get_joint(idx_thumb)
+                if j_thm[3] >= 0.28:
+                    pts.append((j_thm, 0.22 * j_thm[3]))
+            if pts:
+                w_sum = sum(w_p for _, w_p in pts)
+                if w_sum > 1e-6:
+                    px = sum(p[0] * w_p for p, w_p in pts) / w_sum
+                    py = sum(p[1] * w_p for p, w_p in pts) / w_sum
+                    pz = sum(p[2] * w_p for p, w_p in pts) / w_sum
+                    pconf = max(p[3] for p, _ in pts)
+                    return (px, py, pz, pconf)
+            if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
+                j_pnk = get_joint(idx_pinky)
                 if j_pnk[3] > j_idx[3]:
                     return j_pnk
             return j_idx
@@ -455,11 +689,11 @@ class PlayerSlotState:
             sh_l,
             get_joint(LEFT_ELBOW),
             get_joint(LEFT_WRIST),
-            get_palm_joint(LEFT_INDEX, LEFT_PINKY),
+            get_palm_joint(LEFT_INDEX, LEFT_PINKY, LEFT_THUMB),
             sh_r,
             get_joint(RIGHT_ELBOW),
             get_joint(RIGHT_WRIST),
-            get_palm_joint(RIGHT_INDEX, RIGHT_PINKY),
+            get_palm_joint(RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB),
             hip_l,
             knee_l,
             ank_l,
@@ -802,11 +1036,21 @@ class PlayerSlotState:
         )
 
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0
+        cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
+        cal_dg = float(self.cfg.get("depth_gain", 0.78))
+        body25 = build_durango_body25(
+            snapped,
+            world_lm=world_lm,
+            norm_lm=norm_lm,
+            scale=cal_scale,
+            depth_gain=cal_dg,
+        )
         return PlayerFrame(
             slot_index=self.slot_index,
             tracked=True,
             coasting=False,
             kinect_joints=snapped,
+            body25=body25,
             pixel_joints=pixel_joints,
             body_mask=body_mask,
             norm_landmarks=norm_lm,

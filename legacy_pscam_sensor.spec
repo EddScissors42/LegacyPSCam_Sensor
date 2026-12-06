@@ -69,6 +69,7 @@ added_datas = [
     (str(BASE_DIR / 'assets'), 'assets'),
     (str(BASE_DIR / 'tools' / 'Legacy10.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'Legacy10_x64.dll'), 'tools'),
+    (str(BASE_DIR / 'tools' / 'Legacy20_x64.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'LegacyMove.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'LegacyMove_x64.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'get_cameras.ps1'), 'tools'),

@@ -1,0 +1,1703 @@
+/*
+ * Legacy20_x64.dll — 64-bit Native Kinect v2 / Xbox One "Durango" COM Proxy
+ *
+ * Bridges Legacy PSCam Sensor's lockless seqlock shared-memory channels:
+ *   - Local\LegacyWebcamKinectBody25  (JDB2, 1,680 bytes, 1-2 Players x 25 Joints + 25 Orientations)
+ *   - Local\LegacyWebcamKinectImageV2 (JMI2, 1,305,632 bytes, 640x480 BGRA + 320x240 Player Index Mask)
+ *   - Local\LegacyWebcamKinectImage   (JMI1, 1,305,632 bytes, 640x480 BGRA + 320x240 Binary Mask)
+ *
+ * Implements the official Microsoft Kinect for Windows SDK v2.0 (Kinect20.dll) COM ABI
+ * for 64-bit UbiArt titles (Just Dance Legacy Lab / Legacy Lab Offline).
+ *
+ * Build (zero external runtime DLLs):
+ *   python -m ziglang c++ -target x86_64-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
+ *       legacy20_x64.cpp legacy20_x64.def -o ../Legacy20_x64.dll \
+ *       -lole32 -lwinmm
+ */
+
+#include "kinect20_abi.h"
+#include <mmsystem.h>
+#include <objbase.h>
+#include <cmath>
+#include <cstring>
+
+// ============================================================================
+// Shared Memory IPC Layout (exact match with sensor/kinect_shared_memory.py)
+// ============================================================================
+
+static constexpr uint32_t MAGIC_JDB2 = 0x3242444Au; // 'JDB2'
+static constexpr uint32_t MAGIC_JMI2 = 0x32494D4Au; // 'JMI2'
+static constexpr uint32_t MAGIC_JMI1 = 0x31494D4Au; // 'JMI1'
+
+static constexpr int IPC_COLOR_W     = 640;
+static constexpr int IPC_COLOR_H     = 480;
+static constexpr int IPC_MASK_W      = 320;
+static constexpr int IPC_MASK_H      = 240;
+static constexpr int IPC_BGRA_BYTES  = IPC_COLOR_W * IPC_COLOR_H * 4;
+static constexpr int IPC_MASK_BYTES  = IPC_MASK_W * IPC_MASK_H;
+
+// Native Kinect v2 Depth / BodyIndex dimensions
+static constexpr int K2_DEPTH_W      = 512;
+static constexpr int K2_DEPTH_H      = 424;
+static constexpr int K2_DEPTH_PIXELS = K2_DEPTH_W * K2_DEPTH_H;
+
+// Native Kinect v2 Color dimensions reported to caller (fast 640x480 matching IPC BGRA)
+static constexpr int K2_COLOR_W      = 640;
+static constexpr int K2_COLOR_H      = 480;
+static constexpr int K2_COLOR_PIXELS = K2_COLOR_W * K2_COLOR_H;
+
+#pragma pack(push, 1)
+struct SharedJoint {
+    float x, y, z, conf;
+};
+
+struct SharedQuat {
+    float x, y, z, w;
+};
+
+struct Body25Header {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t seq;
+    uint32_t tracked_mask;
+    uint64_t timestamp_ms;
+    float    floor_y;
+    float    reserved;
+};
+
+struct Body25Slot {
+    SharedJoint joints[25];
+    SharedQuat  orientations[25];
+    float       lean_x;
+    float       lean_y;
+    uint32_t    hand_l_state;
+    uint32_t    hand_r_state;
+    uint32_t    hand_l_conf;
+    uint32_t    hand_r_conf;
+};
+
+struct Body25Buffer {
+    Body25Header hdr;
+    Body25Slot   slots[2];
+};
+
+struct ImageHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t seq;
+    uint32_t tracked;
+    uint32_t width;
+    uint32_t height;
+    uint64_t timestamp_ms;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(Body25Header) == 32, "Body25Header must be 32 bytes");
+static_assert(sizeof(Body25Slot) == 824, "Body25Slot must be 824 bytes");
+static_assert(sizeof(Body25Buffer) == 1680, "Body25Buffer must be 1,680 bytes");
+static_assert(sizeof(ImageHeader) == 32, "ImageHeader must be 32 bytes");
+
+static inline float clampf(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static inline TrackingState confToTrackingState(float conf) {
+    if (conf >= 0.38f) return TrackingState_Tracked;
+    if (conf >= 0.15f) return TrackingState_Inferred;
+    return TrackingState_NotTracked;
+}
+
+// ============================================================================
+// Shared Memory Seqlock Channel Helper
+// ============================================================================
+
+struct ShmChannel {
+    const wchar_t* name;
+    size_t         size;
+    HANDLE         hMap = nullptr;
+    void*          view = nullptr;
+    ULONGLONG      lastRetryMs = 0;
+
+    void* ensureMapped() {
+        if (view) return view;
+        ULONGLONG now = GetTickCount64();
+        if (lastRetryMs != 0 && (now - lastRetryMs) < 150u) {
+            return nullptr;
+        }
+        lastRetryMs = now;
+        HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+        if (!h) return nullptr;
+        void* p = MapViewOfFile(h, FILE_MAP_READ, 0, 0, size);
+        if (!p) {
+            CloseHandle(h);
+            return nullptr;
+        }
+        hMap = h;
+        view = p;
+        return view;
+    }
+
+    void close() {
+        if (view) { UnmapViewOfFile(view); view = nullptr; }
+        if (hMap) { CloseHandle(hMap); hMap = nullptr; }
+        lastRetryMs = 0;
+    }
+};
+
+template <typename T>
+static bool readSeqlock(ShmChannel& ch, uint32_t expectedMagic, T& out) {
+    const volatile uint8_t* base = static_cast<const volatile uint8_t*>(ch.ensureMapped());
+    if (!base) return false;
+    const volatile uint32_t* magicPtr = reinterpret_cast<const volatile uint32_t*>(base);
+    const volatile uint32_t* seqPtr   = reinterpret_cast<const volatile uint32_t*>(base + 8);
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        uint32_t s1 = __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) { SwitchToThread(); continue; }
+        if (__atomic_load_n(magicPtr, __ATOMIC_RELAXED) != expectedMagic) return false;
+        memcpy(&out, const_cast<const void*>(static_cast<const volatile void*>(base)), sizeof(T));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE)) return true;
+    }
+    return false;
+}
+
+static bool readImageChannelSeqlock(
+    ShmChannel& ch, uint32_t expectedMagic, ImageHeader& outHdr, uint8_t* outBgra, uint8_t* outMask
+) {
+    const volatile uint8_t* base = static_cast<const volatile uint8_t*>(ch.ensureMapped());
+    if (!base) return false;
+    const volatile uint32_t* magicPtr = reinterpret_cast<const volatile uint32_t*>(base);
+    const volatile uint32_t* seqPtr   = reinterpret_cast<const volatile uint32_t*>(base + 8);
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        uint32_t s1 = __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) { SwitchToThread(); continue; }
+        if (__atomic_load_n(magicPtr, __ATOMIC_RELAXED) != expectedMagic) return false;
+        const uint8_t* src = const_cast<const uint8_t*>(base);
+        memcpy(&outHdr, src, sizeof(ImageHeader));
+        if (outBgra) memcpy(outBgra, src + sizeof(ImageHeader), IPC_BGRA_BYTES);
+        if (outMask) memcpy(outMask, src + sizeof(ImageHeader) + IPC_BGRA_BYTES, IPC_MASK_BYTES);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE)) return true;
+    }
+    return false;
+}
+
+// ============================================================================
+// Helper COM Base Template
+// ============================================================================
+
+template <typename Iface>
+class ComBase : public Iface {
+public:
+    ComBase() : m_ref(1) {}
+    virtual ~ComBase() = default;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown)) {
+            *ppv = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        // Accept interface queries directly for single-interface COM leaf objects
+        *ppv = static_cast<Iface*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+
+protected:
+    volatile LONG m_ref;
+};
+
+// ============================================================================
+// Event Hub for Waitable Handles (thread-safe 30 Hz notifications)
+// ============================================================================
+
+struct EventSlotList {
+    static constexpr int MAX_EVENTS = 16;
+    HANDLE events[MAX_EVENTS] = {};
+
+    WAITABLE_HANDLE subscribe(CRITICAL_SECTION* cs) {
+        HANDLE ev = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+        if (!ev) return 0;
+        EnterCriticalSection(cs);
+        bool added = false;
+        for (int i = 0; i < MAX_EVENTS; ++i) {
+            if (!events[i]) { events[i] = ev; added = true; break; }
+        }
+        LeaveCriticalSection(cs);
+        if (!added) { CloseHandle(ev); return 0; }
+        return reinterpret_cast<WAITABLE_HANDLE>(ev);
+    }
+
+    void unsubscribe(CRITICAL_SECTION* cs, WAITABLE_HANDLE h) {
+        HANDLE ev = reinterpret_cast<HANDLE>(h);
+        if (!ev) return;
+        EnterCriticalSection(cs);
+        for (int i = 0; i < MAX_EVENTS; ++i) {
+            if (events[i] == ev) { events[i] = nullptr; break; }
+        }
+        LeaveCriticalSection(cs);
+        CloseHandle(ev);
+    }
+
+    void signalAll(CRITICAL_SECTION* cs) {
+        EnterCriticalSection(cs);
+        for (int i = 0; i < MAX_EVENTS; ++i) {
+            if (events[i]) SetEvent(events[i]);
+        }
+        LeaveCriticalSection(cs);
+    }
+
+    void closeAll(CRITICAL_SECTION* cs) {
+        EnterCriticalSection(cs);
+        for (int i = 0; i < MAX_EVENTS; ++i) {
+            if (events[i]) { CloseHandle(events[i]); events[i] = nullptr; }
+        }
+        LeaveCriticalSection(cs);
+    }
+};
+
+// ============================================================================
+// Forward Declaration of Sensor Singleton
+// ============================================================================
+
+class LegacyKinectV2Sensor;
+
+// ============================================================================
+// IFrameDescription, IIsAvailableChangedEventArgs, IColorCameraSettings
+// ============================================================================
+
+class LegacyFrameDescription final : public ComBase<IFrameDescription> {
+public:
+    LegacyFrameDescription(int w, int h, float hfov, float vfov, unsigned int bpp)
+        : m_w(w), m_h(h), m_hfov(hfov), m_vfov(vfov), m_bpp(bpp) {}
+
+    HRESULT STDMETHODCALLTYPE get_Width(int* width) override {
+        if (!width) return E_POINTER; *width = m_w; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Height(int* height) override {
+        if (!height) return E_POINTER; *height = m_h; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_HorizontalFieldOfView(float* v) override {
+        if (!v) return E_POINTER; *v = m_hfov; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_VerticalFieldOfView(float* v) override {
+        if (!v) return E_POINTER; *v = m_vfov; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_DiagonalFieldOfView(float* v) override {
+        if (!v) return E_POINTER; *v = sqrtf(m_hfov * m_hfov + m_vfov * m_vfov); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_LengthInPixels(unsigned int* len) override {
+        if (!len) return E_POINTER; *len = static_cast<unsigned int>(m_w * m_h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BytesPerPixel(unsigned int* bpp) override {
+        if (!bpp) return E_POINTER; *bpp = m_bpp; return S_OK;
+    }
+private:
+    int m_w, m_h;
+    float m_hfov, m_vfov;
+    unsigned int m_bpp;
+};
+
+class LegacyIsAvailableChangedEventArgs final : public ComBase<IIsAvailableChangedEventArgs> {
+public:
+    explicit LegacyIsAvailableChangedEventArgs(BOOLEAN avail) : m_avail(avail) {}
+    HRESULT STDMETHODCALLTYPE get_IsAvailable(BOOLEAN* isAvailable) override {
+        if (!isAvailable) return E_POINTER; *isAvailable = m_avail; return S_OK;
+    }
+private:
+    BOOLEAN m_avail;
+};
+
+class LegacyColorCameraSettings final : public ComBase<IColorCameraSettings> {
+public:
+    HRESULT STDMETHODCALLTYPE get_ExposureTime(TIMESPAN* v) override { if (!v) return E_POINTER; *v = 166667; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_FrameInterval(TIMESPAN* v) override { if (!v) return E_POINTER; *v = 333333; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_Gain(float* v) override { if (!v) return E_POINTER; *v = 1.0f; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_Gamma(float* v) override { if (!v) return E_POINTER; *v = 2.2f; return S_OK; }
+};
+
+// ============================================================================
+// IBody (25 Joints + 25 JointOrientations + HandState + Lean)
+// ============================================================================
+
+class LegacyBody final : public ComBase<IBody> {
+public:
+    LegacyBody() { clear(); }
+
+    void clear() {
+        m_tracked = FALSE;
+        m_trackingId = 0;
+        m_handL = HandState_Unknown;
+        m_handR = HandState_Unknown;
+        m_handLConf = TrackingConfidence_Low;
+        m_handRConf = TrackingConfidence_Low;
+        m_lean = {0.0f, 0.0f};
+        for (int j = 0; j < JointType_Count; ++j) {
+            m_joints[j].JointType = static_cast<JointType>(j);
+            m_joints[j].Position = {0.0f, 0.0f, 0.0f};
+            m_joints[j].TrackingState = TrackingState_NotTracked;
+            m_orients[j].JointType = static_cast<JointType>(j);
+            m_orients[j].Orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+    }
+
+    void populate(UINT64 trackingId, const Body25Slot& slot) {
+        m_tracked = TRUE;
+        m_trackingId = trackingId;
+        m_handL = static_cast<HandState>(slot.hand_l_state);
+        m_handR = static_cast<HandState>(slot.hand_r_state);
+        m_handLConf = static_cast<TrackingConfidence>(slot.hand_l_conf);
+        m_handRConf = static_cast<TrackingConfidence>(slot.hand_r_conf);
+        m_lean = {slot.lean_x, slot.lean_y};
+        float baseZ = (slot.joints[0].z > 0.2f) ? slot.joints[0].z : 2.0f;
+        for (int j = 0; j < JointType_Count; ++j) {
+            m_joints[j].JointType = static_cast<JointType>(j);
+            float z = (slot.joints[j].z > 0.2f) ? slot.joints[j].z : baseZ;
+            m_joints[j].Position = {slot.joints[j].x, slot.joints[j].y, z};
+            m_joints[j].TrackingState = confToTrackingState(slot.joints[j].conf);
+            m_orients[j].JointType = static_cast<JointType>(j);
+            m_orients[j].Orientation = {
+                slot.orientations[j].x, slot.orientations[j].y,
+                slot.orientations[j].z, slot.orientations[j].w
+            };
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE GetJoints(UINT capacity, Joint* joints) override {
+        if (!joints) return E_POINTER;
+        if (capacity < JointType_Count) return E_INVALIDARG;
+        memcpy(joints, m_joints, sizeof(m_joints));
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetJointOrientations(UINT capacity, JointOrientation* jointOrientations) override {
+        if (!jointOrientations) return E_POINTER;
+        if (capacity < JointType_Count) return E_INVALIDARG;
+        memcpy(jointOrientations, m_orients, sizeof(m_orients));
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_Engaged(DetectionResult* r) override {
+        if (!r) return E_POINTER; *r = m_tracked ? DetectionResult_Yes : DetectionResult_No; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetExpressionDetectionResults(UINT cap, DetectionResult* r) override {
+        if (!r) return E_POINTER;
+        for (UINT i = 0; i < cap && i < Expression_Count; ++i) r[i] = DetectionResult_Unknown;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetActivityDetectionResults(UINT cap, DetectionResult* r) override {
+        if (!r) return E_POINTER;
+        for (UINT i = 0; i < cap && i < Activity_Count; ++i) r[i] = DetectionResult_Unknown;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetAppearanceDetectionResults(UINT cap, DetectionResult* r) override {
+        if (!r) return E_POINTER;
+        for (UINT i = 0; i < cap && i < Appearance_Count; ++i) r[i] = DetectionResult_Unknown;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_HandLeftState(HandState* s) override { if (!s) return E_POINTER; *s = m_handL; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_HandLeftConfidence(TrackingConfidence* c) override { if (!c) return E_POINTER; *c = m_handLConf; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_HandRightState(HandState* s) override { if (!s) return E_POINTER; *s = m_handR; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_HandRightConfidence(TrackingConfidence* c) override { if (!c) return E_POINTER; *c = m_handRConf; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ClippedEdges(DWORD* e) override { if (!e) return E_POINTER; *e = FrameEdge_None; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_TrackingId(UINT64* id) override { if (!id) return E_POINTER; *id = m_trackingId; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsTracked(BOOLEAN* t) override { if (!t) return E_POINTER; *t = m_tracked; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsRestricted(BOOLEAN* r) override { if (!r) return E_POINTER; *r = FALSE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_Lean(PointF* a) override { if (!a) return E_POINTER; *a = m_lean; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_LeanTrackingState(TrackingState* s) override {
+        if (!s) return E_POINTER; *s = m_tracked ? TrackingState_Tracked : TrackingState_NotTracked; return S_OK;
+    }
+
+private:
+    BOOLEAN            m_tracked;
+    UINT64             m_trackingId;
+    HandState          m_handL, m_handR;
+    TrackingConfidence m_handLConf, m_handRConf;
+    PointF             m_lean;
+    Joint              m_joints[JointType_Count];
+    JointOrientation   m_orients[JointType_Count];
+};
+
+// ============================================================================
+// ICoordinateMapper (Exact Kinect v2 Pinhole Intrinsics)
+// ============================================================================
+
+class LegacyCoordinateMapper final : public ComBase<ICoordinateMapper> {
+public:
+    static constexpr float DEPTH_FX = 365.456f;
+    static constexpr float DEPTH_FY = 365.456f;
+    static constexpr float DEPTH_CX = 256.0f;
+    static constexpr float DEPTH_CY = 212.0f;
+
+    static constexpr float COLOR_FX = 525.0f;
+    static constexpr float COLOR_FY = 525.0f;
+    static constexpr float COLOR_CX = 320.0f;
+    static constexpr float COLOR_CY = 240.0f;
+
+    HRESULT STDMETHODCALLTYPE SubscribeCoordinateMappingChanged(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = reinterpret_cast<WAITABLE_HANDLE>(CreateEventW(nullptr, FALSE, FALSE, nullptr)); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeCoordinateMappingChanged(WAITABLE_HANDLE h) override {
+        if (h) CloseHandle(reinterpret_cast<HANDLE>(h)); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCoordinateMappingChangedEventData(WAITABLE_HANDLE, ICoordinateMappingChangedEventArgs** e) override {
+        if (!e) return E_POINTER; *e = nullptr; return E_PENDING;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapCameraPointToDepthSpace(CameraSpacePoint cp, DepthSpacePoint* dp) override {
+        if (!dp) return E_POINTER;
+        if (cp.Z <= 0.05f) { dp->X = -1e9f; dp->Y = -1e9f; return S_OK; }
+        dp->X = DEPTH_CX + (cp.X / cp.Z) * DEPTH_FX;
+        dp->Y = DEPTH_CY - (cp.Y / cp.Z) * DEPTH_FY;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapCameraPointToColorSpace(CameraSpacePoint cp, ColorSpacePoint* clp) override {
+        if (!clp) return E_POINTER;
+        if (cp.Z <= 0.05f) { clp->X = -1e9f; clp->Y = -1e9f; return S_OK; }
+        clp->X = COLOR_CX + (cp.X / cp.Z) * COLOR_FX;
+        clp->Y = COLOR_CY - (cp.Y / cp.Z) * COLOR_FY;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthPointToCameraSpace(DepthSpacePoint dp, UINT16 depth, CameraSpacePoint* cp) override {
+        if (!cp) return E_POINTER;
+        float z = static_cast<float>(depth) * 0.001f;
+        cp->Z = z;
+        cp->X = (dp.X - DEPTH_CX) * z / DEPTH_FX;
+        cp->Y = (DEPTH_CY - dp.Y) * z / DEPTH_FY;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthPointToColorSpace(DepthSpacePoint dp, UINT16 depth, ColorSpacePoint* clp) override {
+        if (!clp) return E_POINTER;
+        CameraSpacePoint cp{};
+        MapDepthPointToCameraSpace(dp, depth, &cp);
+        return MapCameraPointToColorSpace(cp, clp);
+    }
+
+    HRESULT STDMETHODCALLTYPE MapCameraPointsToDepthSpace(UINT nC, const CameraSpacePoint* cPts, UINT nD, DepthSpacePoint* dPts) override {
+        if (!cPts || !dPts) return E_POINTER;
+        UINT n = (nC < nD) ? nC : nD;
+        for (UINT i = 0; i < n; ++i) MapCameraPointToDepthSpace(cPts[i], &dPts[i]);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapCameraPointsToColorSpace(UINT nC, const CameraSpacePoint* cPts, UINT nCol, ColorSpacePoint* colPts) override {
+        if (!cPts || !colPts) return E_POINTER;
+        UINT n = (nC < nCol) ? nC : nCol;
+        for (UINT i = 0; i < n; ++i) MapCameraPointToColorSpace(cPts[i], &colPts[i]);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthPointsToCameraSpace(UINT nD, const DepthSpacePoint* dPts, UINT nDep, const UINT16* depths, UINT nC, CameraSpacePoint* cPts) override {
+        if (!dPts || !depths || !cPts) return E_POINTER;
+        UINT n = nD; if (nDep < n) n = nDep; if (nC < n) n = nC;
+        for (UINT i = 0; i < n; ++i) MapDepthPointToCameraSpace(dPts[i], depths[i], &cPts[i]);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthPointsToColorSpace(UINT nD, const DepthSpacePoint* dPts, UINT nDep, const UINT16* depths, UINT nCol, ColorSpacePoint* colPts) override {
+        if (!dPts || !depths || !colPts) return E_POINTER;
+        UINT n = nD; if (nDep < n) n = nDep; if (nCol < n) n = nCol;
+        for (UINT i = 0; i < n; ++i) MapDepthPointToColorSpace(dPts[i], depths[i], &colPts[i]);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthFrameToCameraSpace(UINT nD, const UINT16* depthData, UINT nC, CameraSpacePoint* cPts) override {
+        if (!depthData || !cPts) return E_POINTER;
+        UINT n = (nD < nC) ? nD : nC;
+        for (UINT i = 0; i < n; ++i) {
+            float x = static_cast<float>(i % K2_DEPTH_W);
+            float y = static_cast<float>(i / K2_DEPTH_W);
+            MapDepthPointToCameraSpace({x, y}, depthData[i], &cPts[i]);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapDepthFrameToColorSpace(UINT nD, const UINT16* depthData, UINT nCol, ColorSpacePoint* colPts) override {
+        if (!depthData || !colPts) return E_POINTER;
+        UINT n = (nD < nCol) ? nD : nCol;
+        for (UINT i = 0; i < n; ++i) {
+            float x = static_cast<float>(i % K2_DEPTH_W);
+            float y = static_cast<float>(i / K2_DEPTH_W);
+            MapDepthPointToColorSpace({x, y}, depthData[i], &colPts[i]);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapColorFrameToDepthSpace(UINT /*nDep*/, const UINT16* /*depthData*/, UINT nCol, DepthSpacePoint* dPts) override {
+        if (!dPts) return E_POINTER;
+        for (UINT i = 0; i < nCol; ++i) {
+            float cx = static_cast<float>(i % K2_COLOR_W);
+            float cy = static_cast<float>(i / K2_COLOR_W);
+            dPts[i] = {cx * (static_cast<float>(K2_DEPTH_W) / K2_COLOR_W), cy * (static_cast<float>(K2_DEPTH_H) / K2_COLOR_H)};
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MapColorFrameToCameraSpace(UINT /*nDep*/, const UINT16* /*depthData*/, UINT nCol, CameraSpacePoint* cPts) override {
+        if (!cPts) return E_POINTER;
+        for (UINT i = 0; i < nCol; ++i) {
+            float cx = static_cast<float>(i % K2_COLOR_W);
+            float cy = static_cast<float>(i / K2_COLOR_W);
+            cPts[i] = {(cx - COLOR_CX) * 2.0f / COLOR_FX, (COLOR_CY - cy) * 2.0f / COLOR_FY, 2.0f};
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetDepthFrameToCameraSpaceTable(UINT32* cnt, PointF** entries) override {
+        if (!cnt || !entries) return E_POINTER;
+        PointF* tbl = static_cast<PointF*>(CoTaskMemAlloc(sizeof(PointF) * K2_DEPTH_PIXELS));
+        if (!tbl) return E_OUTOFMEMORY;
+        for (int y = 0; y < K2_DEPTH_H; ++y) {
+            for (int x = 0; x < K2_DEPTH_W; ++x) {
+                tbl[y * K2_DEPTH_W + x] = {
+                    (static_cast<float>(x) - DEPTH_CX) / DEPTH_FX,
+                    (DEPTH_CY - static_cast<float>(y)) / DEPTH_FY
+                };
+            }
+        }
+        *cnt = K2_DEPTH_PIXELS;
+        *entries = tbl;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetDepthCameraIntrinsics(CameraIntrinsics* ci) override {
+        if (!ci) return E_POINTER;
+        ci->FocalLengthX = DEPTH_FX;
+        ci->FocalLengthY = DEPTH_FY;
+        ci->PrincipalPointX = DEPTH_CX;
+        ci->PrincipalPointY = DEPTH_CY;
+        ci->RadialDistortionSecondOrder = 0.0f;
+        ci->RadialDistortionFourthOrder = 0.0f;
+        ci->RadialDistortionSixthOrder = 0.0f;
+        return S_OK;
+    }
+};
+
+// ============================================================================
+// Frame Objects (Body, BodyIndex, Depth, Color, MultiSource)
+// ============================================================================
+
+class LegacyBodyFrame final : public ComBase<IBodyFrame> {
+public:
+    LegacyBodyFrame(IBodyFrameSource* src, TIMESPAN relTime, float floorY, const Body25Slot slots[2], uint32_t trackedMask)
+        : m_src(src), m_relTime(relTime), m_floorY(floorY), m_trackedMask(trackedMask) {
+        if (m_src) m_src->AddRef();
+        memcpy(m_slots, slots, sizeof(m_slots));
+    }
+    ~LegacyBodyFrame() override { if (m_src) m_src->Release(); }
+
+    HRESULT STDMETHODCALLTYPE GetAndRefreshBodyData(UINT capacity, IBody** bodies) override {
+        if (!bodies) return E_POINTER;
+        UINT n = (capacity < BODY_COUNT) ? capacity : BODY_COUNT;
+        for (UINT i = 0; i < n; ++i) {
+            LegacyBody* b = nullptr;
+            if (bodies[i] == nullptr) {
+                b = new LegacyBody();
+                bodies[i] = b;
+            } else {
+                b = static_cast<LegacyBody*>(bodies[i]);
+            }
+            if (i < 2u && (m_trackedMask & (1u << i))) {
+                b->populate(static_cast<UINT64>(1001u + i), m_slots[i]);
+            } else {
+                b->clear();
+            }
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_FloorClipPlane(Vector4* p) override {
+        if (!p) return E_POINTER;
+        *p = {0.0f, 1.0f, 0.0f, m_floorY};
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override {
+        if (!t) return E_POINTER; *t = m_relTime; return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_BodyFrameSource(IBodyFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+
+private:
+    IBodyFrameSource* m_src;
+    TIMESPAN          m_relTime;
+    float             m_floorY;
+    uint32_t          m_trackedMask;
+    Body25Slot        m_slots[2];
+};
+
+class LegacyBodyIndexFrame final : public ComBase<IBodyIndexFrame> {
+public:
+    LegacyBodyIndexFrame(IBodyIndexFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240, bool isV2, bool tracked)
+        : m_src(src), m_relTime(relTime) {
+        if (m_src) m_src->AddRef();
+        m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (m_buf) {
+            if (!tracked || !mask320x240) {
+                memset(m_buf, 0xFF, K2_DEPTH_PIXELS);
+            } else {
+                for (int y = 0; y < K2_DEPTH_H; ++y) {
+                    int sy = (y * IPC_MASK_H) / K2_DEPTH_H;
+                    const uint8_t* srow = mask320x240 + sy * IPC_MASK_W;
+                    BYTE* drow = m_buf + y * K2_DEPTH_W;
+                    for (int x = 0; x < K2_DEPTH_W; ++x) {
+                        int sx = (x * IPC_MASK_W) / K2_DEPTH_W;
+                        uint8_t m = srow[sx];
+                        if (isV2) {
+                            drow[x] = (m >= 1 && m <= 6) ? static_cast<BYTE>(m - 1) : 0xFFu;
+                        } else {
+                            drow[x] = (m >= 0x40) ? 0u : 0xFFu;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ~LegacyBodyIndexFrame() override {
+        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_src) m_src->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE CopyFrameDataToArray(UINT cap, BYTE* dst) override {
+        if (!dst) return E_POINTER;
+        if (!m_buf || cap < static_cast<UINT>(K2_DEPTH_PIXELS)) return E_INVALIDARG;
+        memcpy(dst, m_buf, K2_DEPTH_PIXELS);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AccessUnderlyingBuffer(UINT* cap, BYTE** buf) override {
+        if (!cap || !buf) return E_POINTER;
+        *cap = K2_DEPTH_PIXELS; *buf = m_buf;
+        return m_buf ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 1);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override { if (!t) return E_POINTER; *t = m_relTime; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_BodyIndexFrameSource(IBodyIndexFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+
+private:
+    IBodyIndexFrameSource* m_src;
+    TIMESPAN               m_relTime;
+    BYTE*                  m_buf = nullptr;
+};
+
+class LegacyDepthFrame final : public ComBase<IDepthFrame> {
+public:
+    LegacyDepthFrame(IDepthFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240, bool isV2, bool tracked, UINT16 depthMm)
+        : m_src(src), m_relTime(relTime) {
+        if (m_src) m_src->AddRef();
+        m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (m_buf) {
+            if (!tracked || !mask320x240) {
+                memset(m_buf, 0, K2_DEPTH_PIXELS * sizeof(UINT16));
+            } else {
+                for (int y = 0; y < K2_DEPTH_H; ++y) {
+                    int sy = (y * IPC_MASK_H) / K2_DEPTH_H;
+                    const uint8_t* srow = mask320x240 + sy * IPC_MASK_W;
+                    UINT16* drow = m_buf + y * K2_DEPTH_W;
+                    for (int x = 0; x < K2_DEPTH_W; ++x) {
+                        int sx = (x * IPC_MASK_W) / K2_DEPTH_W;
+                        uint8_t m = srow[sx];
+                        bool fg = isV2 ? (m >= 1 && m <= 6) : (m >= 0x40);
+                        drow[x] = fg ? depthMm : 4000u;
+                    }
+                }
+            }
+        }
+    }
+    ~LegacyDepthFrame() override {
+        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_src) m_src->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE CopyFrameDataToArray(UINT cap, UINT16* dst) override {
+        if (!dst) return E_POINTER;
+        if (!m_buf || cap < static_cast<UINT>(K2_DEPTH_PIXELS)) return E_INVALIDARG;
+        memcpy(dst, m_buf, K2_DEPTH_PIXELS * sizeof(UINT16));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AccessUnderlyingBuffer(UINT* cap, UINT16** buf) override {
+        if (!cap || !buf) return E_POINTER;
+        *cap = K2_DEPTH_PIXELS; *buf = m_buf;
+        return m_buf ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 2);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override { if (!t) return E_POINTER; *t = m_relTime; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_DepthFrameSource(IDepthFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_DepthMinReliableDistance(USHORT* v) override { if (!v) return E_POINTER; *v = 500; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_DepthMaxReliableDistance(USHORT* v) override { if (!v) return E_POINTER; *v = 4500; return S_OK; }
+
+private:
+    IDepthFrameSource* m_src;
+    TIMESPAN           m_relTime;
+    UINT16*            m_buf = nullptr;
+};
+
+class LegacyColorFrame final : public ComBase<IColorFrame> {
+public:
+    LegacyColorFrame(IColorFrameSource* src, TIMESPAN relTime, const uint8_t* bgra640x480)
+        : m_src(src), m_relTime(relTime) {
+        if (m_src) m_src->AddRef();
+        m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (m_buf) {
+            if (bgra640x480) memcpy(m_buf, bgra640x480, IPC_BGRA_BYTES);
+            else memset(m_buf, 0, IPC_BGRA_BYTES);
+        }
+    }
+    ~LegacyColorFrame() override {
+        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_src) m_src->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE get_RawColorImageFormat(ColorImageFormat* fmt) override {
+        if (!fmt) return E_POINTER; *fmt = ColorImageFormat_Bgra; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        *fd = new LegacyFrameDescription(K2_COLOR_W, K2_COLOR_H, 84.1f, 53.8f, 4);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CopyRawFrameDataToArray(UINT cap, BYTE* dst) override {
+        if (!dst) return E_POINTER;
+        if (!m_buf || cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
+        memcpy(dst, m_buf, IPC_BGRA_BYTES);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AccessRawUnderlyingBuffer(UINT* cap, BYTE** buf) override {
+        if (!cap || !buf) return E_POINTER;
+        *cap = IPC_BGRA_BYTES; *buf = m_buf;
+        return m_buf ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE CopyConvertedFrameDataToArray(UINT cap, BYTE* dst, ColorImageFormat fmt) override {
+        if (!dst || !m_buf) return E_POINTER;
+        if (fmt == ColorImageFormat_Bgra) {
+            if (cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
+            memcpy(dst, m_buf, IPC_BGRA_BYTES);
+            return S_OK;
+        }
+        if (fmt == ColorImageFormat_Rgba) {
+            if (cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
+            for (int i = 0; i < IPC_BGRA_BYTES; i += 4) {
+                dst[i + 0] = m_buf[i + 2];
+                dst[i + 1] = m_buf[i + 1];
+                dst[i + 2] = m_buf[i + 0];
+                dst[i + 3] = m_buf[i + 3];
+            }
+            return S_OK;
+        }
+        if (fmt == ColorImageFormat_Yuy2) {
+            UINT need = K2_COLOR_PIXELS * 2;
+            if (cap < need) return E_INVALIDARG;
+            for (int i = 0; i < K2_COLOR_PIXELS; i += 2) {
+                int b0 = m_buf[i * 4 + 0], g0 = m_buf[i * 4 + 1], r0 = m_buf[i * 4 + 2];
+                int b1 = m_buf[i * 4 + 4], g1 = m_buf[i * 4 + 5], r1 = m_buf[i * 4 + 6];
+                int y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16;
+                int y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16;
+                int r = (r0 + r1) >> 1, g = (g0 + g1) >> 1, b = (b0 + b1) >> 1;
+                int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                dst[i * 2 + 0] = static_cast<BYTE>(y0 < 0 ? 0 : (y0 > 255 ? 255 : y0));
+                dst[i * 2 + 1] = static_cast<BYTE>(u  < 0 ? 0 : (u  > 255 ? 255 : u));
+                dst[i * 2 + 2] = static_cast<BYTE>(y1 < 0 ? 0 : (y1 > 255 ? 255 : y1));
+                dst[i * 2 + 3] = static_cast<BYTE>(v  < 0 ? 0 : (v  > 255 ? 255 : v));
+            }
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE CreateFrameDescription(ColorImageFormat fmt, IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        unsigned int bpp = (fmt == ColorImageFormat_Yuy2) ? 2u : 4u;
+        *fd = new LegacyFrameDescription(K2_COLOR_W, K2_COLOR_H, 84.1f, 53.8f, bpp);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_ColorCameraSettings(IColorCameraSettings** s) override {
+        if (!s) return E_POINTER; *s = new LegacyColorCameraSettings(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override { if (!t) return E_POINTER; *t = m_relTime; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ColorFrameSource(IColorFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+
+private:
+    IColorFrameSource* m_src;
+    TIMESPAN           m_relTime;
+    BYTE*              m_buf = nullptr;
+};
+
+// ============================================================================
+// Frame References & EventArgs Templates
+// ============================================================================
+
+template <typename IRef, typename IFrame>
+class SimpleFrameRef final : public ComBase<IRef> {
+public:
+    SimpleFrameRef(IFrame* f, TIMESPAN t) : m_frame(f), m_time(t) { if (m_frame) m_frame->AddRef(); }
+    ~SimpleFrameRef() override { if (m_frame) m_frame->Release(); }
+    HRESULT STDMETHODCALLTYPE AcquireFrame(IFrame** out) override {
+        if (!out) return E_POINTER;
+        if (!m_frame) { *out = nullptr; return E_PENDING; }
+        *out = m_frame; m_frame->AddRef(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override {
+        if (!t) return E_POINTER; *t = m_time; return S_OK;
+    }
+private:
+    IFrame*  m_frame;
+    TIMESPAN m_time;
+};
+
+template <typename IArgs, typename IRef>
+class SimpleArrivedArgs final : public ComBase<IArgs> {
+public:
+    explicit SimpleArrivedArgs(IRef* r) : m_refObj(r) { if (m_refObj) m_refObj->AddRef(); }
+    ~SimpleArrivedArgs() override { if (m_refObj) m_refObj->Release(); }
+    HRESULT STDMETHODCALLTYPE get_FrameReference(IRef** out) override {
+        if (!out) return E_POINTER;
+        *out = m_refObj; if (m_refObj) m_refObj->AddRef(); return S_OK;
+    }
+private:
+    IRef* m_refObj;
+};
+
+class LegacyMultiSourceFrame final : public ComBase<IMultiSourceFrame> {
+public:
+    LegacyMultiSourceFrame(IColorFrame* cf, IDepthFrame* df, IBodyFrame* bf, IBodyIndexFrame* bif, TIMESPAN t)
+        : m_cf(cf), m_df(df), m_bf(bf), m_bif(bif), m_time(t) {
+        if (m_cf) m_cf->AddRef();
+        if (m_df) m_df->AddRef();
+        if (m_bf) m_bf->AddRef();
+        if (m_bif) m_bif->AddRef();
+    }
+    ~LegacyMultiSourceFrame() override {
+        if (m_cf) m_cf->Release();
+        if (m_df) m_df->Release();
+        if (m_bf) m_bf->Release();
+        if (m_bif) m_bif->Release();
+    }
+    HRESULT STDMETHODCALLTYPE get_ColorFrameReference(IColorFrameReference** out) override {
+        if (!out) return E_POINTER;
+        *out = new SimpleFrameRef<IColorFrameReference, IColorFrame>(m_cf, m_time);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_DepthFrameReference(IDepthFrameReference** out) override {
+        if (!out) return E_POINTER;
+        *out = new SimpleFrameRef<IDepthFrameReference, IDepthFrame>(m_df, m_time);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BodyFrameReference(IBodyFrameReference** out) override {
+        if (!out) return E_POINTER;
+        *out = new SimpleFrameRef<IBodyFrameReference, IBodyFrame>(m_bf, m_time);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BodyIndexFrameReference(IBodyIndexFrameReference** out) override {
+        if (!out) return E_POINTER;
+        *out = new SimpleFrameRef<IBodyIndexFrameReference, IBodyIndexFrame>(m_bif, m_time);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_InfraredFrameReference(IInfraredFrameReference** out) override {
+        if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE get_LongExposureInfraredFrameReference(ILongExposureInfraredFrameReference** out) override {
+        if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL;
+    }
+private:
+    IColorFrame*     m_cf;
+    IDepthFrame*     m_df;
+    IBodyFrame*      m_bf;
+    IBodyIndexFrame* m_bif;
+    TIMESPAN         m_time;
+};
+
+class LegacyMultiSourceFrameRef final : public ComBase<IMultiSourceFrameReference> {
+public:
+    explicit LegacyMultiSourceFrameRef(IMultiSourceFrame* f) : m_f(f) { if (m_f) m_f->AddRef(); }
+    ~LegacyMultiSourceFrameRef() override { if (m_f) m_f->Release(); }
+    HRESULT STDMETHODCALLTYPE AcquireFrame(IMultiSourceFrame** out) override {
+        if (!out) return E_POINTER; *out = m_f; if (m_f) m_f->AddRef(); return S_OK;
+    }
+private:
+    IMultiSourceFrame* m_f;
+};
+
+// ============================================================================
+// Core Sensor Class (30.000 Hz Hardware Pacer + SHM Snapshot + All Sources)
+// ============================================================================
+
+class LegacyKinectV2Sensor final : public IKinectSensor {
+public:
+    LegacyKinectV2Sensor()
+        : m_ref(1),
+          m_shmBody25{L"Local\\LegacyWebcamKinectBody25", sizeof(Body25Buffer)},
+          m_shmImgV2{L"Local\\LegacyWebcamKinectImageV2", sizeof(ImageHeader) + IPC_BGRA_BYTES + IPC_MASK_BYTES},
+          m_shmImgV1{L"Local\\LegacyWebcamKinectImage", sizeof(ImageHeader) + IPC_BGRA_BYTES + IPC_MASK_BYTES} {
+        InitializeCriticalSection(&m_cs);
+        QueryPerformanceFrequency(&m_qpcFreq);
+        QueryPerformanceCounter(&m_qpcStart);
+        m_tmpBgra = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_tmpMask = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_MASK_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_mapper  = new LegacyCoordinateMapper();
+    }
+
+    ~LegacyKinectV2Sensor() {
+        Close();
+        if (m_mapper) { m_mapper->Release(); m_mapper = nullptr; }
+        if (m_tmpBgra) { VirtualFree(m_tmpBgra, 0, MEM_RELEASE); m_tmpBgra = nullptr; }
+        if (m_tmpMask) { VirtualFree(m_tmpMask, 0, MEM_RELEASE); m_tmpMask = nullptr; }
+        DeleteCriticalSection(&m_cs);
+    }
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = static_cast<IKinectSensor*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        return r; // Singleton stays resident for process lifetime
+    }
+
+    // IKinectSensor
+    HRESULT STDMETHODCALLTYPE SubscribeIsAvailableChanged(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER;
+        *h = m_availEvents.subscribe(&m_cs);
+        return (*h != 0) ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeIsAvailableChanged(WAITABLE_HANDLE h) override {
+        m_availEvents.unsubscribe(&m_cs, h);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetIsAvailableChangedEventData(WAITABLE_HANDLE, IIsAvailableChangedEventArgs** e) override {
+        if (!e) return E_POINTER;
+        *e = new LegacyIsAvailableChangedEventArgs(TRUE);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Open() override {
+        EnterCriticalSection(&m_cs);
+        if (!m_isOpen) {
+            m_isOpen = true;
+            m_pacerRunning = true;
+            m_pacerThread = CreateThread(nullptr, 0, &LegacyKinectV2Sensor::pacerThreadProc, this, 0, nullptr);
+        }
+        LeaveCriticalSection(&m_cs);
+        m_availEvents.signalAll(&m_cs);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Close() override {
+        HANDLE hThread = nullptr;
+        EnterCriticalSection(&m_cs);
+        m_pacerRunning = false;
+        m_isOpen = false;
+        hThread = m_pacerThread;
+        m_pacerThread = nullptr;
+        LeaveCriticalSection(&m_cs);
+
+        if (hThread) {
+            WaitForSingleObject(hThread, 500);
+            CloseHandle(hThread);
+        }
+        m_availEvents.closeAll(&m_cs);
+        m_bodyEvents.closeAll(&m_cs);
+        m_bodyIdxEvents.closeAll(&m_cs);
+        m_depthEvents.closeAll(&m_cs);
+        m_colorEvents.closeAll(&m_cs);
+        m_multiEvents.closeAll(&m_cs);
+
+        EnterCriticalSection(&m_cs);
+        m_shmBody25.close();
+        m_shmImgV2.close();
+        m_shmImgV1.close();
+        m_hasPoseSeq = false;
+        m_hasLastPose[0] = m_hasLastPose[1] = false;
+        LeaveCriticalSection(&m_cs);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsOpen(BOOLEAN* v) override { if (!v) return E_POINTER; *v = m_isOpen ? TRUE : FALSE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsAvailable(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE get_ColorFrameSource(IColorFrameSource** out) override;
+    HRESULT STDMETHODCALLTYPE get_DepthFrameSource(IDepthFrameSource** out) override;
+    HRESULT STDMETHODCALLTYPE get_BodyFrameSource(IBodyFrameSource** out) override;
+    HRESULT STDMETHODCALLTYPE get_BodyIndexFrameSource(IBodyIndexFrameSource** out) override;
+    HRESULT STDMETHODCALLTYPE get_InfraredFrameSource(IInfraredFrameSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_LongExposureInfraredFrameSource(ILongExposureInfraredFrameSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_AudioSource(IAudioSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenMultiSourceFrameReader(DWORD types, IMultiSourceFrameReader** out) override;
+
+    HRESULT STDMETHODCALLTYPE get_CoordinateMapper(ICoordinateMapper** out) override {
+        if (!out) return E_POINTER;
+        *out = m_mapper;
+        if (m_mapper) m_mapper->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_UniqueKinectId(UINT cap, WCHAR* buf) override {
+        if (!buf || cap == 0) return E_INVALIDARG;
+        static constexpr wchar_t kId[] = L"LEGACY-PSCAM-DURANGO-V2";
+        UINT n = static_cast<UINT>(wcslen(kId));
+        if (n + 1 > cap) return E_INVALIDARG;
+        memcpy(buf, kId, (n + 1) * sizeof(wchar_t));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectCapabilities(DWORD* caps) override {
+        if (!caps) return E_POINTER;
+        *caps = KinectCapabilities_Vision;
+        return S_OK;
+    }
+
+    // Internal helpers for Sources & Readers
+    LONG currentTick() const { return InterlockedCompareExchange(const_cast<volatile LONG*>(&m_tickCount), 0, 0); }
+    TIMESPAN tickToRelativeTime(LONG tick) const { return static_cast<TIMESPAN>(tick) * 333333LL; } // Exact 30.000 Hz in 100ns units
+
+    IBodyFrame* acquireBodyFrame(IBodyFrameSource* src, LONG tick) {
+        Body25Buffer buf{};
+        Body25Slot resolved[2] = {};
+        uint32_t mask = 0;
+        float floorY = 0.90f;
+
+        EnterCriticalSection(&m_cs);
+        if (readSeqlock(m_shmBody25, MAGIC_JDB2, buf)) {
+            mask = buf.hdr.tracked_mask;
+            floorY = buf.hdr.floor_y;
+            resolveCoherentBody25(buf.hdr.seq, buf.hdr.timestamp_ms, mask, buf.slots, resolved);
+            if ((mask & 1u) && resolved[0].joints[0].z > 0.3f) {
+                m_lastDepthMm = static_cast<UINT16>(clampf(resolved[0].joints[0].z * 1000.0f, 600.0f, 4200.0f));
+            }
+        } else {
+            m_hasLastPose[0] = m_hasLastPose[1] = false;
+        }
+        LeaveCriticalSection(&m_cs);
+        return new LegacyBodyFrame(src, tickToRelativeTime(tick), floorY, resolved, mask);
+    }
+
+    IBodyIndexFrame* acquireBodyIndexFrame(IBodyIndexFrameSource* src, LONG tick) {
+        ImageHeader hdr{};
+        bool isV2 = false;
+        bool ok = false;
+        EnterCriticalSection(&m_cs);
+        if (m_tmpMask) {
+            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, nullptr, m_tmpMask);
+            if (ok) isV2 = true;
+            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, nullptr, m_tmpMask);
+        }
+        IBodyIndexFrame* f = new LegacyBodyIndexFrame(src, tickToRelativeTime(tick), ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0);
+        LeaveCriticalSection(&m_cs);
+        return f;
+    }
+
+    IDepthFrame* acquireDepthFrame(IDepthFrameSource* src, LONG tick) {
+        ImageHeader hdr{};
+        bool isV2 = false;
+        bool ok = false;
+        EnterCriticalSection(&m_cs);
+        if (m_tmpMask) {
+            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, nullptr, m_tmpMask);
+            if (ok) isV2 = true;
+            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, nullptr, m_tmpMask);
+        }
+        IDepthFrame* f = new LegacyDepthFrame(src, tickToRelativeTime(tick), ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0, m_lastDepthMm);
+        LeaveCriticalSection(&m_cs);
+        return f;
+    }
+
+    IColorFrame* acquireColorFrame(IColorFrameSource* src, LONG tick) {
+        ImageHeader hdr{};
+        bool ok = false;
+        EnterCriticalSection(&m_cs);
+        if (m_tmpBgra) {
+            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, m_tmpBgra, nullptr);
+            if (!ok) ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, m_tmpBgra, nullptr);
+        }
+        IColorFrame* f = new LegacyColorFrame(src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr);
+        LeaveCriticalSection(&m_cs);
+        return f;
+    }
+
+    CRITICAL_SECTION* cs() { return &m_cs; }
+    EventSlotList m_availEvents;
+    EventSlotList m_bodyEvents;
+    EventSlotList m_bodyIdxEvents;
+    EventSlotList m_depthEvents;
+    EventSlotList m_colorEvents;
+    EventSlotList m_multiEvents;
+
+private:
+    static inline bool isLimb25(int j) {
+        return (j >= 5 && j <= 7) || (j >= 9 && j <= 11) || (j >= 13 && j <= 19) || (j >= 21 && j <= 24);
+    }
+
+    // Smooth 1-tick bridge keeping TrackingState_Tracked (never demoting bridged ticks to Inferred!)
+    void resolveCoherentBody25(
+        uint32_t seq, uint64_t prodTsMs, uint32_t trackedMask,
+        const Body25Slot src[2], Body25Slot dst[2]
+    ) {
+        bool isNewSeq = (!m_hasPoseSeq || seq != m_lastPoseSeq);
+        if (isNewSeq) {
+            float dtS = 1.0f / 30.0f;
+            if (m_hasPoseSeq && prodTsMs > m_lastProdTsMs && (prodTsMs - m_lastProdTsMs) <= 250u) {
+                dtS = clampf(static_cast<float>(prodTsMs - m_lastProdTsMs) * 0.001f, 0.012f, 0.100f);
+            }
+            float invDt = 1.0f / dtS;
+            for (int p = 0; p < 2; ++p) {
+                if (!(trackedMask & (1u << p))) {
+                    m_hasLastPose[p] = false;
+                    continue;
+                }
+                dst[p] = src[p];
+                for (int j = 0; j < 25; ++j) {
+                    if (m_hasLastPose[p]) {
+                        bool limb = isLimb25(j);
+                        float maxVxy = limb ? 6.5f : 2.5f;
+                        float maxVz  = limb ? 3.5f : 1.5f;
+                        float vx = clampf((src[p].joints[j].x - m_lastRaw[p][j].x) * invDt, -maxVxy, maxVxy);
+                        float vy = clampf((src[p].joints[j].y - m_lastRaw[p][j].y) * invDt, -maxVxy, maxVxy);
+                        float vz = clampf((src[p].joints[j].z - m_lastRaw[p][j].z) * invDt, -maxVz,  maxVz);
+                        m_lastVel[p][j].x = 0.45f * m_lastVel[p][j].x + 0.55f * vx;
+                        m_lastVel[p][j].y = 0.45f * m_lastVel[p][j].y + 0.55f * vy;
+                        m_lastVel[p][j].z = 0.45f * m_lastVel[p][j].z + 0.55f * vz;
+                    } else {
+                        m_lastVel[p][j] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    }
+                    m_lastRaw[p][j] = src[p].joints[j];
+                }
+                m_hasLastPose[p] = true;
+            }
+            m_lastPoseSeq = seq;
+            m_lastProdTsMs = prodTsMs;
+            m_hasPoseSeq = true;
+            m_repeatTicks = 0;
+        } else {
+            bool doBridge = (m_repeatTicks == 0);
+            m_repeatTicks++;
+            constexpr float kStepDt = 0.033333f;
+            for (int p = 0; p < 2; ++p) {
+                if (!(trackedMask & (1u << p))) continue;
+                dst[p] = src[p];
+                if (doBridge && m_hasLastPose[p]) {
+                    for (int j = 0; j < 25; ++j) {
+                        bool limb = isLimb25(j);
+                        float gXy = limb ? 0.58f : 0.40f;
+                        float gZ  = limb ? 0.35f : 0.25f;
+                        float cXy = limb ? 0.055f : 0.018f;
+                        float cZ  = limb ? 0.022f : 0.010f;
+                        dst[p].joints[j].x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
+                        dst[p].joints[j].y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
+                        dst[p].joints[j].z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                    }
+                }
+            }
+        }
+    }
+
+    static DWORD WINAPI pacerThreadProc(LPVOID param) {
+        LegacyKinectV2Sensor* self = static_cast<LegacyKinectV2Sensor*>(param);
+        timeBeginPeriod(1);
+        LARGE_INTEGER freq = self->m_qpcFreq;
+        const LONGLONG frameTicks = freq.QuadPart / 30LL;
+        LARGE_INTEGER nextTick{};
+        QueryPerformanceCounter(&nextTick);
+
+        while (self->m_pacerRunning) {
+            nextTick.QuadPart += frameTicks;
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            LONGLONG rem = nextTick.QuadPart - now.QuadPart;
+            if (rem > 0) {
+                DWORD sleepMs = static_cast<DWORD>((rem * 1000LL) / freq.QuadPart);
+                if (sleepMs > 1u) Sleep(sleepMs - 1u);
+                while (self->m_pacerRunning) {
+                    QueryPerformanceCounter(&now);
+                    if (now.QuadPart >= nextTick.QuadPart) break;
+                    SwitchToThread();
+                }
+            } else if (-rem > frameTicks * 3LL) {
+                nextTick.QuadPart = now.QuadPart;
+            }
+            if (!self->m_pacerRunning) break;
+            InterlockedIncrement(&self->m_tickCount);
+            self->m_bodyEvents.signalAll(&self->m_cs);
+            self->m_bodyIdxEvents.signalAll(&self->m_cs);
+            self->m_depthEvents.signalAll(&self->m_cs);
+            self->m_colorEvents.signalAll(&self->m_cs);
+            self->m_multiEvents.signalAll(&self->m_cs);
+        }
+        timeEndPeriod(1);
+        return 0;
+    }
+
+    volatile LONG          m_ref;
+    CRITICAL_SECTION       m_cs;
+    volatile bool          m_isOpen       = false;
+    volatile bool          m_pacerRunning = false;
+    HANDLE                 m_pacerThread  = nullptr;
+    volatile LONG          m_tickCount    = 1;
+    LARGE_INTEGER          m_qpcFreq      = {};
+    LARGE_INTEGER          m_qpcStart     = {};
+    UINT16                 m_lastDepthMm  = 2100;
+
+    bool                   m_hasPoseSeq     = false;
+    uint32_t               m_lastPoseSeq    = 0;
+    uint64_t               m_lastProdTsMs   = 0;
+    int                    m_repeatTicks    = 0;
+    bool                   m_hasLastPose[2] = {false, false};
+    SharedJoint            m_lastRaw[2][25] = {};
+    SharedJoint            m_lastVel[2][25] = {};
+
+    ShmChannel             m_shmBody25;
+    ShmChannel             m_shmImgV2;
+    ShmChannel             m_shmImgV1;
+    uint8_t*               m_tmpBgra = nullptr;
+    uint8_t*               m_tmpMask = nullptr;
+    LegacyCoordinateMapper* m_mapper = nullptr;
+};
+
+// ============================================================================
+// Readers & Sources (Body, BodyIndex, Depth, Color, MultiSource)
+// ============================================================================
+
+class LegacyBodyFrameReader final : public ComBase<IBodyFrameReader> {
+public:
+    LegacyBodyFrameReader(LegacyKinectV2Sensor* sensor, IBodyFrameSource* src)
+        : m_sensor(sensor), m_src(src) {
+        if (m_sensor) m_sensor->AddRef();
+        if (m_src) m_src->AddRef();
+    }
+    ~LegacyBodyFrameReader() override {
+        if (m_src) m_src->Release();
+        if (m_sensor) m_sensor->Release();
+    }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_bodyEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_bodyEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameArrivedEventData(WAITABLE_HANDLE, IBodyFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        LONG tk = m_sensor->currentTick();
+        IBodyFrame* bf = m_sensor->acquireBodyFrame(m_src, tk);
+        auto* ref = new SimpleFrameRef<IBodyFrameReference, IBodyFrame>(bf, m_sensor->tickToRelativeTime(tk));
+        bf->Release();
+        *out = new SimpleArrivedArgs<IBodyFrameArrivedEventArgs, IBodyFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IBodyFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = m_sensor->acquireBodyFrame(m_src, tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_BodyFrameSource(IBodyFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+    IBodyFrameSource*     m_src;
+    LONG                  m_lastTick = 0;
+    BOOLEAN               m_paused = FALSE;
+};
+
+class LegacyBodyFrameSource final : public ComBase<IBodyFrameSource> {
+public:
+    explicit LegacyBodyFrameSource(LegacyKinectV2Sensor* s) : m_sensor(s) { if (m_sensor) m_sensor->AddRef(); }
+    ~LegacyBodyFrameSource() override { if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameCaptured(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_bodyEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameCaptured(WAITABLE_HANDLE h) override {
+        m_sensor->m_bodyEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameCapturedEventData(WAITABLE_HANDLE, IFrameCapturedEventArgs** e) override {
+        if (e) *e = nullptr; return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsActive(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_BodyCount(INT32* c) override { if (!c) return E_POINTER; *c = BODY_COUNT; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OpenReader(IBodyFrameReader** out) override {
+        if (!out) return E_POINTER; *out = new LegacyBodyFrameReader(m_sensor, this); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** out) override {
+        if (!out) return E_POINTER; *out = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OverrideHandTracking(UINT64) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OverrideAndReplaceHandTracking(UINT64, UINT64) override { return S_OK; }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+};
+
+class LegacyBodyIndexFrameReader final : public ComBase<IBodyIndexFrameReader> {
+public:
+    LegacyBodyIndexFrameReader(LegacyKinectV2Sensor* sensor, IBodyIndexFrameSource* src) : m_sensor(sensor), m_src(src) {
+        if (m_sensor) m_sensor->AddRef(); if (m_src) m_src->AddRef();
+    }
+    ~LegacyBodyIndexFrameReader() override { if (m_src) m_src->Release(); if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_bodyIdxEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_bodyIdxEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameArrivedEventData(WAITABLE_HANDLE, IBodyIndexFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        LONG tk = m_sensor->currentTick();
+        IBodyIndexFrame* f = m_sensor->acquireBodyIndexFrame(m_src, tk);
+        auto* ref = new SimpleFrameRef<IBodyIndexFrameReference, IBodyIndexFrame>(f, m_sensor->tickToRelativeTime(tk));
+        f->Release();
+        *out = new SimpleArrivedArgs<IBodyIndexFrameArrivedEventArgs, IBodyIndexFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IBodyIndexFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = m_sensor->acquireBodyIndexFrame(m_src, tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_BodyIndexFrameSource(IBodyIndexFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor*  m_sensor;
+    IBodyIndexFrameSource* m_src;
+    LONG                   m_lastTick = 0;
+    BOOLEAN                m_paused = FALSE;
+};
+
+class LegacyBodyIndexFrameSource final : public ComBase<IBodyIndexFrameSource> {
+public:
+    explicit LegacyBodyIndexFrameSource(LegacyKinectV2Sensor* s) : m_sensor(s) { if (m_sensor) m_sensor->AddRef(); }
+    ~LegacyBodyIndexFrameSource() override { if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameCaptured(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_bodyIdxEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameCaptured(WAITABLE_HANDLE h) override {
+        m_sensor->m_bodyIdxEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameCapturedEventData(WAITABLE_HANDLE, IFrameCapturedEventArgs** e) override { if (e) *e = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_IsActive(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OpenReader(IBodyIndexFrameReader** out) override {
+        if (!out) return E_POINTER; *out = new LegacyBodyIndexFrameReader(m_sensor, this); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER; *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 1); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** out) override {
+        if (!out) return E_POINTER; *out = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+};
+
+class LegacyDepthFrameReader final : public ComBase<IDepthFrameReader> {
+public:
+    LegacyDepthFrameReader(LegacyKinectV2Sensor* sensor, IDepthFrameSource* src) : m_sensor(sensor), m_src(src) {
+        if (m_sensor) m_sensor->AddRef(); if (m_src) m_src->AddRef();
+    }
+    ~LegacyDepthFrameReader() override { if (m_src) m_src->Release(); if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_depthEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_depthEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameArrivedEventData(WAITABLE_HANDLE, IDepthFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        LONG tk = m_sensor->currentTick();
+        IDepthFrame* f = m_sensor->acquireDepthFrame(m_src, tk);
+        auto* ref = new SimpleFrameRef<IDepthFrameReference, IDepthFrame>(f, m_sensor->tickToRelativeTime(tk));
+        f->Release();
+        *out = new SimpleArrivedArgs<IDepthFrameArrivedEventArgs, IDepthFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IDepthFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = m_sensor->acquireDepthFrame(m_src, tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_DepthFrameSource(IDepthFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+    IDepthFrameSource*    m_src;
+    LONG                  m_lastTick = 0;
+    BOOLEAN               m_paused = FALSE;
+};
+
+class LegacyDepthFrameSource final : public ComBase<IDepthFrameSource> {
+public:
+    explicit LegacyDepthFrameSource(LegacyKinectV2Sensor* s) : m_sensor(s) { if (m_sensor) m_sensor->AddRef(); }
+    ~LegacyDepthFrameSource() override { if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameCaptured(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_depthEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameCaptured(WAITABLE_HANDLE h) override {
+        m_sensor->m_depthEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameCapturedEventData(WAITABLE_HANDLE, IFrameCapturedEventArgs** e) override { if (e) *e = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_IsActive(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OpenReader(IDepthFrameReader** out) override {
+        if (!out) return E_POINTER; *out = new LegacyDepthFrameReader(m_sensor, this); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_DepthMinReliableDistance(UINT16* v) override { if (!v) return E_POINTER; *v = 500; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_DepthMaxReliableDistance(UINT16* v) override { if (!v) return E_POINTER; *v = 4500; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER; *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 2); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** out) override {
+        if (!out) return E_POINTER; *out = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+};
+
+class LegacyColorFrameReader final : public ComBase<IColorFrameReader> {
+public:
+    LegacyColorFrameReader(LegacyKinectV2Sensor* sensor, IColorFrameSource* src) : m_sensor(sensor), m_src(src) {
+        if (m_sensor) m_sensor->AddRef(); if (m_src) m_src->AddRef();
+    }
+    ~LegacyColorFrameReader() override { if (m_src) m_src->Release(); if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_colorEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_colorEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameArrivedEventData(WAITABLE_HANDLE, IColorFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        LONG tk = m_sensor->currentTick();
+        IColorFrame* f = m_sensor->acquireColorFrame(m_src, tk);
+        auto* ref = new SimpleFrameRef<IColorFrameReference, IColorFrame>(f, m_sensor->tickToRelativeTime(tk));
+        f->Release();
+        *out = new SimpleArrivedArgs<IColorFrameArrivedEventArgs, IColorFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IColorFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = m_sensor->acquireColorFrame(m_src, tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ColorFrameSource(IColorFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+    IColorFrameSource*    m_src;
+    LONG                  m_lastTick = 0;
+    BOOLEAN               m_paused = FALSE;
+};
+
+class LegacyColorFrameSource final : public ComBase<IColorFrameSource> {
+public:
+    explicit LegacyColorFrameSource(LegacyKinectV2Sensor* s) : m_sensor(s) { if (m_sensor) m_sensor->AddRef(); }
+    ~LegacyColorFrameSource() override { if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameCaptured(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_colorEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameCaptured(WAITABLE_HANDLE h) override {
+        m_sensor->m_colorEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameCapturedEventData(WAITABLE_HANDLE, IFrameCapturedEventArgs** e) override { if (e) *e = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_IsActive(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OpenReader(IColorFrameReader** out) override {
+        if (!out) return E_POINTER; *out = new LegacyColorFrameReader(m_sensor, this); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CreateFrameDescription(ColorImageFormat fmt, IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        unsigned int bpp = (fmt == ColorImageFormat_Yuy2) ? 2u : 4u;
+        *fd = new LegacyFrameDescription(K2_COLOR_W, K2_COLOR_H, 84.1f, 53.8f, bpp);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER; *fd = new LegacyFrameDescription(K2_COLOR_W, K2_COLOR_H, 84.1f, 53.8f, 4); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** out) override {
+        if (!out) return E_POINTER; *out = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+};
+
+class LegacyMultiSourceFrameReader final : public ComBase<IMultiSourceFrameReader> {
+public:
+    LegacyMultiSourceFrameReader(LegacyKinectV2Sensor* s, DWORD types) : m_sensor(s), m_types(types) {
+        if (m_sensor) m_sensor->AddRef();
+        m_colorSrc   = new LegacyColorFrameSource(s);
+        m_depthSrc   = new LegacyDepthFrameSource(s);
+        m_bodySrc    = new LegacyBodyFrameSource(s);
+        m_bodyIdxSrc = new LegacyBodyIndexFrameSource(s);
+    }
+    ~LegacyMultiSourceFrameReader() override {
+        if (m_colorSrc) m_colorSrc->Release();
+        if (m_depthSrc) m_depthSrc->Release();
+        if (m_bodySrc) m_bodySrc->Release();
+        if (m_bodyIdxSrc) m_bodyIdxSrc->Release();
+        if (m_sensor) m_sensor->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE SubscribeMultiSourceFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_multiEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeMultiSourceFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_multiEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetMultiSourceFrameArrivedEventData(WAITABLE_HANDLE, IMultiSourceFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        IMultiSourceFrame* mf = buildMultiFrame(m_sensor->currentTick());
+        auto* ref = new LegacyMultiSourceFrameRef(mf);
+        mf->Release();
+        *out = new SimpleArrivedArgs<IMultiSourceFrameArrivedEventArgs, IMultiSourceFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IMultiSourceFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = buildMultiFrame(tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameSourceTypes(DWORD* t) override { if (!t) return E_POINTER; *t = m_types; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** s) override {
+        if (!s) return E_POINTER; *s = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+
+private:
+    IMultiSourceFrame* buildMultiFrame(LONG tk) {
+        IColorFrame* cf     = (m_types & FrameSourceTypes_Color)     ? m_sensor->acquireColorFrame(m_colorSrc, tk) : nullptr;
+        IDepthFrame* df     = (m_types & FrameSourceTypes_Depth)     ? m_sensor->acquireDepthFrame(m_depthSrc, tk) : nullptr;
+        IBodyFrame* bf      = (m_types & FrameSourceTypes_Body)      ? m_sensor->acquireBodyFrame(m_bodySrc, tk) : nullptr;
+        IBodyIndexFrame* bi = (m_types & FrameSourceTypes_BodyIndex) ? m_sensor->acquireBodyIndexFrame(m_bodyIdxSrc, tk) : nullptr;
+        IMultiSourceFrame* mf = new LegacyMultiSourceFrame(cf, df, bf, bi, m_sensor->tickToRelativeTime(tk));
+        if (cf) cf->Release();
+        if (df) df->Release();
+        if (bf) bf->Release();
+        if (bi) bi->Release();
+        return mf;
+    }
+
+    LegacyKinectV2Sensor*  m_sensor;
+    DWORD                  m_types;
+    IColorFrameSource*     m_colorSrc;
+    IDepthFrameSource*     m_depthSrc;
+    IBodyFrameSource*      m_bodySrc;
+    IBodyIndexFrameSource* m_bodyIdxSrc;
+    LONG                   m_lastTick = 0;
+    BOOLEAN                m_paused = FALSE;
+};
+
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_ColorFrameSource(IColorFrameSource** out) {
+    if (!out) return E_POINTER; *out = new LegacyColorFrameSource(this); return S_OK;
+}
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_DepthFrameSource(IDepthFrameSource** out) {
+    if (!out) return E_POINTER; *out = new LegacyDepthFrameSource(this); return S_OK;
+}
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_BodyFrameSource(IBodyFrameSource** out) {
+    if (!out) return E_POINTER; *out = new LegacyBodyFrameSource(this); return S_OK;
+}
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_BodyIndexFrameSource(IBodyIndexFrameSource** out) {
+    if (!out) return E_POINTER; *out = new LegacyBodyIndexFrameSource(this); return S_OK;
+}
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::OpenMultiSourceFrameReader(DWORD types, IMultiSourceFrameReader** out) {
+    if (!out) return E_POINTER; *out = new LegacyMultiSourceFrameReader(this, types); return S_OK;
+}
+
+// ============================================================================
+// Global Singleton & Official Kinect20.dll Export
+// ============================================================================
+
+static CRITICAL_SECTION       g_globalCs;
+static bool                   g_globalCsInit = false;
+static LegacyKinectV2Sensor*  g_sensor = nullptr;
+
+static LegacyKinectV2Sensor* getSensorSingleton() {
+    EnterCriticalSection(&g_globalCs);
+    if (!g_sensor) {
+        g_sensor = new LegacyKinectV2Sensor();
+    }
+    LegacyKinectV2Sensor* s = g_sensor;
+    s->AddRef();
+    LeaveCriticalSection(&g_globalCs);
+    return s;
+}
+
+extern "C" __declspec(dllexport) HRESULT WINAPI GetDefaultKinectSensor(IKinectSensor** defaultKinectSensor) {
+    if (!defaultKinectSensor) return E_POINTER;
+    *defaultKinectSensor = getSensorSingleton();
+    return (*defaultKinectSensor != nullptr) ? S_OK : E_OUTOFMEMORY;
+}
+
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID /*lpvReserved*/) {
+    if (fdwReason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hinstDLL);
+        if (!g_globalCsInit) {
+            InitializeCriticalSection(&g_globalCs);
+            g_globalCsInit = true;
+        }
+    } else if (fdwReason == DLL_PROCESS_DETACH) {
+        if (g_sensor) {
+            g_sensor->Close();
+        }
+    }
+    return TRUE;
+}

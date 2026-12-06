@@ -1055,8 +1055,27 @@ class TrackingOverlay:
             cv2.circle(frame, (ipc_dot_x, ipc_dot_y), 6, ipc_dot_color, 1, cv2.LINE_AA)
 
             fps_text = f"CAM: {cam_fps:.0f} FPS  |  AI: {track_fps:.0f} FPS"
-            cv2.putText(frame, fps_text, (right_x + 32, right_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.40, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+            fps_color = COLOR_STATUS_WAIT if (1.0 < track_fps < 26.0) else COLOR_NEON_CYAN
+            cv2.putText(frame, fps_text, (right_x + 32, right_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.40, fps_color, 1, cv2.LINE_AA)
             cv2.putText(frame, bridge_text, (right_x + 32, right_y + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.35, ipc_dot_color, 1, cv2.LINE_AA)
+
+            # Subtle English Low-FPS warning pill when AI inference slips below 26 FPS
+            if 1.0 < track_fps < 26.0:
+                low_w, low_h = 236, 36
+                low_x, low_y = fw - low_w - 16, 118
+                draw_rounded_glass_pill(
+                    frame, low_x, low_y, low_w, low_h,
+                    radius=8, bg_color=(28, 22, 16), alpha=0.84,
+                    border_color=COLOR_STATUS_WAIT, border_thickness=1,
+                )
+                cv2.putText(
+                    frame, "LOW FPS - Close background apps",
+                    (low_x + 12, low_y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.36, COLOR_STATUS_WAIT, 1, cv2.LINE_AA,
+                )
+                cv2.putText(
+                    frame, "Tip: Switch to Balanced (Fast Mask)",
+                    (low_x + 12, low_y + 29), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (215, 220, 230), 1, cv2.LINE_AA,
+                )
 
         # =====================================================================
         # RIGHT PILL (BELOW FPS): DANCER TRACKING STATUS (Visible in Full & Minimalist)

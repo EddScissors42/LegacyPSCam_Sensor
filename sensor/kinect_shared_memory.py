@@ -81,6 +81,52 @@ MULTI_VERSION = 2
 MULTI_SHARED_NAME = r'Local\LegacyWebcamKinectPoseV2'
 MULTI_SHARED_SIZE = struct.calcsize(HEADER_FMT) + (JOINT_COUNT * struct.calcsize(JOINT_FMT) * MAX_PLAYERS)  # 664 bytes
 
+# --- 1.2 Kinect v2 / Durango 25-Joint Body Bridge Constants (1,680 bytes, JDB2) ---
+BODY25_JOINT_COUNT = 25
+BODY25_MAGIC = 0x3242444A  # 'JDB2'
+BODY25_VERSION = 1
+BODY25_SHARED_NAME = r'Local\LegacyWebcamKinectBody25'
+BODY25_HEADER_FMT = '<IIIIQff'  # magic, version, seq, tracked_mask, timestamp_ms, floor_y, reserved (32 bytes)
+BODY25_JOINTS_FMT = '<' + 'ffff' * BODY25_JOINT_COUNT  # 400 bytes
+BODY25_ORIENTS_FMT = '<' + 'ffff' * BODY25_JOINT_COUNT  # 400 bytes (qx, qy, qz, qw)
+BODY25_META_FMT = '<ffIIII'  # lean_x, lean_y, hand_l_state, hand_r_state, hand_l_conf, hand_r_conf (24 bytes)
+BODY25_SLOT_SIZE = (
+    struct.calcsize(BODY25_JOINTS_FMT)
+    + struct.calcsize(BODY25_ORIENTS_FMT)
+    + struct.calcsize(BODY25_META_FMT)
+)  # 824 bytes
+BODY25_SHARED_SIZE = struct.calcsize(BODY25_HEADER_FMT) + (BODY25_SLOT_SIZE * MAX_PLAYERS)  # 1,680 bytes
+ZERO_BODY25_SLOT_BYTES = b'\x00' * BODY25_SLOT_SIZE
+IDENTITY_ORIENTS_25 = [(0.0, 0.0, 0.0, 1.0)] * BODY25_JOINT_COUNT
+
+BODY25_JOINT_NAMES = [
+    "SpineBase",      # 0
+    "SpineMid",       # 1
+    "Neck",           # 2
+    "Head",           # 3
+    "ShoulderLeft",   # 4
+    "ElbowLeft",      # 5
+    "WristLeft",      # 6
+    "HandLeft",       # 7
+    "ShoulderRight",  # 8
+    "ElbowRight",     # 9
+    "WristRight",     # 10
+    "HandRight",      # 11
+    "HipLeft",        # 12
+    "KneeLeft",       # 13
+    "AnkleLeft",      # 14
+    "FootLeft",       # 15
+    "HipRight",       # 16
+    "KneeRight",      # 17
+    "AnkleRight",     # 18
+    "FootRight",      # 19
+    "SpineShoulder",  # 20
+    "HandTipLeft",    # 21
+    "ThumbLeft",      # 22
+    "HandTipRight",   # 23
+    "ThumbRight",     # 24
+]
+
 # --- 2. Image & Mask Bridge Constants (1,305,632 bytes) ---
 IMAGE_SHARED_NAME = r'Local\LegacyWebcamKinectImage'
 IMAGE_MAGIC = 0x31494D4A   # 'JMI1'
@@ -287,6 +333,215 @@ class KinectMultiPoseSharedMemory:
                 odd_written = True
                 self.mm.write(ZERO_JOINTS_BYTES)
                 self.mm.write(ZERO_JOINTS_BYTES)
+                self.seq = (self.seq + 1) & 0xFFFFFFFF
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = False
+                return True
+            except Exception:
+                if odd_written and self.mm is not None:
+                    try:
+                        self.seq = (self.seq + 1) & 0xFFFFFFFF
+                        self.mm.seek(8)
+                        self.mm.write(struct.pack('<II', self.seq, 0))
+                    except Exception:
+                        pass
+                return False
+
+    def close(self):
+        with self._lock:
+            if self.mm is not None:
+                try:
+                    self.write_empty()
+                    self.mm.close()
+                except Exception:
+                    pass
+                self.mm = None
+                self.is_connected = False
+
+
+def expand_joints20_to_body25(joints_20):
+    """
+    Promotes a 20-joint Kinect v1 skeleton to a 25-joint Kinect v2 (Durango) dictionary
+    so fallback/legacy callers seamlessly populate JDB2 with Neck, SpineShoulder, HandTip and Thumb.
+    """
+    if not joints_20 or len(joints_20) < 20:
+        return None
+    j20 = list(joints_20[:20])
+    spine_sh = j20[2]
+    head = j20[3]
+    neck = (
+        spine_sh[0] + 0.52 * (head[0] - spine_sh[0]),
+        spine_sh[1] + 0.52 * (head[1] - spine_sh[1]),
+        spine_sh[2] + 0.52 * (head[2] - spine_sh[2]),
+        min(spine_sh[3], head[3]),
+    )
+
+    def _extrap_tip_thumb(wrist, hand, side_sign):
+        dx, dy, dz = hand[0] - wrist[0], hand[1] - wrist[1], hand[2] - wrist[2]
+        n = (dx * dx + dy * dy + dz * dz) ** 0.5
+        if n > 1e-4:
+            ux, uy, uz = dx / n, dy / n, dz / n
+        else:
+            ux, uy, uz = 0.0, -1.0, 0.0
+        tip = (hand[0] + ux * 0.075, hand[1] + uy * 0.075, hand[2] + uz * 0.075, hand[3])
+        # Thumb sits slightly medial/anterior to palm center
+        thumb = (
+            wrist[0] + dx * 0.65 + side_sign * 0.032,
+            wrist[1] + dy * 0.65 + 0.015,
+            wrist[2] + dz * 0.65 - 0.015,
+            hand[3],
+        )
+        return tip, thumb
+
+    tip_l, thumb_l = _extrap_tip_thumb(j20[6], j20[7], 1.0)
+    tip_r, thumb_r = _extrap_tip_thumb(j20[10], j20[11], -1.0)
+
+    j25 = list(j20)
+    j25[2] = neck
+    j25.extend([spine_sh, tip_l, thumb_l, tip_r, thumb_r])
+
+    hip = j20[0]
+    lean_x = max(-1.0, min(1.0, (spine_sh[0] - hip[0]) / 0.35))
+    lean_y = max(-1.0, min(1.0, (hip[2] - spine_sh[2]) / 0.35))
+    return {
+        "joints": j25,
+        "orientations": IDENTITY_ORIENTS_25,
+        "lean": (lean_x, lean_y),
+        "hand_left_state": 2,   # HandState_Open
+        "hand_right_state": 2,  # HandState_Open
+        "hand_left_conf": 1,    # TrackingConfidence_High
+        "hand_right_conf": 1,   # TrackingConfidence_High
+    }
+
+
+class KinectBody25SharedMemory:
+    """
+    Manages the 1,680-byte Kinect v2 / Durango 25-joint body memory buffer (JDB2)
+    consumed directly by tools/Legacy20_x64.dll (Kinect20.dll COM proxy).
+    """
+    def __init__(self, tagname=BODY25_SHARED_NAME):
+        self.tagname = tagname
+        self.mm = None
+        self.seq = 0
+        self.is_connected = False
+        self._lock = threading.RLock()
+        self._init_shared_memory()
+
+    def _init_shared_memory(self):
+        with self._lock:
+            try:
+                self.mm = mmap.mmap(-1, BODY25_SHARED_SIZE, tagname=self.tagname)
+                self.is_connected = True
+                self.write_empty()
+                print(f"[OK] Shared Memory Body25 (Durango): {self.tagname} ({BODY25_SHARED_SIZE} bytes)")
+            except Exception as e:
+                self.is_connected = False
+                print(f"[ERROR] Failed to initialize Body25 shared memory {self.tagname}: {e}")
+
+    def write_bodies(self, bodies, tracked=True, floor_y: float = 0.90):
+        """
+        Writes 1 or 2 Kinect v2 body dictionaries (each with 'joints'[25], 'orientations'[25],
+        'lean'(x,y), and hand states) atomically under seqlock.
+        """
+        with self._lock:
+            if not self.is_connected or self.mm is None:
+                return False
+
+            odd_written = False
+            try:
+                if not tracked or not bodies:
+                    return self.write_empty()
+
+                if isinstance(bodies, dict):
+                    slots = [bodies, None]
+                else:
+                    slots = list(bodies[:MAX_PLAYERS])
+                    while len(slots) < MAX_PLAYERS:
+                        slots.append(None)
+
+                tracked_mask = sum(
+                    1 << i for i, b in enumerate(slots)
+                    if b is not None and b.get("joints") and len(b["joints"]) >= BODY25_JOINT_COUNT
+                )
+                if tracked_mask == 0:
+                    return self.write_empty()
+
+                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
+                ts_ms = int(time.time() * 1000)
+
+                self.mm.seek(0)
+                self.mm.write(struct.pack(
+                    BODY25_HEADER_FMT,
+                    BODY25_MAGIC,
+                    BODY25_VERSION,
+                    self.seq,
+                    tracked_mask,
+                    ts_ms,
+                    float(floor_y),
+                    0.0,
+                ))
+                odd_written = True
+
+                for slot in slots:
+                    if slot is not None and slot.get("joints") and len(slot["joints"]) >= BODY25_JOINT_COUNT:
+                        j_flat = []
+                        for x, y, z, conf in slot["joints"][:BODY25_JOINT_COUNT]:
+                            j_flat.extend((float(x), float(y), float(z), float(conf)))
+                        orients = slot.get("orientations") or IDENTITY_ORIENTS_25
+                        o_flat = []
+                        for idx in range(BODY25_JOINT_COUNT):
+                            if idx < len(orients):
+                                qx, qy, qz, qw = orients[idx]
+                                o_flat.extend((float(qx), float(qy), float(qz), float(qw)))
+                            else:
+                                o_flat.extend((0.0, 0.0, 0.0, 1.0))
+                        lx, ly = slot.get("lean", (0.0, 0.0))
+                        self.mm.write(struct.pack(BODY25_JOINTS_FMT, *j_flat))
+                        self.mm.write(struct.pack(BODY25_ORIENTS_FMT, *o_flat))
+                        self.mm.write(struct.pack(
+                            BODY25_META_FMT,
+                            float(lx),
+                            float(ly),
+                            int(slot.get("hand_left_state", 2)),
+                            int(slot.get("hand_right_state", 2)),
+                            int(slot.get("hand_left_conf", 1)),
+                            int(slot.get("hand_right_conf", 1)),
+                        ))
+                    else:
+                        self.mm.write(ZERO_BODY25_SLOT_BYTES)
+
+                self.seq = (self.seq + 1) & 0xFFFFFFFF
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = False
+                return True
+            except Exception as e:
+                if odd_written and self.mm is not None:
+                    try:
+                        self.seq = (self.seq + 1) & 0xFFFFFFFF
+                        self.mm.seek(8)
+                        self.mm.write(struct.pack('<II', self.seq, 0))
+                    except Exception:
+                        pass
+                print(f"[WARN] Error writing Body25 to shared memory: {e}")
+                return False
+
+    def write_empty(self):
+        with self._lock:
+            if not self.is_connected or self.mm is None:
+                return False
+            odd_written = False
+            try:
+                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
+                ts_ms = int(time.time() * 1000)
+                self.mm.seek(0)
+                self.mm.write(struct.pack(
+                    BODY25_HEADER_FMT, BODY25_MAGIC, BODY25_VERSION, self.seq, 0, ts_ms, 0.90, 0.0
+                ))
+                odd_written = True
+                self.mm.write(ZERO_BODY25_SLOT_BYTES)
+                self.mm.write(ZERO_BODY25_SLOT_BYTES)
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
@@ -623,21 +878,29 @@ class KinectBridge:
         self._lock = threading.RLock()
         self.pose = KinectSharedMemory()
         self.pose_v2 = KinectMultiPoseSharedMemory()
+        self.body25 = KinectBody25SharedMemory()
         self.image = KinectImageSharedMemory()
         self.coach_x = KinectCoachXSharedMemory()
 
     @property
     def is_connected(self):
         with self._lock:
-            return self.pose.is_connected and self.pose_v2.is_connected and self.image.is_connected
+            return (
+                self.pose.is_connected
+                and self.pose_v2.is_connected
+                and self.body25.is_connected
+                and self.image.is_connected
+            )
 
-    def write(self, joints, frame_bgr, mask_binary, tracked=True):
+    def write(self, joints, frame_bgr, mask_binary, tracked=True, body25=None, floor_y: float = 0.90):
         with self._lock:
             p1_ok = self.pose.write_pose(joints, tracked=tracked)
             p2_ok = self.pose_v2.write_poses(joints, tracked=tracked)
+            b25_payload = body25 if body25 is not None else (expand_joints20_to_body25(joints) if tracked else None)
+            b25_ok = self.body25.write_bodies(b25_payload, tracked=tracked, floor_y=floor_y)
             i_ok = self.image.write_image_and_mask(frame_bgr, mask_binary, tracked=tracked)
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and i_ok
+            return p1_ok and p2_ok and b25_ok and i_ok
 
     def write_multi(
         self,
@@ -646,10 +909,12 @@ class KinectBridge:
         player_index_mask,
         tracked_mask: Optional[int] = None,
         skip_bgra: bool = False,
+        players_body25=None,
+        floor_y: float = 0.90,
     ):
         """
-        Writes 1 or 2 player skeletons and their combined player_index_mask (0=bg, 1=P1, 2=P2)
-        to all shared memory channels atomically.
+        Writes 1 or 2 player skeletons (legacy 20-joint + native Kinect v2 25-joint Durango)
+        and their combined player_index_mask (0=bg, 1=P1, 2=P2) to all shared memory channels atomically.
         """
         with self._lock:
             bodies = list(players_joints[:MAX_PLAYERS]) if players_joints else []
@@ -664,8 +929,22 @@ class KinectBridge:
                 bodies[1] if (bodies[1] is not None and (tracked_mask & 2)) else None
             )
 
+            if players_body25 is not None:
+                b25_slots = list(players_body25[:MAX_PLAYERS])
+                while len(b25_slots) < MAX_PLAYERS:
+                    b25_slots.append(None)
+                for idx in range(MAX_PLAYERS):
+                    if b25_slots[idx] is None and bodies[idx] is not None and (tracked_mask & (1 << idx)):
+                        b25_slots[idx] = expand_joints20_to_body25(bodies[idx])
+            else:
+                b25_slots = [
+                    expand_joints20_to_body25(bodies[idx]) if (bodies[idx] is not None and (tracked_mask & (1 << idx))) else None
+                    for idx in range(MAX_PLAYERS)
+                ]
+
             p1_ok = self.pose.write_pose(primary_joints, tracked=bool(primary_joints is not None))
             p2_ok = self.pose_v2.write_poses(bodies, tracked=any_tracked)
+            b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y)
             i_ok = self.image.write_image_and_mask(
                 frame_bgr,
                 player_index_mask,
@@ -675,20 +954,22 @@ class KinectBridge:
                 skip_bgra=skip_bgra,
             )
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and i_ok
+            return p1_ok and p2_ok and b25_ok and i_ok
 
     def write_empty(self):
         with self._lock:
             p1_ok = self.pose.write_empty()
             p2_ok = self.pose_v2.write_empty()
+            b25_ok = self.body25.write_empty()
             i_ok = self.image.write_empty()
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and i_ok
+            return p1_ok and p2_ok and b25_ok and i_ok
 
     def close(self):
         with self._lock:
             self.pose.close()
             self.pose_v2.close()
+            self.body25.close()
             self.image.close()
             self.coach_x.close()
             print("[INFO] All IPC shared memory channels closed.")

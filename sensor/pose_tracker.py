@@ -400,13 +400,11 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        # Account for ~6-7ms of OS/camera-copy/waitKey overhead while protecting 384px minimum detail
-        # for wide-angle 3m PS4 Camera dancers (only drop to 320px if CPU genuinely exceeds 38ms).
-        _step_down_thresholds = (25.0, 25.5, 38.0)
+        # Account for ~6-7ms of OS/camera-copy/waitKey overhead while keeping inference >= 30 FPS
+        # (step down to 320px once active CPU latency exceeds 31.5ms so loaded laptops stay above 30 Hz).
+        _step_down_thresholds = (24.0, 24.5, 31.5)
         # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
-        # Keep 320->384 recovery generous (32.0ms vs 38.0ms step-down) so a transient startup CPU spike
-        # never traps wide-angle 3m PS4 Camera dancers at blurry 320px for an entire song.
-        _step_up_thresholds = (0.0, 19.5, 20.5, 32.0)
+        _step_up_thresholds = (0.0, 19.5, 20.5, 25.5)
         _step_up_streaks = (0, 35, 30, 30)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]

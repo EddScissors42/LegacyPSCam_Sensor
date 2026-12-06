@@ -689,9 +689,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     tracker.face_ptz.reset()
                 kinect_frame, kinect_mask = display_frame, display_mask
 
-            # Update Shared Memory for Just Dance PC (JDP1, JDP2 664B, JMI1 & JMI2 player index mask)
+            # Update Shared Memory for Just Dance PC (JDB2 25-joint Durango + JDP1/JDP2 + JMI1/JMI2)
             players_3d = [
                 pf.kinect_joints if (pf is not None and pf.tracked) else None
+                for pf in multi_res.players
+            ]
+            players_body25 = [
+                pf.body25 if (pf is not None and pf.tracked) else None
                 for pf in multi_res.players
             ]
             if is_tracked and multi_res.tracked_mask > 0:
@@ -701,11 +705,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     kinect_mask,
                     tracked_mask=multi_res.tracked_mask,
                     skip_bgra=skip_bgra_tick,
+                    players_body25=players_body25,
                 )
             else:
                 # Keep live camera image flowing to Just Dance even when untracked (zero skeleton/mask)
                 bridge.pose.write_empty()
                 bridge.pose_v2.write_empty()
+                bridge.body25.write_empty()
                 bridge.image.write_image_and_mask(kinect_frame, None, tracked=False)
                 bridge.coach_x.write_coach_x(coach_x=0.0, enabled=False)
 

@@ -3199,6 +3199,190 @@ class TestTrackingMath(unittest.TestCase):
         total_jab = j0[11][2] - last_j[11][2]
         self.assertGreater(total_jab, 0.16, f"Sustained frontal jab must unlock cleanly, moved only {total_jab*100:.1f}cm")
 
+    def test_durango_body25_ipc_and_quaternion_extraction(self):
+        """JDB2 25-joint shared memory (1,680B) and build_durango_body25 produce valid 25 joints + unit quaternions."""
+        import math
+        import struct
+        from sensor.kinect_shared_memory import (
+            KinectBody25SharedMemory,
+            BODY25_MAGIC,
+            BODY25_SHARED_SIZE,
+            BODY25_HEADER_FMT,
+            expand_joints20_to_body25,
+        )
+        from sensor.player_slot import build_durango_body25
+
+        class _LM:
+            def __init__(self, x, y, z, v=0.95):
+                self.x, self.y, self.z, self.visibility = x, y, z, v
+
+        # Build plausible standing 33-landmark MediaPipe world pose
+        world_lms = [_LM(0.0, 0.0, 0.0, 0.95) for _ in range(33)]
+        world_lms[15] = _LM(0.22, 0.10, -0.05, 0.96)   # Left wrist
+        world_lms[17] = _LM(0.24, 0.15, -0.06, 0.95)   # Left pinky
+        world_lms[19] = _LM(0.26, 0.16, -0.07, 0.95)   # Left index
+        world_lms[21] = _LM(0.25, 0.12, -0.08, 0.94)   # Left thumb
+        world_lms[16] = _LM(-0.22, 0.10, -0.05, 0.96)  # Right wrist
+        world_lms[18] = _LM(-0.24, 0.15, -0.06, 0.95)  # Right pinky
+        world_lms[20] = _LM(-0.26, 0.16, -0.07, 0.95)  # Right index
+        world_lms[22] = _LM(-0.25, 0.12, -0.08, 0.94)  # Right thumb
+
+        joints20 = [(0.0, 0.90, 2.00, 0.95) for _ in range(20)]
+        joints20[0] = (0.00, 0.90, 2.00, 0.98)  # HipCenter
+        joints20[1] = (0.00, 1.15, 2.00, 0.98)  # Spine
+        joints20[2] = (0.00, 1.42, 2.00, 0.98)  # ShoulderCenter
+        joints20[3] = (0.00, 1.65, 2.00, 0.98)  # Head
+        joints20[6] = (-0.28, 1.10, 1.92, 0.96) # WristLeft
+        joints20[7] = (-0.32, 1.03, 1.90, 0.96) # HandLeft
+        joints20[10] = (0.28, 1.10, 1.92, 0.96) # WristRight
+        joints20[11] = (0.32, 1.03, 1.90, 0.96) # HandRight
+
+        b25 = build_durango_body25(joints20, world_lms, scale=1.0)
+        self.assertEqual(len(b25["joints"]), 25)
+        self.assertEqual(len(b25["orientations"]), 25)
+        # Neck (2) sits between SpineShoulder (20) and Head (3)
+        self.assertGreater(b25["joints"][2][1], b25["joints"][20][1])
+        self.assertLess(b25["joints"][2][1], b25["joints"][3][1])
+        # All 25 quaternions must be unit-length
+        for idx, (qx, qy, qz, qw) in enumerate(b25["orientations"]):
+            norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+            self.assertAlmostEqual(norm, 1.0, delta=1e-3, msg=f"Joint {idx} quaternion not unit: {norm}")
+        # Lean values bounded in [-1, 1]
+        lx, ly = b25["lean"]
+        self.assertGreaterEqual(lx, -1.0)
+        self.assertLessEqual(lx, 1.0)
+        self.assertGreaterEqual(ly, -1.0)
+        self.assertLessEqual(ly, 1.0)
+
+        # Seqlock write/read verification on isolated test tagname
+        tag = f"Local\\LegacyTestBody25_{id(self)}"
+        shm = KinectBody25SharedMemory(tagname=tag)
+        try:
+            self.assertTrue(shm.is_connected)
+            self.assertTrue(shm.write_bodies([b25, expand_joints20_to_body25(joints20)]))
+            shm.mm.seek(0)
+            raw = shm.mm.read(BODY25_SHARED_SIZE)
+            magic, ver, seq, tracked_mask, ts_ms, floor_y, _pad = struct.unpack_from(BODY25_HEADER_FMT, raw, 0)
+            self.assertEqual(magic, BODY25_MAGIC)
+            self.assertEqual(ver, 1)
+            self.assertEqual(seq % 2, 0, "Seqlock sequence must be even after commit")
+            self.assertEqual(tracked_mask, 0x03, "Both 2P slots must be marked tracked")
+            self.assertGreater(ts_ms, 0)
+            self.assertAlmostEqual(floor_y, 0.90, delta=1e-4)
+        finally:
+            shm.close()
+
+    def test_soft_move_z_step_cap_and_micro_deadzone_at_low_fps(self):
+        """Even at low 18 FPS (dt=55ms), soft XY moves clamp single-tick Z spikes <= 5.5cm and avoid stick-and-snap."""
+        smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
+        self.assertAlmostEqual(smoother.VEL_DEADZONE_XY, 0.032, delta=1e-4)
+        self.assertAlmostEqual(smoother.JITTER_RADIUS_XY, 0.009, delta=1e-4)
+
+        def _pose(hx, hy, hz):
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
+            j[9] = (0.22, 1.18, 1.92, 0.95)
+            j[10] = (hx - 0.05, hy + 0.04, hz + 0.02, 0.95)
+            j[11] = (hx, hy, hz, 0.95)
+            return j
+
+        dt_low = 0.055  # 18 FPS (Maneater loaded laptop scenario)
+        p0 = smoother.apply(_pose(0.30, 1.15, 1.85), dt=dt_low)
+        # Gentle 4cm XY gesture with an unconfirmed -18cm MediaPipe Z jump
+        p1 = smoother.apply(_pose(0.34, 1.15, 1.67), dt=dt_low)
+        dz = abs(p1[11][2] - p0[11][2])
+        self.assertLessEqual(dz, 0.056, f"Soft-move single-tick Z spike at 18 FPS exceeded 5.5cm cap: {dz*100:.1f}cm")
+        # Gentle 2.5cm XY glide should NOT stick inside deadzone
+        dx = p1[11][0] - p0[11][0]
+        self.assertGreater(dx, 0.015, f"Gentle 4cm XY glide stuck in deadzone: moved only {dx*100:.1f}cm")
+
+    def test_legacy20_x64_durango_com_pipeline_live(self):
+        """Live 64-bit COM smoke test for tools/Legacy20_x64.dll (25 joints, quaternions, 30 Hz pacer, BodyIndexFrame)."""
+        import json
+        import os
+        import struct
+        import subprocess
+        from sensor.kinect_shared_memory import KinectBody25SharedMemory, expand_joints20_to_body25
+
+        if os.name != "nt" or struct.calcsize("P") != 8:
+            self.skipTest("64-bit Windows required to load tools/Legacy20_x64.dll")
+
+        dll_path = ROOT_DIR / "tools" / "Legacy20_x64.dll"
+        self.assertTrue(dll_path.exists(), f"tools/Legacy20_x64.dll missing at {dll_path}")
+
+        b25 = KinectBody25SharedMemory()
+        try:
+            joints20 = [(0.0, 0.9, 2.0, 0.95) for _ in range(20)]
+            joints20[3] = (0.0, 1.65, 2.0, 0.98)
+            joints20[11] = (0.45, 1.35, 1.85, 0.97)
+            b25.write_bodies([expand_joints20_to_body25(joints20)])
+
+            probe = (
+                "import ctypes, json, math, time\n"
+                f"dll = ctypes.WinDLL(r'{dll_path}')\n"
+                "dll.GetDefaultKinectSensor.argtypes = [ctypes.POINTER(ctypes.c_void_p)]\n"
+                "dll.GetDefaultKinectSensor.restype = ctypes.c_long\n"
+                "def vcall(obj, idx, res, *args):\n"
+                "    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0]\n"
+                "    fn = ctypes.cast(vtbl, ctypes.POINTER(ctypes.c_void_p))[idx]\n"
+                "    return ctypes.WINFUNCTYPE(res, ctypes.c_void_p, *args)(fn)\n"
+                "s = ctypes.c_void_p()\n"
+                "assert dll.GetDefaultKinectSensor(ctypes.byref(s)) == 0 and s.value\n"
+                "assert vcall(s, 6, ctypes.c_long)(s) == 0\n"
+                "avail = ctypes.c_ubyte(0)\n"
+                "assert vcall(s, 9, ctypes.c_long, ctypes.POINTER(ctypes.c_ubyte))(s, ctypes.byref(avail)) == 0\n"
+                "bfs = ctypes.c_void_p()\n"
+                "assert vcall(s, 12, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(bfs)) == 0\n"
+                "bfr = ctypes.c_void_p()\n"
+                "assert vcall(bfs, 8, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bfs, ctypes.byref(bfr)) == 0\n"
+                "bf = ctypes.c_void_p()\n"
+                "assert vcall(bfr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bfr, ctypes.byref(bf)) == 0\n"
+                "bf_dup = ctypes.c_void_p()\n"
+                "hr_dup = vcall(bfr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bfr, ctypes.byref(bf_dup)) & 0xFFFFFFFF\n"
+                "bodies = (ctypes.c_void_p * 6)()\n"
+                "assert vcall(bf, 3, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))(bf, 6, bodies) == 0\n"
+                "ts = ctypes.c_int64(0)\n"
+                "assert vcall(bf, 5, ctypes.c_long, ctypes.POINTER(ctypes.c_int64))(bf, ctypes.byref(ts)) == 0\n"
+                "class Joint(ctypes.Structure):\n"
+                "    _fields_ = [('JointType', ctypes.c_int32), ('X', ctypes.c_float), ('Y', ctypes.c_float), ('Z', ctypes.c_float), ('TrackingState', ctypes.c_int32)]\n"
+                "class JointOrientation(ctypes.Structure):\n"
+                "    _fields_ = [('JointType', ctypes.c_int32), ('x', ctypes.c_float), ('y', ctypes.c_float), ('z', ctypes.c_float), ('w', ctypes.c_float)]\n"
+                "j_arr = (Joint * 25)()\n"
+                "o_arr = (JointOrientation * 25)()\n"
+                "assert vcall(bodies[0], 3, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(Joint))(bodies[0], 25, j_arr) == 0\n"
+                "assert vcall(bodies[0], 4, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(JointOrientation))(bodies[0], 25, o_arr) == 0\n"
+                "bifs = ctypes.c_void_p(); bifr = ctypes.c_void_p(); bif = ctypes.c_void_p()\n"
+                "assert vcall(s, 13, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(bifs)) == 0\n"
+                "assert vcall(bifs, 7, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bifs, ctypes.byref(bifr)) == 0\n"
+                "assert vcall(bifr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bifr, ctypes.byref(bif)) == 0\n"
+                "cap = ctypes.c_uint32(0); bptr = ctypes.c_void_p()\n"
+                "assert vcall(bif, 4, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p))(bif, ctypes.byref(cap), ctypes.byref(bptr)) == 0\n"
+                "qnorm = math.sqrt(o_arr[11].x**2 + o_arr[11].y**2 + o_arr[11].z**2 + o_arr[11].w**2)\n"
+                "out = {'avail': avail.value, 'hr_dup': hr_dup, 'ts': ts.value, 'head_y': round(j_arr[3].Y, 3), 'hr_x': round(j_arr[11].X, 3), 'tip_type': j_arr[23].JointType, 'thumb_type': j_arr[24].JointType, 'tip_state': j_arr[23].TrackingState, 'qnorm': round(qnorm, 4), 'bi_cap': cap.value}\n"
+                "vcall(bif, 2, ctypes.c_ulong)(bif); vcall(bifr, 2, ctypes.c_ulong)(bifr); vcall(bifs, 2, ctypes.c_ulong)(bifs)\n"
+                "for b in bodies:\n"
+                "    if b: vcall(b, 2, ctypes.c_ulong)(b)\n"
+                "vcall(bf, 2, ctypes.c_ulong)(bf); vcall(bfr, 2, ctypes.c_ulong)(bfr); vcall(bfs, 2, ctypes.c_ulong)(bfs)\n"
+                "assert vcall(s, 7, ctypes.c_long)(s) == 0\n"
+                "vcall(s, 2, ctypes.c_ulong)(s)\n"
+                "print(json.dumps(out))\n"
+            )
+            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, f"Legacy20_x64 COM probe failed: {proc.stderr}\n{proc.stdout}")
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(res["avail"], 1)
+            self.assertEqual(res["hr_dup"], 0x8000000A, "Immediate 2nd poll must return E_PENDING (30 Hz pacer)")
+            self.assertGreater(res["ts"], 0)
+            self.assertAlmostEqual(res["head_y"], 1.65, delta=0.01)
+            self.assertAlmostEqual(res["hr_x"], 0.45, delta=0.01)
+            self.assertEqual(res["tip_type"], 23)
+            self.assertEqual(res["thumb_type"], 24)
+            self.assertEqual(res["tip_state"], 2, "Durango HandTipRight must be TrackingState_Tracked (2)")
+            self.assertAlmostEqual(res["qnorm"], 1.0, delta=0.01)
+            self.assertEqual(res["bi_cap"], 512 * 424)
+        finally:
+            b25.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -221,9 +221,9 @@ class AdaptiveSmoother:
     """
     REF_DT = 1.0 / 30.0
     VEL_DEADZONE = 0.010       # Backwards-compatible constant
-    VEL_DEADZONE_XY = 0.055    # m/s on filtered XY velocity (smooth slow-move entry without stick-slip)
+    VEL_DEADZONE_XY = 0.032    # m/s on filtered XY velocity (crisp gentle-move entry, zero stick-slip)
     VEL_DEADZONE_Z = 0.110     # m/s on filtered Z velocity (strong monocular Z stillness clamp)
-    JITTER_RADIUS_XY = 0.015   # m: soft resting hysteresis radius (Kinect-grade stillness damping)
+    JITTER_RADIUS_XY = 0.009   # m: tight resting hysteresis radius (prevents soft-move stick-and-snap)
     JITTER_RADIUS_Z = 0.020    # m: soft resting hysteresis radius in Z
     D_CUTOFF_XY = 1.00         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
     D_CUTOFF_Z = 0.80          # Hz: derivative LPF for Z (suppresses monocular Z force spikes -> prevents PERFECT_MALUS)
@@ -995,14 +995,13 @@ class AdaptiveSmoother:
         b_wr, b_hd = (6, 7) if back_side == "left" else (10, 11)
         f_wr = 10 if back_side == "left" else 6
 
-        # Gentle Z-only separation: keep Back Layer wrist >= 6 cm behind Front Layer wrist (max 5cm nudge/tick)
-        # and demote the occluded back wrist/hand to INFERRED (conf <= 0.32 -> NUI_SKELETON_POSITION_INFERRED)
-        # so Kinect classifiers don't apply full-confidence penalty while the rear hand passes behind the front hand.
+        # Gentle Z-only separation: keep Back Layer wrist >= 6 cm behind Front Layer wrist (max 5cm nudge/tick).
+        # Keep conf >= 0.42 (TRACKED) so Durango's `rejecting inferred joints` filter never drops live X-crosses.
         min_back_z = min(torso_z_ref + 0.02, out[f_wr][2] + 0.06)
         cur_bz = out[b_wr][2]
         nudge_z = min(0.05, (min_back_z - cur_bz) * 0.65) if cur_bz < min_back_z else 0.0
-        out[b_wr] = (out[b_wr][0], out[b_wr][1], cur_bz + nudge_z, min(out[b_wr][3], 0.32))
-        out[b_hd] = (out[b_hd][0], out[b_hd][1], out[b_hd][2] + nudge_z, min(out[b_hd][3], 0.32))
+        out[b_wr] = (out[b_wr][0], out[b_wr][1], cur_bz + nudge_z, max(0.42, min(out[b_wr][3], 0.65)))
+        out[b_hd] = (out[b_hd][0], out[b_hd][1], out[b_hd][2] + nudge_z, max(0.42, min(out[b_hd][3], 0.65)))
 
         return out
 
@@ -1091,14 +1090,21 @@ class AdaptiveSmoother:
             limit_z = self.CONFIRMED_LIMB_Z_MPS if (coherent or z_coherent) else self.UNCONFIRMED_LIMB_Z_MPS
             speed_xy = math.hypot(dx, dy) / max(1e-6, dt_sec)
             speed_z = abs(dz) / max(1e-6, dt_sec)
-            # Bidirectional Light-Move Z Confirmation Gate:
-            # When XY hand motion is light (< 0.85 m/s), unconfirmed 1-frame monocular Z snaps
-            # (both forward -Z and backward +Z) would otherwise inject 3..5 m/s spikes and cause
-            # insta-X EnergyFactor MALUS on gentle moves. Cap 1st-frame Z cleanly while probing
-            # velocity so genuine multi-frame frontal jabs confirm on frame 2 at full 3.80 m/s.
-            if i in (5, 6, 7, 9, 10, 11) and speed_xy < 0.85 and not z_coherent:
-                light_z_cap = 1.05 if speed_xy < 0.35 else 1.35
+            # Bidirectional Soft/Medium-Move Z Confirmation Gate:
+            # When XY hand motion is soft/moderate (< 1.35 m/s), unconfirmed 1-frame monocular Z snaps
+            # (both forward -Z and backward +Z, e.g. hand near head/hair/hips in Maneater) would otherwise
+            # inject 9..16.7 cm depth jumps and BoneLengthChanges. Cap 1st-frame Z velocity AND absolute
+            # single-tick step (<= 5.5 cm even when dt rises) while preserving 2nd-frame confirmed jabs.
+            soft_z_step_cap = None
+            if i in (5, 6, 7, 9, 10, 11) and speed_xy < 1.35 and not z_coherent:
+                if speed_xy < 0.35:
+                    light_z_cap = 1.05
+                elif speed_xy < 0.85:
+                    light_z_cap = 1.35
+                else:
+                    light_z_cap = 1.55
                 limit_z = min(limit_z, light_z_cap)
+                soft_z_step_cap = 0.055
 
             # Stationary-XY monocular Z-flip brake: a limb held nearly still in XY (< 0.50 m/s)
             # cannot physically flip backward PAST the shoulder/torso plane (+Z depth-sign inversion),
@@ -1131,6 +1137,9 @@ class AdaptiveSmoother:
             clamped_xy = False
             if speed_z > limit_z and abs(dz) > 1e-6:
                 clamped_dz = math.copysign(limit_z * dt_sec, dz)
+                clamped_z = True
+            if soft_z_step_cap is not None and abs(clamped_dz) > soft_z_step_cap:
+                clamped_dz = math.copysign(soft_z_step_cap, clamped_dz)
                 clamped_z = True
 
             eff_disp = math.sqrt(clamped_dx * clamped_dx + clamped_dy * clamped_dy + clamped_dz * clamped_dz)
@@ -1561,7 +1570,7 @@ class AdaptiveSmoother:
                     prev_out_vxy = math.hypot(povel[0], povel[1])
                     is_braking_xy = (inst_vxy < prev_out_vxy * 0.95) or (raw_speed_xy < 0.35 and inst_vxy <= prev_out_vxy)
                     if (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 1.45 and prev_out_vxy < 1.65:
-                        max_ax_xy = 24.0
+                        max_ax_xy = 28.0
                     elif (not xy_dir_coherent) and (not sharp_attack_xy) and (not is_braking_xy) and raw_speed_xy < 3.5:
                         max_ax_xy = self.MAX_OUT_ACCEL_XY_UNCONF_MPS2
                     else:
@@ -1736,12 +1745,12 @@ class AdaptiveSmoother:
                             changed = True
                         if h_len > 1e-4:
                             align = (hdx * ux + hdy * uy + hdz * uz) / h_len
-                            if align < 0.05:
+                            if align < -0.15:
                                 target_len = max(0.06, min(max_hand_tether, h_len))
                                 ex_x = wr[0] + ux * target_len
                                 ex_y = wr[1] + uy * target_len
                                 ex_z = wr[2] + uz * target_len
-                                pull = min(1.0, (0.05 - align) / 0.65)
+                                pull = min(1.0, (-0.15 - align) / 0.65)
                                 nhx = nhx + (ex_x - nhx) * pull
                                 nhy = nhy + (ex_y - nhy) * pull
                                 nhz = nhz + (ex_z - nhz) * pull

@@ -68,6 +68,27 @@ Offset 0x18 + (JointIndex * 16):
 
 ---
 
+### 1.1 Canal Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 1.680 Bytes)
+
+Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (25 articulações + orientações em quatérnios) do **Just Dance Legacy Lab / Offline (64-bit)**, consumido exclusivamente pela proxy COM `tools/Legacy20_x64.dll` (`Kinect20.dll!GetDefaultKinectSensor`):
+
+- **Identificador (Tag):** `Local\LegacyWebcamKinectBody25`
+- **Tamanho Total:** Exatamente **1.680 bytes** (`32 + 2 × 824`)
+- **Cabeçalho (32 bytes, `<IIIIQff`):**
+  - `magic` (uint32): `0x3242444A` (`'JDB2'`)
+  - `version` (uint32): `1`
+  - `seq` (uint32): Sequência seqlock (ímpar durante escrita, par após conclusão)
+  - `tracked_mask` (uint32): Máscara de bits de jogadores ativos (`1` = P1, `2` = P2, `3` = P1+P2)
+  - `timestamp_ms` (uint64): Timestamp Unix em milissegundos
+  - `floor_y` (float32): Altura do plano de chão (m)
+  - `reserved` (float32): `0.0`
+- **Slots de Corpo (2 × 824 bytes):**
+  - **25 Articulação (`<ffff`, 400 bytes):** Índices oficiais `JointType` 0..24 do Microsoft Kinect SDK v2.0 (`SpineBase`, `SpineMid`, `Neck`, `Head`, `Shoulder..Hand`, `Hip..Foot`, `SpineShoulder` [20], `HandTipLeft` [21], `ThumbLeft` [22], `HandTipRight` [23], `ThumbRight` [24]).
+  - **25 Orientações Ósseas (`<ffff`, 400 bytes):** Quatérnios unitários canônicos `(x, y, z, w)` por osso (`JointOrientations`).
+  - **Metadados (24 bytes, `<ffIIII`):** `lean_x`, `lean_y` (`[-1, +1]`), `hand_left_state`, `hand_right_state`, `hand_left_conf`, `hand_right_conf`.
+
+---
+
 ### 1.2 Canais de Imagem e Silhueta (`JMI1` e `JMI2` — 1.305.632 Bytes cada)
 
 O jogo Just Dance PC consome a imagem da câmera e a máscara de profundidade do jogador através de canais de memória mapeada do Windows para compor o HUD da dança e a silhueta ("sombrinha") do jogador no canto inferior da tela e na seleção de dançarinos.
@@ -156,7 +177,10 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 
 ## 2. Emulador de Kinect em Memória e Ponte IPC (`sensor.kinect_emulator`)
 
-O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM as bibliotecas proxy `tools/Legacy10.dll` (32-bit, Just Dance Legacy) ou `tools/Legacy10_x64.dll` (64-bit, Just Dance Legacy Lab / Offline) — e `tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll` no modo DualShock 4 — sem modificar arquivos no disco do jogo.
+O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
+- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango, `JointOrientations`, `BodyIndexFrame` 512×424, `MultiSourceFrame` e `CoordinateMapper`, com pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
+- **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** `tools/Legacy10.dll` (Kinect v1 20 articulações).
+- **Modo DualShock 4:** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
 
 ### 2.1 Sincronização de Timer de Alta Resolução (1 ms) no Python
 - O agendador padrão do Windows possui resolução de tick de 15,625 ms, o que pode degradar sleeps de 33 ms (~30 FPS) para 3 ticks (46,875 ms = **21,33 FPS**).

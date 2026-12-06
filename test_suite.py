@@ -1588,12 +1588,12 @@ def test_kinect_emulator():
     assert "emulate_kinect_enabled" in cm.config
     assert isinstance(cm.config["emulate_kinect_enabled"], bool)
 
-    # 2. Test Proxy DLL Presence & Validity (32-bit Legacy10.dll + 64-bit Legacy10_x64.dll present; manual Kinect10.dll removed)
+    # 2. Test Proxy DLL Presence & Validity (32-bit Legacy10.dll + 64-bit Legacy20_x64.dll present; manual Kinect10.dll removed)
     base_dir = Path(__file__).parent
     assert not (base_dir / "tools" / "Kinect10.dll").exists(), "Manual tools/Kinect10.dll must be removed"
-    proxy_x64_path = base_dir / "tools" / "Legacy10_x64.dll"
-    assert proxy_x64_path.exists(), f"64-bit Legacy10_x64.dll not found at {proxy_x64_path}"
-    assert proxy_x64_path.stat().st_size > 100_000, f"Legacy10_x64.dll unexpected size: {proxy_x64_path.stat().st_size}"
+    proxy_x64_path = base_dir / "tools" / "Legacy20_x64.dll"
+    assert proxy_x64_path.exists(), f"64-bit Legacy20_x64.dll not found at {proxy_x64_path}"
+    assert proxy_x64_path.stat().st_size > 100_000, f"Legacy20_x64.dll unexpected size: {proxy_x64_path.stat().st_size}"
     proxy_path = base_dir / "tools" / "Legacy10.dll"
     assert proxy_path.exists(), f"Legacy10.dll not found at {proxy_path}"
     assert proxy_path.stat().st_size == 121344, f"Legacy10.dll unexpected size: {proxy_path.stat().st_size}"
@@ -1613,7 +1613,7 @@ def test_kinect_emulator():
     assert "PROCESS_ALL_ACCESS" not in ke_src, "kinect_emulator.py must use minimal PROCESS_INJECT_ACCESS"
     spec_src = (base_dir / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
     assert "VSVersionInfo" in spec_src and "version=pe_version_info" in spec_src, "PyInstaller spec must embed VSVersionInfo PE metadata"
-    assert "Legacy10_x64.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy10_x64.dll for 64-bit Legacy Lab"
+    assert "Legacy20_x64.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy20_x64.dll for 64-bit Legacy Lab (Durango 25-joint)"
     assert "LegacyMove.dll" in spec_src and "LegacyMove_x64.dll" in spec_src, "PyInstaller spec must bundle LegacyMove.dll and LegacyMove_x64.dll"
 
     # Verify PS Move proxy DLLs (PE32 x86 + PE32+ x64)
@@ -1648,12 +1648,13 @@ def test_kinect_emulator():
     assert isinstance(daemon._is_current_process_admin(), bool)
     assert isinstance(daemon._scan_for_game_processes(), list)
     assert hasattr(daemon, "_validate_fallback_iat_rva")
-    assert daemon.proxy_dll_x64_path.is_file(), f"64-bit proxy DLL missing: {daemon.proxy_dll_x64_path}"
-    # Verify PE32+ magic & critical 30 FPS ResetEvent pacing on tools/Legacy10_x64.dll
+    assert daemon.proxy_dll_x64_path.is_file(), f"64-bit Kinect20 proxy DLL missing: {daemon.proxy_dll_x64_path}"
+    assert daemon.proxy_dll_x64_path.name == "Legacy20_x64.dll", f"64-bit Legacy Lab must use Legacy20_x64.dll exclusively, got {daemon.proxy_dll_x64_path.name}"
+    # Verify PE32+ magic & GetDefaultKinectSensor export on tools/Legacy20_x64.dll
     x64_bytes = daemon.proxy_dll_x64_path.read_bytes()
     x64_lfanew = struct.unpack_from("<I", x64_bytes, 0x3C)[0]
-    assert struct.unpack_from("<H", x64_bytes, x64_lfanew + 24)[0] == 0x020B, "Legacy10_x64.dll must be PE32+ (64-bit)"
-    assert b"ResetEvent" in x64_bytes, "Legacy10_x64.dll must import ResetEvent to pace UbiArt manual-reset events at 30 FPS"
+    assert struct.unpack_from("<H", x64_bytes, x64_lfanew + 24)[0] == 0x020B, "Legacy20_x64.dll must be PE32+ (64-bit)"
+    assert b"GetDefaultKinectSensor" in x64_bytes, "Legacy20_x64.dll must export GetDefaultKinectSensor for Kinect20.dll"
     # Exact process name matching must include Legacy Lab and reject launcher / unrelated processes
     assert KinectEmulatorDaemon.is_target_process_name("Legacy.exe") is True
     assert KinectEmulatorDaemon.is_target_process_name("Legacy Lab.exe") is True
