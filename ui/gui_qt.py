@@ -516,18 +516,27 @@ class LegacySensorQtGUI(
     # WINDOW SHELL BUILDERS
     # =========================================================================
     def _build_ui(self):
-        """Builds the main horizontal split layout."""
+        """Builds the main horizontal split layout inside a root stack supporting full-window pages."""
         central_widget = QWidget(self)
         central_widget.setObjectName("centralWidget")
         self.setCentralWidget(central_widget)
 
-        master_layout = QHBoxLayout(central_widget)
+        root_layout = QVBoxLayout(central_widget)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.root_stack = SlidingStackedWidget(central_widget)
+        root_layout.addWidget(self.root_stack)
+
+        # Root View 0: Main Application Shell (Sidebar + Tab Content)
+        self.main_shell = QWidget(self.root_stack)
+        master_layout = QHBoxLayout(self.main_shell)
         master_layout.setContentsMargins(0, 0, 0, 0)
         master_layout.setSpacing(0)
 
-        master_layout.addWidget(self._build_sidebar(central_widget))
+        master_layout.addWidget(self._build_sidebar(self.main_shell))
 
-        self.content_widget = QWidget(central_widget)
+        self.content_widget = QWidget(self.main_shell)
         content_layout = QVBoxLayout(self.content_widget)
         content_layout.setContentsMargins(26, 20, 26, 20)
         content_layout.setSpacing(14)
@@ -554,6 +563,17 @@ class LegacySensorQtGUI(
         content_layout.addLayout(footer_layout)
 
         master_layout.addWidget(self.content_widget, stretch=1)
+        self.root_stack.addWidget(self.main_shell)
+
+        # Root View 1: Full-Window Credits & Information Page
+        from ui.credits_dialog import CreditsInfoPage
+        self.credits_page = CreditsInfoPage(
+            self.root_stack,
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            on_back=self._close_credits_page,
+        )
+        self.root_stack.addWidget(self.credits_page)
 
         # Enforce clean light palette on all combobox popup views preserving their native style
         for cb in self.findChildren(QComboBox):
@@ -659,13 +679,14 @@ class LegacySensorQtGUI(
         return self.sidebar_frame
 
     def _open_credits_dialog(self) -> None:
-        """Opens the Credits & Information modal dialog."""
-        try:
-            from ui.credits_dialog import CreditsInfoDialog
-            dlg = CreditsInfoDialog(self, font_heading=self.font_heading, font_body=self.font_body)
-            dlg.exec()
-        except Exception as e:
-            print(f"[WARN] Failed to open Credits & Information dialog: {e}")
+        """Slides the full main window smoothly to the Credits & Information view."""
+        if hasattr(self, "root_stack"):
+            self.root_stack.slide_to_index(1)
+
+    def _close_credits_page(self) -> None:
+        """Slides back from Credits & Information to the main application view."""
+        if hasattr(self, "root_stack"):
+            self.root_stack.slide_to_index(0)
 
     def _build_top_nav_bar(self, parent: QWidget) -> QHBoxLayout:
         """Builds the centered top tab navigation strip."""

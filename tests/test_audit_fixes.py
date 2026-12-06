@@ -727,11 +727,11 @@ class TestAuditRegressionFixes(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         win = LegacySensorQtGUI(auto_discover=False)
         try:
-            # 1) Legacy credits completely removed from the UI
-            all_labels = [lbl.text() for lbl in win.findChildren(QLabel)]
-            for text in all_labels:
-                self.assertNotIn("itsvexor", text.lower(), f"Legacy credit still present in UI: {text}")
-                self.assertNotIn("made by edd", text.lower(), f"Legacy credit still present in UI: {text}")
+            # 1) Legacy credits removed from main shell (sidebar + tabs); credits live exclusively on credits_page
+            main_labels = [lbl.text() for lbl in win.main_shell.findChildren(QLabel)]
+            for text in main_labels:
+                self.assertNotIn("itsvexor", text.lower(), f"Legacy credit still present in main shell: {text}")
+                self.assertNotIn("made by edd", text.lower(), f"Legacy credit still present in main shell: {text}")
 
             # 2) Update pill starts hidden beside version label
             self.assertTrue(win.btn_update_available.isHidden())

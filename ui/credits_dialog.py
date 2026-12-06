@@ -1,14 +1,15 @@
 """
-Credits & Information Dialog — Legacy PSCam Sensor (Qt 6).
-Displays developer credits, inspiration notice, Skalitz Tracking Engine version,
-MediaPipe Pose & core library runtime versions, and unofficial community disclaimer.
+Credits & Information Full-Window View — Legacy PSCam Sensor (Qt 6).
+Apple-inspired clean layout embedded directly inside the main window's root stack,
+with simplified descriptions, live runtime library versions, Skalitz Tracking Engine
+version, developer/inspiration credits, unofficial disclaimer, and a bottom-right '<' back button.
 """
 
 from __future__ import annotations
 
 import platform
 from importlib import metadata as importlib_metadata
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -61,238 +62,269 @@ def collect_runtime_info() -> dict:
     }
 
 
-class CreditsInfoDialog(QDialog):
-    """PlayStation-inspired clean modal dialog showing Credits, Engine/AI Stack & Legal Disclaimer."""
+class CreditsInfoPage(QWidget):
+    """Full-window Apple-inspired Credits & Information page embedded in the main window."""
 
-    def __init__(self, parent: QWidget | None = None, font_heading: str = "Segoe UI", font_body: str = "Segoe UI"):
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        font_heading: str = "Segoe UI",
+        font_body: str = "Segoe UI",
+        on_back: Optional[Callable[[], None]] = None,
+    ):
         super().__init__(parent)
         self.font_heading = font_heading
         self.font_body = font_body
+        self._on_back = on_back
         self.info = collect_runtime_info()
 
-        self.setWindowTitle("Credits & Information — Legacy PSCam Sensor")
-        self.setModal(True)
-        self.setMinimumSize(560, 580)
-        self.resize(580, 620)
+        self.setObjectName("creditsPage")
         self.setStyleSheet(
             f"""
-            QDialog {{
+            QWidget#creditsPage {{
                 background-color: {PALETTE['bg_window']};
                 color: {PALETTE['text_main']};
                 font-family: '{font_body}';
             }}
-            QScrollArea {{
+            QScrollArea#creditsScroll {{
                 background: transparent;
                 border: none;
             }}
-            QFrame#info_card {{
+            QFrame#creditsCard {{
                 background-color: {PALETTE['bg_card']};
                 border: 1px solid {PALETTE['border_subtle']};
-                border-radius: 12px;
+                border-radius: 16px;
             }}
-            QFrame#disclaimer_card {{
+            QFrame#disclaimerCard {{
                 background-color: #FFFBEB;
                 border: 1px solid #FDE68A;
-                border-radius: 12px;
+                border-radius: 14px;
             }}
-            QLabel#section_hdr {{
-                color: {PALETTE['ps_blue']};
+            QLabel#kicker {{
+                color: {PALETTE['text_muted']};
                 font-size: 11px;
-                font-weight: 800;
-                letter-spacing: 0.8px;
+                font-weight: 700;
+                letter-spacing: 0.9px;
                 background: transparent;
             }}
-            QLabel#version_badge {{
+            QLabel#appBadge {{
                 background-color: {PALETTE['ps_blue_tint']};
                 color: {PALETTE['ps_blue']};
                 border: 1px solid #BFDBFE;
+                border-radius: 10px;
+                padding: 3px 11px;
+                font-size: 11px;
+                font-weight: 700;
+            }}
+            QLabel#enginePill {{
+                background-color: #ECFDF5;
+                color: #047857;
+                border: 1px solid #A7F3D0;
                 border-radius: 9px;
-                padding: 3px 10px;
+                padding: 2px 9px;
                 font-size: 11px;
                 font-weight: 700;
             }}
-            QLabel#engine_badge {{
-                background-color: #F0FDF4;
-                color: #15803D;
-                border: 1px solid #BBF7D0;
-                border-radius: 8px;
-                padding: 2px 8px;
-                font-size: 11px;
-                font-weight: 700;
-            }}
-            QLabel#lib_chip {{
-                background-color: {PALETTE['bg_sidebar']};
+            QLabel#libPill {{
+                background-color: {PALETTE['bg_window']};
                 color: {PALETTE['text_main']};
                 border: 1px solid {PALETTE['border_subtle']};
-                border-radius: 8px;
-                padding: 6px 10px;
+                border-radius: 10px;
+                padding: 8px 12px;
                 font-size: 12px;
             }}
-            QPushButton#btn_close_credits {{
-                background-color: {PALETTE['ps_blue']};
-                color: #FFFFFF;
-                border: none;
-                border-radius: 8px;
-                padding: 8px 26px;
-                font-size: 13px;
+            QPushButton#btnCreditsBack {{
+                background-color: {PALETTE['bg_card']};
+                color: {PALETTE['ps_blue']};
+                border: 1px solid {PALETTE['input_border']};
+                border-radius: 21px;
+                font-size: 18px;
                 font-weight: 700;
+                padding: 0px 0px 2px 0px;
             }}
-            QPushButton#btn_close_credits:hover {{
-                background-color: {PALETTE['ps_blue_hover']};
+            QPushButton#btnCreditsBack:hover {{
+                background-color: {PALETTE['ps_blue_tint']};
+                border-color: {PALETTE['ps_blue']};
+            }}
+            QPushButton#btnCreditsBack:pressed {{
+                background-color: {PALETTE['blue_pastel_hover']};
             }}
             """
         )
-
         self._build_ui()
 
-    def _make_card(self, object_name: str = "info_card") -> Tuple[QFrame, QVBoxLayout]:
+    def _make_card(self, object_name: str = "creditsCard") -> Tuple[QFrame, QVBoxLayout]:
         card = QFrame(self)
         card.setObjectName(object_name)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(10)
         return card, lay
 
-    def _add_section_header(self, layout: QVBoxLayout, text: str) -> None:
+    def _add_kicker(self, layout: QVBoxLayout, text: str) -> None:
         lbl = QLabel(text.upper())
-        lbl.setObjectName("section_hdr")
+        lbl.setObjectName("kicker")
         lbl.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
         layout.addWidget(lbl)
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(28, 22, 28, 18)
+        outer.setSpacing(12)
 
-        # Header banner
-        hdr_row = QHBoxLayout()
-        hdr_row.setSpacing(10)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-
-        lbl_title = QLabel(self.info["app_name"])
-        lbl_title.setFont(QFont(self.font_heading, 17, QFont.Weight.Bold))
-        lbl_title.setStyleSheet(f"color: {PALETTE['text_main']}; background: transparent;")
-        title_col.addWidget(lbl_title)
-
-        lbl_sub = QLabel("Low-Latency Motion Sensor for Just Dance PC")
-        lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 12px; background: transparent;")
-        title_col.addWidget(lbl_sub)
-        hdr_row.addLayout(title_col, 1)
-
-        lbl_ver = QLabel(self.info["app_version"])
-        lbl_ver.setObjectName("version_badge")
-        lbl_ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hdr_row.addWidget(lbl_ver, 0, Qt.AlignmentFlag.AlignTop)
-        root.addLayout(hdr_row)
-
-        # Scrollable cards area
+        # Scrollable centered content column (Apple-clean breathing room)
         scroll = QScrollArea(self)
+        scroll.setObjectName("creditsScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content = QWidget()
-        content.setStyleSheet("background: transparent;")
-        c_lay = QVBoxLayout(content)
-        c_lay.setContentsMargins(0, 2, 4, 2)
-        c_lay.setSpacing(12)
 
-        # 1. Credits & Inspiration Card
-        card_cred, lay_cred = self._make_card()
-        self._add_section_header(lay_cred, "Credits & Inspiration")
-        lbl_dev = QLabel(
-            f"<b>Developed by:</b> EddScissors42 (Reydner Barros)<br>"
-            f"<b>Inspired by:</b> <b>Legacy Sensor</b> by <b>itsVexor</b><br>"
-            f"<b>License:</b> Open Source (MIT License)"
+        scroll_host = QWidget()
+        scroll_host.setStyleSheet("background: transparent;")
+        host_lay = QHBoxLayout(scroll_host)
+        host_lay.setContentsMargins(0, 0, 0, 0)
+        host_lay.addStretch(1)
+
+        col_widget = QWidget(scroll_host)
+        col_widget.setMaximumWidth(740)
+        col_widget.setStyleSheet("background: transparent;")
+        col = QVBoxLayout(col_widget)
+        col.setContentsMargins(4, 4, 8, 8)
+        col.setSpacing(14)
+
+        # Hero Header
+        hero_row = QHBoxLayout()
+        hero_row.setSpacing(12)
+        hero_text = QVBoxLayout()
+        hero_text.setSpacing(3)
+
+        lbl_title = QLabel(self.info["app_name"])
+        lbl_title.setFont(QFont(self.font_heading, 20, QFont.Weight.Bold))
+        lbl_title.setStyleSheet(f"color: {PALETTE['text_main']}; background: transparent;")
+        hero_text.addWidget(lbl_title)
+
+        lbl_sub = QLabel("Fluid, low-latency motion tracking crafted for Just Dance PC.")
+        lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;")
+        hero_text.addWidget(lbl_sub)
+        hero_row.addLayout(hero_text, 1)
+
+        lbl_badge = QLabel(self.info["app_version"])
+        lbl_badge.setObjectName("appBadge")
+        hero_row.addWidget(lbl_badge, 0, Qt.AlignmentFlag.AlignTop)
+        col.addLayout(hero_row)
+
+        # Card 1 — Credits & Inspiration
+        c_cred, l_cred = self._make_card()
+        self._add_kicker(l_cred, "Credits")
+        lbl_cred = QLabel(
+            "<b>Created by</b> EddScissors42 (Reydner Barros)<br>"
+            "<b>Inspired by</b> Legacy Sensor by <b>itsVexor</b><br>"
+            "<b>License</b> MIT Open Source"
         )
-        lbl_dev.setWordWrap(True)
-        lbl_dev.setTextFormat(Qt.TextFormat.RichText)
-        lbl_dev.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
-        lay_cred.addWidget(lbl_dev)
-        c_lay.addWidget(card_cred)
+        lbl_cred.setWordWrap(True)
+        lbl_cred.setTextFormat(Qt.TextFormat.RichText)
+        lbl_cred.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 13px; background: transparent;")
+        l_cred.addWidget(lbl_cred)
+        col.addWidget(c_cred)
 
-        # 2. Tracking Engine & AI Stack Card
-        card_eng, lay_eng = self._make_card()
+        # Card 2 — Motion & AI Engine (clean Apple-style summary)
+        c_eng, l_eng = self._make_card()
         eng_hdr = QHBoxLayout()
         eng_hdr.setSpacing(8)
-        lbl_eh = QLabel("TRACKING ENGINE & POSE AI")
-        lbl_eh.setObjectName("section_hdr")
-        lbl_eh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
-        eng_hdr.addWidget(lbl_eh)
+        lbl_ek = QLabel("MOTION & AI")
+        lbl_ek.setObjectName("kicker")
+        lbl_ek.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
+        eng_hdr.addWidget(lbl_ek)
         eng_hdr.addStretch()
-        lbl_eng_badge = QLabel(f"{self.info['engine_name']} {self.info['engine_version']}")
-        lbl_eng_badge.setObjectName("engine_badge")
-        eng_hdr.addWidget(lbl_eng_badge)
-        lay_eng.addLayout(eng_hdr)
+        lbl_ep = QLabel(f"{self.info['engine_name']} {self.info['engine_version']}")
+        lbl_ep.setObjectName("enginePill")
+        eng_hdr.addWidget(lbl_ep)
+        l_eng.addLayout(eng_hdr)
 
-        lbl_eng_desc = QLabel(
-            f"<b>{self.info['engine_name']} ({self.info['engine_version']}):</b> "
-            f"60 FPS kinematic pipeline featuring One-Euro 3D filtering, Arm Surgery (PyrLK + 2-Bone IK), "
-            f"SessionBodyCache A-Pose Auto-Lock, Async PS4 Stereo SGBM, Durango 25-Joint JDB2 with real "
-            f"palm roll &amp; HandState, Universal Phase-Lead, Anti-Ghost filtering, and Fixed Room Memory.<br><br>"
-            f"<b>MediaPipe Pose ({self.info['mediapipe']}):</b> Google MediaPipe Tasks Vision API "
-            f"(<code>PoseLandmarker</code> / BlazePose GHUM 3D) running via TensorFlow Lite XNNPACK CPU "
-            f"with bundled offline models (<code>Lite</code> 5.5 MB &amp; <code>Full</code> 9.0 MB).<br><br>"
-            f"<b>In-Memory Emulation:</b> Unified open-source <code>Legacy20.dll</code> / "
-            f"<code>Legacy20_x64.dll</code> (Kinect v2 / Durango COM) and "
-            f"<code>LegacyMove.dll</code> / <code>LegacyMove_x64.dll</code> (PlayStation Move ZCM2 HID)."
+        lbl_eng = QLabel(
+            f"<b>{self.info['engine_name']}</b> — Our custom 60 FPS tracking engine built for "
+            f"smooth movement, natural hand response, PlayStation 4 Camera depth, and automatic room calibration.<br><br>"
+            f"<b>MediaPipe Pose ({self.info['mediapipe']})</b> — Google's BlazePose 3D body tracking running "
+            f"locally on your PC with bundled offline Lite &amp; Full models.<br><br>"
+            f"<b>Zero-File Game Bridge</b> — Connects directly to Just Dance PC in memory (Kinect &amp; PlayStation Move) "
+            f"without replacing any files in your game folder."
         )
-        lbl_eng_desc.setWordWrap(True)
-        lbl_eng_desc.setTextFormat(Qt.TextFormat.RichText)
-        lbl_eng_desc.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12px; background: transparent;")
-        lay_eng.addWidget(lbl_eng_desc)
-        c_lay.addWidget(card_eng)
+        lbl_eng.setWordWrap(True)
+        lbl_eng.setTextFormat(Qt.TextFormat.RichText)
+        lbl_eng.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
+        l_eng.addWidget(lbl_eng)
+        col.addWidget(c_eng)
 
-        # 3. Core Libraries Card
-        card_libs, lay_libs = self._make_card()
-        self._add_section_header(lay_libs, "Core Libraries & Runtime")
+        # Card 3 — Core Libraries (3x2 airy chips)
+        c_libs, l_libs = self._make_card()
+        self._add_kicker(l_libs, "Built With")
         grid = QGridLayout()
         grid.setSpacing(8)
         lib_rows: List[Tuple[str, str]] = [
             ("Python", self.info["python"]),
             ("MediaPipe", self.info["mediapipe"]),
-            ("PySide6 (Qt 6)", self.info["pyside6"]),
+            ("PySide6", self.info["pyside6"]),
             ("OpenCV", self.info["opencv"]),
             ("NumPy", self.info["numpy"]),
             ("Pillow", self.info["pillow"]),
         ]
         for idx, (name, ver) in enumerate(lib_rows):
             chip = QLabel(f"<b>{name}</b><br><span style='color:{PALETTE['text_muted']};'>{ver}</span>")
-            chip.setObjectName("lib_chip")
+            chip.setObjectName("libPill")
             chip.setTextFormat(Qt.TextFormat.RichText)
-            grid.addWidget(chip, idx // 2, idx % 2)
-        lay_libs.addLayout(grid)
-        c_lay.addWidget(card_libs)
+            grid.addWidget(chip, idx // 3, idx % 3)
+        l_libs.addLayout(grid)
+        col.addWidget(c_libs)
 
-        # 4. Unofficial Disclaimer Card
-        card_disc, lay_disc = self._make_card("disclaimer_card")
-        lbl_dh = QLabel("DISCLAIMER — UNOFFICIAL COMMUNITY PROJECT")
+        # Card 4 — Unofficial Disclaimer
+        c_disc, l_disc = self._make_card("disclaimerCard")
+        lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
         lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
-        lbl_dh.setStyleSheet("color: #B45309; font-size: 11px; font-weight: 800; letter-spacing: 0.7px; background: transparent;")
-        lay_disc.addWidget(lbl_dh)
+        lbl_dh.setStyleSheet("color: #B45309; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;")
+        l_disc.addWidget(lbl_dh)
 
         lbl_disc = QLabel(
             "Legacy PSCam Sensor is an independent, fan-made open-source project. "
-            "It is <b>NOT an official tool</b> from the Just Dance Legacy / Legacy Lab teams, "
-            "and those teams have no involvement, affiliation, or responsibility for this software. "
-            "All product names, logos, and trademarks (including Just Dance, PlayStation, DualShock, "
-            "and Kinect) belong to their respective owners."
+            "It is <b>not official</b> and has no involvement, endorsement, or affiliation with the "
+            "Just Dance Legacy or Legacy Lab teams, Ubisoft, Sony, or Microsoft. "
+            "All trademarks belong to their respective owners."
         )
         lbl_disc.setWordWrap(True)
         lbl_disc.setTextFormat(Qt.TextFormat.RichText)
         lbl_disc.setStyleSheet("color: #78350F; font-size: 12px; background: transparent;")
-        lay_disc.addWidget(lbl_disc)
-        c_lay.addWidget(card_disc)
+        l_disc.addWidget(lbl_disc)
+        col.addWidget(c_disc)
 
-        c_lay.addStretch()
-        scroll.setWidget(content)
-        root.addWidget(scroll, 1)
+        col.addStretch()
+        host_lay.addWidget(col_widget, 10)
+        host_lay.addStretch(1)
 
-        # Footer Close button
+        scroll.setWidget(scroll_host)
+        outer.addWidget(scroll, 1)
+
+        # Bottom-right clean '<' Back button
         footer = QHBoxLayout()
+        footer.setContentsMargins(0, 4, 4, 0)
         footer.addStretch()
-        self.btn_close = QPushButton("Close", self)
-        self.btn_close.setObjectName("btn_close_credits")
-        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_close.clicked.connect(self.accept)
-        footer.addWidget(self.btn_close)
-        root.addLayout(footer)
+        self.btn_back = QPushButton("<", self)
+        self.btn_back.setObjectName("btnCreditsBack")
+        self.btn_back.setFixedSize(42, 42)
+        self.btn_back.setToolTip("Back")
+        self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._on_back is not None:
+            self.btn_back.clicked.connect(self._on_back)
+        footer.addWidget(self.btn_back)
+        outer.addLayout(footer)
+
+
+class CreditsInfoDialog(QDialog):
+    """Optional standalone dialog wrapper around CreditsInfoPage for backwards compatibility."""
+
+    def __init__(self, parent: QWidget | None = None, font_heading: str = "Segoe UI", font_body: str = "Segoe UI"):
+        super().__init__(parent)
+        self.setWindowTitle("Credits & Information — Legacy PSCam Sensor")
+        self.setModal(True)
+        self.resize(620, 620)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.page = CreditsInfoPage(self, font_heading=font_heading, font_body=font_body, on_back=self.accept)
+        lay.addWidget(self.page)

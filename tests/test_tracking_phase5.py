@@ -413,6 +413,9 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
         win = ui.LegacySensorQtGUI(auto_discover=False)
         self.assertTrue(hasattr(win, "btn_credits_info"))
         self.assertEqual(win.btn_credits_info.toolTip(), "Credits & Information")
+        self.assertTrue(hasattr(win, "root_stack"))
+        self.assertEqual(win.root_stack.count(), 2)
+        self.assertEqual(win.credits_page.btn_back.text(), "<")
         win.close()
 
 
