@@ -1234,9 +1234,9 @@ class TestAuditRegressionFixes(unittest.TestCase):
             res = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertAlmostEqual(res["x"], target_u * 1920.0, delta=0.5)
             self.assertAlmostEqual(res["y"], target_v * 1080.0, delta=0.5)
-            # +25% zoom-out box: dx = (0.20 / 2.20) * (1081.37 * 1.25), dy = (0.20 / 2.20) * (900.0 * 1.25)
-            self.assertAlmostEqual(res["dx"], (0.20 / 2.20) * (1081.37 * 1.25), delta=1.0)
-            self.assertAlmostEqual(res["dy"], (0.20 / 2.20) * (900.00 * 1.25), delta=1.0)
+            # +37.5% zoom-out box (1.25 * 1.10): dx = (0.20 / 2.20) * (1081.37 * 1.375), dy = (0.20 / 2.20) * (900.0 * 1.375)
+            self.assertAlmostEqual(res["dx"], (0.20 / 2.20) * (1081.37 * 1.375), delta=1.0)
+            self.assertAlmostEqual(res["dy"], (0.20 / 2.20) * (900.00 * 1.375), delta=1.0)
         finally:
             b25.close()
 

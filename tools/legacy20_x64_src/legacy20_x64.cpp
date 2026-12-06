@@ -456,9 +456,9 @@ public:
     static constexpr float DEPTH_CX = 256.0f;
     static constexpr float DEPTH_CY = 212.0f;
 
-    // Kinect v2 1920x1080 RGB intrinsics with +25% wider crop box (25% face zoom-out)
+    // Kinect v2 1920x1080 RGB intrinsics with +37.5% wider crop box (25% + 10% extra face zoom-out)
     // and dynamic head-point anchoring so MapCameraPointToColorSpace(Head) lands 1:1 on the skeleton face joint.
-    static constexpr float FACE_ZOOM_OUT_SCALE = 1.25f;
+    static constexpr float FACE_ZOOM_OUT_SCALE = 1.375f;
     static constexpr float COLOR_FX = 1081.37f * FACE_ZOOM_OUT_SCALE;
     static constexpr float COLOR_FY = 900.00f  * FACE_ZOOM_OUT_SCALE;
     static constexpr float COLOR_CX = 1050.0f;
