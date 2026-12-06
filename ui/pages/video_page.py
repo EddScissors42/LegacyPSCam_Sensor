@@ -367,34 +367,45 @@ class UIVideoPageMixin:
         qr_row.addLayout(instr_col, stretch=1)
         qr_card_layout.addLayout(qr_row)
 
-        # Subtle hairline divider + troubleshooting footer (Network IP + Firewall)
-        qr_sep = QFrame(self.phone_cam_qr_card)
-        qr_sep.setFrameShape(QFrame.Shape.HLine)
-        qr_sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
-        qr_card_layout.addWidget(qr_sep)
+        # Troubleshooting pill (mini explanation + Wi-Fi adapter & Firewall controls)
+        self.phone_cam_troubleshoot_pill = QFrame(self.phone_cam_qr_card)
+        self.phone_cam_troubleshoot_pill.setObjectName("phoneTroubleshootPill")
+        self.phone_cam_troubleshoot_pill.setStyleSheet(f"""
+            QFrame#phoneTroubleshootPill {{
+                background-color: #F8F9FB;
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 14px;
+            }}
+        """)
+        pill_layout = QVBoxLayout(self.phone_cam_troubleshoot_pill)
+        pill_layout.setContentsMargins(14, 10, 14, 10)
+        pill_layout.setSpacing(8)
+
+        lbl_net_help = QLabel(
+            "<b>Can't connect?</b> Switch your PC's Wi-Fi adapter or allow Windows Firewall if the page won't open.",
+            self.phone_cam_troubleshoot_pill,
+        )
+        lbl_net_help.setWordWrap(True)
+        lbl_net_help.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+        pill_layout.addWidget(lbl_net_help)
 
         net_bar = QHBoxLayout()
         net_bar.setSpacing(8)
 
-        lbl_net_help = QLabel("Can't connect?", self.phone_cam_qr_card)
-        lbl_net_help.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        net_bar.addWidget(lbl_net_help)
-
-        self.cb_phone_cam_ip = QComboBox(self.phone_cam_qr_card)
+        self.cb_phone_cam_ip = QComboBox(self.phone_cam_troubleshoot_pill)
         self.cb_phone_cam_ip.setFixedHeight(30)
         self.cb_phone_cam_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb_phone_cam_ip.setMinimumContentsLength(14)
-        self.cb_phone_cam_ip.setMinimumWidth(130)
-        self.cb_phone_cam_ip.setMaximumWidth(235)
+        self.cb_phone_cam_ip.setMinimumWidth(140)
         self.cb_phone_cam_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cb_phone_cam_ip.view().setMinimumWidth(280)
         self.cb_phone_cam_ip.setToolTip("Pick your PC's Wi-Fi or Ethernet address if your phone can't reach it")
         self.cb_phone_cam_ip.currentIndexChanged.connect(self._on_phone_cam_ip_changed)
         net_bar.addWidget(self.cb_phone_cam_ip, stretch=1)
 
-        self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_qr_card)
+        self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_troubleshoot_pill)
         self.btn_phone_firewall.setProperty("class", "btn_secondary")
         self.btn_phone_firewall.setFixedHeight(30)
         self.btn_phone_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -405,7 +416,8 @@ class UIVideoPageMixin:
         self.btn_phone_firewall.clicked.connect(self._on_allow_phone_cam_firewall)
         net_bar.addWidget(self.btn_phone_firewall)
 
-        qr_card_layout.addLayout(net_bar)
+        pill_layout.addLayout(net_bar)
+        qr_card_layout.addWidget(self.phone_cam_troubleshoot_pill)
 
         ph_disc_layout.addWidget(self.phone_cam_qr_card)
         layout.addWidget(self.phone_cam_disconnected_box)

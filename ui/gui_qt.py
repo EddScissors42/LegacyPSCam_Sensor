@@ -79,7 +79,7 @@ from .controllers import SensorAppController
 
 
 class FestiveSidebarFrame(QFrame):
-    """Sidebar container with a subtle, low-opacity holiday backdrop in the bottom-right corner."""
+    """Sidebar container with a subtle, low-opacity holiday backdrop."""
 
     @staticmethod
     def _draw_snowflake(painter: QPainter, cx: float, cy: float, radius: float, color: QColor) -> None:
@@ -103,6 +103,46 @@ class FestiveSidebarFrame(QFrame):
                         QPointF(bx, by),
                         QPointF(bx + math.cos(a2) * twig, by + math.sin(a2) * twig),
                     )
+
+    @staticmethod
+    def _draw_gift_box(
+        painter: QPainter,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        fill: QColor,
+        stroke: QColor,
+    ) -> None:
+        """Draws a minimalist gift box with cross ribbon and small bow."""
+        pen = QPen(stroke, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(fill)
+
+        # Box body
+        body = QPainterPath()
+        body.addRoundedRect(x, y, width, height, 2.5, 2.5)
+        painter.drawPath(body)
+
+        # Vertical & horizontal ribbons
+        mid_x = x + width * 0.5
+        mid_y = y + height * 0.45
+        painter.drawLine(QPointF(mid_x, y), QPointF(mid_x, y + height))
+        painter.drawLine(QPointF(x, mid_y), QPointF(x + width, mid_y))
+
+        # Minimalist twin-loop bow on top
+        bow_w = width * 0.28
+        bow_h = max(3.5, height * 0.24)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        left_loop = QPainterPath()
+        left_loop.moveTo(mid_x, y)
+        left_loop.cubicTo(mid_x - bow_w, y - bow_h * 1.4, mid_x - bow_w * 1.3, y + 1.0, mid_x, y)
+        painter.drawPath(left_loop)
+
+        right_loop = QPainterPath()
+        right_loop.moveTo(mid_x, y)
+        right_loop.cubicTo(mid_x + bow_w, y - bow_h * 1.4, mid_x + bow_w * 1.3, y + 1.0, mid_x, y)
+        painter.drawPath(right_loop)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -162,8 +202,14 @@ class FestiveSidebarFrame(QFrame):
         painter.setBrush(QColor(142, 142, 147, 54))
         painter.drawPath(star)
 
-        # Subtle geometric snowflakes scattered around the bottom-right corner
+        # Small gifts tucked on the left side of the tree base
+        self._draw_gift_box(painter, tx - 64.0, base_y - 19.0, 20.0, 19.0, tree_fill, tree_stroke)
+        self._draw_gift_box(painter, tx - 86.0, base_y - 13.0, 16.0, 13.0, tree_fill, tree_stroke)
+
+        # Subtle geometric snowflakes: 2 near the brand title + cluster around the tree
         flakes = (
+            (w - 22.0, 22.0, 8.0, 42),
+            (w - 46.0, 48.0, 5.5, 36),
             (w - 116.0, h - 104.0, 10.0, 46),
             (w - 24.0, h - 134.0, 8.0, 42),
             (w - 142.0, h - 56.0, 7.5, 38),
