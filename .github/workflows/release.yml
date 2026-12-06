@@ -18,6 +18,7 @@ jobs:
   build-windows:
     name: Build Standalone Windows Executable
     runs-on: windows-latest
+    timeout-minutes: 25
 
     env:
       QT_QPA_PLATFORM: offscreen
@@ -73,16 +74,32 @@ jobs:
       - name: Smoke Test Built Executables (--version, --help & Bundled Assets)
         shell: pwsh
         run: |
-          $p1 = Start-Process -FilePath "dist/LegacyPSCam/LegacyPSCam.exe" -ArgumentList "--version" -Wait -PassThru
-          if ($p1.ExitCode -ne 0) {
-            Write-Error "Onedir executable --version failed with exit code $($p1.ExitCode)"
-            exit 1
+          function Invoke-ExeSmoke {
+            param([string]$ExePath, [string]$Arg, [int]$TimeoutSec = 60)
+            $outFile = [System.IO.Path]::GetTempFileName()
+            $errFile = [System.IO.Path]::GetTempFileName()
+            $p = Start-Process -FilePath $ExePath -ArgumentList $Arg -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+            if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+              try { $p.Kill($true) } catch {}
+              Write-Host "STDOUT:" (Get-Content $outFile -Raw -ErrorAction SilentlyContinue)
+              Write-Host "STDERR:" (Get-Content $errFile -Raw -ErrorAction SilentlyContinue)
+              Write-Error "$ExePath $Arg timed out after ${TimeoutSec}s"
+              exit 1
+            }
+            $stdout = Get-Content $outFile -Raw -ErrorAction SilentlyContinue
+            $stderr = Get-Content $errFile -Raw -ErrorAction SilentlyContinue
+            Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne 0) {
+              Write-Host "STDOUT: $stdout"
+              Write-Host "STDERR: $stderr"
+              Write-Error "$ExePath $Arg failed with exit code $($p.ExitCode)"
+              exit 1
+            }
+            Write-Host "[OK] $ExePath $Arg -> $($stdout.Trim())"
           }
-          $p1h = Start-Process -FilePath "dist/LegacyPSCam/LegacyPSCam.exe" -ArgumentList "--help" -Wait -PassThru
-          if ($p1h.ExitCode -ne 0) {
-            Write-Error "Onedir executable --help failed with exit code $($p1h.ExitCode)"
-            exit 1
-          }
+
+          Invoke-ExeSmoke -ExePath "dist/LegacyPSCam/LegacyPSCam.exe" -Arg "--version"
+          Invoke-ExeSmoke -ExePath "dist/LegacyPSCam/LegacyPSCam.exe" -Arg "--help"
           $requiredBundled = @(
             "dist/LegacyPSCam/_internal/models/pose_landmarker_full.task",
             "dist/LegacyPSCam/_internal/models/pose_landmarker_lite.task",
@@ -101,11 +118,7 @@ jobs:
               exit 1
             }
           }
-          $p2 = Start-Process -FilePath "dist/LegacyPSCam.exe" -ArgumentList "--version" -Wait -PassThru
-          if ($p2.ExitCode -ne 0) {
-            Write-Error "Onefile executable smoke test failed with exit code $($p2.ExitCode)"
-            exit 1
-          }
+          Invoke-ExeSmoke -ExePath "dist/LegacyPSCam.exe" -Arg "--version" -TimeoutSec 90
 
       - name: Generate SHA-256 Checksums
         shell: pwsh

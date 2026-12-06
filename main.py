@@ -2,9 +2,17 @@
 Legacy PSCam Sensor - Main Entry Point.
 Supports Standard Webcams & PlayStation 4 Camera (PS4 Camera via PSCam4Win).
 """
+import os
 import sys
 import argparse
 from pathlib import Path
+
+# Windowed (console=False) frozen executables have sys.stdout/sys.stderr == None;
+# bind them to os.devnull so --version, --help, and print() never crash with AttributeError.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 # Setup root package path
 BASE_DIR = Path(__file__).resolve().parent
@@ -27,6 +35,16 @@ from sensor.config_manager import ConfigManager
 from sensor.session_logger import get_session_logger
 from version import WINDOW_TITLE, VERSION_STRING, APP_NAME
 
+def _close_pyi_splash() -> None:
+    """Closes the PyInstaller native boot splash if active (prevents --version/--help hangs)."""
+    try:
+        import pyi_splash  # type: ignore[import-not-found]
+        if pyi_splash.is_alive():
+            pyi_splash.close()
+    except Exception:
+        pass
+
+
 def run():
     parser = argparse.ArgumentParser(description=WINDOW_TITLE)
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION_STRING}")
@@ -34,7 +52,11 @@ def run():
     parser.add_argument("--start", action="store_true", help="Start tracking directly without opening GUI menu")
     parser.add_argument("--mode", choices=["pscam", "webcam", "phone_cam", "ds4"], help="Force input mode (pscam, webcam, phone_cam, or ds4)")
     parser.add_argument("--camera", type=int, help="Camera index to use")
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except SystemExit:
+        _close_pyi_splash()
+        raise
 
     # Initialize unified diagnostic session logger only after CLI flags (--version/--help) succeed
     logger = get_session_logger()
