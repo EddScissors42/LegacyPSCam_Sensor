@@ -143,11 +143,21 @@ class LatestFrameCamera:
         if self.is_pscam and os.name == "nt":
             self.fb_reader = FrameBusReader()
 
-        # Prefer CAP_DSHOW on Windows for fast startup and mode control
+        # Standard USB webcams on Windows: prefer CAP_MSMF (Media Foundation) with HW transforms off
+        # so UVC drivers properly negotiate MJPG and deliver full 30/60 FPS at 720p/1080p instead of
+        # falling back to 10-15 FPS YUY2 under CAP_DSHOW. Legacy PS4 Camera keeps CAP_DSHOW strictly.
         with _CAMERA_HW_LOCK:
-            self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
-            if not self.cap.isOpened():
-                self.cap = cv2.VideoCapture(self.camera_index)
+            if not self.is_pscam and os.name == "nt":
+                os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+                self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_MSMF)
+                if not self.cap.isOpened():
+                    self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+                if not self.cap.isOpened():
+                    self.cap = cv2.VideoCapture(self.camera_index)
+            else:
+                self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+                if not self.cap.isOpened():
+                    self.cap = cv2.VideoCapture(self.camera_index)
 
             if not self.cap.isOpened():
                 if self.fb_reader and self.fb_reader.is_connected:
