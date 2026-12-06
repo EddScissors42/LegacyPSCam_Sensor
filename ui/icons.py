@@ -123,10 +123,9 @@ def generate_ds4_icons_pil(target_box=(38, 26), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     candidates = [
+        base_dir.parent / "assets" / "icons" / "device_dualshock4.png",
         base_dir.parent / "assets" / "icons" / "officialdualshock.png",
-        base_dir.parent / "assets" / "officialdualshock.png",
-        base_dir / "assets" / "icons" / "officialdualshock.png",
-        base_dir / "assets" / "officialdualshock.png",
+        base_dir / "assets" / "icons" / "device_dualshock4.png",
     ]
     img_path = next((p for p in candidates if p.exists()), None)
 
@@ -166,10 +165,9 @@ def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     svg_candidates = [
-        base_dir.parent / "assets" / "controller.svg",
+        base_dir.parent / "assets" / "icons" / "tab_controller.svg",
         base_dir.parent / "assets" / "icons" / "controller.svg",
-        base_dir / "assets" / "controller.svg",
-        base_dir / "assets" / "icons" / "controller.svg",
+        base_dir / "assets" / "icons" / "tab_controller.svg",
     ]
     svg_path = next((p for p in svg_candidates if p.exists()), None)
 
@@ -203,14 +201,11 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     png_candidates = [
+        base_dir.parent / "assets" / "icons" / "device_pscamera.png",
         base_dir.parent / "assets" / "icons" / "IconePSCAMERA.png",
-        base_dir.parent / "assets" / "IconePSCAMERA.png",
-        base_dir / "assets" / "icons" / "IconePSCAMERA.png",
-        base_dir / "assets" / "IconePSCAMERA.png",
-        base_dir.parent / "IconePSCAMERA.png",
-        base_dir / "IconePSCAMERA.png"
+        base_dir / "assets" / "icons" / "device_pscamera.png",
     ]
-    png_path = next((p for p in png_candidates if p.exists()), base_dir.parent / "assets" / "icons" / "IconePSCAMERA.png")
+    png_path = next((p for p in png_candidates if p.exists()), base_dir.parent / "assets" / "icons" / "device_pscamera.png")
 
     # 1. PS4 Camera Icon (from file or vector fallback)
     ps_file_act = load_pscam_file_icon(png_path, target_box=target_box, color=(255, 255, 255), scale=scale)
@@ -243,12 +238,11 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
                             radius=int(2 * scale), fill=(0, 67, 156, 255))
         ps_file_inact = img_ps_inact if scale > 1 else img_ps_inact.resize(target_box, Image.Resampling.LANCZOS)
 
-    # 2. Webcam Icon from webcam.svg (with vector fallback)
+    # 2. Webcam Icon from device_webcam.svg (with vector fallback)
     webcam_svg_candidates = [
+        base_dir.parent / "assets" / "icons" / "device_webcam.svg",
         base_dir.parent / "assets" / "icons" / "webcam.svg",
-        base_dir.parent / "assets" / "webcam.svg",
-        base_dir / "assets" / "icons" / "webcam.svg",
-        base_dir / "assets" / "webcam.svg",
+        base_dir / "assets" / "icons" / "device_webcam.svg",
     ]
     webcam_svg_path = next((p for p in webcam_svg_candidates if p.exists()), None)
 
@@ -367,26 +361,23 @@ def generate_tab_icons_pil(size=(18, 18), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     settings_candidates = [
+        base_dir.parent / "assets" / "icons" / "tab_settings.svg",
         base_dir.parent / "assets" / "icons" / "settings.svg",
-        base_dir.parent / "assets" / "settings.svg",
-        base_dir / "assets" / "icons" / "settings.svg",
-        base_dir / "assets" / "settings.svg",
+        base_dir / "assets" / "icons" / "tab_settings.svg",
     ]
     settings_path = next((p for p in settings_candidates if p.exists()), None)
 
     tracking_candidates = [
+        base_dir.parent / "assets" / "icons" / "tab_tracking.svg",
         base_dir.parent / "assets" / "icons" / "trackingicon.svg",
-        base_dir.parent / "assets" / "trackingicon.svg",
-        base_dir / "assets" / "icons" / "trackingicon.svg",
-        base_dir / "assets" / "trackingicon.svg",
+        base_dir / "assets" / "icons" / "tab_tracking.svg",
     ]
     tracking_path = next((p for p in tracking_candidates if p.exists()), None)
 
     lab_candidates = [
+        base_dir.parent / "assets" / "icons" / "tab_experimental.svg",
         base_dir.parent / "assets" / "icons" / "lab.svg",
-        base_dir.parent / "assets" / "lab.svg",
-        base_dir / "assets" / "icons" / "lab.svg",
-        base_dir / "assets" / "lab.svg",
+        base_dir / "assets" / "icons" / "tab_experimental.svg",
     ]
     lab_path = next((p for p in lab_candidates if p.exists()), None)
 
@@ -627,10 +618,9 @@ def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     phone_svg_candidates = [
+        base_dir.parent / "assets" / "icons" / "device_phone.svg",
         base_dir.parent / "assets" / "icons" / "phone.svg",
-        base_dir.parent / "assets" / "phone.svg",
-        base_dir / "assets" / "icons" / "phone.svg",
-        base_dir / "assets" / "phone.svg",
+        base_dir / "assets" / "icons" / "device_phone.svg",
     ]
     phone_svg_path = next((p for p in phone_svg_candidates if p.exists()), None)
 
@@ -687,10 +677,9 @@ def generate_reload_icon_pil(size=(15, 15), scale: int = 4):
     """
     base_dir = Path(__file__).resolve().parent
     svg_candidates = [
+        base_dir.parent / "assets" / "icons" / "ui_reload.svg",
         base_dir.parent / "assets" / "icons" / "reload.svg",
-        base_dir.parent / "assets" / "reload.svg",
-        base_dir / "assets" / "icons" / "reload.svg",
-        base_dir / "assets" / "reload.svg",
+        base_dir / "assets" / "icons" / "ui_reload.svg",
     ]
     svg_path = next((p for p in svg_candidates if p.exists()), None)
 

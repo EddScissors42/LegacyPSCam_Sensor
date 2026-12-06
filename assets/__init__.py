@@ -21,20 +21,23 @@ WEBAPP_EXPIRED_HTML_PATH = WEBAPP_DIR / "expired_session.html"
 
 ICON_APP_ICO_PATH = ICONS_DIR / "app_icon.ico" if (ICONS_DIR / "app_icon.ico").exists() else None
 SPLASH_IMAGE_PATH = ICONS_DIR / "splash.png" if (ICONS_DIR / "splash.png").exists() else None
-ICON_PSCAMERA_PATH = ICONS_DIR / "IconePSCAMERA.png"
-ICON_SETTINGS_PATH = ICONS_DIR / "settings.svg"
-ICON_TRACKING_PATH = ICONS_DIR / "trackingicon.svg"
+ICON_PSCAMERA_PATH = ICONS_DIR / "device_pscamera.png"
+ICON_SETTINGS_PATH = ICONS_DIR / "tab_settings.svg"
+ICON_TRACKING_PATH = ICONS_DIR / "tab_tracking.svg"
 ICON_SLIDERS_PATH = ICON_TRACKING_PATH  # Compatibility alias
+ICON_MODE_PERFORMANCE_PATH = ICONS_DIR / "mode_performance.svg"
 ICON_MODE_BALANCED_PATH = ICONS_DIR / "mode_balanced.svg"
-ICON_MODE_COMPETITIVE_PATH = ICONS_DIR / "mode_competitive.svg"
-ICON_LAB_PATH = ICONS_DIR / "lab.svg"
-ICON_WEBCAM_PATH = ICONS_DIR / "webcam.svg"
-ICON_ARROW_DOWN_PATH = ICONS_DIR / "arrow_down.png" if (ICONS_DIR / "arrow_down.png").exists() else ICONS_DIR / "arrow_down.svg"
-ICON_DUALSHOCK4_PATH = ICONS_DIR / "officialdualshock.png"
-ICON_DS4_GRIP_GUIDE_PATH = ICONS_DIR / "ds4_grip_guide.png"
-ICON_CONTROLLER_PATH = ICONS_DIR / "controller.svg"
-ICON_PHONE_PATH = ICONS_DIR / "phone.svg"
-ICON_RELOAD_PATH = ICONS_DIR / "reload.svg"
+ICON_MODE_HIGH_PATH = ICONS_DIR / "mode_high.svg"
+ICON_MODE_CUSTOM_PATH = ICONS_DIR / "mode_custom.svg"
+ICON_MODE_COMPETITIVE_PATH = ICON_MODE_PERFORMANCE_PATH  # Legacy compatibility alias
+ICON_LAB_PATH = ICONS_DIR / "tab_experimental.svg"
+ICON_WEBCAM_PATH = ICONS_DIR / "device_webcam.svg"
+ICON_ARROW_DOWN_PATH = ICONS_DIR / "ui_arrow_down.png" if (ICONS_DIR / "ui_arrow_down.png").exists() else ICONS_DIR / "ui_arrow_down.svg"
+ICON_DUALSHOCK4_PATH = ICONS_DIR / "device_dualshock4.png"
+ICON_DS4_GRIP_GUIDE_PATH = ICONS_DIR / "guide_ds4_grip.png"
+ICON_CONTROLLER_PATH = ICONS_DIR / "tab_controller.svg"
+ICON_PHONE_PATH = ICONS_DIR / "device_phone.svg"
+ICON_RELOAD_PATH = ICONS_DIR / "ui_reload.svg"
 
 MODEL_POSE_LITE_PATH = MODELS_DIR / "pose_landmarker_lite.task"
 MODEL_POSE_FULL_PATH = MODELS_DIR / "pose_landmarker_full.task"
@@ -57,7 +60,10 @@ __all__ = [
     "ICON_SETTINGS_PATH",
     "ICON_TRACKING_PATH",
     "ICON_SLIDERS_PATH",
+    "ICON_MODE_PERFORMANCE_PATH",
     "ICON_MODE_BALANCED_PATH",
+    "ICON_MODE_HIGH_PATH",
+    "ICON_MODE_CUSTOM_PATH",
     "ICON_MODE_COMPETITIVE_PATH",
     "ICON_LAB_PATH",
     "ICON_WEBCAM_PATH",

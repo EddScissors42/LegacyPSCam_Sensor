@@ -169,9 +169,9 @@ class TestControllersAndCLI(unittest.TestCase):
                     self.assertTrue(win.calib_cards["custom"]._is_active)
                     self.assertFalse(win.calib_cards["performance"]._is_active)
 
-                    # Missing SVG icons (high/custom) stay hidden cleanly without emojis or blank icons
-                    self.assertTrue(win.calib_cards["high"].lbl_icon.isHidden())
-                    self.assertTrue(win.calib_cards["custom"].lbl_icon.isHidden())
+                    # All 4 preset cards (performance, balanced, high, custom) now display crisp SVG icons
+                    for preset_key in ("performance", "balanced", "high", "custom"):
+                        self.assertFalse(win.calib_cards[preset_key].lbl_icon.isHidden())
 
                     # Clicking Balanced restores recommended defaults cleanly
                     win._select_calib_preset("balanced")

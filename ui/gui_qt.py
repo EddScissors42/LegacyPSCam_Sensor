@@ -11,6 +11,7 @@ Features:
   `ui/pages.py`, stylesheets in `ui/styles.py`, event/readout handlers in `ui/mixins/`,
   and hardware/session coordination in `ui/controllers/`.
 """
+import math
 import sys
 from pathlib import Path
 from typing import Optional
@@ -30,12 +31,12 @@ except Exception:
     pass
 
 from PySide6 import QtGui
-from PySide6.QtCore import Qt, QTimer, QSize, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QSize, QPointF, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QFrame
 )
-from PySide6.QtGui import QPixmap, QIcon
+from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor
 
 from ui.theme import (
     PALETTE, CALIB_PRESETS,
@@ -75,6 +76,104 @@ from version import WINDOW_TITLE, VERSION_STRING
 from sensor.config_manager import ConfigManager
 from sensor.kinect_shared_memory import get_kinect_bridge
 from .controllers import SensorAppController
+
+
+class FestiveSidebarFrame(QFrame):
+    """Sidebar container with a subtle, low-opacity holiday backdrop in the bottom-right corner."""
+
+    @staticmethod
+    def _draw_snowflake(painter: QPainter, cx: float, cy: float, radius: float, color: QColor) -> None:
+        pen = QPen(color, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for i in range(6):
+            angle = math.radians(i * 60.0 - 90.0)
+            cos_a = math.cos(angle)
+            sin_a = math.sin(angle)
+            ex = cx + cos_a * radius
+            ey = cy + sin_a * radius
+            painter.drawLine(QPointF(cx, cy), QPointF(ex, ey))
+            if radius >= 7.0:
+                bx = cx + cos_a * (radius * 0.58)
+                by = cy + sin_a * (radius * 0.58)
+                twig = radius * 0.30
+                for delta in (-40.0, 40.0):
+                    a2 = angle + math.radians(delta)
+                    painter.drawLine(
+                        QPointF(bx, by),
+                        QPointF(bx + math.cos(a2) * twig, by + math.sin(a2) * twig),
+                    )
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        w = float(self.width())
+        h = float(self.height())
+        if w < 120 or h < 200:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Minimalist 3-tier Christmas tree silhouette in the bottom-right backdrop
+        tx = w - 58.0
+        base_y = h - 18.0
+        tree_fill = QColor(142, 142, 147, 26)
+        tree_stroke = QColor(142, 142, 147, 44)
+
+        tree_path = QPainterPath()
+        # Top tier
+        tree_path.moveTo(tx, base_y - 108.0)
+        tree_path.lineTo(tx + 20.0, base_y - 76.0)
+        tree_path.lineTo(tx + 10.0, base_y - 76.0)
+        # Middle tier
+        tree_path.lineTo(tx + 30.0, base_y - 44.0)
+        tree_path.lineTo(tx + 17.0, base_y - 44.0)
+        # Bottom tier
+        tree_path.lineTo(tx + 40.0, base_y - 12.0)
+        tree_path.lineTo(tx - 40.0, base_y - 12.0)
+        tree_path.lineTo(tx - 17.0, base_y - 44.0)
+        tree_path.lineTo(tx - 30.0, base_y - 44.0)
+        tree_path.lineTo(tx - 10.0, base_y - 76.0)
+        tree_path.lineTo(tx - 20.0, base_y - 76.0)
+        tree_path.closeSubpath()
+
+        painter.setPen(QPen(tree_stroke, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(tree_fill)
+        painter.drawPath(tree_path)
+
+        # Trunk
+        trunk_path = QPainterPath()
+        trunk_path.addRoundedRect(tx - 6.0, base_y - 12.0, 12.0, 12.0, 2.0, 2.0)
+        painter.drawPath(trunk_path)
+
+        # Small 4-point star above the treetop
+        sx, sy = tx, base_y - 117.0
+        star = QPainterPath()
+        star.moveTo(sx, sy - 6.0)
+        star.lineTo(sx + 2.0, sy - 2.0)
+        star.lineTo(sx + 6.0, sy)
+        star.lineTo(sx + 2.0, sy + 2.0)
+        star.lineTo(sx, sy + 6.0)
+        star.lineTo(sx - 2.0, sy + 2.0)
+        star.lineTo(sx - 6.0, sy)
+        star.lineTo(sx - 2.0, sy - 2.0)
+        star.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(142, 142, 147, 54))
+        painter.drawPath(star)
+
+        # Subtle geometric snowflakes scattered around the bottom-right corner
+        flakes = (
+            (w - 116.0, h - 104.0, 10.0, 46),
+            (w - 24.0, h - 134.0, 8.0, 42),
+            (w - 142.0, h - 56.0, 7.5, 38),
+            (w - 92.0, h - 140.0, 5.5, 36),
+            (w - 18.0, h - 72.0, 5.5, 38),
+        )
+        for fx, fy, rad, alpha in flakes:
+            self._draw_snowflake(painter, fx, fy, rad, QColor(142, 142, 147, alpha))
+
+        painter.end()
 
 
 class LegacySensorQtGUI(
@@ -434,7 +533,7 @@ class LegacySensorQtGUI(
 
     def _build_sidebar(self, parent: QWidget) -> QFrame:
         """Builds the left capture-device navigation sidebar."""
-        self.sidebar_frame = QFrame(parent)
+        self.sidebar_frame = FestiveSidebarFrame(parent)
         self.sidebar_frame.setObjectName("sidebar")
         self.sidebar_frame.setFixedWidth(270)
         sidebar_layout = QVBoxLayout(self.sidebar_frame)
@@ -446,7 +545,14 @@ class LegacySensorQtGUI(
             f"font-family: '{self.font_title}'; font-size: 20px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
         )
         sidebar_layout.addWidget(lbl_brand)
-        sidebar_layout.addSpacing(14)
+        sidebar_layout.addSpacing(2)
+
+        self.lbl_brand_subtitle = QLabel("ITS TIMEEEEEEE", self.sidebar_frame)
+        self.lbl_brand_subtitle.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 1.1px; color: {PALETTE['text_dim']}; background: transparent;"
+        )
+        sidebar_layout.addWidget(self.lbl_brand_subtitle)
+        sidebar_layout.addSpacing(12)
 
         div_line = QFrame(self.sidebar_frame)
         div_line.setFrameShape(QFrame.Shape.HLine)
@@ -462,7 +568,7 @@ class LegacySensorQtGUI(
         sidebar_layout.addSpacing(8)
 
         nav_specs = [
-            ("card_pscam", "PlayStation®Camera", "60 FPS Depth Camera", self.pix_ps_act, self.pix_ps_inact, "pscam"),
+            ("card_pscam", "PlayStation®Camera", "USB Adapter", self.pix_ps_act, self.pix_ps_inact, "pscam"),
             ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
             ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
             ("card_phone_cam", "Phone Camera", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
@@ -479,6 +585,10 @@ class LegacySensorQtGUI(
 
         self.btn_logs_folder = QPushButton("Open Logs Folder", self.sidebar_frame)
         self.btn_logs_folder.setProperty("class", "btn_secondary")
+        self.btn_logs_folder.setStyleSheet(
+            "QPushButton { background-color: rgba(255, 255, 255, 0.80); }"
+            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
+        )
         self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logs_folder.clicked.connect(self._open_logs_folder)
         sidebar_layout.addWidget(self.btn_logs_folder)

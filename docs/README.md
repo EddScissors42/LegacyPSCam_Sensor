@@ -45,7 +45,7 @@ All non-essential overhead has been removed while perfecting the core components
 | Person Lock-In Subsystem | Modular tracking lock combining 3D/2D inertial coasting, HSV torso color identity signature, and ROI attenuation. | Implemented |
 | Smart PTZ Auto-Framing | FaceFollow PTZ with 360° spin head fallback and adaptive zoom. | Implemented |
 | High-Speed Stereo Luminance | Direct monochrome extraction and zero-cost rectification achieving rock-solid 60 FPS on PS4 Camera. | Implemented |
-| Phone Camera via Wi-Fi WebApp | Use any iOS or Android phone as camera via QR code & local HTTPS without app installation. Sidebar card located below DualShock 4 with crisp phone.svg vector rendering. | Implemented |
+| Phone Camera via Wi-Fi WebApp | Use any iOS or Android phone as camera via QR code & local HTTPS without app installation. Sidebar card located below DualShock 4 with crisp `device_phone.svg` vector rendering. | Implemented |
 
 ---
 
@@ -113,7 +113,7 @@ LegacyPSCam_Sensor/
 │   ├── theme.py                # Palette, fonts, and calibration presets
 │   └── icons.py                # Supersampled icons, SVGs, and status badges
 ├── assets/                     # Visual assets and media
-│   ├── icons/                  # Custom icons (IconePSCAMERA.png, officialdualshock.png, SVGs)
+│   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
 │   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera WebApp
 ├── models/                     # Pre-trained neural network models

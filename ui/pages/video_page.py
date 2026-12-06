@@ -73,12 +73,12 @@ class UIVideoPageMixin:
         self.btn_launch_pscam.setVisible(False)
         layout.addWidget(self.pscam_disconnected_box)
 
-        # 1.2 Connected Options Card
+        # 1.2 Connected Options Card (compact so Display Options sits right underneath)
         self.pscam_card = QFrame(self.page_video)
         self.pscam_card.setProperty("class", "card")
         ps_conn_layout = QVBoxLayout(self.pscam_card)
-        ps_conn_layout.setContentsMargins(16, 14, 16, 14)
-        ps_conn_layout.setSpacing(8)
+        ps_conn_layout.setContentsMargins(16, 12, 16, 12)
+        ps_conn_layout.setSpacing(3)
 
         lbl_ps_title = QLabel("PlayStation®Camera", self.pscam_card)
         lbl_ps_title.setStyleSheet(
@@ -91,27 +91,6 @@ class UIVideoPageMixin:
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['status_ok']}; background: transparent; border: none;"
         )
         ps_conn_layout.addWidget(self.lbl_pscam_ready_info)
-
-        spec_badge = QFrame(self.pscam_card)
-        spec_badge.setProperty("class", "spec_badge")
-        spec_layout = QVBoxLayout(spec_badge)
-        spec_layout.setContentsMargins(14, 10, 14, 10)
-        spec_layout.setSpacing(3)
-        lbl_spec_title = QLabel("Ready to Dance — 60 FPS Depth Mode", spec_badge)
-        lbl_spec_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
-        )
-        lbl_spec_sub = QLabel(
-            "Automatically tuned for smooth 60 FPS tracking, natural depth sensing, and a clean in-game silhouette — no extra setup needed.",
-            spec_badge,
-        )
-        lbl_spec_sub.setWordWrap(True)
-        lbl_spec_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        spec_layout.addWidget(lbl_spec_title)
-        spec_layout.addWidget(lbl_spec_sub)
-        ps_conn_layout.addWidget(spec_badge)
 
         layout.addWidget(self.pscam_card)
 
@@ -262,31 +241,32 @@ class UIVideoPageMixin:
 
     def _build_phone_cam_section(self, layout: QVBoxLayout):
         """Constructs Phone Camera (Wi-Fi WebApp QR Code) disconnected & connected views."""
-        # 2.5.1 Disconnected View (Status Balloon + QR Code Pairing Card)
+        # 2.5.1 Disconnected View (Compact Status Header + Clean Two-Column QR Pairing Card)
         self.phone_cam_disconnected_box = QWidget(self.page_video)
         ph_disc_layout = QVBoxLayout(self.phone_cam_disconnected_box)
         ph_disc_layout.setContentsMargins(0, 0, 0, 0)
-        ph_disc_layout.setSpacing(12)
+        ph_disc_layout.setSpacing(10)
 
         self.phone_cam_status_card = QFrame(self.phone_cam_disconnected_box)
         self.phone_cam_status_card.setProperty("class", "status_balloon")
         ph_bal_layout = QHBoxLayout(self.phone_cam_status_card)
-        ph_bal_layout.setContentsMargins(16, 14, 16, 14)
-        ph_bal_layout.setSpacing(14)
+        ph_bal_layout.setContentsMargins(16, 12, 16, 12)
+        ph_bal_layout.setSpacing(12)
 
         self.lbl_phone_cam_icon = QLabel(self.phone_cam_status_card)
         self.lbl_phone_cam_icon.setPixmap(self.pix_status_warn)
-        self.lbl_phone_cam_icon.setFixedSize(38, 38)
+        self.lbl_phone_cam_icon.setFixedSize(34, 34)
+        self.lbl_phone_cam_icon.setScaledContents(True)
         self.lbl_phone_cam_icon.setStyleSheet("background: transparent; border: none;")
         ph_bal_layout.addWidget(self.lbl_phone_cam_icon)
 
         ph_text_col = QVBoxLayout()
-        ph_text_col.setSpacing(2)
-        self.lbl_phone_cam_conn_title = QLabel("Phone Camera waiting for connection", self.phone_cam_status_card)
+        ph_text_col.setSpacing(1)
+        self.lbl_phone_cam_conn_title = QLabel("Waiting for Phone Camera", self.phone_cam_status_card)
         self.lbl_phone_cam_conn_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        self.lbl_phone_cam_info = QLabel("Scan the QR Code below with your Android or iOS camera on the same Wi-Fi network", self.phone_cam_status_card)
+        self.lbl_phone_cam_info = QLabel("Connect your iPhone or Android on the same Wi-Fi — no app install needed.", self.phone_cam_status_card)
         self.lbl_phone_cam_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -295,30 +275,28 @@ class UIVideoPageMixin:
         ph_bal_layout.addLayout(ph_text_col, stretch=1)
         ph_disc_layout.addWidget(self.phone_cam_status_card)
 
-        # QR Code & English Connection Instructions Card
+        # Clean Two-Zone QR Pairing Card
         self.phone_cam_qr_card = QFrame(self.phone_cam_disconnected_box)
         self.phone_cam_qr_card.setProperty("class", "card")
         qr_card_layout = QVBoxLayout(self.phone_cam_qr_card)
-        qr_card_layout.setContentsMargins(16, 14, 16, 14)
-        qr_card_layout.setSpacing(10)
-
-        lbl_qr_hdr = QLabel("Connect Phone Camera — No App Needed", self.phone_cam_qr_card)
-        lbl_qr_hdr.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        qr_card_layout.addWidget(lbl_qr_hdr)
+        qr_card_layout.setContentsMargins(18, 16, 18, 14)
+        qr_card_layout.setSpacing(14)
 
         qr_row = QHBoxLayout()
-        qr_row.setSpacing(16)
+        qr_row.setSpacing(18)
 
-        # Left: Crisp QR Code Box
+        # Left column: QR Code inside crisp framed card + subtle caption
+        qr_left_col = QVBoxLayout()
+        qr_left_col.setSpacing(6)
+        qr_left_col.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+
         self.qr_frame_box = QFrame(self.phone_cam_qr_card)
-        self.qr_frame_box.setFixedSize(172, 172)
+        self.qr_frame_box.setFixedSize(168, 168)
         self.qr_frame_box.setStyleSheet(f"""
             QFrame {{
                 background-color: #FFFFFF;
                 border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 12px;
+                border-radius: 14px;
             }}
         """)
         qr_box_layout = QVBoxLayout(self.qr_frame_box)
@@ -326,57 +304,44 @@ class UIVideoPageMixin:
         qr_box_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.lbl_phone_qr_img = QLabel(self.qr_frame_box)
-        self.lbl_phone_qr_img.setFixedSize(154, 154)
+        self.lbl_phone_qr_img.setFixedSize(150, 150)
         self.lbl_phone_qr_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_phone_qr_img.setStyleSheet("background: transparent; border: none;")
         qr_box_layout.addWidget(self.lbl_phone_qr_img)
-        qr_row.addWidget(self.qr_frame_box)
+        qr_left_col.addWidget(self.qr_frame_box)
 
-        # Right: Step-by-Step Instructions in English + URL Action Bar
+        lbl_qr_caption = QLabel("Scan with your phone", self.phone_cam_qr_card)
+        lbl_qr_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_qr_caption.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_dim']}; background: transparent; border: none;"
+        )
+        qr_left_col.addWidget(lbl_qr_caption)
+        qr_row.addLayout(qr_left_col)
+
+        # Right column: Clear numbered steps + Direct link bar
         instr_col = QVBoxLayout()
-        instr_col.setSpacing(8)
+        instr_col.setSpacing(10)
+
+        lbl_qr_hdr = QLabel("How to Connect", self.phone_cam_qr_card)
+        lbl_qr_hdr.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
+        instr_col.addWidget(lbl_qr_hdr)
 
         lbl_steps = QLabel(
-            "<b>1. Same Wi-Fi:</b> Connect your iPhone or Android to the same Wi-Fi network as this PC.<br>"
-            "<b>2. Scan the QR Code:</b> Point your phone's camera at the code (or open the link below).<br>"
-            "<b>3. Allow Camera:</b> Tap <b>Advanced → Proceed</b> if your browser asks, then allow camera access.<br>"
-            "<span style='color:#6E6E73;'>Page won't load? Click <b>Allow Firewall</b> below or pick another network address.</span>",
+            "<div style='line-height: 145%;'>"
+            "<b>1. Same Wi-Fi</b> — Join the same network as this PC.<br>"
+            "<b>2. Scan QR Code</b> — Point your phone camera here or open the link below.<br>"
+            "<b>3. Allow Camera</b> — Tap <b>Advanced → Proceed</b> if prompted, then grant camera access."
+            "</div>",
             self.phone_cam_qr_card
         )
         lbl_steps.setWordWrap(True)
         lbl_steps.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
         instr_col.addWidget(lbl_steps)
         instr_col.addStretch()
-
-        net_bar = QHBoxLayout()
-        net_bar.setSpacing(6)
-
-        self.cb_phone_cam_ip = QComboBox(self.phone_cam_qr_card)
-        self.cb_phone_cam_ip.setFixedHeight(30)
-        self.cb_phone_cam_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_phone_cam_ip.setMinimumContentsLength(14)
-        self.cb_phone_cam_ip.setMinimumWidth(120)
-        self.cb_phone_cam_ip.setMaximumWidth(215)
-        self.cb_phone_cam_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.cb_phone_cam_ip.view().setMinimumWidth(280)
-        self.cb_phone_cam_ip.setToolTip("Select the Wi-Fi or Ethernet LAN IP of this PC (avoid VPN/Virtual adapters)")
-        self.cb_phone_cam_ip.currentIndexChanged.connect(self._on_phone_cam_ip_changed)
-        net_bar.addWidget(self.cb_phone_cam_ip, stretch=1)
-
-        self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_qr_card)
-        self.btn_phone_firewall.setProperty("class", "btn_secondary")
-        self.btn_phone_firewall.setFixedHeight(30)
-        self.btn_phone_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_phone_firewall.setToolTip(
-            "Add a Windows Defender Firewall inbound rule for Phone Camera (Private & Public Wi-Fi) to fix ERR_CONNECTION_TIMED_OUT"
-        )
-        self.btn_phone_firewall.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_phone_firewall.clicked.connect(self._on_allow_phone_cam_firewall)
-        net_bar.addWidget(self.btn_phone_firewall)
-
-        instr_col.addLayout(net_bar)
 
         url_bar = QHBoxLayout()
         url_bar.setSpacing(6)
@@ -386,14 +351,14 @@ class UIVideoPageMixin:
         self.lbl_phone_cam_url.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.lbl_phone_cam_url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lbl_phone_cam_url.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: bold; color: {PALETTE['ps_blue']}; "
-            f"background-color: {PALETTE['blue_pastel']}; padding: 6px 10px; border-radius: 6px; border: none;"
+            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['ps_blue']}; "
+            f"background-color: {PALETTE['ps_blue_tint']}; padding: 7px 11px; border-radius: 9px; border: 1px solid #D7E7FF;"
         )
         url_bar.addWidget(self.lbl_phone_cam_url, stretch=1)
 
         self.btn_refresh_phone_qr = self._create_reload_button(
             self.phone_cam_qr_card,
-            "Refresh local IP and QR Code",
+            "Refresh link and QR Code",
             lambda: self._refresh_phone_cam_qr(rotate_token=True),
         )
         url_bar.addWidget(self.btn_refresh_phone_qr)
@@ -401,6 +366,46 @@ class UIVideoPageMixin:
         instr_col.addLayout(url_bar)
         qr_row.addLayout(instr_col, stretch=1)
         qr_card_layout.addLayout(qr_row)
+
+        # Subtle hairline divider + troubleshooting footer (Network IP + Firewall)
+        qr_sep = QFrame(self.phone_cam_qr_card)
+        qr_sep.setFrameShape(QFrame.Shape.HLine)
+        qr_sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        qr_card_layout.addWidget(qr_sep)
+
+        net_bar = QHBoxLayout()
+        net_bar.setSpacing(8)
+
+        lbl_net_help = QLabel("Can't connect?", self.phone_cam_qr_card)
+        lbl_net_help.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+        net_bar.addWidget(lbl_net_help)
+
+        self.cb_phone_cam_ip = QComboBox(self.phone_cam_qr_card)
+        self.cb_phone_cam_ip.setFixedHeight(30)
+        self.cb_phone_cam_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb_phone_cam_ip.setMinimumContentsLength(14)
+        self.cb_phone_cam_ip.setMinimumWidth(130)
+        self.cb_phone_cam_ip.setMaximumWidth(235)
+        self.cb_phone_cam_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cb_phone_cam_ip.view().setMinimumWidth(280)
+        self.cb_phone_cam_ip.setToolTip("Pick your PC's Wi-Fi or Ethernet address if your phone can't reach it")
+        self.cb_phone_cam_ip.currentIndexChanged.connect(self._on_phone_cam_ip_changed)
+        net_bar.addWidget(self.cb_phone_cam_ip, stretch=1)
+
+        self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_qr_card)
+        self.btn_phone_firewall.setProperty("class", "btn_secondary")
+        self.btn_phone_firewall.setFixedHeight(30)
+        self.btn_phone_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_phone_firewall.setToolTip(
+            "Allow Phone Camera through Windows Firewall if the page won't open on your phone"
+        )
+        self.btn_phone_firewall.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_phone_firewall.clicked.connect(self._on_allow_phone_cam_firewall)
+        net_bar.addWidget(self.btn_phone_firewall)
+
+        qr_card_layout.addLayout(net_bar)
 
         ph_disc_layout.addWidget(self.phone_cam_qr_card)
         layout.addWidget(self.phone_cam_disconnected_box)
