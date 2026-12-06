@@ -2136,6 +2136,169 @@ HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::OpenMultiSourceFrameReader(DWORD
 static CRITICAL_SECTION       g_globalCs;
 static bool                   g_globalCsInit = false;
 static LegacyKinectV2Sensor*  g_sensor = nullptr;
+static HMODULE                g_selfModule = nullptr;
+
+// =============================================================================
+// Host KERNEL32 IAT Hook: Redirects LoadLibrary/GetModuleHandle("Kinect20.dll")
+// directly to this module so Legacy Lab / Legacy 2018 unlock the Kinect option
+// even on Windows PCs WITHOUT Microsoft Kinect SDK v2.0 installed.
+// =============================================================================
+typedef HMODULE (WINAPI *PFN_LoadLibraryW)(LPCWSTR);
+typedef HMODULE (WINAPI *PFN_LoadLibraryA)(LPCSTR);
+typedef HMODULE (WINAPI *PFN_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+typedef HMODULE (WINAPI *PFN_LoadLibraryExA)(LPCSTR, HANDLE, DWORD);
+typedef HMODULE (WINAPI *PFN_GetModuleHandleW)(LPCWSTR);
+typedef HMODULE (WINAPI *PFN_GetModuleHandleA)(LPCSTR);
+typedef BOOL    (WINAPI *PFN_FreeLibrary)(HMODULE);
+
+static PFN_LoadLibraryW     g_origLoadLibraryW     = nullptr;
+static PFN_LoadLibraryA     g_origLoadLibraryA     = nullptr;
+static PFN_LoadLibraryExW   g_origLoadLibraryExW   = nullptr;
+static PFN_LoadLibraryExA   g_origLoadLibraryExA   = nullptr;
+static PFN_GetModuleHandleW g_origGetModuleHandleW = nullptr;
+static PFN_GetModuleHandleA g_origGetModuleHandleA = nullptr;
+static PFN_FreeLibrary      g_origFreeLibrary      = nullptr;
+
+static inline char toLowerAscii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+}
+
+static bool isSameAsciiIgnoreCase(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (toLowerAscii(*a) != toLowerAscii(*b)) return false;
+        ++a; ++b;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+static bool isKinect20NameA(LPCSTR path) {
+    if (!path || !*path) return false;
+    const char* base = path;
+    for (const char* p = path; *p; ++p) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    return isSameAsciiIgnoreCase(base, "kinect20.dll") || isSameAsciiIgnoreCase(base, "kinect20");
+}
+
+static bool isKinect20NameW(LPCWSTR path) {
+    if (!path || !*path) return false;
+    const wchar_t* base = path;
+    for (const wchar_t* p = path; *p; ++p) {
+        if (*p == L'\\' || *p == L'/') base = p + 1;
+    }
+    char buf[32];
+    int i = 0;
+    while (base[i] && i < 31) {
+        if (base[i] > 127) return false;
+        buf[i] = static_cast<char>(base[i]);
+        ++i;
+    }
+    if (base[i] != L'\0') return false;
+    buf[i] = '\0';
+    return isSameAsciiIgnoreCase(buf, "kinect20.dll") || isSameAsciiIgnoreCase(buf, "kinect20");
+}
+
+static HMODULE WINAPI Hook_LoadLibraryW(LPCWSTR lpLibFileName) {
+    if (g_selfModule && isKinect20NameW(lpLibFileName)) return g_selfModule;
+    return g_origLoadLibraryW ? g_origLoadLibraryW(lpLibFileName) : nullptr;
+}
+
+static HMODULE WINAPI Hook_LoadLibraryA(LPCSTR lpLibFileName) {
+    if (g_selfModule && isKinect20NameA(lpLibFileName)) return g_selfModule;
+    return g_origLoadLibraryA ? g_origLoadLibraryA(lpLibFileName) : nullptr;
+}
+
+static HMODULE WINAPI Hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
+    if (g_selfModule && isKinect20NameW(lpLibFileName)) return g_selfModule;
+    return g_origLoadLibraryExW ? g_origLoadLibraryExW(lpLibFileName, hFile, dwFlags) : nullptr;
+}
+
+static HMODULE WINAPI Hook_LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
+    if (g_selfModule && isKinect20NameA(lpLibFileName)) return g_selfModule;
+    return g_origLoadLibraryExA ? g_origLoadLibraryExA(lpLibFileName, hFile, dwFlags) : nullptr;
+}
+
+static HMODULE WINAPI Hook_GetModuleHandleW(LPCWSTR lpModuleName) {
+    if (g_selfModule && isKinect20NameW(lpModuleName)) return g_selfModule;
+    return g_origGetModuleHandleW ? g_origGetModuleHandleW(lpModuleName) : nullptr;
+}
+
+static HMODULE WINAPI Hook_GetModuleHandleA(LPCSTR lpModuleName) {
+    if (g_selfModule && isKinect20NameA(lpModuleName)) return g_selfModule;
+    return g_origGetModuleHandleA ? g_origGetModuleHandleA(lpModuleName) : nullptr;
+}
+
+static BOOL WINAPI Hook_FreeLibrary(HMODULE hLibModule) {
+    if (g_selfModule && hLibModule == g_selfModule) return TRUE;
+    return g_origFreeLibrary ? g_origFreeLibrary(hLibModule) : FALSE;
+}
+
+struct K2IatHookEntry {
+    const char* funcName;
+    void*       hookFn;
+    void**      origSlot;
+};
+
+static K2IatHookEntry g_k2KernelHooks[] = {
+    { "LoadLibraryW",     (void*)&Hook_LoadLibraryW,     (void**)&g_origLoadLibraryW },
+    { "LoadLibraryA",     (void*)&Hook_LoadLibraryA,     (void**)&g_origLoadLibraryA },
+    { "LoadLibraryExW",   (void*)&Hook_LoadLibraryExW,   (void**)&g_origLoadLibraryExW },
+    { "LoadLibraryExA",   (void*)&Hook_LoadLibraryExA,   (void**)&g_origLoadLibraryExA },
+    { "GetModuleHandleW", (void*)&Hook_GetModuleHandleW, (void**)&g_origGetModuleHandleW },
+    { "GetModuleHandleA", (void*)&Hook_GetModuleHandleA, (void**)&g_origGetModuleHandleA },
+    { "FreeLibrary",      (void*)&Hook_FreeLibrary,      (void**)&g_origFreeLibrary },
+};
+
+static LONG installHostKinect20LoaderHooks() {
+    HMODULE hExe = GetModuleHandleW(nullptr);
+    if (!hExe) return 0;
+
+    uint8_t* base = reinterpret_cast<uint8_t*>(hExe);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+
+    IMAGE_DATA_DIRECTORY impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (impDir.VirtualAddress == 0 || impDir.Size == 0) return 0;
+
+    auto* desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + impDir.VirtualAddress);
+    LONG patched = 0;
+
+    for (; desc->Name != 0; ++desc) {
+        const char* dllName = reinterpret_cast<const char*>(base + desc->Name);
+        if (!dllName || !isSameAsciiIgnoreCase(dllName, "kernel32.dll")) continue;
+        if (desc->OriginalFirstThunk == 0 || desc->FirstThunk == 0) continue;
+
+        auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->OriginalFirstThunk);
+        auto* iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
+
+        for (; origThunk->u1.AddressOfData != 0; ++origThunk, ++iatThunk) {
+            if (IMAGE_SNAP_BY_ORDINAL(origThunk->u1.Ordinal)) continue;
+            auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + origThunk->u1.AddressOfData);
+            const char* fnName = reinterpret_cast<const char*>(byName->Name);
+
+            for (size_t h = 0; h < sizeof(g_k2KernelHooks) / sizeof(g_k2KernelHooks[0]); ++h) {
+                if (strcmp(fnName, g_k2KernelHooks[h].funcName) == 0) {
+                    void** slotPtr = reinterpret_cast<void**>(&iatThunk->u1.Function);
+                    if (*slotPtr == g_k2KernelHooks[h].hookFn) break;
+                    DWORD oldProt = 0;
+                    if (VirtualProtect(slotPtr, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+                        *g_k2KernelHooks[h].origSlot = *slotPtr;
+                        MemoryBarrier();
+                        InterlockedExchangePointer(slotPtr, g_k2KernelHooks[h].hookFn);
+                        VirtualProtect(slotPtr, sizeof(void*), oldProt, &oldProt);
+                        ++patched;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    return patched;
+}
 
 static LegacyKinectV2Sensor* getSensorSingleton() {
     EnterCriticalSection(&g_globalCs);
@@ -2157,9 +2320,20 @@ extern "C" __declspec(dllexport) HRESULT WINAPI GetDefaultKinectSensor(IKinectSe
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
+        g_selfModule = hinstDLL;
         if (!g_globalCsInit) {
             InitializeCriticalSection(&g_globalCs);
             g_globalCsInit = true;
+        }
+        // Redirect host KERNEL32 LoadLibrary/GetModuleHandle("Kinect20.dll") to this module
+        // and pin this DLL while IAT hooks point into it (prevents unload UAF).
+        if (installHostKinect20LoaderHooks() > 0) {
+            HMODULE hPinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&DllMain),
+                &hPinned
+            );
         }
     } else if (fdwReason == DLL_PROCESS_DETACH) {
         // Never acquire critical sections or wait on threads under OS Loader Lock
