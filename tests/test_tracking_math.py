@@ -3357,8 +3357,31 @@ class TestTrackingMath(unittest.TestCase):
                 "assert vcall(bifr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bifr, ctypes.byref(bif)) == 0\n"
                 "cap = ctypes.c_uint32(0); bptr = ctypes.c_void_p()\n"
                 "assert vcall(bif, 4, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p))(bif, ctypes.byref(cap), ctypes.byref(bptr)) == 0\n"
+                "class CameraSpacePoint(ctypes.Structure):\n"
+                "    _fields_ = [('X', ctypes.c_float), ('Y', ctypes.c_float), ('Z', ctypes.c_float)]\n"
+                "class ColorSpacePoint(ctypes.Structure):\n"
+                "    _fields_ = [('X', ctypes.c_float), ('Y', ctypes.c_float)]\n"
+                "cm = ctypes.c_void_p()\n"
+                "assert vcall(s, 18, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(cm)) == 0\n"
+                "clp = ColorSpacePoint()\n"
+                "assert vcall(cm, 7, ctypes.c_long, CameraSpacePoint, ctypes.POINTER(ColorSpacePoint))(cm, CameraSpacePoint(j_arr[3].X, j_arr[3].Y, j_arr[3].Z), ctypes.byref(clp)) == 0\n"
+                "cfs = ctypes.c_void_p(); cfr = ctypes.c_void_p(); cf = ctypes.c_void_p()\n"
+                "assert vcall(s, 10, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(cfs)) == 0\n"
+                "assert vcall(cfs, 7, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(cfs, ctypes.byref(cfr)) == 0\n"
+                "assert vcall(cfr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(cfr, ctypes.byref(cf)) == 0\n"
+                "buf1080 = (ctypes.c_ubyte * (1920 * 1080 * 4))()\n"
+                "hr_col = vcall(cf, 7, ctypes.c_long, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int32)(cf, 1920 * 1080 * 4, buf1080, 3)\n"
+                "irs = ctypes.c_void_p(); irr = ctypes.c_void_p(); irf = ctypes.c_void_p()\n"
+                "assert vcall(s, 14, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(irs)) == 0\n"
+                "assert vcall(irs, 7, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(irs, ctypes.byref(irr)) == 0\n"
+                "assert vcall(irr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(irr, ctypes.byref(irf)) == 0\n"
+                "ir_cap = ctypes.c_uint32(0); ir_ptr = ctypes.c_void_p()\n"
+                "assert vcall(irf, 4, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_void_p))(irf, ctypes.byref(ir_cap), ctypes.byref(ir_ptr)) == 0\n"
                 "qnorm = math.sqrt(o_arr[11].x**2 + o_arr[11].y**2 + o_arr[11].z**2 + o_arr[11].w**2)\n"
-                "out = {'avail': avail.value, 'hr_dup': hr_dup, 'ts': ts.value, 'head_y': round(j_arr[3].Y, 3), 'hr_x': round(j_arr[11].X, 3), 'tip_type': j_arr[23].JointType, 'thumb_type': j_arr[24].JointType, 'tip_state': j_arr[23].TrackingState, 'qnorm': round(qnorm, 4), 'bi_cap': cap.value}\n"
+                "out = {'avail': avail.value, 'hr_dup': hr_dup, 'ts': ts.value, 'head_y': round(j_arr[3].Y, 3), 'hr_x': round(j_arr[11].X, 3), 'tip_type': j_arr[23].JointType, 'thumb_type': j_arr[24].JointType, 'tip_state': j_arr[23].TrackingState, 'qnorm': round(qnorm, 4), 'bi_cap': cap.value, 'ir_cap': ir_cap.value, 'col_x': round(clp.X, 1), 'col_y': round(clp.Y, 1), 'hr_col': hr_col}\n"
+                "vcall(irf, 2, ctypes.c_ulong)(irf); vcall(irr, 2, ctypes.c_ulong)(irr); vcall(irs, 2, ctypes.c_ulong)(irs)\n"
+                "vcall(cf, 2, ctypes.c_ulong)(cf); vcall(cfr, 2, ctypes.c_ulong)(cfr); vcall(cfs, 2, ctypes.c_ulong)(cfs)\n"
+                "vcall(cm, 2, ctypes.c_ulong)(cm)\n"
                 "vcall(bif, 2, ctypes.c_ulong)(bif); vcall(bifr, 2, ctypes.c_ulong)(bifr); vcall(bifs, 2, ctypes.c_ulong)(bifs)\n"
                 "for b in bodies:\n"
                 "    if b: vcall(b, 2, ctypes.c_ulong)(b)\n"
@@ -3373,13 +3396,18 @@ class TestTrackingMath(unittest.TestCase):
             self.assertEqual(res["avail"], 1)
             self.assertEqual(res["hr_dup"], 0x8000000A, "Immediate 2nd poll must return E_PENDING (30 Hz pacer)")
             self.assertGreater(res["ts"], 0)
-            self.assertAlmostEqual(res["head_y"], 1.65, delta=0.01)
+            self.assertAlmostEqual(res["head_y"], 0.65, delta=0.01)
             self.assertAlmostEqual(res["hr_x"], 0.45, delta=0.01)
             self.assertEqual(res["tip_type"], 23)
             self.assertEqual(res["thumb_type"], 24)
             self.assertEqual(res["tip_state"], 2, "Durango HandTipRight must be TrackingState_Tracked (2)")
             self.assertAlmostEqual(res["qnorm"], 1.0, delta=0.01)
             self.assertEqual(res["bi_cap"], 512 * 424)
+            self.assertEqual(res["ir_cap"], 512 * 424)
+            self.assertEqual(res["hr_col"], 0, "1920x1080 BGRA CopyConvertedFrameDataToArray must succeed")
+            self.assertAlmostEqual(res["col_x"], 1050.0, delta=2.0)
+            self.assertGreater(res["col_y"], 150.0)
+            self.assertLess(res["col_y"], 450.0)
         finally:
             b25.close()
 

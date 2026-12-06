@@ -41,10 +41,14 @@ static constexpr int K2_DEPTH_W      = 512;
 static constexpr int K2_DEPTH_H      = 424;
 static constexpr int K2_DEPTH_PIXELS = K2_DEPTH_W * K2_DEPTH_H;
 
-// Native Kinect v2 Color dimensions reported to caller (fast 640x480 matching IPC BGRA)
-static constexpr int K2_COLOR_W      = 640;
-static constexpr int K2_COLOR_H      = 480;
-static constexpr int K2_COLOR_PIXELS = K2_COLOR_W * K2_COLOR_H;
+// Native Kinect v2 Color dimensions (strict 1920x1080 as expected by Legacy Lab UbiArt ColorFrame)
+static constexpr int K2_COLOR_W          = 1920;
+static constexpr int K2_COLOR_H          = 1080;
+static constexpr int K2_COLOR_PIXELS     = K2_COLOR_W * K2_COLOR_H;
+static constexpr int K2_COLOR_BGRA_BYTES = K2_COLOR_PIXELS * 4;
+
+// Canonical Kinect v2 camera-space vertical origin offset relative to Kinect v1 floor-based hip_height=1.0m
+static constexpr float K2_Y_ORIGIN_OFFSET = 1.0f;
 
 #pragma pack(push, 1)
 struct SharedJoint {
@@ -365,7 +369,9 @@ public:
         for (int j = 0; j < JointType_Count; ++j) {
             m_joints[j].JointType = static_cast<JointType>(j);
             float z = (slot.joints[j].z > 0.2f) ? slot.joints[j].z : baseZ;
-            m_joints[j].Position = {slot.joints[j].x, slot.joints[j].y, z};
+            // Convert floor-anchored Kinect v1 Y (Hip=+1.0m, Head=+1.75m) to canonical Kinect v2
+            // camera-centered Y (Hip=0.0m, Head=+0.75m, Foot=-0.90m) so CoordinateMapper & FloorClipPlane align 1:1.
+            m_joints[j].Position = {slot.joints[j].x, slot.joints[j].y - K2_Y_ORIGIN_OFFSET, z};
             m_joints[j].TrackingState = confToTrackingState(slot.joints[j].conf);
             m_orients[j].JointType = static_cast<JointType>(j);
             m_orients[j].Orientation = {
@@ -441,10 +447,12 @@ public:
     static constexpr float DEPTH_CX = 256.0f;
     static constexpr float DEPTH_CY = 212.0f;
 
-    static constexpr float COLOR_FX = 525.0f;
-    static constexpr float COLOR_FY = 525.0f;
-    static constexpr float COLOR_CX = 320.0f;
-    static constexpr float COLOR_CY = 240.0f;
+    // Kinect v2 1920x1080 RGB camera intrinsics calibrated to 640x480 -> 1920x1080 upscale
+    // Includes PS4 Camera right-eye horizontal centering (+90px) and vertical face centering (+65px)
+    static constexpr float COLOR_FX = 1081.37f;
+    static constexpr float COLOR_FY = 900.0f;
+    static constexpr float COLOR_CX = 1050.0f;
+    static constexpr float COLOR_CY = 605.0f;
 
     HRESULT STDMETHODCALLTYPE SubscribeCoordinateMappingChanged(WAITABLE_HANDLE* h) override {
         if (!h) return E_POINTER; *h = reinterpret_cast<WAITABLE_HANDLE>(CreateEventW(nullptr, FALSE, FALSE, nullptr)); return S_OK;
@@ -623,7 +631,9 @@ public:
 
     HRESULT STDMETHODCALLTYPE get_FloorClipPlane(Vector4* p) override {
         if (!p) return E_POINTER;
-        *p = {0.0f, 1.0f, 0.0f, m_floorY};
+        // Canonical Kinect v2 floor plane: 0*x + 1*y + 0*z + D = 0 => floor at y = -D (~-1.05m below camera center)
+        float d = (m_floorY >= 0.50f && m_floorY <= 1.60f) ? (m_floorY + 0.15f) : 1.05f;
+        *p = {0.0f, 1.0f, 0.0f, d};
         return S_OK;
     }
 
@@ -760,6 +770,75 @@ private:
     UINT16*            m_buf = nullptr;
 };
 
+class LegacyInfraredFrame final : public ComBase<IInfraredFrame> {
+public:
+    LegacyInfraredFrame(
+        IInfraredFrameSource* src, TIMESPAN relTime,
+        const uint8_t* bgra640x480, const uint8_t* mask320x240, bool isV2, bool tracked
+    ) : m_src(src), m_relTime(relTime) {
+        if (m_src) m_src->AddRef();
+        m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (m_buf) {
+            if (!tracked || !mask320x240) {
+                memset(m_buf, 0, K2_DEPTH_PIXELS * sizeof(UINT16));
+            } else {
+                for (int y = 0; y < K2_DEPTH_H; ++y) {
+                    int my = (y * IPC_MASK_H) / K2_DEPTH_H;
+                    const uint8_t* mrow = mask320x240 + my * IPC_MASK_W;
+                    const uint8_t* crow = bgra640x480 ? (bgra640x480 + ((y * IPC_COLOR_H) / K2_DEPTH_H) * IPC_COLOR_W * 4) : nullptr;
+                    UINT16* drow = m_buf + y * K2_DEPTH_W;
+                    for (int x = 0; x < K2_DEPTH_W; ++x) {
+                        int mx = (x * IPC_MASK_W) / K2_DEPTH_W;
+                        uint8_t m = mrow[mx];
+                        bool fg = isV2 ? (m >= 1 && m <= 6) : (m >= 0x40);
+                        if (fg) {
+                            unsigned int luma = 180u;
+                            if (crow) {
+                                int cx = ((x * IPC_COLOR_W) / K2_DEPTH_W) * 4;
+                                luma = (29u * crow[cx + 0] + 150u * crow[cx + 1] + 77u * crow[cx + 2]) >> 8;
+                            }
+                            // Bright Kinect v2 16-bit IR luminance (28,000..64,975) so ps_mumo_silhouette glows crisply
+                            drow[x] = static_cast<UINT16>(28000u + luma * 145u);
+                        } else {
+                            drow[x] = 0u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ~LegacyInfraredFrame() override {
+        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_src) m_src->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE CopyFrameDataToArray(UINT cap, UINT16* dst) override {
+        if (!dst) return E_POINTER;
+        if (!m_buf || cap < static_cast<UINT>(K2_DEPTH_PIXELS)) return E_INVALIDARG;
+        memcpy(dst, m_buf, K2_DEPTH_PIXELS * sizeof(UINT16));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AccessUnderlyingBuffer(UINT* cap, UINT16** buf) override {
+        if (!cap || !buf) return E_POINTER;
+        *cap = K2_DEPTH_PIXELS; *buf = m_buf;
+        return m_buf ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER;
+        *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 2);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_RelativeTime(TIMESPAN* t) override { if (!t) return E_POINTER; *t = m_relTime; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_InfraredFrameSource(IInfraredFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+
+private:
+    IInfraredFrameSource* m_src;
+    TIMESPAN              m_relTime;
+    UINT16*               m_buf = nullptr;
+};
+
 class LegacyColorFrame final : public ComBase<IColorFrame> {
 public:
     LegacyColorFrame(IColorFrameSource* src, TIMESPAN relTime, const uint8_t* bgra640x480)
@@ -772,6 +851,7 @@ public:
         }
     }
     ~LegacyColorFrame() override {
+        if (m_fullBuf) VirtualFree(m_fullBuf, 0, MEM_RELEASE);
         if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
         if (m_src) m_src->Release();
     }
@@ -785,50 +865,66 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE CopyRawFrameDataToArray(UINT cap, BYTE* dst) override {
-        if (!dst) return E_POINTER;
-        if (!m_buf || cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
-        memcpy(dst, m_buf, IPC_BGRA_BYTES);
-        return S_OK;
+        if (!dst || !m_buf) return E_POINTER;
+        if (cap >= static_cast<UINT>(K2_COLOR_BGRA_BYTES)) {
+            upscaleBgra640x480To1920x1080(m_buf, dst);
+            return S_OK;
+        }
+        if (cap >= static_cast<UINT>(IPC_BGRA_BYTES)) {
+            memcpy(dst, m_buf, IPC_BGRA_BYTES);
+            return S_OK;
+        }
+        return E_INVALIDARG;
     }
     HRESULT STDMETHODCALLTYPE AccessRawUnderlyingBuffer(UINT* cap, BYTE** buf) override {
         if (!cap || !buf) return E_POINTER;
-        *cap = IPC_BGRA_BYTES; *buf = m_buf;
-        return m_buf ? S_OK : E_OUTOFMEMORY;
+        if (!ensureFullBuf()) return E_OUTOFMEMORY;
+        *cap = K2_COLOR_BGRA_BYTES;
+        *buf = m_fullBuf;
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE CopyConvertedFrameDataToArray(UINT cap, BYTE* dst, ColorImageFormat fmt) override {
         if (!dst || !m_buf) return E_POINTER;
         if (fmt == ColorImageFormat_Bgra) {
-            if (cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
-            memcpy(dst, m_buf, IPC_BGRA_BYTES);
-            return S_OK;
+            if (cap >= static_cast<UINT>(K2_COLOR_BGRA_BYTES)) {
+                upscaleBgra640x480To1920x1080(m_buf, dst);
+                return S_OK;
+            }
+            if (cap >= static_cast<UINT>(IPC_BGRA_BYTES)) {
+                memcpy(dst, m_buf, IPC_BGRA_BYTES);
+                return S_OK;
+            }
+            return E_INVALIDARG;
         }
         if (fmt == ColorImageFormat_Rgba) {
-            if (cap < static_cast<UINT>(IPC_BGRA_BYTES)) return E_INVALIDARG;
-            for (int i = 0; i < IPC_BGRA_BYTES; i += 4) {
-                dst[i + 0] = m_buf[i + 2];
-                dst[i + 1] = m_buf[i + 1];
-                dst[i + 2] = m_buf[i + 0];
-                dst[i + 3] = m_buf[i + 3];
+            if (cap >= static_cast<UINT>(K2_COLOR_BGRA_BYTES)) {
+                upscaleBgra640x480ToRgba1920x1080(m_buf, dst);
+                return S_OK;
             }
-            return S_OK;
+            if (cap >= static_cast<UINT>(IPC_BGRA_BYTES)) {
+                for (int i = 0; i < IPC_BGRA_BYTES; i += 4) {
+                    dst[i + 0] = m_buf[i + 2];
+                    dst[i + 1] = m_buf[i + 1];
+                    dst[i + 2] = m_buf[i + 0];
+                    dst[i + 3] = m_buf[i + 3];
+                }
+                return S_OK;
+            }
+            return E_INVALIDARG;
         }
         if (fmt == ColorImageFormat_Yuy2) {
-            UINT need = K2_COLOR_PIXELS * 2;
-            if (cap < need) return E_INVALIDARG;
-            for (int i = 0; i < K2_COLOR_PIXELS; i += 2) {
-                int b0 = m_buf[i * 4 + 0], g0 = m_buf[i * 4 + 1], r0 = m_buf[i * 4 + 2];
-                int b1 = m_buf[i * 4 + 4], g1 = m_buf[i * 4 + 5], r1 = m_buf[i * 4 + 6];
-                int y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16;
-                int y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16;
-                int r = (r0 + r1) >> 1, g = (g0 + g1) >> 1, b = (b0 + b1) >> 1;
-                int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                dst[i * 2 + 0] = static_cast<BYTE>(y0 < 0 ? 0 : (y0 > 255 ? 255 : y0));
-                dst[i * 2 + 1] = static_cast<BYTE>(u  < 0 ? 0 : (u  > 255 ? 255 : u));
-                dst[i * 2 + 2] = static_cast<BYTE>(y1 < 0 ? 0 : (y1 > 255 ? 255 : y1));
-                dst[i * 2 + 3] = static_cast<BYTE>(v  < 0 ? 0 : (v  > 255 ? 255 : v));
+            UINT needFull = static_cast<UINT>(K2_COLOR_PIXELS) * 2u;
+            if (cap >= needFull) {
+                if (!ensureFullBuf()) return E_OUTOFMEMORY;
+                convertBgraToYuy2(m_fullBuf, dst, K2_COLOR_PIXELS);
+                return S_OK;
             }
-            return S_OK;
+            UINT needSmall = static_cast<UINT>(IPC_COLOR_W * IPC_COLOR_H) * 2u;
+            if (cap >= needSmall) {
+                convertBgraToYuy2(m_buf, dst, IPC_COLOR_W * IPC_COLOR_H);
+                return S_OK;
+            }
+            return E_INVALIDARG;
         }
         return E_NOTIMPL;
     }
@@ -847,9 +943,88 @@ public:
     }
 
 private:
+    static void upscaleBgra640x480To1920x1080(const uint8_t* src640, uint8_t* dst1920) {
+        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src640);
+        uint32_t* d32 = reinterpret_cast<uint32_t*>(dst1920);
+        int lastSy = -1;
+        const uint32_t* lastRow = nullptr;
+        for (int dy = 0; dy < K2_COLOR_H; ++dy) {
+            int sy = (dy * IPC_COLOR_H) / K2_COLOR_H;
+            uint32_t* drow = d32 + dy * K2_COLOR_W;
+            if (sy == lastSy && lastRow) {
+                memcpy(drow, lastRow, K2_COLOR_W * 4);
+                continue;
+            }
+            const uint32_t* srow = s32 + sy * IPC_COLOR_W;
+            for (int sx = 0; sx < IPC_COLOR_W; ++sx) {
+                uint32_t px = srow[sx];
+                int dx = sx * 3;
+                drow[dx + 0] = px;
+                drow[dx + 1] = px;
+                drow[dx + 2] = px;
+            }
+            lastSy = sy;
+            lastRow = drow;
+        }
+    }
+
+    static void upscaleBgra640x480ToRgba1920x1080(const uint8_t* src640, uint8_t* dst1920) {
+        uint32_t* d32 = reinterpret_cast<uint32_t*>(dst1920);
+        int lastSy = -1;
+        const uint32_t* lastRow = nullptr;
+        for (int dy = 0; dy < K2_COLOR_H; ++dy) {
+            int sy = (dy * IPC_COLOR_H) / K2_COLOR_H;
+            uint32_t* drow = d32 + dy * K2_COLOR_W;
+            if (sy == lastSy && lastRow) {
+                memcpy(drow, lastRow, K2_COLOR_W * 4);
+                continue;
+            }
+            const uint8_t* srow = src640 + sy * IPC_COLOR_W * 4;
+            for (int sx = 0; sx < IPC_COLOR_W; ++sx) {
+                uint32_t b = srow[sx * 4 + 0];
+                uint32_t g = srow[sx * 4 + 1];
+                uint32_t r = srow[sx * 4 + 2];
+                uint32_t a = srow[sx * 4 + 3];
+                uint32_t px = r | (g << 8) | (b << 16) | (a << 24);
+                int dx = sx * 3;
+                drow[dx + 0] = px;
+                drow[dx + 1] = px;
+                drow[dx + 2] = px;
+            }
+            lastSy = sy;
+            lastRow = drow;
+        }
+    }
+
+    static void convertBgraToYuy2(const uint8_t* bgra, uint8_t* dst, int pixels) {
+        for (int i = 0; i < pixels; i += 2) {
+            int b0 = bgra[i * 4 + 0], g0 = bgra[i * 4 + 1], r0 = bgra[i * 4 + 2];
+            int b1 = bgra[i * 4 + 4], g1 = bgra[i * 4 + 5], r1 = bgra[i * 4 + 6];
+            int y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16;
+            int y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16;
+            int r = (r0 + r1) >> 1, g = (g0 + g1) >> 1, b = (b0 + b1) >> 1;
+            int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+            int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            dst[i * 2 + 0] = static_cast<BYTE>(y0 < 0 ? 0 : (y0 > 255 ? 255 : y0));
+            dst[i * 2 + 1] = static_cast<BYTE>(u  < 0 ? 0 : (u  > 255 ? 255 : u));
+            dst[i * 2 + 2] = static_cast<BYTE>(y1 < 0 ? 0 : (y1 > 255 ? 255 : y1));
+            dst[i * 2 + 3] = static_cast<BYTE>(v  < 0 ? 0 : (v  > 255 ? 255 : v));
+        }
+    }
+
+    bool ensureFullBuf() {
+        if (m_fullBuf) return true;
+        if (!m_buf) return false;
+        m_fullBuf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_COLOR_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!m_fullBuf) return false;
+        upscaleBgra640x480To1920x1080(m_buf, m_fullBuf);
+        return true;
+    }
+
     IColorFrameSource* m_src;
     TIMESPAN           m_relTime;
     BYTE*              m_buf = nullptr;
+    BYTE*              m_fullBuf = nullptr;
 };
 
 // ============================================================================
@@ -889,18 +1064,20 @@ private:
 
 class LegacyMultiSourceFrame final : public ComBase<IMultiSourceFrame> {
 public:
-    LegacyMultiSourceFrame(IColorFrame* cf, IDepthFrame* df, IBodyFrame* bf, IBodyIndexFrame* bif, TIMESPAN t)
-        : m_cf(cf), m_df(df), m_bf(bf), m_bif(bif), m_time(t) {
+    LegacyMultiSourceFrame(IColorFrame* cf, IDepthFrame* df, IBodyFrame* bf, IBodyIndexFrame* bif, IInfraredFrame* irf, TIMESPAN t)
+        : m_cf(cf), m_df(df), m_bf(bf), m_bif(bif), m_irf(irf), m_time(t) {
         if (m_cf) m_cf->AddRef();
         if (m_df) m_df->AddRef();
         if (m_bf) m_bf->AddRef();
         if (m_bif) m_bif->AddRef();
+        if (m_irf) m_irf->AddRef();
     }
     ~LegacyMultiSourceFrame() override {
         if (m_cf) m_cf->Release();
         if (m_df) m_df->Release();
         if (m_bf) m_bf->Release();
         if (m_bif) m_bif->Release();
+        if (m_irf) m_irf->Release();
     }
     HRESULT STDMETHODCALLTYPE get_ColorFrameReference(IColorFrameReference** out) override {
         if (!out) return E_POINTER;
@@ -923,7 +1100,9 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_InfraredFrameReference(IInfraredFrameReference** out) override {
-        if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL;
+        if (!out) return E_POINTER;
+        *out = new SimpleFrameRef<IInfraredFrameReference, IInfraredFrame>(m_irf, m_time);
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_LongExposureInfraredFrameReference(ILongExposureInfraredFrameReference** out) override {
         if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL;
@@ -933,6 +1112,7 @@ private:
     IDepthFrame*     m_df;
     IBodyFrame*      m_bf;
     IBodyIndexFrame* m_bif;
+    IInfraredFrame*  m_irf;
     TIMESPAN         m_time;
 };
 
@@ -1033,6 +1213,7 @@ public:
         m_bodyIdxEvents.closeAll(&m_cs);
         m_depthEvents.closeAll(&m_cs);
         m_colorEvents.closeAll(&m_cs);
+        m_irEvents.closeAll(&m_cs);
         m_multiEvents.closeAll(&m_cs);
 
         EnterCriticalSection(&m_cs);
@@ -1052,7 +1233,7 @@ public:
     HRESULT STDMETHODCALLTYPE get_DepthFrameSource(IDepthFrameSource** out) override;
     HRESULT STDMETHODCALLTYPE get_BodyFrameSource(IBodyFrameSource** out) override;
     HRESULT STDMETHODCALLTYPE get_BodyIndexFrameSource(IBodyIndexFrameSource** out) override;
-    HRESULT STDMETHODCALLTYPE get_InfraredFrameSource(IInfraredFrameSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_InfraredFrameSource(IInfraredFrameSource** out) override;
     HRESULT STDMETHODCALLTYPE get_LongExposureInfraredFrameSource(ILongExposureInfraredFrameSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE get_AudioSource(IAudioSource** out) override { if (out) *out = nullptr; return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE OpenMultiSourceFrameReader(DWORD types, IMultiSourceFrameReader** out) override;
@@ -1092,8 +1273,19 @@ public:
             mask = buf.hdr.tracked_mask;
             floorY = buf.hdr.floor_y;
             resolveCoherentBody25(buf.hdr.seq, buf.hdr.timestamp_ms, mask, buf.slots, resolved);
-            if ((mask & 1u) && resolved[0].joints[0].z > 0.3f) {
-                m_lastDepthMm = static_cast<UINT16>(clampf(resolved[0].joints[0].z * 1000.0f, 600.0f, 4200.0f));
+            if (mask & 1u) {
+                float minZ = 10.0f, maxZ = 0.0f;
+                for (int j = 0; j < 25; ++j) {
+                    float z = resolved[0].joints[j].z;
+                    if (z > 0.3f && z < 6.0f) {
+                        if (z < minZ) minZ = z;
+                        if (z > maxZ) maxZ = z;
+                    }
+                }
+                float midZ = (maxZ >= minZ) ? (0.5f * (minZ + maxZ)) : resolved[0].joints[0].z;
+                if (midZ > 0.3f) {
+                    m_lastDepthMm = static_cast<UINT16>(clampf(midZ * 1000.0f, 600.0f, 4200.0f));
+                }
             }
         } else {
             m_hasLastPose[0] = m_hasLastPose[1] = false;
@@ -1145,12 +1337,30 @@ public:
         return f;
     }
 
+    IInfraredFrame* acquireInfraredFrame(IInfraredFrameSource* src, LONG tick) {
+        ImageHeader hdr{};
+        bool isV2 = false;
+        bool ok = false;
+        EnterCriticalSection(&m_cs);
+        if (m_tmpMask) {
+            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, m_tmpBgra, m_tmpMask);
+            if (ok) isV2 = true;
+            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, m_tmpBgra, m_tmpMask);
+        }
+        IInfraredFrame* f = new LegacyInfraredFrame(
+            src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr, ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0
+        );
+        LeaveCriticalSection(&m_cs);
+        return f;
+    }
+
     CRITICAL_SECTION* cs() { return &m_cs; }
     EventSlotList m_availEvents;
     EventSlotList m_bodyEvents;
     EventSlotList m_bodyIdxEvents;
     EventSlotList m_depthEvents;
     EventSlotList m_colorEvents;
+    EventSlotList m_irEvents;
     EventSlotList m_multiEvents;
 
 private:
@@ -1251,6 +1461,7 @@ private:
             self->m_bodyIdxEvents.signalAll(&self->m_cs);
             self->m_depthEvents.signalAll(&self->m_cs);
             self->m_colorEvents.signalAll(&self->m_cs);
+            self->m_irEvents.signalAll(&self->m_cs);
             self->m_multiEvents.signalAll(&self->m_cs);
         }
         timeEndPeriod(1);
@@ -1574,6 +1785,74 @@ private:
     LegacyKinectV2Sensor* m_sensor;
 };
 
+class LegacyInfraredFrameReader final : public ComBase<IInfraredFrameReader> {
+public:
+    LegacyInfraredFrameReader(LegacyKinectV2Sensor* sensor, IInfraredFrameSource* src) : m_sensor(sensor), m_src(src) {
+        if (m_sensor) m_sensor->AddRef(); if (m_src) m_src->AddRef();
+    }
+    ~LegacyInfraredFrameReader() override { if (m_src) m_src->Release(); if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameArrived(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_irEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameArrived(WAITABLE_HANDLE h) override {
+        m_sensor->m_irEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameArrivedEventData(WAITABLE_HANDLE, IInfraredFrameArrivedEventArgs** out) override {
+        if (!out) return E_POINTER;
+        LONG tk = m_sensor->currentTick();
+        IInfraredFrame* f = m_sensor->acquireInfraredFrame(m_src, tk);
+        auto* ref = new SimpleFrameRef<IInfraredFrameReference, IInfraredFrame>(f, m_sensor->tickToRelativeTime(tk));
+        f->Release();
+        *out = new SimpleArrivedArgs<IInfraredFrameArrivedEventArgs, IInfraredFrameReference>(ref);
+        ref->Release();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AcquireLatestFrame(IInfraredFrame** out) override {
+        if (!out) return E_POINTER;
+        if (m_paused) { *out = nullptr; return E_PENDING; }
+        LONG tk = m_sensor->currentTick();
+        if (tk == m_lastTick) { *out = nullptr; return E_PENDING; }
+        m_lastTick = tk;
+        *out = m_sensor->acquireInfraredFrame(m_src, tk);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_IsPaused(BOOLEAN* p) override { if (!p) return E_POINTER; *p = m_paused; return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_IsPaused(BOOLEAN p) override { m_paused = p; return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_InfraredFrameSource(IInfraredFrameSource** s) override {
+        if (!s) return E_POINTER; *s = m_src; if (m_src) m_src->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+    IInfraredFrameSource* m_src;
+    LONG                  m_lastTick = 0;
+    BOOLEAN               m_paused = FALSE;
+};
+
+class LegacyInfraredFrameSource final : public ComBase<IInfraredFrameSource> {
+public:
+    explicit LegacyInfraredFrameSource(LegacyKinectV2Sensor* s) : m_sensor(s) { if (m_sensor) m_sensor->AddRef(); }
+    ~LegacyInfraredFrameSource() override { if (m_sensor) m_sensor->Release(); }
+    HRESULT STDMETHODCALLTYPE SubscribeFrameCaptured(WAITABLE_HANDLE* h) override {
+        if (!h) return E_POINTER; *h = m_sensor->m_irEvents.subscribe(m_sensor->cs()); return *h ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE UnsubscribeFrameCaptured(WAITABLE_HANDLE h) override {
+        m_sensor->m_irEvents.unsubscribe(m_sensor->cs(), h); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFrameCapturedEventData(WAITABLE_HANDLE, IFrameCapturedEventArgs** e) override { if (e) *e = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_IsActive(BOOLEAN* v) override { if (!v) return E_POINTER; *v = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OpenReader(IInfraredFrameReader** out) override {
+        if (!out) return E_POINTER; *out = new LegacyInfraredFrameReader(m_sensor, this); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_FrameDescription(IFrameDescription** fd) override {
+        if (!fd) return E_POINTER; *fd = new LegacyFrameDescription(K2_DEPTH_W, K2_DEPTH_H, 70.6f, 60.0f, 2); return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_KinectSensor(IKinectSensor** out) override {
+        if (!out) return E_POINTER; *out = m_sensor; if (m_sensor) m_sensor->AddRef(); return S_OK;
+    }
+private:
+    LegacyKinectV2Sensor* m_sensor;
+};
+
 class LegacyMultiSourceFrameReader final : public ComBase<IMultiSourceFrameReader> {
 public:
     LegacyMultiSourceFrameReader(LegacyKinectV2Sensor* s, DWORD types) : m_sensor(s), m_types(types) {
@@ -1582,12 +1861,14 @@ public:
         m_depthSrc   = new LegacyDepthFrameSource(s);
         m_bodySrc    = new LegacyBodyFrameSource(s);
         m_bodyIdxSrc = new LegacyBodyIndexFrameSource(s);
+        m_irSrc      = new LegacyInfraredFrameSource(s);
     }
     ~LegacyMultiSourceFrameReader() override {
         if (m_colorSrc) m_colorSrc->Release();
         if (m_depthSrc) m_depthSrc->Release();
         if (m_bodySrc) m_bodySrc->Release();
         if (m_bodyIdxSrc) m_bodyIdxSrc->Release();
+        if (m_irSrc) m_irSrc->Release();
         if (m_sensor) m_sensor->Release();
     }
 
@@ -1628,11 +1909,13 @@ private:
         IDepthFrame* df     = (m_types & FrameSourceTypes_Depth)     ? m_sensor->acquireDepthFrame(m_depthSrc, tk) : nullptr;
         IBodyFrame* bf      = (m_types & FrameSourceTypes_Body)      ? m_sensor->acquireBodyFrame(m_bodySrc, tk) : nullptr;
         IBodyIndexFrame* bi = (m_types & FrameSourceTypes_BodyIndex) ? m_sensor->acquireBodyIndexFrame(m_bodyIdxSrc, tk) : nullptr;
-        IMultiSourceFrame* mf = new LegacyMultiSourceFrame(cf, df, bf, bi, m_sensor->tickToRelativeTime(tk));
+        IInfraredFrame* irf = (m_types & FrameSourceTypes_Infrared)  ? m_sensor->acquireInfraredFrame(m_irSrc, tk) : nullptr;
+        IMultiSourceFrame* mf = new LegacyMultiSourceFrame(cf, df, bf, bi, irf, m_sensor->tickToRelativeTime(tk));
         if (cf) cf->Release();
         if (df) df->Release();
         if (bf) bf->Release();
         if (bi) bi->Release();
+        if (irf) irf->Release();
         return mf;
     }
 
@@ -1642,6 +1925,7 @@ private:
     IDepthFrameSource*     m_depthSrc;
     IBodyFrameSource*      m_bodySrc;
     IBodyIndexFrameSource* m_bodyIdxSrc;
+    IInfraredFrameSource*  m_irSrc;
     LONG                   m_lastTick = 0;
     BOOLEAN                m_paused = FALSE;
 };
@@ -1657,6 +1941,9 @@ HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_BodyFrameSource(IBodyFrameSo
 }
 HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_BodyIndexFrameSource(IBodyIndexFrameSource** out) {
     if (!out) return E_POINTER; *out = new LegacyBodyIndexFrameSource(this); return S_OK;
+}
+HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::get_InfraredFrameSource(IInfraredFrameSource** out) {
+    if (!out) return E_POINTER; *out = new LegacyInfraredFrameSource(this); return S_OK;
 }
 HRESULT STDMETHODCALLTYPE LegacyKinectV2Sensor::OpenMultiSourceFrameReader(DWORD types, IMultiSourceFrameReader** out) {
     if (!out) return E_POINTER; *out = new LegacyMultiSourceFrameReader(this, types); return S_OK;

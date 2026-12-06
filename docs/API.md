@@ -178,7 +178,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 ## 2. Emulador de Kinect em Memória e Ponte IPC (`sensor.kinect_emulator`)
 
 O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
-- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango, `JointOrientations`, `BodyIndexFrame` 512×424, `MultiSourceFrame` e `CoordinateMapper`, com pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
+- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_k2 = Y_k1 - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p, com pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
 - **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** `tools/Legacy10.dll` (Kinect v1 20 articulações).
 - **Modo DualShock 4:** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
 
