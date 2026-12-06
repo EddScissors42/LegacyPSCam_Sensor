@@ -698,6 +698,24 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 pf.body25 if (pf is not None and pf.tracked) else None
                 for pf in multi_res.players
             ]
+            # Exact normalized 2D head/face point in the mirrored frame sent to Legacy20_x64.dll
+            # (only when experimental FaceFollowPTZ crop is OFF so coordinates map 1:1 to ColorFrame)
+            head_uv = None
+            if (
+                not face_follow_on
+                and display_players_px
+                and display_players_px[0] is not None
+                and len(display_players_px[0]) > 3
+                and prev_w > 0
+                and prev_h > 0
+            ):
+                hx_px, hy_px, h_conf = display_players_px[0][3]
+                if h_conf > 0.05:
+                    head_uv = (
+                        max(0.0, min(1.0, float(hx_px) / float(prev_w))),
+                        max(0.0, min(1.0, float(hy_px) / float(prev_h))),
+                    )
+
             if is_tracked and multi_res.tracked_mask > 0:
                 bridge.write_multi(
                     players_3d,
@@ -706,6 +724,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     tracked_mask=multi_res.tracked_mask,
                     skip_bgra=skip_bgra_tick,
                     players_body25=players_body25,
+                    head_uv=head_uv,
                 )
             else:
                 # Keep live camera image flowing to Just Dance even when untracked (zero skeleton/mask)

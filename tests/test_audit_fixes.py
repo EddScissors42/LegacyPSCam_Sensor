@@ -1178,6 +1178,68 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"Probe failed: {proc.stderr}\n{proc.stdout}")
         self.assertIn("OK", proc.stdout)
 
+    def test_legacy20_x64_exact_head_face_framing_and_25pct_zoom_out(self):
+        """Native Durango face framing: MapCameraPointToColorSpace(Head) lands on exact skeleton head UV with +25% zoom-out box."""
+        if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
+            self.skipTest("64-bit Windows required")
+        import json, subprocess, sys
+        from sensor.kinect_shared_memory import KinectBody25SharedMemory, expand_joints20_to_body25
+
+        dll_path = Path(__file__).resolve().parent.parent / "tools" / "Legacy20_x64.dll"
+        b25 = KinectBody25SharedMemory()
+        try:
+            joints20 = [(0.15, 1.00, 2.20, 1.0)] * 20
+            joints20[3] = (0.15, 1.72, 2.20, 1.0)  # Head
+            body = expand_joints20_to_body25(joints20)
+            target_u, target_v = 0.37, 0.28
+            self.assertTrue(b25.write_bodies([body, None], tracked=True, head_uv=(target_u, target_v)))
+
+            probe = (
+                "import ctypes, json\n"
+                f"dll = ctypes.WinDLL(r'{dll_path}')\n"
+                "def vcall(obj, idx, res, *args):\n"
+                "    vt = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))\n"
+                "    return ctypes.WINFUNCTYPE(res, ctypes.c_void_p, *args)(vt[idx])\n"
+                "dll.GetDefaultKinectSensor.argtypes = [ctypes.POINTER(ctypes.c_void_p)]\n"
+                "dll.GetDefaultKinectSensor.restype = ctypes.c_long\n"
+                "s = ctypes.c_void_p()\n"
+                "assert dll.GetDefaultKinectSensor(ctypes.byref(s)) == 0\n"
+                "assert vcall(s, 6, ctypes.c_long)(s) == 0\n"
+                "bfs = ctypes.c_void_p(); bfr = ctypes.c_void_p(); bf = ctypes.c_void_p()\n"
+                "assert vcall(s, 12, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(bfs)) == 0\n"
+                "assert vcall(bfs, 8, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bfs, ctypes.byref(bfr)) == 0\n"
+                "assert vcall(bfr, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(bfr, ctypes.byref(bf)) == 0\n"
+                "bodies = (ctypes.c_void_p * 6)()\n"
+                "assert vcall(bf, 3, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))(bf, 6, bodies) == 0\n"
+                "class Joint(ctypes.Structure):\n"
+                "    _fields_ = [('JointType', ctypes.c_int32), ('X', ctypes.c_float), ('Y', ctypes.c_float), ('Z', ctypes.c_float), ('TrackingState', ctypes.c_int32)]\n"
+                "j_arr = (Joint * 25)()\n"
+                "assert vcall(bodies[0], 3, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(Joint))(bodies[0], 25, j_arr) == 0\n"
+                "class CameraSpacePoint(ctypes.Structure):\n"
+                "    _fields_ = [('X', ctypes.c_float), ('Y', ctypes.c_float), ('Z', ctypes.c_float)]\n"
+                "class ColorSpacePoint(ctypes.Structure):\n"
+                "    _fields_ = [('X', ctypes.c_float), ('Y', ctypes.c_float)]\n"
+                "cm = ctypes.c_void_p()\n"
+                "assert vcall(s, 18, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(s, ctypes.byref(cm)) == 0\n"
+                "clp = ColorSpacePoint(); clp_r = ColorSpacePoint(); clp_t = ColorSpacePoint()\n"
+                "h = j_arr[3]\n"
+                "assert vcall(cm, 7, ctypes.c_long, CameraSpacePoint, ctypes.POINTER(ColorSpacePoint))(cm, CameraSpacePoint(h.X, h.Y, h.Z), ctypes.byref(clp)) == 0\n"
+                "assert vcall(cm, 7, ctypes.c_long, CameraSpacePoint, ctypes.POINTER(ColorSpacePoint))(cm, CameraSpacePoint(h.X + 0.20, h.Y, h.Z), ctypes.byref(clp_r)) == 0\n"
+                "assert vcall(cm, 7, ctypes.c_long, CameraSpacePoint, ctypes.POINTER(ColorSpacePoint))(cm, CameraSpacePoint(h.X, h.Y + 0.20, h.Z), ctypes.byref(clp_t)) == 0\n"
+                "print(json.dumps({'x': clp.X, 'y': clp.Y, 'dx': clp_r.X - clp.X, 'dy': clp.Y - clp_t.Y}))\n"
+                "assert vcall(s, 7, ctypes.c_long)(s) == 0\n"
+            )
+            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Probe failed: {proc.stderr}\n{proc.stdout}")
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertAlmostEqual(res["x"], target_u * 1920.0, delta=0.5)
+            self.assertAlmostEqual(res["y"], target_v * 1080.0, delta=0.5)
+            # +25% zoom-out box: dx = (0.20 / 2.20) * (1081.37 * 1.25), dy = (0.20 / 2.20) * (900.0 * 1.25)
+            self.assertAlmostEqual(res["dx"], (0.20 / 2.20) * (1081.37 * 1.25), delta=1.0)
+            self.assertAlmostEqual(res["dy"], (0.20 / 2.20) * (900.00 * 1.25), delta=1.0)
+        finally:
+            b25.close()
+
 
 if __name__ == "__main__":
     unittest.main()

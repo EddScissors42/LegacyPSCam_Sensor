@@ -86,7 +86,7 @@ BODY25_JOINT_COUNT = 25
 BODY25_MAGIC = 0x3242444A  # 'JDB2'
 BODY25_VERSION = 1
 BODY25_SHARED_NAME = r'Local\LegacyWebcamKinectBody25'
-BODY25_HEADER_FMT = '<IIIIQff'  # magic, version, seq, tracked_mask, timestamp_ms, floor_y, reserved (32 bytes)
+BODY25_HEADER_FMT = '<IIIIQfI'  # magic, version, seq, tracked_mask, timestamp_ms, floor_y, head_uv_packed (32 bytes)
 BODY25_JOINTS_FMT = '<' + 'ffff' * BODY25_JOINT_COUNT  # 400 bytes
 BODY25_ORIENTS_FMT = '<' + 'ffff' * BODY25_JOINT_COUNT  # 400 bytes (qx, qy, qz, qw)
 BODY25_META_FMT = '<ffIIII'  # lean_x, lean_y, hand_l_state, hand_r_state, hand_l_conf, hand_r_conf (24 bytes)
@@ -439,7 +439,23 @@ class KinectBody25SharedMemory:
                 self.is_connected = False
                 print(f"[ERROR] Failed to initialize Body25 shared memory {self.tagname}: {e}")
 
-    def write_bodies(self, bodies, tracked=True, floor_y: float = 0.90):
+    @staticmethod
+    def _pack_head_uv(head_uv) -> int:
+        """Packs normalized (u, v) in [0..1] into uint32 (v_q16 << 16) | u_q16; 0 means unset."""
+        if not head_uv or len(head_uv) < 2:
+            return 0
+        try:
+            u = float(head_uv[0])
+            v = float(head_uv[1])
+            if u != u or v != v:  # NaN guard
+                return 0
+            u_q16 = max(1, min(65535, int(round(max(0.0, min(1.0, u)) * 65535.0))))
+            v_q16 = max(1, min(65535, int(round(max(0.0, min(1.0, v)) * 65535.0))))
+            return (v_q16 << 16) | u_q16
+        except (TypeError, ValueError):
+            return 0
+
+    def write_bodies(self, bodies, tracked=True, floor_y: float = 0.90, head_uv=None):
         """
         Writes 1 or 2 Kinect v2 body dictionaries (each with 'joints'[25], 'orientations'[25],
         'lean'(x,y), and hand states) atomically under seqlock.
@@ -469,6 +485,7 @@ class KinectBody25SharedMemory:
 
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
+                head_uv_packed = self._pack_head_uv(head_uv)
 
                 self.mm.seek(0)
                 self.mm.write(struct.pack(
@@ -479,7 +496,7 @@ class KinectBody25SharedMemory:
                     tracked_mask,
                     ts_ms,
                     float(floor_y),
-                    0.0,
+                    head_uv_packed,
                 ))
                 odd_written = True
 
@@ -537,7 +554,7 @@ class KinectBody25SharedMemory:
                 ts_ms = int(time.time() * 1000)
                 self.mm.seek(0)
                 self.mm.write(struct.pack(
-                    BODY25_HEADER_FMT, BODY25_MAGIC, BODY25_VERSION, self.seq, 0, ts_ms, 0.90, 0.0
+                    BODY25_HEADER_FMT, BODY25_MAGIC, BODY25_VERSION, self.seq, 0, ts_ms, 0.90, 0
                 ))
                 odd_written = True
                 self.mm.write(ZERO_BODY25_SLOT_BYTES)
@@ -911,6 +928,7 @@ class KinectBridge:
         skip_bgra: bool = False,
         players_body25=None,
         floor_y: float = 0.90,
+        head_uv=None,
     ):
         """
         Writes 1 or 2 player skeletons (legacy 20-joint + native Kinect v2 25-joint Durango)
@@ -944,7 +962,7 @@ class KinectBridge:
 
             p1_ok = self.pose.write_pose(primary_joints, tracked=bool(primary_joints is not None))
             p2_ok = self.pose_v2.write_poses(bodies, tracked=any_tracked)
-            b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y)
+            b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
             i_ok = self.image.write_image_and_mask(
                 frame_bgr,
                 player_index_mask,

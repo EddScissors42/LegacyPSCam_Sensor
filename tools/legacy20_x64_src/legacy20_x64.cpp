@@ -66,7 +66,7 @@ struct Body25Header {
     uint32_t tracked_mask;
     uint64_t timestamp_ms;
     float    floor_y;
-    float    reserved;
+    uint32_t head_uv_packed;
 };
 
 struct Body25Slot {
@@ -456,12 +456,32 @@ public:
     static constexpr float DEPTH_CX = 256.0f;
     static constexpr float DEPTH_CY = 212.0f;
 
-    // Kinect v2 1920x1080 RGB camera intrinsics calibrated to 640x480 -> 1920x1080 upscale
-    // Includes PS4 Camera right-eye horizontal centering (+90px) and vertical face centering (+65px)
-    static constexpr float COLOR_FX = 1081.37f;
-    static constexpr float COLOR_FY = 900.0f;
+    // Kinect v2 1920x1080 RGB intrinsics with +25% wider crop box (25% face zoom-out)
+    // and dynamic head-point anchoring so MapCameraPointToColorSpace(Head) lands 1:1 on the skeleton face joint.
+    static constexpr float FACE_ZOOM_OUT_SCALE = 1.25f;
+    static constexpr float COLOR_FX = 1081.37f * FACE_ZOOM_OUT_SCALE;
+    static constexpr float COLOR_FY = 900.00f  * FACE_ZOOM_OUT_SCALE;
     static constexpr float COLOR_CX = 1050.0f;
     static constexpr float COLOR_CY = 605.0f;
+
+    LegacyCoordinateMapper() {
+        InitializeCriticalSection(&m_anchorCs);
+    }
+    ~LegacyCoordinateMapper() override {
+        DeleteCriticalSection(&m_anchorCs);
+    }
+
+    void updateHeadAnchor(const CameraSpacePoint& head3d, float targetColorX, float targetColorY, bool valid) {
+        EnterCriticalSection(&m_anchorCs);
+        if (valid && head3d.Z > 0.15f) {
+            m_effCx = targetColorX - (head3d.X / head3d.Z) * COLOR_FX;
+            m_effCy = targetColorY + (head3d.Y / head3d.Z) * COLOR_FY;
+            m_hasAnchor = true;
+        } else {
+            m_hasAnchor = false;
+        }
+        LeaveCriticalSection(&m_anchorCs);
+    }
 
     HRESULT STDMETHODCALLTYPE SubscribeCoordinateMappingChanged(WAITABLE_HANDLE* h) override {
         if (!h) return E_POINTER; *h = reinterpret_cast<WAITABLE_HANDLE>(CreateEventW(nullptr, FALSE, FALSE, nullptr)); return S_OK;
@@ -484,8 +504,16 @@ public:
     HRESULT STDMETHODCALLTYPE MapCameraPointToColorSpace(CameraSpacePoint cp, ColorSpacePoint* clp) override {
         if (!clp) return E_POINTER;
         if (cp.Z <= 0.05f) { clp->X = -1e9f; clp->Y = -1e9f; return S_OK; }
-        clp->X = COLOR_CX + (cp.X / cp.Z) * COLOR_FX;
-        clp->Y = COLOR_CY - (cp.Y / cp.Z) * COLOR_FY;
+        float cx = COLOR_CX;
+        float cy = COLOR_CY;
+        EnterCriticalSection(&m_anchorCs);
+        if (m_hasAnchor) {
+            cx = m_effCx;
+            cy = m_effCy;
+        }
+        LeaveCriticalSection(&m_anchorCs);
+        clp->X = cx + (cp.X / cp.Z) * COLOR_FX;
+        clp->Y = cy - (cp.Y / cp.Z) * COLOR_FY;
         return S_OK;
     }
 
@@ -603,6 +631,12 @@ public:
         ci->RadialDistortionSixthOrder = 0.0f;
         return S_OK;
     }
+
+private:
+    CRITICAL_SECTION m_anchorCs{};
+    bool             m_hasAnchor = false;
+    float            m_effCx     = COLOR_CX;
+    float            m_effCy     = COLOR_CY;
 };
 
 // ============================================================================
@@ -1371,9 +1405,34 @@ public:
                 if (midZ > 0.3f) {
                     m_lastDepthMm = static_cast<UINT16>(clampf(midZ * 1000.0f, 600.0f, 4200.0f));
                 }
+                if (m_mapper) {
+                    uint32_t packed = buf.hdr.head_uv_packed;
+                    if (packed != 0u) {
+                        float baseZ = (resolved[0].joints[0].z > 0.2f) ? resolved[0].joints[0].z : 2.0f;
+                        float hz = (resolved[0].joints[3].z > 0.2f) ? resolved[0].joints[3].z : baseZ;
+                        CameraSpacePoint head3d = {
+                            resolved[0].joints[3].x,
+                            resolved[0].joints[3].y - K2_Y_ORIGIN_OFFSET,
+                            hz
+                        };
+                        float u = static_cast<float>(packed & 0xFFFFu) / 65535.0f;
+                        float v = static_cast<float>((packed >> 16) & 0xFFFFu) / 65535.0f;
+                        m_mapper->updateHeadAnchor(head3d, u * static_cast<float>(K2_COLOR_W), v * static_cast<float>(K2_COLOR_H), true);
+                    } else {
+                        CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
+                        m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
+                    }
+                }
+            } else if (m_mapper) {
+                CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
+                m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
             }
         } else {
             m_hasLastPose[0] = m_hasLastPose[1] = false;
+            if (m_mapper) {
+                CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
+                m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
+            }
         }
         LeaveCriticalSection(&m_cs);
         return new LegacyBodyFrame(src, tickToRelativeTime(tick), floorY, resolved, mask);
