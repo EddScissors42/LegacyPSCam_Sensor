@@ -430,17 +430,22 @@ static bool IsVirtualMoveActive() {
     return snap.active != 0u;
 }
 
+static volatile LONG g_activeVirtCount = 0;
+
 static void WriteFeedbackConnected(bool connected) {
     EnterCriticalSection(&g_lock);
     PSMoveSharedState* shm = EnsureSharedMemoryLocked();
     if (shm && shm->magic == kSharedMagic) {
+        uint32_t seqOdd = (shm->fb_seq + 1u) | 1u;
+        shm->fb_seq = seqOdd;
+        MemoryBarrier();
         shm->game_connected = connected ? 1u : 0u;
         shm->game_pid = GetCurrentProcessId();
         if (!connected) {
             shm->rumble = 0;
         }
         MemoryBarrier();
-        shm->fb_seq = shm->fb_seq + 1u;
+        shm->fb_seq = seqOdd + 1u;
     }
     LeaveCriticalSection(&g_lock);
 }
@@ -449,6 +454,9 @@ static void WriteFeedbackOutputReport(uint8_t r, uint8_t g, uint8_t b, uint8_t r
     EnterCriticalSection(&g_lock);
     PSMoveSharedState* shm = EnsureSharedMemoryLocked();
     if (shm && shm->magic == kSharedMagic) {
+        uint32_t seqOdd = (shm->fb_seq + 1u) | 1u;
+        shm->fb_seq = seqOdd;
+        MemoryBarrier();
         shm->game_connected = 1u;
         shm->game_pid = GetCurrentProcessId();
         shm->led_r = r;
@@ -457,7 +465,7 @@ static void WriteFeedbackOutputReport(uint8_t r, uint8_t g, uint8_t b, uint8_t r
         shm->rumble = rumble;
         shm->output_reports = shm->output_reports + 1u;
         MemoryBarrier();
-        shm->fb_seq = shm->fb_seq + 1u;
+        shm->fb_seq = seqOdd + 1u;
     }
     LeaveCriticalSection(&g_lock);
 }
@@ -541,20 +549,36 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
 
     for (;;) {
         HANDLE hStop = nullptr;
+        DWORD waitMs = 10u;
+        LONGLONG nowQpc = QueryQpcNow();
         EnterCriticalSection(&g_lock);
         if (slotIdx < 0 || slotIdx >= kMaxVirtHandles ||
             !g_virtHandles[slotIdx].inUse || g_virtHandles[slotIdx].closing) {
             LeaveCriticalSection(&g_lock);
             break;
         }
-        hStop = g_virtHandles[slotIdx].hStopEvent;
+        {
+            VirtualHandleSlot& slotCheck = g_virtHandles[slotIdx];
+            hStop = slotCheck.hStopEvent;
+            if (slotCheck.readPending && slotCheck.readOv != nullptr) {
+                LONGLONG rem = slotCheck.nextReportQpc - nowQpc;
+                if (rem <= 0) {
+                    waitMs = 0u;
+                } else {
+                    LONGLONG ms = (rem * 1000LL) / (slotCheck.qpcFreq > 0 ? slotCheck.qpcFreq : 1000LL);
+                    waitMs = (ms < 1LL) ? 1u : (ms > 10LL ? 10u : (DWORD)ms);
+                }
+            } else {
+                waitMs = 5u;
+            }
+        }
         LeaveCriticalSection(&g_lock);
 
-        if (!hStop || WaitForSingleObject(hStop, 1) == WAIT_OBJECT_0) {
+        if (!hStop || WaitForSingleObject(hStop, waitMs) == WAIT_OBJECT_0) {
             break;
         }
 
-        LONGLONG nowQpc = QueryQpcNow();
+        nowQpc = QueryQpcNow();
         bool needService = false;
         EnterCriticalSection(&g_lock);
         if (slotIdx < 0 || slotIdx >= kMaxVirtHandles ||
@@ -911,6 +935,7 @@ static HANDLE WINAPI Hook_CreateFileW(
                 slot.startQpc = QueryQpcNow();
                 slot.nextReportQpc = slot.startQpc; // First report ready immediately
                 slot.hStopEvent = hStop;
+                InterlockedIncrement(&g_activeVirtCount);
                 break;
             }
         }
@@ -924,12 +949,15 @@ static HANDLE WINAPI Hook_CreateFileW(
         }
 
         if (isStreaming) {
-            HANDLE hThread = CreateThread(nullptr, 0, PacerThreadProc, (LPVOID)(intptr_t)chosenIdx, 0, nullptr);
+            HANDLE hThread = CreateThread(
+                nullptr, 0, PacerThreadProc, (LPVOID)(intptr_t)chosenIdx, CREATE_SUSPENDED, nullptr
+            );
             if (!hThread) {
                 EnterCriticalSection(&g_lock);
                 g_virtHandles[chosenIdx].inUse = false;
                 g_virtHandles[chosenIdx].hToken = nullptr;
                 g_virtHandles[chosenIdx].hStopEvent = nullptr;
+                InterlockedDecrement(&g_activeVirtCount);
                 LeaveCriticalSection(&g_lock);
                 SafeCloseHandle(hStop);
                 SafeCloseHandle(hToken);
@@ -939,6 +967,7 @@ static HANDLE WINAPI Hook_CreateFileW(
             EnterCriticalSection(&g_lock);
             g_virtHandles[chosenIdx].hPacerThread = hThread;
             LeaveCriticalSection(&g_lock);
+            ResumeThread(hThread);
             WriteFeedbackConnected(true);
         }
 
@@ -959,6 +988,9 @@ static BOOL WINAPI Hook_ReadFile(
     LPDWORD lpNumberOfBytesRead,
     LPOVERLAPPED lpOverlapped
 ) {
+    if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+        return g_origReadFile(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead, lpOverlapped);
+    }
     EnterCriticalSection(&g_lock);
     VirtualHandleSlot* slot = FindVirtHandleLocked(hFile);
     if (!slot) {
@@ -1043,6 +1075,9 @@ static BOOL WINAPI Hook_WriteFile(
     LPDWORD lpNumberOfBytesWritten,
     LPOVERLAPPED lpOverlapped
 ) {
+    if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+        return g_origWriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped);
+    }
     EnterCriticalSection(&g_lock);
     bool isVirt = (FindVirtHandleLocked(hFile) != nullptr);
     LeaveCriticalSection(&g_lock);
@@ -1083,6 +1118,9 @@ static BOOL WINAPI Hook_GetOverlappedResult(
     LPDWORD lpNumberOfBytesTransferred,
     BOOL bWait
 ) {
+    if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+        return g_origGetOverlappedResult(hFile, lpOverlapped, lpNumberOfBytesTransferred, bWait);
+    }
     EnterCriticalSection(&g_lock);
     VirtualHandleSlot* slot = FindVirtHandleLocked(hFile);
     if (!slot) {
@@ -1119,6 +1157,12 @@ static BOOL WINAPI Hook_GetOverlappedResult(
             SetLastError(ERROR_INVALID_HANDLE);
             return FALSE;
         }
+        if (slot->readPending) {
+            LeaveCriticalSection(&g_lock);
+            if (lpNumberOfBytesTransferred != nullptr) *lpNumberOfBytesTransferred = 0;
+            SetLastError(ERROR_IO_INCOMPLETE);
+            return FALSE;
+        }
     }
 
     DWORD err = slot->lastError;
@@ -1138,6 +1182,9 @@ static BOOL WINAPI Hook_GetOverlappedResult(
 }
 
 static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
+    if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+        return g_origCancelIoEx ? g_origCancelIoEx(hFile, lpOverlapped) : FALSE;
+    }
     EnterCriticalSection(&g_lock);
     VirtualHandleSlot* slot = FindVirtHandleLocked(hFile);
     if (!slot) {
@@ -1166,6 +1213,9 @@ static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
 }
 
 static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
+    if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+        return SafeCloseHandle(hObject);
+    }
     HANDLE hStop = nullptr;
     HANDLE hThread = nullptr;
     int closingSlotIdx = -1;
@@ -1213,6 +1263,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         g_virtHandles[closingSlotIdx].hPacerThread = nullptr;
         g_virtHandles[closingSlotIdx].closing = false;
         g_virtHandles[closingSlotIdx].inUse = false;
+        InterlockedDecrement(&g_activeVirtCount);
         LeaveCriticalSection(&g_lock);
     }
 
@@ -1286,9 +1337,10 @@ static LONG InstallHostIatHooks() {
         }
         if (!relevantDll) continue;
 
-        auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(
-            base + (desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk)
-        );
+        if (desc->OriginalFirstThunk == 0 || desc->FirstThunk == 0) {
+            continue; // Cannot safely resolve import names without an Import Lookup Table (ILT)
+        }
+        auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->OriginalFirstThunk);
         auto* iatThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
 
         for (; origThunk->u1.AddressOfData != 0; ++origThunk, ++iatThunk) {
@@ -1327,6 +1379,13 @@ extern "C" __declspec(dllexport) int WINAPI LegacyMove_GetHookCount() {
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
+        // Pin DLL in host process while IAT hooks point into this module (prevents unload UAF)
+        HMODULE hPinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DllMain),
+            &hPinned
+        );
         if (!g_lockReady) {
             InitializeCriticalSection(&g_lock);
             g_lockReady = true;
@@ -1339,7 +1398,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             return TRUE;
         }
         if (g_lockReady) {
-            // Signal any active pacer threads non-blockingly before releasing shared mapping
+            // Signal any active pacer threads non-blockingly; never unmap g_shmView while
+            // pacer threads may still be reading it.
             for (int i = 0; i < kMaxVirtHandles; ++i) {
                 if (g_virtHandles[i].inUse) {
                     g_virtHandles[i].closing = true;
@@ -1348,13 +1408,15 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                     }
                 }
             }
-            if (g_shmView) {
-                UnmapViewOfFile(g_shmView);
-                g_shmView = nullptr;
-            }
-            if (g_shmHandle) {
-                SafeCloseHandle(g_shmHandle);
-                g_shmHandle = nullptr;
+            if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
+                if (g_shmView) {
+                    UnmapViewOfFile(g_shmView);
+                    g_shmView = nullptr;
+                }
+                if (g_shmHandle) {
+                    SafeCloseHandle(g_shmHandle);
+                    g_shmHandle = nullptr;
+                }
             }
         }
     }

@@ -17,6 +17,36 @@ class UIPhoneHandlersMixin:
     def _ensure_phone_cam_server_started(self):
         return self.controller.devices.ensure_phone_cam_server_started()
 
+    def _start_phone_cam_server_async(self):
+        """Starts the Phone Camera HTTPS/WSS server off the Qt main thread."""
+        if hasattr(self, "lbl_phone_cam_status"):
+            self.lbl_phone_cam_status.setText("Starting secure Wi-Fi server...")
+        if hasattr(self, "lbl_phone_qr"):
+            self.lbl_phone_qr.setText("Generating TLS\n& QR Code...")
+
+        def _done(ok: bool):
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                self.phone_server_ready_signal.emit(bool(ok))
+            except RuntimeError:
+                pass
+
+        self.controller.devices.start_phone_cam_server_async(callback=_done)
+
+    @Slot(bool)
+    def _on_phone_server_ready(self, ok: bool):
+        if getattr(self, "_is_closing", False):
+            return
+        if self.cfg.get("camera_mode") != "phone_cam":
+            return
+        if ok:
+            self._refresh_phone_cam_qr()
+            self._update_phone_cam_status()
+            self._update_start_button_state()
+        elif hasattr(self, "lbl_phone_cam_status"):
+            self.lbl_phone_cam_status.setText("Failed to start Phone Camera server.")
+
     def _refresh_phone_cam_ip_selector(self):
         if not hasattr(self, "cb_phone_cam_ip"):
             return

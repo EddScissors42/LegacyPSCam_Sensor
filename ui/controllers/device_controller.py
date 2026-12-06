@@ -32,6 +32,8 @@ class DeviceController:
         self._ds4_probe_ts: float = 0.0
         self._ds4_probe_inflight: bool = False
         self._last_phone_cam_conn = None
+        self._phone_start_lock = threading.Lock()
+        self._phone_starting: bool = False
 
     @property
     def is_connecting_ds4(self) -> bool:
@@ -44,15 +46,53 @@ class DeviceController:
     def ensure_phone_cam_server_started(self):
         """Starts the local HTTPS/WSS server for smartphone camera if not running."""
         import sensor
-        srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
-        just_started = not srv.running
-        if just_started:
-            srv.start()
-        w, h, fps = parse_preset(self.cfg.get("phone_cam_preset", "640x480 @ 30 FPS"))
-        # Preserve the live lens chosen on the phone while a client is connected
-        lens = str(self.cfg.get("phone_cam_lens", "user")).strip().lower() if (just_started or not srv.is_client_connected) else None
-        srv.configure_stream(width=w, height=h, fps=fps, lens=lens)
-        return srv
+        with self._phone_start_lock:
+            srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
+            just_started = not srv.running
+            if just_started:
+                srv.start()
+            w, h, fps = parse_preset(self.cfg.get("phone_cam_preset", "640x480 @ 30 FPS"))
+            # Preserve the live lens chosen on the phone while a client is connected
+            lens = str(self.cfg.get("phone_cam_lens", "user")).strip().lower() if (just_started or not srv.is_client_connected) else None
+            srv.configure_stream(width=w, height=h, fps=fps, lens=lens)
+            return srv
+
+    def is_phone_cam_server_running(self) -> bool:
+        """Non-blocking check for whether the Phone Camera server is already running."""
+        import sys
+        if "sensor.phone_camera" not in sys.modules:
+            return False
+        try:
+            import sensor
+            srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
+            return bool(srv.running)
+        except Exception:
+            return False
+
+    def start_phone_cam_server_async(self, callback: Optional[Callable[[bool], None]] = None) -> None:
+        """Starts Phone Camera TLS/HTTPS server off the Qt main thread so RSA-2048 keygen never freezes the UI."""
+        with self._phone_start_lock:
+            if self._phone_starting:
+                return
+            self._phone_starting = True
+
+        def _worker():
+            ok = False
+            try:
+                srv = self.ensure_phone_cam_server_started()
+                ok = bool(srv and srv.running)
+            except Exception:
+                ok = False
+            finally:
+                with self._phone_start_lock:
+                    self._phone_starting = False
+            if callback:
+                try:
+                    callback(ok)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True, name="PhoneCamStartThread").start()
 
     def get_phone_cam_url(self, rotate_token: bool = False) -> str:
         srv = self.ensure_phone_cam_server_started()
@@ -154,9 +194,15 @@ class DeviceController:
     # =========================================================================
     def get_ds4(self):
         if self._ds4 is None:
-            import sensor
-            self._ds4 = sensor.get_ds4_controller()
-            self._init_ds4_config()
+            with self._ds4_conn_lock:
+                if self._ds4 is None:
+                    import sensor
+                    ds4 = sensor.get_ds4_controller()
+                    ds4.hand = str(self.cfg.get("ds4_hand", "right"))
+                    ds4.sensitivity = float(self.cfg.get("ds4_sensitivity", 1.0))
+                    ds4.permissive_mode = bool(self.cfg.get("ds4_permissive_mode", True))
+                    ds4.sync_lightbar = bool(self.cfg.get("ds4_sync_lightbar", True))
+                    self._ds4 = ds4
         return self._ds4
 
     def _init_ds4_config(self):

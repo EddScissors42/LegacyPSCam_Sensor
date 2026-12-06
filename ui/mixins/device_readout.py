@@ -5,6 +5,8 @@ PlayStation Move Emulator, and Experimental mode views, decoupled from `ui/gui_q
 """
 from __future__ import annotations
 
+import time
+
 from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
@@ -128,6 +130,9 @@ class UIDeviceReadoutMixin:
         except Exception:
             return
         if st.get("is_connected"):
+            # Reset DS4 auto-reconnect backoff on active connection
+            self._ds4_reconnect_backoff_s = 1.0
+            self._ds4_next_reconnect_ts = 0.0
             if hasattr(self, "ds4_disconnected_box"):
                 self.ds4_disconnected_box.setVisible(False)
             if hasattr(self, "ds4_info_frame"):
@@ -199,16 +204,32 @@ class UIDeviceReadoutMixin:
                     self.lbl_ds4_status,
                     f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['status_warn']}; background: transparent; border: none;",
                 )
-                if not self.controller.devices.is_connecting_ds4 and not getattr(self, "is_tracking_active", False):
-                    def _done(_ok):
+                now_ts = time.monotonic()
+                next_ts = getattr(self, "_ds4_next_reconnect_ts", 0.0)
+                if (
+                    now_ts >= next_ts
+                    and not self.controller.devices.is_connecting_ds4
+                    and not getattr(self, "is_tracking_active", False)
+                ):
+                    backoff = getattr(self, "_ds4_reconnect_backoff_s", 1.0)
+                    self._ds4_next_reconnect_ts = now_ts + backoff
+                    self._ds4_reconnect_backoff_s = min(8.0, backoff * 2.0)
+
+                    def _done(ok):
+                        if ok:
+                            self._ds4_reconnect_backoff_s = 1.0
+                            self._ds4_next_reconnect_ts = 0.0
                         if getattr(self, "_is_closing", False):
                             return
                         try:
                             QtCore.QMetaObject.invokeMethod(self, "_finish_ds4_reconnect", Qt.ConnectionType.QueuedConnection)
                         except (RuntimeError, Exception):
                             pass
+
                     self.controller.devices.connect_ds4_async(callback=_done)
             else:
+                self._ds4_reconnect_backoff_s = 1.0
+                self._ds4_next_reconnect_ts = 0.0
                 if hasattr(self, "lbl_ds4_conn_title"):
                     self._set_text_if_changed(self.lbl_ds4_conn_title, "DualShock® 4 not connected")
                 if hasattr(self, "lbl_ds4_conn_info"):

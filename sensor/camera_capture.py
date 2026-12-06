@@ -66,6 +66,7 @@ class LatestFrameCamera:
         self.thread = None
         self.lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
 
         self.latest_frame = None
         self.latest_ret = False
@@ -257,9 +258,11 @@ class LatestFrameCamera:
 
             # Auto-crop Side-by-Side stereo mode ONLY for PS4 Camera legacy SBS sources
             # (never crop ultrawide webcams or 19.5:9 / 20:9 landscape smartphones)
+            with self.lock:
+                cur_eye = self.ps4_eye
             h, w = frame.shape[:2]
             if self.is_pscam and w >= int(1.8 * h):
-                if self.ps4_eye == EYE_LEFT:
+                if cur_eye == EYE_LEFT:
                     frame = frame[:, : w // 2]
                 else:
                     frame = frame[:, w // 2 :]
@@ -282,10 +285,11 @@ class LatestFrameCamera:
                     self.measured_fps = self.fps_counter / elapsed
                     self.fps_counter = 0
                     self.fps_last_time = now
+                prewarming = self.is_prewarming
 
             # Low-CPU standby throttling while pre-warming in menu (< 0.4% CPU)
-            if self.is_prewarming:
-                self._stop_event.wait(0.08)
+            if prewarming:
+                self._wake_event.wait(0.08)
 
     def read(self, only_new=False):
         """
@@ -303,13 +307,19 @@ class LatestFrameCamera:
             return False, None, 0.0
 
     def _apply_orientation(self, frame):
-        if frame is None or self.orientation == 0:
+        lock = getattr(self, "lock", None)
+        if lock is not None:
+            with lock:
+                orient = self.orientation
+        else:
+            orient = self.orientation
+        if frame is None or orient == 0:
             return frame
-        if self.orientation == 90:
+        if orient == 90:
             return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
-        if self.orientation == 180:
+        if orient == 180:
             return cv2.rotate(frame, cv2.ROTATE_180)
-        if self.orientation == 270:
+        if orient == 270:
             return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
         return frame
 
@@ -366,9 +376,11 @@ class LatestFrameCamera:
 
     def set_eye(self, eye: str):
         """Switches the active PS4 Camera eye ('right' or 'left') live."""
-        self.ps4_eye = str(eye or DEFAULT_EYE).strip().lower()
+        norm_eye = str(eye or DEFAULT_EYE).strip().lower()
+        with self.lock:
+            self.ps4_eye = norm_eye
         if self.ps4_backend is not None:
-            self.ps4_backend.set_eye(self.ps4_eye)
+            self.ps4_backend.set_eye(norm_eye)
 
     def set_mirror(self, mirror):
         self.mirror = mirror
@@ -385,6 +397,7 @@ class LatestFrameCamera:
             self.is_prewarming = False
             self.fps_counter = 0
             self.fps_last_time = time.time()
+        self._wake_event.set()
 
     def is_compatible(
         self,
@@ -424,8 +437,11 @@ class LatestFrameCamera:
     def release(self):
         self.running = False
         self._stop_event.set()
+        self._wake_event.set()
+        thread_still_alive = False
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=1.5)
+            thread_still_alive = self.thread.is_alive()
         if self.is_phone_cam and self.phone_cam_server is not None:
             try:
                 self.phone_cam_server.set_streaming_active(False)
@@ -443,11 +459,12 @@ class LatestFrameCamera:
             except Exception:
                 pass
             self.fb_reader = None
-        with _CAMERA_HW_LOCK:
-            if self.cap:
-                try:
-                    self.cap.release()
-                except Exception:
-                    pass
-                self.cap = None
+        if not thread_still_alive:
+            with _CAMERA_HW_LOCK:
+                if self.cap:
+                    try:
+                        self.cap.release()
+                    except Exception:
+                        pass
+                    self.cap = None
         print("[CAMERA] Câmera liberada com sucesso.")

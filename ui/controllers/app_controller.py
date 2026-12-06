@@ -43,6 +43,8 @@ class SensorAppController(QObject):
 
         self._is_closing = False
         self._update_check_started = False
+        self._staged_lock = threading.Lock()
+        self._staged_prewarmed_cam = None
 
     @Slot(list)
     def _on_sub_cameras_refreshed(self, cams):
@@ -156,6 +158,17 @@ class SensorAppController(QObject):
         def _worker():
             try:
                 ok, title, msg = self.validate_pre_tracking(mode)
+                if ok:
+                    # Extract pre-warmed camera off the Qt main thread (avoids blocking UI up to 3.5s)
+                    cam = self.camera.take_prewarmed_camera()
+                    with self._staged_lock:
+                        prev = self._staged_prewarmed_cam
+                        self._staged_prewarmed_cam = cam
+                    if prev is not None and prev is not cam:
+                        try:
+                            prev.release()
+                        except Exception:
+                            pass
             except Exception as e:
                 ok, title, msg = False, "Device Initialization Error", str(e)
             if callback:
@@ -174,7 +187,11 @@ class SensorAppController(QObject):
         self.camera.set_tracking_active(True)
         self.save_settings()
 
-        prewarmed = self.camera.take_prewarmed_camera()
+        with self._staged_lock:
+            prewarmed = self._staged_prewarmed_cam
+            self._staged_prewarmed_cam = None
+        if prewarmed is None:
+            prewarmed = self.camera.take_prewarmed_camera()
 
         def _handle_finished(success: bool, err_msg: str):
             self.camera.set_tracking_active(False)

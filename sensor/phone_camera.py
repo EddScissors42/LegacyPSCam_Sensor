@@ -18,6 +18,7 @@ import ctypes
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -320,6 +321,7 @@ class PhoneCameraServer:
         self._lock = threading.Lock()
         self._ws_send_lock = threading.Lock()
         self._conn_sem = threading.Semaphore(8)
+        self._auth_fail_log: Dict[str, List[float]] = {}
 
         # Connected smartphone client state
         self.session_token: str = secrets.token_urlsafe(6)
@@ -648,7 +650,10 @@ class PhoneCameraServer:
         self._rebuild_ssl_context(lan_ip, extra_ips=all_lan_ips)
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
         bound = False
         for candidate_port in (self.preferred_port, 8444, 8445, 0):
@@ -674,7 +679,7 @@ class PhoneCameraServer:
         self._accept_thread.start()
         url = self.get_connect_url()
         safe_url = url.split("?")[0] + "?t=<redacted>"
-        print(f"[PHONE-CAM] Server listening on {url} (interfaces: {', '.join(all_lan_ips)})")
+        print(f"[PHONE-CAM] Server listening on {safe_url} (interfaces: {', '.join(all_lan_ips)})")
         try:
             from sensor.session_logger import get_session_logger
             get_session_logger().log_event(
@@ -897,6 +902,22 @@ class PhoneCameraServer:
             with self._lock:
                 cur_token = self.session_token
             token_valid = bool(req_token and secrets.compare_digest(req_token, cur_token))
+            if not token_valid:
+                now_ts = time.monotonic()
+                peer_ip = addr[0]
+                with self._lock:
+                    hist = [t for t in self._auth_fail_log.get(peer_ip, []) if now_ts - t < 30.0]
+                    hist.append(now_ts)
+                    self._auth_fail_log[peer_ip] = hist
+                    too_many = len(hist) > 15
+                if too_many:
+                    conn.sendall(
+                        b"HTTP/1.1 429 Too Many Requests\r\n"
+                        b"Retry-After: 30\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.close()
+                    return
 
             headers: Dict[str, str] = {}
             for line in lines[1:]:
@@ -1127,8 +1148,11 @@ class PhoneCameraServer:
                 if length > max_msg_bytes:
                     break
 
-                mask_key = self._recv_exact(sock, 4, prefetched) if masked else None
-                if masked and not mask_key:
+                if not masked:
+                    # RFC 6455 §5.1: All client-to-server WebSocket frames MUST be masked
+                    break
+                mask_key = self._recv_exact(sock, 4, prefetched)
+                if not mask_key:
                     break
 
                 is_fast_bin = (opcode == 0x02 and fin and frag_opcode is None)
@@ -1305,9 +1329,9 @@ class PhoneCameraServer:
                     return (1 <= w <= max_dim) and (1 <= h <= max_dim) and (w * h <= max_pixels)
                 return False
             if marker == 0xDA:  # Start of Scan without SOF
-                break
+                return False
             i += seg_len
-        return True
+        return False
 
     def _handle_binary_frame(self, payload: Any) -> None:
         if isinstance(payload, np.ndarray):

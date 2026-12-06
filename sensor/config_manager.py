@@ -6,8 +6,10 @@ import sys
 import json
 import os
 import shutil
+import tempfile
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 DEFAULT_CONFIG = {
     "camera_mode": "pscam",  # "pscam", "webcam", "phone_cam", or "ds4"
@@ -229,21 +231,129 @@ def get_config_path(portable: Optional[bool] = None) -> Path:
 
 
 class ConfigManager:
+    _VALID_CAMERA_MODES = frozenset({"pscam", "webcam", "phone_cam", "ds4"})
+    _VALID_ORIENTATIONS = frozenset({0, 90, 180, 270})
+    _VALID_PS4_BACKENDS = frozenset({"native", "pscam4win"})
+    _VALID_PS4_EYES = frozenset({"right", "left"})
+    _VALID_POSE_MODELS = frozenset({"lite", "full", "heavy"})
+    _VALID_INFER_QUALITY = frozenset({"low", "auto", "high"})
+    _VALID_SEG_MODES = frozenset({"fast", "accurate"})
+    _VALID_DS4_HANDS = frozenset({"left", "right"})
+
     def __init__(self, config_path=None):
         if config_path is None:
             self.config_path = get_config_path()
         else:
             self.config_path = Path(config_path)
+        self._io_lock = threading.Lock()
+        self._cli_override_values: Dict[str, Any] = {}
+        self._cli_original_values: Dict[str, Any] = {}
         self.config = dict(DEFAULT_CONFIG)
         self.load()
+
+    @classmethod
+    def _sanitize_loaded_config(cls, data: Any) -> Dict[str, Any]:
+        """
+        Validates and coerces critical config fields so corrupted or wrong-typed JSON values
+        gracefully fall back to DEFAULT_CONFIG per field without crashing UI/controllers.
+        """
+        if not isinstance(data, dict):
+            return {}
+        clean: Dict[str, Any] = dict(data)
+
+        def _enum_str(key: str, allowed: frozenset) -> None:
+            if key not in clean:
+                return
+            val = clean[key]
+            if not isinstance(val, str) or val.strip().lower() not in allowed:
+                clean[key] = DEFAULT_CONFIG[key]
+            else:
+                clean[key] = val.strip().lower()
+
+        def _int_range(key: str, lo: int, hi: int, allowed_set=None) -> None:
+            if key not in clean:
+                return
+            val = clean[key]
+            if isinstance(val, bool):
+                clean[key] = DEFAULT_CONFIG[key]
+                return
+            try:
+                ival = int(val)
+            except (ValueError, TypeError):
+                clean[key] = DEFAULT_CONFIG[key]
+                return
+            if allowed_set is not None:
+                clean[key] = ival if ival in allowed_set else DEFAULT_CONFIG[key]
+            else:
+                clean[key] = max(lo, min(hi, ival))
+
+        def _float_range(key: str, lo: float, hi: float) -> None:
+            if key not in clean:
+                return
+            val = clean[key]
+            if isinstance(val, bool):
+                clean[key] = DEFAULT_CONFIG[key]
+                return
+            try:
+                fval = float(val)
+            except (ValueError, TypeError):
+                clean[key] = DEFAULT_CONFIG[key]
+                return
+            if fval != fval:  # NaN guard
+                clean[key] = DEFAULT_CONFIG[key]
+            else:
+                clean[key] = max(lo, min(hi, fval))
+
+        _enum_str("camera_mode", cls._VALID_CAMERA_MODES)
+        _enum_str("ps4_camera_backend", cls._VALID_PS4_BACKENDS)
+        _enum_str("ps4_eye", cls._VALID_PS4_EYES)
+        _enum_str("pose_model", cls._VALID_POSE_MODELS)
+        _enum_str("infer_quality_mode", cls._VALID_INFER_QUALITY)
+        _enum_str("segmentation_mode", cls._VALID_SEG_MODES)
+        _enum_str("ds4_hand", cls._VALID_DS4_HANDS)
+
+        _int_range("camera_index", 0, 64)
+        _int_range("camera_orientation", 0, 270, allowed_set=cls._VALID_ORIENTATIONS)
+        _int_range("phone_cam_port", 0, 65535)
+        _int_range("max_players", 1, 2)
+        _int_range("infer_max_w_2p", 256, 1280)
+        _int_range("inertial_coasting_max_ms", 0, 2000)
+
+        _float_range("smoothing_alpha", 0.05, 1.0)
+        _float_range("detection_confidence", 0.10, 0.99)
+        _float_range("ds4_sensitivity", 0.25, 3.0)
+        _float_range("depth_gain", 0.10, 2.50)
+        _float_range("arm_raise_hold_seconds", 0.5, 10.0)
+
+        for key, default_val in DEFAULT_CONFIG.items():
+            if isinstance(default_val, bool) and key in clean and not isinstance(clean[key], bool):
+                clean[key] = bool(clean[key]) if isinstance(clean[key], (int, float)) else default_val
+
+        return clean
+
+    def apply_cli_overrides(self, overrides: Optional[Dict[str, Any]]) -> None:
+        """
+        Applies transient CLI overrides in memory without permanently overwriting the user's
+        persisted config.json unless the user later changes those settings interactively.
+        """
+        if not overrides:
+            return
+        sanitized = self._sanitize_loaded_config(overrides)
+        for key, val in sanitized.items():
+            if key not in self._cli_original_values:
+                self._cli_original_values[key] = self.config.get(key, DEFAULT_CONFIG.get(key))
+            self._cli_override_values[key] = val
+            self.config[key] = val
 
     def load(self):
         if self.config_path.exists():
             try:
-                with open(self.config_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self.config.update(data)
-                if self._migrate_legacy_tracking_defaults(data):
+                with self._io_lock:
+                    with open(self.config_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                sanitized = self._sanitize_loaded_config(data)
+                self.config.update(sanitized)
+                if isinstance(data, dict) and self._migrate_legacy_tracking_defaults(data):
                     self.save()
             except Exception as e:
                 print(f"[WARN] Failed to load config: {e}. Using defaults.")
@@ -302,23 +412,37 @@ class ConfigManager:
         return True
 
     def save(self):
-        tmp_path = None
-        try:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=4, ensure_ascii=False)
-                f.flush()
-            os.replace(tmp_path, self.config_path)
-            return True
-        except Exception as e:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-            print(f"[ERROR] Failed to save config: {e}")
-            return False
+        with self._io_lock:
+            tmp_path = None
+            try:
+                self.config_path.parent.mkdir(parents=True, exist_ok=True)
+                to_persist = dict(self.config)
+                # Preserve original persisted values for keys that still hold transient CLI overrides
+                for key, override_val in self._cli_override_values.items():
+                    if to_persist.get(key) == override_val and key in self._cli_original_values:
+                        to_persist[key] = self._cli_original_values[key]
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self.config_path.parent,
+                    prefix=f".{self.config_path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as f:
+                    tmp_path = Path(f.name)
+                    json.dump(to_persist, f, indent=4, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, self.config_path)
+                return True
+            except Exception as e:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                print(f"[ERROR] Failed to save config: {e}")
+                return False
 
     def get(self, key, default=None):
         return self.config.get(key, default)

@@ -236,6 +236,7 @@ class LegacySensorQtGUI(
     tracking_finished_signal = Signal(bool, str)
     model_download_signal = Signal(str, int, str)
     phone_firewall_signal = Signal(bool, str)
+    phone_server_ready_signal = Signal(bool)
     pre_tracking_validated_signal = Signal(bool, str, str, str)
 
     def __init__(
@@ -267,7 +268,7 @@ class LegacySensorQtGUI(
         self.cfg_mgr = ConfigManager()
         self.cfg = self.cfg_mgr.config
         if cli_overrides:
-            self.cfg.update(cli_overrides)
+            self.cfg_mgr.apply_cli_overrides(cli_overrides)
         # Stereo Vision is always enabled by default on PlayStation 4 Camera
         if str(self.cfg.get("stereo_mode", "")).strip().lower() in ("", "disabled", "false", "0"):
             self.cfg["stereo_mode"] = "sparse_metric"
@@ -288,13 +289,10 @@ class LegacySensorQtGUI(
         if saved_model == "heavy":
             saved_model = "full"
             self.cfg["pose_model"] = "full"
-        # Clean migration from legacy presets ('competitive' -> 'balanced', legacy 'balanced'+full -> 'high')
+        # Clean migration from legacy presets ('stable'/'competitive' -> 'balanced')
         if raw_preset in ("stable", "competitive"):
             raw_preset = "balanced"
             self.cfg["tracking_preset"] = "balanced"
-        elif raw_preset == "balanced" and saved_model == "full":
-            raw_preset = "high"
-            self.cfg["tracking_preset"] = "high"
         elif raw_preset not in CALIB_PRESETS:
             raw_preset = "balanced"
             self.cfg["tracking_preset"] = "balanced"
@@ -325,11 +323,12 @@ class LegacySensorQtGUI(
         self.tracking_finished_signal.connect(self._on_tracking_finished)
         self.model_download_signal.connect(self._on_model_download_progress)
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
+        self.phone_server_ready_signal.connect(self._on_phone_server_ready)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
-        self._set_mode(initial_mode, animate=False)
+        self._set_mode(initial_mode, animate=False, persist=False)
         if initial_mode == "ds4":
             self._update_pscam_status()
         self._update_start_button_state()
@@ -772,8 +771,6 @@ class LegacySensorQtGUI(
     # =========================================================================
     def _periodic_check(self):
         self.controller.periodic_check()
-        if self.cfg.get("camera_mode") == "phone_cam":
-            self._update_phone_cam_status()
 
     def _save_settings(self):
         self.controller.save_settings()

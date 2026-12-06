@@ -994,6 +994,190 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertIn((PU_POWER_LINE_FREQUENCY_CONTROL, dev.pu_entity_id, bytes([2])), sent)
         self.assertIn((PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL, dev.pu_entity_id, bytes([1])), sent)
 
+    def test_pose_tracker_none_frame_returns_valid_multiposeframe(self):
+        """Phase 1: PoseTracker.process_frame_multi(None) must return MultiPoseFrame without TypeError."""
+        from sensor.pose_tracker import PoseTracker
+        from sensor.player_slot import MultiPoseFrame
+
+        tracker = PoseTracker.__new__(PoseTracker)
+        res = tracker.process_frame_multi(None)
+        self.assertIsInstance(res, MultiPoseFrame)
+        self.assertEqual(res.tracked_mask, 0)
+        self.assertEqual(res.players, [])
+        self.assertIsNone(res.player_index_mask)
+
+    def test_reid_swap_slot_kinematics_swaps_wrist_flow_and_ik(self):
+        """Phase 1: _swap_slot_kinematics must swap wrist_flow, arm_ik, leg offsets and stereo cache."""
+        from sensor.player_slot import PlayerSlotState
+        from sensor.player_reid import MultiPlayerAssociator
+
+        s1 = PlayerSlotState(slot_index=0, cfg={})
+        s2 = PlayerSlotState(slot_index=1, cfg={})
+        wf1, wf2 = s1.wrist_flow, s2.wrist_flow
+        ik1, ik2 = s1.arm_ik, s2.arm_ik
+        s1._last_leg_offsets = {"a": 1}
+        s2._last_leg_offsets = {"b": 2}
+        s1._stereo_tick = 11
+        s2._stereo_tick = 22
+        m1 = np.zeros((10, 10), dtype=np.uint8)
+        m2 = np.ones((10, 10), dtype=np.uint8)
+        s1._cached_stereo_bg_mask = m1
+        s2._cached_stereo_bg_mask = m2
+
+        MultiPlayerAssociator._swap_slot_kinematics(s1, s2)
+        self.assertIs(s1.wrist_flow, wf2)
+        self.assertIs(s2.wrist_flow, wf1)
+        self.assertIs(s1.arm_ik, ik2)
+        self.assertIs(s2.arm_ik, ik1)
+        self.assertEqual(s1._last_leg_offsets, {"b": 2})
+        self.assertEqual(s2._last_leg_offsets, {"a": 1})
+        self.assertEqual(s1._stereo_tick, 22)
+        self.assertEqual(s2._stereo_tick, 11)
+        self.assertIs(s1._cached_stereo_bg_mask, m2)
+        self.assertIs(s2._cached_stereo_bg_mask, m1)
+
+    def test_repo_config_json_matches_default_config(self):
+        """Phase 1: Repository template config.json must stay synchronized with DEFAULT_CONFIG."""
+        import json
+        from sensor.config_manager import DEFAULT_CONFIG
+
+        cfg_path = Path(__file__).resolve().parent.parent / "config.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        for key in ("pose_model", "segmentation_mode", "tracking_tuning_version", "tracking_preset"):
+            self.assertEqual(data.get(key), DEFAULT_CONFIG[key], f"config.json drifted on key '{key}'")
+
+    def test_config_manager_sanitizes_corrupt_types_and_preserves_cli_overrides(self):
+        """Phase 1+2: ConfigManager sanitizes invalid types, handles concurrent saves, and keeps CLI overrides transient."""
+        import json
+        import tempfile
+        import threading
+        from sensor.config_manager import ConfigManager, DEFAULT_CONFIG
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "camera_mode": "pscam",
+                        "max_players": "not_an_int",
+                        "camera_orientation": "90deg",
+                        "ds4_sensitivity": "bad",
+                        "phone_cam_port": -50,
+                        "tracking_tuning_version": 5,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cm = ConfigManager(config_path=p)
+            self.assertEqual(cm.config["max_players"], DEFAULT_CONFIG["max_players"])
+            self.assertEqual(cm.config["camera_orientation"], DEFAULT_CONFIG["camera_orientation"])
+            self.assertEqual(cm.config["ds4_sensitivity"], DEFAULT_CONFIG["ds4_sensitivity"])
+            self.assertEqual(cm.config["phone_cam_port"], 0)
+
+            # Transient CLI overrides must be active in memory but NOT overwrite persisted config.json
+            cm.apply_cli_overrides({"camera_mode": "webcam", "camera_index": 3})
+            self.assertEqual(cm.config["camera_mode"], "webcam")
+            self.assertTrue(cm.save())
+            saved = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(saved["camera_mode"], "pscam")
+
+            # Concurrent saves from multiple threads must all succeed without PermissionError
+            errors = []
+            def _saver():
+                for _ in range(10):
+                    if not cm.save():
+                        errors.append("save_failed")
+            threads = [threading.Thread(target=_saver) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+
+    def test_balanced_preset_not_escalated_to_high_on_restart(self):
+        """Phase 1: Opening GUI with Balanced + Full AI must NOT escalate tracking_preset to High."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from ui.gui_qt import LegacySensorQtGUI
+
+        app = QApplication.instance() or QApplication([])
+        win = LegacySensorQtGUI(
+            auto_discover=False,
+            cli_overrides={"tracking_preset": "balanced", "pose_model": "full"},
+        )
+        try:
+            self.assertEqual(win.current_calib_preset, "balanced")
+            self.assertEqual(win.cfg.get("tracking_preset"), "balanced")
+            self.assertEqual(win.cfg.get("pose_model"), "full")
+            self.assertEqual(win.cfg.get("segmentation_mode"), "fast")
+        finally:
+            win.close()
+            win.deleteLater()
+            app.processEvents()
+
+    def test_phone_camera_jpeg_validator_rejects_missing_sof(self):
+        """Phase 1: _validate_jpeg_dimensions must reject JPEGs lacking a valid SOF marker (decompression bomb guard)."""
+        from sensor.phone_camera import PhoneCameraServer
+
+        # Valid SOI (FF D8) + SOS (FF DA) without any SOF0..SOF15 marker
+        craft_no_sof = b"\xff\xd8\xff\xe0\x00\x06JFIF\xff\xda\x00\x04\x00\x00\xff\xd9"
+        self.assertFalse(PhoneCameraServer._validate_jpeg_dimensions(craft_no_sof))
+        # Valid SOI + APP0 + EOI without SOF
+        craft_eoi = b"\xff\xd8\xff\xe0\x00\x06JFIF\x00\x00\x00\x00\xff\xd9"
+        self.assertFalse(PhoneCameraServer._validate_jpeg_dimensions(craft_eoi))
+
+    def test_ps4_triple_buffer_supports_multiple_concurrent_readers(self):
+        """Phase 2: PS4CameraBackend _slot_readers prevents _publish_raw_frame from overwriting any actively read slot."""
+        from types import SimpleNamespace
+        from sensor.ps4_backend.frame_streamer import PS4CameraBackend
+
+        backend = PS4CameraBackend(auto_reconnect=False)
+        geom = SimpleNamespace(frame_bytes=64)
+        raw_a = np.full(64, 11, dtype=np.uint8)
+        raw_b = np.full(64, 22, dtype=np.uint8)
+        backend._publish_raw_frame(raw_a, geom, pts=1)
+        latest = backend._latest_raw_slot
+        self.assertIsNotNone(latest)
+
+        # Simulate two concurrent readers holding two different slots
+        other_slot = (latest + 1) % 3
+        backend._slot_readers[latest] = 2
+        backend._slot_readers[other_slot] = 1
+        backend._publish_raw_frame(raw_b, geom, pts=2)
+        # Writer must pick the third free slot and never touch either read-locked slot
+        expected_free = ({0, 1, 2} - {latest, other_slot}).pop()
+        self.assertEqual(backend._latest_raw_slot, expected_free)
+        self.assertTrue(np.all(backend._raw_slots[latest] == 11))
+
+    def test_legacy20_x64_query_interface_rejects_unknown_iid(self):
+        """Phase 2: Legacy20_x64.dll QueryInterface must return E_NOINTERFACE for unknown IIDs (no COM type confusion)."""
+        if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
+            self.skipTest("64-bit Windows required")
+        dll_path = Path(__file__).resolve().parent.parent / "tools" / "Legacy20_x64.dll"
+        self.assertTrue(dll_path.exists())
+
+        import subprocess, sys
+        probe_code = (
+            "import ctypes; "
+            f"dll = ctypes.WinDLL(r'{dll_path}'); "
+            "dll.GetDefaultKinectSensor.argtypes = [ctypes.POINTER(ctypes.c_void_p)]; "
+            "dll.GetDefaultKinectSensor.restype = ctypes.c_long; "
+            "sensor_ptr = ctypes.c_void_p(); "
+            "hr = dll.GetDefaultKinectSensor(ctypes.byref(sensor_ptr)); "
+            "assert hr == 0 and sensor_ptr.value; "
+            "vtable = ctypes.cast(ctypes.cast(sensor_ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p)); "
+            "QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(vtable[0]); "
+            "bad_iid = (ctypes.c_ubyte * 16)(*range(1, 17)); "
+            "out_ptr = ctypes.c_void_p(0x1234); "
+            "hr_bad = QI(sensor_ptr, ctypes.byref(bad_iid), ctypes.byref(out_ptr)); "
+            "assert (hr_bad & 0xFFFFFFFF) == 0x80004002, f'Expected E_NOINTERFACE, got {hr_bad:#x}'; "
+            "assert out_ptr.value is None or out_ptr.value == 0; "
+            "print('OK')"
+        )
+        proc = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Probe failed: {proc.stderr}\n{proc.stdout}")
+        self.assertIn("OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

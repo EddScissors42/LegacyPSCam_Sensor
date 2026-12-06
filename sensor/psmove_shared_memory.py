@@ -315,13 +315,16 @@ class PSMoveSharedMemory:
                     "output_reports": 0,
                 }
             raw = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
-            # Re-read up to 8 times if fb_seq changed mid-copy (prevents torn RGB/rumble reads)
+            # Re-read up to 8 times respecting odd/even seqlock parity (prevents torn RGB/rumble reads)
             for _ in range(8):
                 seq1 = struct.unpack_from("<I", raw, 0)[0]
+                if (seq1 & 1) != 0:
+                    raw = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
+                    continue
                 raw2 = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
                 seq2 = struct.unpack_from("<I", raw2, 0)[0]
                 raw = raw2
-                if seq1 == seq2:
+                if seq1 == seq2 and (seq2 & 1) == 0:
                     break
         fb_seq, game_conn, r, g, b, rumble, game_pid, in_rep, out_rep, _res2 = struct.unpack(
             _FEEDBACK_FMT, raw

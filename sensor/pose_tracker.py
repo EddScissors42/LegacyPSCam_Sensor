@@ -922,7 +922,7 @@ class PoseTracker:
         """
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
-            return MultiPoseFrame(players=[], tracked_mask=0, combined_mask=None)
+            return MultiPoseFrame(players=[], tracked_mask=0, player_index_mask=None)
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
@@ -931,11 +931,11 @@ class PoseTracker:
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
         active_slots = self.slots[: self.max_players]
-        is_acquiring_1p = (self.max_players == 1 and not active_slots[0].is_currently_tracked)
+        is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
 
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
         valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
-            result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_1p
+            result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_empty_room
         )
 
         if not valid_dets:
@@ -948,7 +948,7 @@ class PoseTracker:
                 dt_infer,
                 w,
                 h,
-                acquiring=is_acquiring_1p,
+                acquiring=is_acquiring_empty_room,
                 seg_list=seg_list,
             )
         elif self.max_players == 1:

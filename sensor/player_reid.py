@@ -842,6 +842,14 @@ class MultiPlayerAssociator:
         slot_a.camera_x_tracker, slot_b.camera_x_tracker = slot_b.camera_x_tracker, slot_a.camera_x_tracker
         slot_a.camera_y_tracker, slot_b.camera_y_tracker = slot_b.camera_y_tracker, slot_a.camera_y_tracker
         slot_a.person_lock, slot_b.person_lock = slot_b.person_lock, slot_a.person_lock
+        slot_a.wrist_flow, slot_b.wrist_flow = slot_b.wrist_flow, slot_a.wrist_flow
+        slot_a.arm_ik, slot_b.arm_ik = slot_b.arm_ik, slot_a.arm_ik
+        slot_a._last_leg_offsets, slot_b._last_leg_offsets = slot_b._last_leg_offsets, slot_a._last_leg_offsets
+        slot_a._stereo_tick, slot_b._stereo_tick = slot_b._stereo_tick, slot_a._stereo_tick
+        slot_a._cached_stereo_bg_mask, slot_b._cached_stereo_bg_mask = (
+            slot_b._cached_stereo_bg_mask,
+            slot_a._cached_stereo_bg_mask,
+        )
         slot_a._seg_prob_ema, slot_b._seg_prob_ema = slot_b._seg_prob_ema, slot_a._seg_prob_ema
         slot_a.last_norm_landmarks, slot_b.last_norm_landmarks = slot_b.last_norm_landmarks, slot_a.last_norm_landmarks
 

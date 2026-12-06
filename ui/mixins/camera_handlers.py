@@ -266,7 +266,7 @@ class UICameraHandlersMixin:
         elif tab_id == "controller":
             self.stacked_view.slide_to_index(3)
 
-    def _set_mode(self, mode: str, animate: bool = True):
+    def _set_mode(self, mode: str, animate: bool = True, persist: bool = True):
         self.cfg["camera_mode"] = mode
         self._update_sidebar_buttons()
         if mode == "ds4":
@@ -300,9 +300,12 @@ class UICameraHandlersMixin:
                 self.btn_tab_exp.setVisible(True)
             if mode == "phone_cam":
                 self._cancel_camera_warmup(sync=False)
-                self._ensure_phone_cam_server_started()
-                self._refresh_phone_cam_qr()
-                self._update_phone_cam_status()
+                if self.controller.devices.is_phone_cam_server_running():
+                    self._ensure_phone_cam_server_started()
+                    self._refresh_phone_cam_qr()
+                    self._update_phone_cam_status()
+                else:
+                    self._start_phone_cam_server_async()
             else:
                 self._schedule_camera_warmup(300)
             self._refresh_presets()
@@ -314,7 +317,8 @@ class UICameraHandlersMixin:
                 self.btn_start.setText("START TRACKING")
         self._update_exp_view_for_mode(mode)
         self._update_start_button_state()
-        self._save_settings()
+        if persist:
+            self._save_settings()
 
     def _update_sidebar_buttons(self):
         mode = self.cfg.get("camera_mode", "pscam")

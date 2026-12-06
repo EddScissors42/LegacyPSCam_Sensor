@@ -40,6 +40,11 @@ GENERIC_WRITE = 0x40000000
 FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
 OPEN_EXISTING = 3
+FILE_FLAG_OVERLAPPED = 0x40000000
+ERROR_IO_PENDING = 997
+WAIT_OBJECT_0 = 0
+WAIT_TIMEOUT = 0x00000102
+HIDP_STATUS_SUCCESS = 0x00110000
 
 DIGCF_PRESENT = 0x00000002
 DIGCF_DEVICEINTERFACE = 0x00000010
@@ -176,6 +181,16 @@ class HIDP_CAPS(ctypes.Structure):
     ]
 
 
+class OVERLAPPED(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
+
+
 def _init_win32_apis():
     setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
     hid = ctypes.WinDLL("hid", use_last_error=True)
@@ -248,6 +263,23 @@ def _init_win32_apis():
 
     kernel32.CancelIoEx.restype = wintypes.BOOL
     kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, ctypes.c_wchar_p]
+
+    kernel32.ResetEvent.restype = wintypes.BOOL
+    kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+
+    kernel32.GetOverlappedResult.restype = wintypes.BOOL
+    kernel32.GetOverlappedResult.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+    ]
 
     setupapi.SetupDiGetClassDevsW.restype = wintypes.HANDLE
     setupapi.SetupDiGetClassDevsW.argtypes = [
@@ -330,7 +362,7 @@ def _inspect_hid_caps(path: str) -> Optional[Tuple[int, int, int, int, int]]:
         prep = ctypes.c_void_p()
         if _hid.HidD_GetPreparsedData(h, ctypes.byref(prep)):
             caps = HIDP_CAPS()
-            if _hid.HidP_GetCaps(prep, ctypes.byref(caps)):
+            if (_hid.HidP_GetCaps(prep, ctypes.byref(caps)) & 0xFFFFFFFF) == HIDP_STATUS_SUCCESS:
                 info = (
                     int(caps.UsagePage),
                     int(caps.Usage),
@@ -418,21 +450,18 @@ def find_ds4_devices(permissive: bool = True) -> List[str]:
             _setupapi.SetupDiGetDeviceInterfaceDetailW(
                 hdev, ctypes.byref(idata), None, 0, ctypes.byref(req_size), None
             )
+            if req_size.value < 8:
+                continue
 
-            class SP_DEVICE_INTERFACE_DETAIL_DATA(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", wintypes.DWORD),
-                    ("DevicePath", wintypes.WCHAR * (req_size.value // 2)),
-                ]
-
-            detail = SP_DEVICE_INTERFACE_DETAIL_DATA()
-            # SP_DEVICE_INTERFACE_DETAIL_DATA_W: 8 bytes on x64 (4+2+2 pad), 6 bytes on x86 (4+2)
-            detail.cbSize = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            # SP_DEVICE_INTERFACE_DETAIL_DATA_W: cbSize is 8 bytes on x64, 6 bytes on x86
+            detail_buf = ctypes.create_string_buffer(req_size.value)
+            cb_size = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            struct.pack_into("<I", detail_buf, 0, cb_size)
 
             if _setupapi.SetupDiGetDeviceInterfaceDetailW(
-                hdev, ctypes.byref(idata), ctypes.byref(detail), req_size, None, None
+                hdev, ctypes.byref(idata), ctypes.byref(detail_buf), req_size, None, None
             ):
-                path = detail.DevicePath
+                path = ctypes.wstring_at(ctypes.addressof(detail_buf) + 4)
                 if is_compatible_ds4_path(path, permissive=permissive):
                     known = is_known_ds4_target(path)
                     info = _inspect_hid_caps(path)
@@ -499,6 +528,8 @@ class DS4Controller:
 
     def __init__(self) -> None:
         self._handle: Optional[wintypes.HANDLE] = None
+        self._read_event: Optional[wintypes.HANDLE] = None
+        self._write_event: Optional[wintypes.HANDLE] = None
         self._device_path: str = ""
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -575,14 +606,15 @@ class DS4Controller:
             out_len = 32
 
             for cand_path in paths:
-                # Attempt Read/Write access first
+                # Attempt Read/Write access first with FILE_FLAG_OVERLAPPED so ReadFile and
+                # WriteFile never deadlock on the Windows kernel synchronous FILE_OBJECT lock.
                 h = _kernel32.CreateFileW(
                     cand_path,
                     GENERIC_READ | GENERIC_WRITE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     None,
                     OPEN_EXISTING,
-                    0,
+                    FILE_FLAG_OVERLAPPED,
                     None,
                 )
                 # Fallback to Read-only if access denied (common for certain Windows USB collections)
@@ -593,7 +625,7 @@ class DS4Controller:
                         FILE_SHARE_READ | FILE_SHARE_WRITE,
                         None,
                         OPEN_EXISTING,
-                        0,
+                        FILE_FLAG_OVERLAPPED,
                         None,
                     )
 
@@ -609,7 +641,7 @@ class DS4Controller:
                     prep = ctypes.c_void_p()
                     if _hid.HidD_GetPreparsedData(h, ctypes.byref(prep)):
                         caps = HIDP_CAPS()
-                        if _hid.HidP_GetCaps(prep, ctypes.byref(caps)):
+                        if (_hid.HidP_GetCaps(prep, ctypes.byref(caps)) & 0xFFFFFFFF) == HIDP_STATUS_SUCCESS:
                             cand_in = int(caps.InputReportByteLength)
                             cand_out = int(caps.OutputReportByteLength)
                             cand_feat = int(caps.FeatureReportByteLength)
@@ -639,6 +671,8 @@ class DS4Controller:
                 return False
 
             self._handle = chosen_handle
+            self._read_event = _kernel32.CreateEventW(None, True, False, None)
+            self._write_event = _kernel32.CreateEventW(None, True, False, None)
             self._device_path = chosen_path
             self._input_len = in_len
             self._output_len = out_len
@@ -883,23 +917,32 @@ class DS4Controller:
 
         # Join worker thread BEFORE sending final LED-off report and closing handle
         if worker and worker.is_alive() and worker is not threading.current_thread():
-            worker.join(timeout=1.0)
+            worker.join(timeout=1.5)
 
+        worker_stopped = (worker is None or not worker.is_alive())
         with self._lock:
             self._thread = None
-            if self._handle:
-                if worker is None or not worker.is_alive():
-                    try:
-                        # Handle is now uncontended; safely turn off lightbar and rumble
-                        self._send_output_report(r=0, g=0, b=0, rumble_small=0, rumble_large=0)
-                    except Exception:
-                        pass
+            if self._handle and worker_stopped:
+                try:
+                    # Handle is now uncontended; safely turn off lightbar and rumble
+                    self._send_output_report(r=0, g=0, b=0, rumble_small=0, rumble_large=0)
+                except Exception:
+                    pass
                 try:
                     if _kernel32 is not None:
                         _kernel32.CloseHandle(self._handle)
                 except Exception:
                     pass
                 self._handle = None
+            if worker_stopped and _kernel32 is not None:
+                for ev_attr in ("_read_event", "_write_event"):
+                    ev = getattr(self, ev_attr, None)
+                    if ev:
+                        try:
+                            _kernel32.CloseHandle(ev)
+                        except Exception:
+                            pass
+                        setattr(self, ev_attr, None)
 
             self.state.connected = False
             self.state.is_usb = False
@@ -982,6 +1025,30 @@ class DS4Controller:
         except Exception:
             pass
 
+    def _write_file_overlapped(self, c_buf: Any, size: int, timeout_ms: int = 250) -> bool:
+        """Non-deadlocking overlapped WriteFile with bounded timeout."""
+        if not self._handle or _kernel32 is None:
+            return False
+        written = wintypes.DWORD(0)
+        ov = OVERLAPPED()
+        ov.hEvent = self._write_event
+        if self._write_event:
+            _kernel32.ResetEvent(self._write_event)
+        res = _kernel32.WriteFile(
+            self._handle, ctypes.byref(c_buf), size, ctypes.byref(written), ctypes.byref(ov)
+        )
+        if res:
+            return written.value > 0
+        err = ctypes.get_last_error()
+        if err == ERROR_IO_PENDING and self._write_event:
+            w = _kernel32.WaitForSingleObject(self._write_event, timeout_ms)
+            if w == WAIT_OBJECT_0:
+                ok = _kernel32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(written), False)
+                return bool(ok and written.value > 0)
+            _kernel32.CancelIoEx(self._handle, ctypes.byref(ov))
+            _kernel32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(written), True)
+        return False
+
     def _send_output_report(
         self,
         r: int,
@@ -1010,13 +1077,10 @@ class DS4Controller:
             out_rep[8] = max(0, min(255, int(b)))
 
             c_buf = (ctypes.c_ubyte * 32)(*out_rep)
-            written = wintypes.DWORD()
-            res = _kernel32.WriteFile(
-                self._handle, ctypes.byref(c_buf), 32, ctypes.byref(written), None
-            )
+            res = self._write_file_overlapped(c_buf, 32)
             # Crucial for USB on Windows: USB DS4 has no interrupt OUT endpoint,
             # so WriteFile fails and HidD_SetOutputReport is required.
-            if not res or written.value == 0:
+            if not res:
                 res = _hid.HidD_SetOutputReport(self._handle, ctypes.byref(c_buf), 32)
             return bool(res)
         else:
@@ -1036,11 +1100,8 @@ class DS4Controller:
             out_rep[74:78] = struct.pack("<I", crc)
 
             c_buf = (ctypes.c_ubyte * 78)(*out_rep)
-            written = wintypes.DWORD()
-            res = _kernel32.WriteFile(
-                self._handle, ctypes.byref(c_buf), 78, ctypes.byref(written), None
-            )
-            if not res or written.value == 0:
+            res = self._write_file_overlapped(c_buf, 78)
+            if not res:
                 res = _hid.HidD_SetOutputReport(self._handle, ctypes.byref(c_buf), 78)
 
             # If 78-byte Output Report failed on Bluetooth (typical for clones),
@@ -1123,15 +1184,41 @@ class DS4Controller:
         self.state.connected = True
         self.state.is_usb = self.is_usb
 
+        read_ov = OVERLAPPED()
         while not self._stop_event.is_set():
-            h_cur = self._handle
+            with self._lock:
+                h_cur = self._handle
+                ev_cur = self._read_event
             if not h_cur:
                 break
+            bytes_read.value = 0
+            read_ov.Internal = 0
+            read_ov.InternalHigh = 0
+            read_ov.Offset = 0
+            read_ov.OffsetHigh = 0
+            read_ov.hEvent = ev_cur
+            if ev_cur:
+                _kernel32.ResetEvent(ev_cur)
             res = _kernel32.ReadFile(
-                h_cur, ctypes.byref(buf), buf_len, ctypes.byref(bytes_read), None
+                h_cur, ctypes.byref(buf), buf_len, ctypes.byref(bytes_read), ctypes.byref(read_ov)
             )
-            if not res or bytes_read.value == 0:
-                # Device disconnected or error
+            if not res:
+                err = ctypes.get_last_error()
+                if err == ERROR_IO_PENDING and ev_cur:
+                    w = _kernel32.WaitForSingleObject(ev_cur, 200)
+                    if w == WAIT_TIMEOUT:
+                        _kernel32.CancelIoEx(h_cur, ctypes.byref(read_ov))
+                        _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), True)
+                        continue
+                    if w != WAIT_OBJECT_0:
+                        break
+                    ok = _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), False)
+                    if not ok or bytes_read.value == 0:
+                        break
+                else:
+                    # Device disconnected or error
+                    break
+            elif bytes_read.value == 0:
                 break
 
             data = bytes(buf[: bytes_read.value])

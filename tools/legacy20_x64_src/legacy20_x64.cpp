@@ -154,7 +154,7 @@ static bool readSeqlock(ShmChannel& ch, uint32_t expectedMagic, T& out) {
     if (!base) return false;
     const volatile uint32_t* magicPtr = reinterpret_cast<const volatile uint32_t*>(base);
     const volatile uint32_t* seqPtr   = reinterpret_cast<const volatile uint32_t*>(base + 8);
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 16; ++attempt) {
         uint32_t s1 = __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE);
         if (s1 & 1u) { SwitchToThread(); continue; }
         if (__atomic_load_n(magicPtr, __ATOMIC_RELAXED) != expectedMagic) return false;
@@ -172,7 +172,7 @@ static bool readImageChannelSeqlock(
     if (!base) return false;
     const volatile uint32_t* magicPtr = reinterpret_cast<const volatile uint32_t*>(base);
     const volatile uint32_t* seqPtr   = reinterpret_cast<const volatile uint32_t*>(base + 8);
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 16; ++attempt) {
         uint32_t s1 = __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE);
         if (s1 & 1u) { SwitchToThread(); continue; }
         if (__atomic_load_n(magicPtr, __ATOMIC_RELAXED) != expectedMagic) return false;
@@ -190,7 +190,12 @@ static bool readImageChannelSeqlock(
 // Helper COM Base Template
 // ============================================================================
 
-template <typename Iface>
+// Official Microsoft Kinect SDK v2.0 IKinectSensor IID {3C6EBA94-0DE1-4360-B6D4-653A10794C8B}
+static const GUID kIID_IKinectSensor = {
+    0x3C6EBA94u, 0x0DE1u, 0x4360u, {0xB6, 0xD4, 0x65, 0x3A, 0x10, 0x79, 0x4C, 0x8B}
+};
+
+template <typename Iface, const GUID* ExpectedIID = nullptr>
 class ComBase : public Iface {
 public:
     ComBase() : m_ref(1) {}
@@ -198,15 +203,18 @@ public:
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
+        *ppv = nullptr;
         if (IsEqualGUID(riid, IID_IUnknown)) {
             *ppv = static_cast<IUnknown*>(this);
             AddRef();
             return S_OK;
         }
-        // Accept interface queries directly for single-interface COM leaf objects
-        *ppv = static_cast<Iface*>(this);
-        AddRef();
-        return S_OK;
+        if (ExpectedIID != nullptr && IsEqualGUID(riid, *ExpectedIID)) {
+            *ppv = static_cast<Iface*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
@@ -247,12 +255,13 @@ struct EventSlotList {
     void unsubscribe(CRITICAL_SECTION* cs, WAITABLE_HANDLE h) {
         HANDLE ev = reinterpret_cast<HANDLE>(h);
         if (!ev) return;
+        bool removed = false;
         EnterCriticalSection(cs);
         for (int i = 0; i < MAX_EVENTS; ++i) {
-            if (events[i] == ev) { events[i] = nullptr; break; }
+            if (events[i] == ev) { events[i] = nullptr; removed = true; break; }
         }
         LeaveCriticalSection(cs);
-        CloseHandle(ev);
+        if (removed) CloseHandle(ev);
     }
 
     void signalAll(CRITICAL_SECTION* cs) {
@@ -655,10 +664,18 @@ private:
 
 class LegacyBodyIndexFrame final : public ComBase<IBodyIndexFrame> {
 public:
-    LegacyBodyIndexFrame(IBodyIndexFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240, bool isV2, bool tracked)
-        : m_src(src), m_relTime(relTime) {
+    LegacyBodyIndexFrame(
+        IBodyIndexFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240,
+        bool isV2, bool tracked, BYTE* pooledBuf = nullptr
+    ) : m_src(src), m_relTime(relTime) {
         if (m_src) m_src->AddRef();
-        m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (pooledBuf) {
+            m_buf = pooledBuf;
+            m_ownsBuf = false;
+        } else {
+            m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_ownsBuf = (m_buf != nullptr);
+        }
         if (m_buf) {
             if (!tracked || !mask320x240) {
                 memset(m_buf, 0xFF, K2_DEPTH_PIXELS);
@@ -681,7 +698,7 @@ public:
         }
     }
     ~LegacyBodyIndexFrame() override {
-        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
         if (m_src) m_src->Release();
     }
 
@@ -710,14 +727,23 @@ private:
     IBodyIndexFrameSource* m_src;
     TIMESPAN               m_relTime;
     BYTE*                  m_buf = nullptr;
+    bool                   m_ownsBuf = false;
 };
 
 class LegacyDepthFrame final : public ComBase<IDepthFrame> {
 public:
-    LegacyDepthFrame(IDepthFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240, bool isV2, bool tracked, UINT16 depthMm)
-        : m_src(src), m_relTime(relTime) {
+    LegacyDepthFrame(
+        IDepthFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240,
+        bool isV2, bool tracked, UINT16 depthMm, UINT16* pooledBuf = nullptr
+    ) : m_src(src), m_relTime(relTime) {
         if (m_src) m_src->AddRef();
-        m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (pooledBuf) {
+            m_buf = pooledBuf;
+            m_ownsBuf = false;
+        } else {
+            m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_ownsBuf = (m_buf != nullptr);
+        }
         if (m_buf) {
             if (!tracked || !mask320x240) {
                 memset(m_buf, 0, K2_DEPTH_PIXELS * sizeof(UINT16));
@@ -737,7 +763,7 @@ public:
         }
     }
     ~LegacyDepthFrame() override {
-        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
         if (m_src) m_src->Release();
     }
 
@@ -768,16 +794,24 @@ private:
     IDepthFrameSource* m_src;
     TIMESPAN           m_relTime;
     UINT16*            m_buf = nullptr;
+    bool               m_ownsBuf = false;
 };
 
 class LegacyInfraredFrame final : public ComBase<IInfraredFrame> {
 public:
     LegacyInfraredFrame(
         IInfraredFrameSource* src, TIMESPAN relTime,
-        const uint8_t* bgra640x480, const uint8_t* mask320x240, bool isV2, bool tracked
+        const uint8_t* bgra640x480, const uint8_t* mask320x240, bool isV2, bool tracked,
+        UINT16* pooledBuf = nullptr
     ) : m_src(src), m_relTime(relTime) {
         if (m_src) m_src->AddRef();
-        m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (pooledBuf) {
+            m_buf = pooledBuf;
+            m_ownsBuf = false;
+        } else {
+            m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_ownsBuf = (m_buf != nullptr);
+        }
         if (m_buf) {
             if (!tracked || !mask320x240) {
                 memset(m_buf, 0, K2_DEPTH_PIXELS * sizeof(UINT16));
@@ -808,7 +842,7 @@ public:
         }
     }
     ~LegacyInfraredFrame() override {
-        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
         if (m_src) m_src->Release();
     }
 
@@ -837,22 +871,31 @@ private:
     IInfraredFrameSource* m_src;
     TIMESPAN              m_relTime;
     UINT16*               m_buf = nullptr;
+    bool                  m_ownsBuf = false;
 };
 
 class LegacyColorFrame final : public ComBase<IColorFrame> {
 public:
-    LegacyColorFrame(IColorFrameSource* src, TIMESPAN relTime, const uint8_t* bgra640x480)
-        : m_src(src), m_relTime(relTime) {
+    LegacyColorFrame(
+        IColorFrameSource* src, TIMESPAN relTime, const uint8_t* bgra640x480,
+        BYTE* pooledBuf = nullptr, BYTE* pooledFullBuf = nullptr
+    ) : m_src(src), m_relTime(relTime), m_pooledFullBuf(pooledFullBuf) {
         if (m_src) m_src->AddRef();
-        m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (pooledBuf) {
+            m_buf = pooledBuf;
+            m_ownsBuf = false;
+        } else {
+            m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_ownsBuf = (m_buf != nullptr);
+        }
         if (m_buf) {
             if (bgra640x480) memcpy(m_buf, bgra640x480, IPC_BGRA_BYTES);
             else memset(m_buf, 0, IPC_BGRA_BYTES);
         }
     }
     ~LegacyColorFrame() override {
-        if (m_fullBuf) VirtualFree(m_fullBuf, 0, MEM_RELEASE);
-        if (m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_ownsFullBuf && m_fullBuf) VirtualFree(m_fullBuf, 0, MEM_RELEASE);
+        if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
         if (m_src) m_src->Release();
     }
 
@@ -1015,8 +1058,14 @@ private:
     bool ensureFullBuf() {
         if (m_fullBuf) return true;
         if (!m_buf) return false;
-        m_fullBuf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_COLOR_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!m_fullBuf) return false;
+        if (m_pooledFullBuf) {
+            m_fullBuf = m_pooledFullBuf;
+            m_ownsFullBuf = false;
+        } else {
+            m_fullBuf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_COLOR_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            if (!m_fullBuf) return false;
+            m_ownsFullBuf = true;
+        }
         upscaleBgra640x480To1920x1080(m_buf, m_fullBuf);
         return true;
     }
@@ -1025,6 +1074,9 @@ private:
     TIMESPAN           m_relTime;
     BYTE*              m_buf = nullptr;
     BYTE*              m_fullBuf = nullptr;
+    BYTE*              m_pooledFullBuf = nullptr;
+    bool               m_ownsBuf = false;
+    bool               m_ownsFullBuf = false;
 };
 
 // ============================================================================
@@ -1143,28 +1195,61 @@ public:
         QueryPerformanceCounter(&m_qpcStart);
         m_tmpBgra = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         m_tmpMask = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_MASK_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        for (int i = 0; i < 2; ++i) {
+            m_poolBodyIdx[i]   = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_poolDepth[i]     = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_poolIr[i]        = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_poolColor[i]     = static_cast<BYTE*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            m_poolColorFull[i] = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_COLOR_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        }
         m_mapper  = new LegacyCoordinateMapper();
     }
 
     ~LegacyKinectV2Sensor() {
         Close();
         if (m_mapper) { m_mapper->Release(); m_mapper = nullptr; }
+        for (int i = 0; i < 2; ++i) {
+            if (m_poolBodyIdx[i])   { VirtualFree(m_poolBodyIdx[i], 0, MEM_RELEASE);   m_poolBodyIdx[i] = nullptr; }
+            if (m_poolDepth[i])     { VirtualFree(m_poolDepth[i], 0, MEM_RELEASE);     m_poolDepth[i] = nullptr; }
+            if (m_poolIr[i])        { VirtualFree(m_poolIr[i], 0, MEM_RELEASE);        m_poolIr[i] = nullptr; }
+            if (m_poolColor[i])     { VirtualFree(m_poolColor[i], 0, MEM_RELEASE);     m_poolColor[i] = nullptr; }
+            if (m_poolColorFull[i]) { VirtualFree(m_poolColorFull[i], 0, MEM_RELEASE); m_poolColorFull[i] = nullptr; }
+        }
         if (m_tmpBgra) { VirtualFree(m_tmpBgra, 0, MEM_RELEASE); m_tmpBgra = nullptr; }
         if (m_tmpMask) { VirtualFree(m_tmpMask, 0, MEM_RELEASE); m_tmpMask = nullptr; }
         DeleteCriticalSection(&m_cs);
     }
 
+    void signalStopNonBlocking() {
+        m_pacerRunning = false;
+        m_isOpen = false;
+    }
+
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        *ppv = static_cast<IKinectSensor*>(this);
-        AddRef();
-        return S_OK;
+        *ppv = nullptr;
+        if (IsEqualGUID(riid, IID_IUnknown)) {
+            *ppv = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualGUID(riid, kIID_IKinectSensor)) {
+            *ppv = static_cast<IKinectSensor*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
     ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
-        return r; // Singleton stays resident for process lifetime
+        LONG cur = m_ref;
+        while (cur > 1) {
+            LONG prev = InterlockedCompareExchange(&m_ref, cur - 1, cur);
+            if (prev == cur) return static_cast<ULONG>(cur - 1);
+            cur = prev;
+        }
+        return 1u; // Singleton stays resident for process lifetime without ref underflow
     }
 
     // IKinectSensor
@@ -1294,61 +1379,86 @@ public:
         return new LegacyBodyFrame(src, tickToRelativeTime(tick), floorY, resolved, mask);
     }
 
-    IBodyIndexFrame* acquireBodyIndexFrame(IBodyIndexFrameSource* src, LONG tick) {
+    bool ensureImageSnapshotLocked(LONG tick, bool needBgra, bool needMask) {
+        if (m_cachedImgTick == tick &&
+            (!needBgra || m_cachedHasBgra) &&
+            (!needMask || m_cachedHasMask)) {
+            return m_cachedImgOk;
+        }
+        uint8_t* dstBgra = (needBgra || m_cachedImgTick != tick) ? m_tmpBgra : nullptr;
+        uint8_t* dstMask = (needMask || m_cachedImgTick != tick) ? m_tmpMask : nullptr;
         ImageHeader hdr{};
         bool isV2 = false;
         bool ok = false;
-        EnterCriticalSection(&m_cs);
-        if (m_tmpMask) {
-            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, nullptr, m_tmpMask);
+        if (dstBgra || dstMask) {
+            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, dstBgra, dstMask);
             if (ok) isV2 = true;
-            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, nullptr, m_tmpMask);
+            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, dstBgra, dstMask);
         }
-        IBodyIndexFrame* f = new LegacyBodyIndexFrame(src, tickToRelativeTime(tick), ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0);
+        m_cachedImgTick = tick;
+        if (ok) {
+            m_cachedImgHdr  = hdr;
+            m_cachedImgIsV2 = isV2;
+            m_cachedImgOk   = true;
+            m_hasValidImg   = true;
+            if (dstBgra) m_cachedHasBgra = true;
+            if (dstMask) m_cachedHasMask = true;
+        } else if (m_hasValidImg) {
+            // Preserve last coherent image/mask snapshot during transient seqlock contention
+            m_cachedImgOk = true;
+        } else {
+            m_cachedImgOk = false;
+        }
+        return m_cachedImgOk;
+    }
+
+    IBodyIndexFrame* acquireBodyIndexFrame(IBodyIndexFrameSource* src, LONG tick) {
+        EnterCriticalSection(&m_cs);
+        bool ok = ensureImageSnapshotLocked(tick, false, true);
+        int slot = static_cast<int>(tick & 1);
+        IBodyIndexFrame* f = new LegacyBodyIndexFrame(
+            src, tickToRelativeTime(tick),
+            ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0,
+            m_poolBodyIdx[slot]
+        );
         LeaveCriticalSection(&m_cs);
         return f;
     }
 
     IDepthFrame* acquireDepthFrame(IDepthFrameSource* src, LONG tick) {
-        ImageHeader hdr{};
-        bool isV2 = false;
-        bool ok = false;
         EnterCriticalSection(&m_cs);
-        if (m_tmpMask) {
-            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, nullptr, m_tmpMask);
-            if (ok) isV2 = true;
-            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, nullptr, m_tmpMask);
-        }
-        IDepthFrame* f = new LegacyDepthFrame(src, tickToRelativeTime(tick), ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0, m_lastDepthMm);
+        bool ok = ensureImageSnapshotLocked(tick, false, true);
+        int slot = static_cast<int>(tick & 1);
+        IDepthFrame* f = new LegacyDepthFrame(
+            src, tickToRelativeTime(tick),
+            ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0, m_lastDepthMm,
+            m_poolDepth[slot]
+        );
         LeaveCriticalSection(&m_cs);
         return f;
     }
 
     IColorFrame* acquireColorFrame(IColorFrameSource* src, LONG tick) {
-        ImageHeader hdr{};
-        bool ok = false;
         EnterCriticalSection(&m_cs);
-        if (m_tmpBgra) {
-            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, m_tmpBgra, nullptr);
-            if (!ok) ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, m_tmpBgra, nullptr);
-        }
-        IColorFrame* f = new LegacyColorFrame(src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr);
+        bool ok = ensureImageSnapshotLocked(tick, true, false);
+        int slot = static_cast<int>(tick & 1);
+        IColorFrame* f = new LegacyColorFrame(
+            src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr,
+            m_poolColor[slot], m_poolColorFull[slot]
+        );
         LeaveCriticalSection(&m_cs);
         return f;
     }
 
     IInfraredFrame* acquireInfraredFrame(IInfraredFrameSource* src, LONG tick) {
-        ImageHeader hdr{};
-        bool isV2 = false;
-        bool ok = false;
         EnterCriticalSection(&m_cs);
-        if (m_tmpMask) {
-            ok = readImageChannelSeqlock(m_shmImgV2, MAGIC_JMI2, hdr, m_tmpBgra, m_tmpMask);
-            if (ok) isV2 = true;
-            else ok = readImageChannelSeqlock(m_shmImgV1, MAGIC_JMI1, hdr, m_tmpBgra, m_tmpMask);
-        }
+        bool ok = ensureImageSnapshotLocked(tick, true, true);
+        int slot = static_cast<int>(tick & 1);
         IInfraredFrame* f = new LegacyInfraredFrame(
-            src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr, ok ? m_tmpMask : nullptr, isV2, ok && hdr.tracked != 0
+            src, tickToRelativeTime(tick),
+            ok ? m_tmpBgra : nullptr, ok ? m_tmpMask : nullptr,
+            m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0,
+            m_poolIr[slot]
         );
         LeaveCriticalSection(&m_cs);
         return f;
@@ -1491,6 +1601,18 @@ private:
     ShmChannel             m_shmImgV1;
     uint8_t*               m_tmpBgra = nullptr;
     uint8_t*               m_tmpMask = nullptr;
+    LONG                   m_cachedImgTick = -1;
+    ImageHeader            m_cachedImgHdr  = {};
+    bool                   m_cachedImgIsV2 = false;
+    bool                   m_cachedImgOk   = false;
+    bool                   m_cachedHasBgra = false;
+    bool                   m_cachedHasMask = false;
+    bool                   m_hasValidImg   = false;
+    BYTE*                  m_poolBodyIdx[2]   = {nullptr, nullptr};
+    UINT16*                m_poolDepth[2]     = {nullptr, nullptr};
+    UINT16*                m_poolIr[2]        = {nullptr, nullptr};
+    BYTE*                  m_poolColor[2]     = {nullptr, nullptr};
+    BYTE*                  m_poolColorFull[2] = {nullptr, nullptr};
     LegacyCoordinateMapper* m_mapper = nullptr;
 };
 
@@ -1974,7 +2096,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI GetDefaultKinectSensor(IKinectSe
     return (*defaultKinectSensor != nullptr) ? S_OK : E_OUTOFMEMORY;
 }
 
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID /*lpvReserved*/) {
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
         if (!g_globalCsInit) {
@@ -1982,8 +2104,12 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID /*lpvReserved*/)
             g_globalCsInit = true;
         }
     } else if (fdwReason == DLL_PROCESS_DETACH) {
+        // Never acquire critical sections or wait on threads under OS Loader Lock
+        if (lpvReserved != nullptr) {
+            return TRUE;
+        }
         if (g_sensor) {
-            g_sensor->Close();
+            g_sensor->signalStopNonBlocking();
         }
     }
     return TRUE;

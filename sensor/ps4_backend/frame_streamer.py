@@ -126,7 +126,7 @@ class PS4CameraBackend:
         # the 60 Hz USB thread never wastes CPU converting overwritten frames that MediaPipe skips)
         self._raw_slots: list[Optional[np.ndarray]] = [None, None, None]
         self._latest_raw_slot: Optional[int] = None
-        self._reading_raw_slot: Optional[int] = None
+        self._slot_readers: list[int] = [0, 0, 0]
         self._latest_geom: Optional[IspGeometry] = None
         self._left_yuy2: Optional[np.ndarray] = None
         self._right_yuy2: Optional[np.ndarray] = None
@@ -250,14 +250,14 @@ class PS4CameraBackend:
             geom = self._latest_geom
             if slot_idx is None or geom is None or self._raw_slots[slot_idx] is None:
                 return self._left_yuy2 is not None and self._right_yuy2 is not None
-            self._reading_raw_slot = slot_idx
+            self._slot_readers[slot_idx] += 1
             raw_buf = self._raw_slots[slot_idx]
 
         try:
             left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(raw_buf, geom)
         finally:
             with self.lock:
-                self._reading_raw_slot = None
+                self._slot_readers[slot_idx] = max(0, self._slot_readers[slot_idx] - 1)
 
         with self.lock:
             if seq >= self._demuxed_seq:
@@ -425,12 +425,14 @@ class PS4CameraBackend:
         nbytes = int(geom.frame_bytes)
 
         with self.lock:
-            busy = {self._latest_raw_slot, self._reading_raw_slot}
-            write_slot = 0
+            write_slot = None
             for cand in (0, 1, 2):
-                if cand not in busy:
+                if cand != self._latest_raw_slot and self._slot_readers[cand] == 0:
                     write_slot = cand
                     break
+            if write_slot is None:
+                # All 3 slots currently held by concurrent readers; skip latch rather than corrupting in-flight read
+                return
             buf = self._raw_slots[write_slot]
             if buf is None or buf.size != nbytes:
                 buf = np.empty(nbytes, dtype=np.uint8)

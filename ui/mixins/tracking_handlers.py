@@ -252,7 +252,7 @@ class UITrackingHandlersMixin:
             if cur_model == "full":
                 self.lbl_2p_model_warning.setText(
                     "2-Player Mode Active with Full AI: Tracking 2 dancers with Full AI doubles CPU load and may reduce FPS. "
-                    "Switch to 'Balanced' or 'Performance' (Lite AI) above for optimal 2-player performance."
+                    "Switch to 'Performance' (Lite AI) above for optimal 2-player performance."
                 )
             else:
                 self.lbl_2p_model_warning.setText(

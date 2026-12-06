@@ -220,7 +220,7 @@ class UITrackingPageMixin:
 
         # Reset button row (preserved inside hidden legacy drawer)
         adv_actions = QHBoxLayout()
-        btn_reset = QPushButton("↺ Reset to Recommended Preset (Balanced — Lite AI)", self.adv_drawer)
+        btn_reset = QPushButton("↺ Reset to Recommended Preset (Balanced — Full AI)", self.adv_drawer)
         btn_reset.setProperty("class", "btn_secondary")
         btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_reset.clicked.connect(lambda: self._select_calib_preset("balanced"))
