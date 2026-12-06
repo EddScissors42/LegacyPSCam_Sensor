@@ -386,5 +386,35 @@ class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
         self.assertGreater(int(out_fb[136, 320].sum()), 0)
 
 
+class TestCreditsAndInfoDialog(unittest.TestCase):
+    def test_credits_dialog_runtime_info_and_offscreen_instantiation(self):
+        import os
+        from assets import ICON_INFO_PATH
+        from sensor import ENGINE_NAME, ENGINE_VERSION
+        from ui.credits_dialog import CreditsInfoDialog, collect_runtime_info
+
+        self.assertTrue(ICON_INFO_PATH.is_file(), f"Missing info icon at {ICON_INFO_PATH}")
+        self.assertEqual(ENGINE_NAME, "Skalitz Tracking Engine")
+        self.assertEqual(ENGINE_VERSION, "0.1.0")
+
+        info = collect_runtime_info()
+        self.assertEqual(info["engine_version"], "v0.1.0")
+        self.assertNotEqual(info["mediapipe"], "N/A")
+
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6.QtWidgets import QApplication
+        import ui
+
+        _app = QApplication.instance() or QApplication([])
+        dlg = CreditsInfoDialog()
+        self.assertIn("Credits & Information", dlg.windowTitle())
+        dlg.close()
+
+        win = ui.LegacySensorQtGUI(auto_discover=False)
+        self.assertTrue(hasattr(win, "btn_credits_info"))
+        self.assertEqual(win.btn_credits_info.toolTip(), "Credits & Information")
+        win.close()
+
+
 if __name__ == "__main__":
     unittest.main()

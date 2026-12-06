@@ -38,6 +38,7 @@ ICON_DS4_GRIP_GUIDE_PATH = ICONS_DIR / "guide_ds4_grip.png"
 ICON_CONTROLLER_PATH = ICONS_DIR / "tab_controller.svg"
 ICON_PHONE_PATH = ICONS_DIR / "device_phone.svg"
 ICON_RELOAD_PATH = ICONS_DIR / "ui_reload.svg"
+ICON_INFO_PATH = ICONS_DIR / "ui_information.png"
 
 MODEL_POSE_LITE_PATH = MODELS_DIR / "pose_landmarker_lite.task"
 MODEL_POSE_FULL_PATH = MODELS_DIR / "pose_landmarker_full.task"
@@ -73,6 +74,7 @@ __all__ = [
     "ICON_CONTROLLER_PATH",
     "ICON_PHONE_PATH",
     "ICON_RELOAD_PATH",
+    "ICON_INFO_PATH",
     "MODELS_DIR",
     "MODEL_POSE_PATH",
     "MODEL_POSE_LITE_PATH",

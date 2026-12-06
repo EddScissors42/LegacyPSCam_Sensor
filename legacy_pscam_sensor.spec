@@ -128,6 +128,7 @@ a = Analysis(
         'sensor.tracking_session',
         'sensor.update_checker',
         'ui',
+        'ui.credits_dialog',
         'ui.gui_qt',
         'ui.pages',
         'ui.pages.video_page',

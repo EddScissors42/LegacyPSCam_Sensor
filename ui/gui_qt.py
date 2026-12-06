@@ -615,6 +615,10 @@ class LegacySensorQtGUI(
 
         sidebar_layout.addStretch()
 
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(8)
+
         self.btn_logs_folder = QPushButton("Open Logs Folder", self.sidebar_frame)
         self.btn_logs_folder.setProperty("class", "btn_secondary")
         self.btn_logs_folder.setStyleSheet(
@@ -623,9 +627,45 @@ class LegacySensorQtGUI(
         )
         self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logs_folder.clicked.connect(self._open_logs_folder)
-        sidebar_layout.addWidget(self.btn_logs_folder)
+        footer_row.addWidget(self.btn_logs_folder, 1)
+
+        self.btn_credits_info = QPushButton("", self.sidebar_frame)
+        self.btn_credits_info.setProperty("class", "btn_secondary")
+        self.btn_credits_info.setFixedSize(38, 38)
+        self.btn_credits_info.setToolTip("Credits & Information")
+        self.btn_credits_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_credits_info.setStyleSheet(
+            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px; }"
+            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
+        )
+        try:
+            from assets import ICON_INFO_PATH
+            if ICON_INFO_PATH.is_file():
+                pix_info = QPixmap(str(ICON_INFO_PATH))
+                if not pix_info.isNull():
+                    self.btn_credits_info.setIcon(QIcon(pix_info))
+                    self.btn_credits_info.setIconSize(QSize(18, 18))
+                else:
+                    self.btn_credits_info.setText("i")
+            else:
+                self.btn_credits_info.setText("i")
+        except Exception:
+            self.btn_credits_info.setText("i")
+        self.btn_credits_info.clicked.connect(self._open_credits_dialog)
+        footer_row.addWidget(self.btn_credits_info, 0)
+
+        sidebar_layout.addLayout(footer_row)
         sidebar_layout.addSpacing(4)
         return self.sidebar_frame
+
+    def _open_credits_dialog(self) -> None:
+        """Opens the Credits & Information modal dialog."""
+        try:
+            from ui.credits_dialog import CreditsInfoDialog
+            dlg = CreditsInfoDialog(self, font_heading=self.font_heading, font_body=self.font_body)
+            dlg.exec()
+        except Exception as e:
+            print(f"[WARN] Failed to open Credits & Information dialog: {e}")
 
     def _build_top_nav_bar(self, parent: QWidget) -> QHBoxLayout:
         """Builds the centered top tab navigation strip."""
