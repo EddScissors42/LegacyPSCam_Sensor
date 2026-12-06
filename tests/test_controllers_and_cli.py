@@ -197,18 +197,18 @@ class TestControllersAndCLI(unittest.TestCase):
             UIPagesMixin,
             UIVideoPageMixin,
             UITrackingPageMixin,
-            UIExperimentalPageMixin,
+            ExperimentalPage,
             UIDS4PageMixin,
         )
 
         for page_mixin in (
             UIVideoPageMixin,
             UITrackingPageMixin,
-            UIExperimentalPageMixin,
             UIDS4PageMixin,
         ):
             self.assertTrue(issubclass(UIPagesMixin, page_mixin))
             self.assertTrue(issubclass(LegacySensorQtGUI, page_mixin))
+        self.assertIsNotNone(ExperimentalPage)
 
         _ = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory(prefix="legacy_ds4_sb_test_") as td:

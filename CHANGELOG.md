@@ -7,6 +7,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### UI Refresh — Relocated Experimental View, Full Dark Mode & Auto-Framing Removal
+- **Experimental Relocated to Sidebar Full-Window View (`ui/pages/experimental_page.py`, `ui/gui_qt.py`):** Removed the top `Experimental` tab across all devices (`pscam`, `webcam`, `phone_cam`, `ds4`), added a dedicated `Experimental` button directly above `Open Logs Folder` in the sidebar, and moved Experimental into a full-window `root_stack` view styled with Tracking-style `SettingBlock` cards and a bottom-left `<` back button.
+- **Full Live-Switching Dark Mode (`ui/theme.py`, `ui/styles.py`, `ui/icons.py`, `ui/widgets.py`, `ui/pages/*`, `ui/credits_dialog.py`):** Added a PlayStation-inspired Dark Mode (`PALETTE_DARK`) toggle inside Experimental, persisted via `dark_mode` in `config.json`, with instant live theme switching across all pages, cards, combobox popups, recolored icons, and native Windows 10/11 dark title bars (`DwmSetWindowAttribute`).
+- **Auto-Framing (`FaceFollowPTZ`) Removal (`sensor/calibration.py`, `pose_filters.py`, `pose_tracker.py`, `tracking_session.py`, `tracking_overlay.py`, `config_manager.py`):** Removed legacy software `FaceFollowPTZ` cropping, overlay debug square, UI toggle, and `face_follow_*` config keys now that `Legacy20.dll` / `Legacy20_x64.dll` handle native head-UV face framing directly.
+
 ### Tracking Engine Phase 5 — Async Stereo SGBM, Real Palm Roll/`HandState`, Universal Phase-Lead, Anti-Ghost & Room Memory
 - **Async Stereo SGBM Worker (`sensor/stereo_matcher.py`):** Offloaded steady-state `160×100` `Depth-Gated Silhouette` SGBM refreshes onto a dedicated latest-only daemon worker thread (`< 0.1 ms` on the 60 FPS main loop) with clean teardown in `PoseTracker.close()`.
 - **Durango `JDB2` Real Palm Roll & `HandState` (`sensor/player_slot.py`):** Computed true 3D palm normals from `(WRIST, INDEX, PINKY)` for `Wrist`/`Hand`/`HandTip` quaternions and populated `HandState` (`Open=2`, `Closed=3`, `Lasso=4`, `Unknown=0`) + confidence directly in `JDB2`.

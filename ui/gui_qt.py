@@ -43,14 +43,18 @@ from ui.theme import (
     FONT_TITLE, FONT_HEADING, FONT_BODY,
     load_custom_fonts_qt,
     is_festive_holiday_season,
-    build_light_palette,
+    is_dark_mode,
+    apply_theme_palette,
+    build_app_palette,
+    apply_windows_titlebar_theme,
 )
 from ui.widgets import (
     pil_to_qpixmap,
     SlidingStackedWidget,
     DeviceNavCard,
+    SettingBlock,
 )
-from ui.pages import UIPagesMixin
+from ui.pages import UIPagesMixin, ExperimentalPage
 from ui.styles import build_main_stylesheet
 from ui.mixins import (
     UIDeviceReadoutMixin,
@@ -68,11 +72,14 @@ from ui.icons import (
     generate_mode_icons_pil,
     generate_status_icons_pil,
     generate_reload_icon_pil,
+    tint_rgba_image_pil,
+    get_dropdown_arrow_url,
 )
 from assets import (
     ICON_APP_ICO_PATH,
     ICON_PSCAMERA_PATH,
     ICON_ARROW_DOWN_PATH,
+    ICON_INFO_PATH,
 )
 from version import WINDOW_TITLE, VERSION_STRING
 from sensor.config_manager import ConfigManager
@@ -273,9 +280,6 @@ class LegacySensorQtGUI(
         # Stereo Vision is always enabled by default on PlayStation 4 Camera
         if str(self.cfg.get("stereo_mode", "")).strip().lower() in ("", "disabled", "false", "0"):
             self.cfg["stereo_mode"] = "sparse_metric"
-        # Keep Auto-Frame zoom rock-steady (migrates legacy stale True values that caused zoom pumping)
-        if self.cfg.get("face_follow_adaptive_zoom", False):
-            self.cfg["face_follow_adaptive_zoom"] = False
         self.controller = controller or SensorAppController(self.cfg_mgr, parent=self)
 
         # Initialize shared memory bridges immediately on startup so Just Dance connects seamlessly
@@ -310,11 +314,19 @@ class LegacySensorQtGUI(
         self._is_preparing_tracking = False
         self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
+        self._reload_buttons = []
+
+        # Apply persisted Light/Dark theme palette BEFORE loading icons or building widgets (prevents flash)
+        apply_theme_palette(bool(self.cfg.get("dark_mode", False)))
 
         self._load_pixmaps()
         self._setup_palette()
         self._setup_style()
         self._build_ui()
+        try:
+            apply_windows_titlebar_theme(int(self.winId()), is_dark_mode())
+        except Exception:
+            pass
 
         # Connect controller signals to UI presentation slots
         self.controller.cameras_refreshed.connect(self._on_cameras_refreshed)
@@ -418,8 +430,9 @@ class LegacySensorQtGUI(
     # =========================================================================
     def _load_pixmaps(self):
         """Loads pure PIL RGBA icons and converts them into antialiased QPixmaps with 4x supersampling."""
+        dark = is_dark_mode()
         try:
-            p_ps_act, p_ps_inact, p_web_act, p_web_inact = generate_icons_pil(target_box=(38, 26), scale=4)
+            p_ps_act, p_ps_inact, p_web_act, p_web_inact = generate_icons_pil(target_box=(38, 26), scale=4, dark_mode=dark)
             self.pix_ps_act = pil_to_qpixmap(p_ps_act, dpr=4.0)
             self.pix_ps_inact = pil_to_qpixmap(p_ps_inact, dpr=4.0)
             self.pix_web_act = pil_to_qpixmap(p_web_act, dpr=4.0)
@@ -429,7 +442,7 @@ class LegacySensorQtGUI(
             self.pix_ps_act = self.pix_ps_inact = self.pix_web_act = self.pix_web_inact = QPixmap()
 
         try:
-            p_ds4_act, p_ds4_inact = generate_ds4_icons_pil(target_box=(38, 26), scale=4)
+            p_ds4_act, p_ds4_inact = generate_ds4_icons_pil(target_box=(38, 26), scale=4, dark_mode=dark)
             self.pix_ds4_act = pil_to_qpixmap(p_ds4_act, dpr=4.0)
             self.pix_ds4_inact = pil_to_qpixmap(p_ds4_inact, dpr=4.0)
         except Exception as e:
@@ -437,7 +450,7 @@ class LegacySensorQtGUI(
             self.pix_ds4_act = self.pix_ds4_inact = QPixmap()
 
         try:
-            p_ph_act, p_ph_inact = generate_phone_cam_icons_pil(target_box=(38, 26), scale=4)
+            p_ph_act, p_ph_inact = generate_phone_cam_icons_pil(target_box=(38, 26), scale=4, dark_mode=dark)
             self.pix_phone_act = pil_to_qpixmap(p_ph_act, dpr=4.0)
             self.pix_phone_inact = pil_to_qpixmap(p_ph_inact, dpr=4.0)
         except Exception as e:
@@ -445,7 +458,7 @@ class LegacySensorQtGUI(
             self.pix_phone_act = self.pix_phone_inact = QPixmap()
 
         try:
-            p_gear_act, p_gear_inact, p_slid_act, p_slid_inact, p_slid_dis, p_lab_act, p_lab_inact = generate_tab_icons_pil(size=(18, 18), scale=4)
+            p_gear_act, p_gear_inact, p_slid_act, p_slid_inact, p_slid_dis, p_lab_act, p_lab_inact = generate_tab_icons_pil(size=(18, 18), scale=4, dark_mode=dark)
             self.pix_gear_act = pil_to_qpixmap(p_gear_act, dpr=4.0)
             self.pix_gear_inact = pil_to_qpixmap(p_gear_inact, dpr=4.0)
             self.pix_track_act = self.pix_slid_act = pil_to_qpixmap(p_slid_act, dpr=4.0)
@@ -458,7 +471,7 @@ class LegacySensorQtGUI(
             self.pix_gear_act = self.pix_gear_inact = self.pix_track_act = self.pix_track_inact = self.pix_track_disabled = self.pix_slid_act = self.pix_slid_inact = self.pix_slid_disabled = self.pix_lab_act = self.pix_lab_inact = QPixmap()
 
         try:
-            p_ctrl_act, p_ctrl_inact = generate_controller_tab_icon_pil(size=(18, 18), scale=4)
+            p_ctrl_act, p_ctrl_inact = generate_controller_tab_icon_pil(size=(18, 18), scale=4, dark_mode=dark)
             self.pix_ctrl_act = pil_to_qpixmap(p_ctrl_act, dpr=4.0)
             self.pix_ctrl_inact = pil_to_qpixmap(p_ctrl_inact, dpr=4.0)
         except Exception as e:
@@ -466,7 +479,7 @@ class LegacySensorQtGUI(
             self.pix_ctrl_act = self.pix_ctrl_inact = QPixmap()
 
         try:
-            p_modes = generate_mode_icons_pil(size=(15, 15), scale=4)
+            p_modes = generate_mode_icons_pil(size=(15, 15), scale=4, dark_mode=dark)
             self.mode_pixmaps = {
                 pid: (
                     pil_to_qpixmap(act, dpr=4.0) if act is not None else QPixmap(),
@@ -479,7 +492,7 @@ class LegacySensorQtGUI(
             self.mode_pixmaps = {}
 
         try:
-            p_err, p_ok, p_warn = generate_status_icons_pil(size=(38, 38), scale=4)
+            p_err, p_ok, p_warn = generate_status_icons_pil(size=(38, 38), scale=4, dark_mode=dark)
             self.pix_status_err = pil_to_qpixmap(p_err, dpr=4.0)
             self.pix_status_ok = pil_to_qpixmap(p_ok, dpr=4.0)
             self.pix_status_warn = pil_to_qpixmap(p_warn, dpr=4.0)
@@ -488,7 +501,7 @@ class LegacySensorQtGUI(
             self.pix_status_err = self.pix_status_ok = self.pix_status_warn = QPixmap()
 
         try:
-            p_rel_act, p_rel_dis = generate_reload_icon_pil(size=(15, 15), scale=4)
+            p_rel_act, p_rel_dis = generate_reload_icon_pil(size=(15, 15), scale=4, dark_mode=dark)
             self.pix_reload_act = pil_to_qpixmap(p_rel_act, dpr=4.0)
             self.pix_reload_disabled = pil_to_qpixmap(p_rel_dis, dpr=4.0)
             self.icon_reload = QIcon()
@@ -499,18 +512,29 @@ class LegacySensorQtGUI(
             self.pix_reload_act = self.pix_reload_disabled = QPixmap()
             self.icon_reload = QIcon()
 
+        try:
+            if ICON_INFO_PATH.is_file():
+                info_rgb = (226, 232, 240) if dark else (29, 29, 31)
+                p_info = tint_rgba_image_pil(ICON_INFO_PATH, color_rgb=info_rgb)
+                self.pix_info = pil_to_qpixmap(p_info, dpr=1.0) if p_info is not None else QPixmap(str(ICON_INFO_PATH))
+            else:
+                self.pix_info = QPixmap()
+        except Exception:
+            self.pix_info = QPixmap()
+
     def _setup_palette(self):
-        """Forces an explicit Light palette so Windows Dark Mode doesn't render combo popups in black."""
-        pal = build_light_palette()
+        """Applies the active Light or Dark QPalette so combo popups and native widgets match the theme."""
+        pal = build_app_palette(dark_mode=is_dark_mode())
         self.setPalette(pal)
         app = QApplication.instance()
         if app is not None:
             app.setPalette(pal)
 
     def _setup_style(self):
-        """Applies the Crisp White & PlayStation Blue stylesheet (QSS)."""
-        arrow_url = str(ICON_ARROW_DOWN_PATH).replace("\\", "/")
-        self.setStyleSheet(build_main_stylesheet(self.font_body, self.font_heading, arrow_url))
+        """Applies the unified Light or Dark QSS stylesheet."""
+        dark = is_dark_mode()
+        arrow_url = get_dropdown_arrow_url(ICON_ARROW_DOWN_PATH, dark_mode=dark)
+        self.setStyleSheet(build_main_stylesheet(self.font_body, self.font_heading, arrow_url, dark_mode=dark))
 
     # =========================================================================
     # WINDOW SHELL BUILDERS
@@ -544,18 +568,17 @@ class LegacySensorQtGUI(
         content_layout.addLayout(self._build_top_nav_bar(self.content_widget))
         self._apply_tab_styles("video")
 
-        sep = QFrame(self.content_widget)
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
-        content_layout.addWidget(sep)
+        self.content_sep = QFrame(self.content_widget)
+        self.content_sep.setFrameShape(QFrame.Shape.HLine)
+        self.content_sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        content_layout.addWidget(self.content_sep)
 
         self.stacked_view = SlidingStackedWidget(self.content_widget)
         content_layout.addWidget(self.stacked_view, stretch=1)
 
-        # Build Page 0 (Video), Page 1 (Tracking), Page 2 (Experimental) & Page 3 (DualShock 4)
+        # Build Page 0 (Video), Page 1 (Tracking) & Page 2 (DualShock 4)
         self._build_video_view()
         self._build_calib_view()
-        self._build_exp_view()
         self._build_ds4_view()
 
         action_layout, footer_layout = self._build_bottom_action_bar(self.content_widget)
@@ -576,12 +599,28 @@ class LegacySensorQtGUI(
         )
         self.root_stack.addWidget(self.credits_page)
 
-        # Enforce clean light palette on all combobox popup views preserving their native style
+        # Root View 2: Full-Window Experimental Page
+        self.experimental_page = ExperimentalPage(
+            self.root_stack,
+            font_title=self.font_title,
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
+            on_dark_mode_toggled=self._on_dark_mode_toggled,
+            on_back=self._close_experimental_page,
+        )
+        self.root_stack.addWidget(self.experimental_page)
+
+        # Enforce themed palette on all combobox popup views preserving their native style
+        self._refresh_combobox_views()
+
+    def _refresh_combobox_views(self) -> None:
+        popup_css = (
+            f"background-color: {PALETTE['bg_popup']}; color: {PALETTE['text_main']}; "
+            f"selection-background-color: {PALETTE['ps_blue']}; selection-color: #FFFFFF;"
+        )
         for cb in self.findChildren(QComboBox):
-            cb.view().setStyleSheet(
-                f"background-color: #FFFFFF; color: {PALETTE['text_main']}; "
-                f"selection-background-color: {PALETTE['ps_blue']}; selection-color: #FFFFFF;"
-            )
+            cb.view().setStyleSheet(popup_css)
 
     def _build_sidebar(self, parent: QWidget) -> QFrame:
         """Builds the left capture-device navigation sidebar (holiday theme evaluated once at startup)."""
@@ -592,11 +631,11 @@ class LegacySensorQtGUI(
         sidebar_layout.setContentsMargins(18, 20, 18, 20)
         sidebar_layout.setSpacing(0)
 
-        lbl_brand = QLabel("Legacy PSCam Sensor", self.sidebar_frame)
-        lbl_brand.setStyleSheet(
+        self.lbl_brand = QLabel("Legacy PSCam Sensor", self.sidebar_frame)
+        self.lbl_brand.setStyleSheet(
             f"font-family: '{self.font_title}'; font-size: 20px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
         )
-        sidebar_layout.addWidget(lbl_brand)
+        sidebar_layout.addWidget(self.lbl_brand)
         sidebar_layout.addSpacing(2)
 
         subtitle_text = "ITS TIMEEEEEEE" if self._is_festive_season else "Motion Sensor for Just Dance PC"
@@ -607,17 +646,17 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(self.lbl_brand_subtitle)
         sidebar_layout.addSpacing(12)
 
-        div_line = QFrame(self.sidebar_frame)
-        div_line.setFrameShape(QFrame.Shape.HLine)
-        div_line.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
-        sidebar_layout.addWidget(div_line)
+        self.sidebar_div_line = QFrame(self.sidebar_frame)
+        self.sidebar_div_line.setFrameShape(QFrame.Shape.HLine)
+        self.sidebar_div_line.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        sidebar_layout.addWidget(self.sidebar_div_line)
         sidebar_layout.addSpacing(14)
 
-        lbl_devices_hdr = QLabel("DEVICES", self.sidebar_frame)
-        lbl_devices_hdr.setStyleSheet(
+        self.lbl_devices_hdr = QLabel("DEVICES", self.sidebar_frame)
+        self.lbl_devices_hdr.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
         )
-        sidebar_layout.addWidget(lbl_devices_hdr)
+        sidebar_layout.addWidget(self.lbl_devices_hdr)
         sidebar_layout.addSpacing(8)
 
         nav_specs = [
@@ -636,6 +675,18 @@ class LegacySensorQtGUI(
 
         sidebar_layout.addStretch()
 
+        # Full-width Experimental button directly above Open Logs Folder + Info row
+        self.btn_experimental = QPushButton("  Experimental", self.sidebar_frame)
+        self.btn_experimental.setProperty("class", "btn_secondary")
+        self.btn_experimental.setFixedHeight(38)
+        self.btn_experimental.setToolTip("Experimental features & appearance")
+        self.btn_experimental.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_experimental.setIcon(QIcon(self.pix_lab_inact))
+        self.btn_experimental.setIconSize(QSize(16, 16))
+        self.btn_experimental.clicked.connect(self._open_experimental_page)
+        sidebar_layout.addWidget(self.btn_experimental)
+        sidebar_layout.addSpacing(8)
+
         footer_row = QHBoxLayout()
         footer_row.setContentsMargins(0, 0, 0, 0)
         footer_row.setSpacing(8)
@@ -643,10 +694,6 @@ class LegacySensorQtGUI(
         self.btn_logs_folder = QPushButton("Open Logs Folder", self.sidebar_frame)
         self.btn_logs_folder.setProperty("class", "btn_secondary")
         self.btn_logs_folder.setFixedHeight(38)
-        self.btn_logs_folder.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px 12px; }"
-            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
-        )
         self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logs_folder.clicked.connect(self._open_logs_folder)
         footer_row.addWidget(self.btn_logs_folder, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -656,29 +703,42 @@ class LegacySensorQtGUI(
         self.btn_credits_info.setFixedSize(38, 38)
         self.btn_credits_info.setToolTip("Credits & Information")
         self.btn_credits_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_credits_info.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px; }"
-            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
-        )
-        try:
-            from assets import ICON_INFO_PATH
-            if ICON_INFO_PATH.is_file():
-                pix_info = QPixmap(str(ICON_INFO_PATH))
-                if not pix_info.isNull():
-                    self.btn_credits_info.setIcon(QIcon(pix_info))
-                    self.btn_credits_info.setIconSize(QSize(18, 18))
-                else:
-                    self.btn_credits_info.setText("i")
-            else:
-                self.btn_credits_info.setText("i")
-        except Exception:
-            self.btn_credits_info.setText("i")
         self.btn_credits_info.clicked.connect(self._open_credits_dialog)
         footer_row.addWidget(self.btn_credits_info, 0)
+
+        self._style_sidebar_footer_buttons()
 
         sidebar_layout.addLayout(footer_row)
         sidebar_layout.addSpacing(4)
         return self.sidebar_frame
+
+    def _style_sidebar_footer_buttons(self) -> None:
+        """Applies active theme styling and icons to sidebar Experimental, Logs, and Info buttons."""
+        btn_bg = PALETTE["bg_sidebar_btn"]
+        btn_hover = PALETTE["bg_sidebar_btn_hover"]
+        text_css = (
+            f"QPushButton {{ background-color: {btn_bg}; padding: 0px 12px; }}"
+            f"QPushButton:hover {{ background-color: {btn_hover}; }}"
+        )
+        icon_css = (
+            f"QPushButton {{ background-color: {btn_bg}; padding: 0px; }}"
+            f"QPushButton:hover {{ background-color: {btn_hover}; }}"
+        )
+        if hasattr(self, "btn_experimental"):
+            self.btn_experimental.setStyleSheet(text_css)
+            if not self.pix_lab_inact.isNull():
+                self.btn_experimental.setIcon(QIcon(self.pix_lab_inact))
+                self.btn_experimental.setIconSize(QSize(16, 16))
+        if hasattr(self, "btn_logs_folder"):
+            self.btn_logs_folder.setStyleSheet(text_css)
+        if hasattr(self, "btn_credits_info"):
+            self.btn_credits_info.setStyleSheet(icon_css)
+            if hasattr(self, "pix_info") and not self.pix_info.isNull():
+                self.btn_credits_info.setText("")
+                self.btn_credits_info.setIcon(QIcon(self.pix_info))
+                self.btn_credits_info.setIconSize(QSize(18, 18))
+            else:
+                self.btn_credits_info.setText("i")
 
     def _open_credits_dialog(self) -> None:
         """Slides the full main window smoothly to the Credits & Information view."""
@@ -689,6 +749,109 @@ class LegacySensorQtGUI(
         """Slides back from Credits & Information to the main application view."""
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(0)
+
+    def _open_experimental_page(self) -> None:
+        """Slides the full main window smoothly to the Experimental view."""
+        if hasattr(self, "root_stack"):
+            self.root_stack.slide_to_index(2)
+
+    def _close_experimental_page(self) -> None:
+        """Slides back from Experimental to the main application view."""
+        if hasattr(self, "root_stack"):
+            self.root_stack.slide_to_index(0)
+
+    def _on_dark_mode_toggled(self, enabled: bool) -> None:
+        """Persists and applies Dark Mode live across the entire Qt 6 interface."""
+        dark = bool(enabled)
+        self.cfg["dark_mode"] = dark
+        self._apply_theme(dark)
+        self._save_settings()
+
+    def _apply_theme(self, dark_mode: bool) -> None:
+        """Refreshes palette, QSS, icons, title bar, and all child views for Light/Dark Mode."""
+        apply_theme_palette(bool(dark_mode))
+        self._load_pixmaps()
+        self._setup_palette()
+        self._setup_style()
+        try:
+            apply_windows_titlebar_theme(int(self.winId()), bool(dark_mode))
+        except Exception:
+            pass
+
+        # Sidebar brand & dividers
+        if hasattr(self, "lbl_brand"):
+            self.lbl_brand.setStyleSheet(
+                f"font-family: '{self.font_title}'; font-size: 20px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
+            )
+        if hasattr(self, "lbl_brand_subtitle"):
+            self.lbl_brand_subtitle.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 1.1px; color: {PALETTE['text_dim']}; background: transparent;"
+            )
+        if hasattr(self, "sidebar_div_line"):
+            self.sidebar_div_line.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        if hasattr(self, "lbl_devices_hdr"):
+            self.lbl_devices_hdr.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
+            )
+        if hasattr(self, "content_sep"):
+            self.content_sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        if hasattr(self, "lbl_version"):
+            self.lbl_version.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_dim']}; background: transparent;"
+            )
+
+        # Sidebar device navigation cards
+        for card_attr, pix_a, pix_i in (
+            ("card_pscam", self.pix_ps_act, self.pix_ps_inact),
+            ("card_webcam", self.pix_web_act, self.pix_web_inact),
+            ("card_ds4", self.pix_ds4_act, self.pix_ds4_inact),
+            ("card_phone_cam", self.pix_phone_act, self.pix_phone_inact),
+        ):
+            card = getattr(self, card_attr, None)
+            if card is not None:
+                card.set_icons(pix_a, pix_i)
+                card.refresh_theme()
+
+        self._style_sidebar_footer_buttons()
+        self._apply_tab_styles(self.active_tab)
+
+        # Preset cards & SettingBlocks
+        for pid, card in getattr(self, "calib_cards", {}).items():
+            pix_a, pix_i = self.mode_pixmaps.get(pid, (QPixmap(), QPixmap()))
+            card.set_icons(pix_a, pix_i)
+        for blk in self.findChildren(SettingBlock):
+            blk.refresh_theme()
+
+        # Reload buttons & ComboBox popups
+        reload_css = self._reload_button_stylesheet()
+        for btn in getattr(self, "_reload_buttons", []):
+            btn.setIcon(self.icon_reload)
+            btn.setStyleSheet(reload_css)
+        self._refresh_combobox_views()
+
+        # Full-window pages & tab page inline styles
+        if hasattr(self, "credits_page"):
+            self.credits_page.refresh_theme()
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_dark_mode_checked(bool(dark_mode))
+            self.experimental_page.refresh_theme()
+        if hasattr(self, "_refresh_page_themes"):
+            self._refresh_page_themes()
+
+        # Re-render status banners & dynamic badges with the new theme icons/colors
+        try:
+            self._update_pscam_status()
+        except Exception:
+            pass
+        try:
+            self._refresh_phone_cam_firewall_button()
+        except Exception:
+            pass
+        try:
+            self._update_ds4_ui_readout()
+        except Exception:
+            pass
+        self.update()
 
     def _build_top_nav_bar(self, parent: QWidget) -> QHBoxLayout:
         """Builds the centered top tab navigation strip."""
@@ -711,13 +874,6 @@ class LegacySensorQtGUI(
         self.btn_tab_calib.clicked.connect(lambda: self._switch_tab("calib"))
         self.btn_tab_tracking = self.btn_tab_calib
 
-        self.btn_tab_exp = QPushButton("  Experimental", parent)
-        self.btn_tab_exp.setFixedSize(142, 42)
-        self.btn_tab_exp.setIcon(QIcon(self.pix_lab_inact))
-        self.btn_tab_exp.setIconSize(QSize(18, 18))
-        self.btn_tab_exp.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_tab_exp.clicked.connect(lambda: self._switch_tab("exp"))
-
         self.btn_tab_controller = QPushButton("  Controller Settings", parent)
         self.btn_tab_controller.setFixedSize(175, 42)
         self.btn_tab_controller.setIcon(QIcon(self.pix_ctrl_act))
@@ -730,7 +886,6 @@ class LegacySensorQtGUI(
         top_nav_layout.addWidget(self.btn_tab_video)
         top_nav_layout.addWidget(self.btn_tab_calib)
         top_nav_layout.addWidget(self.btn_tab_controller)
-        top_nav_layout.addWidget(self.btn_tab_exp)
         top_nav_layout.addStretch()
         return top_nav_layout
 

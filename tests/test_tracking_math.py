@@ -1924,8 +1924,8 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(ik.last_solved_sides, (), "High-confidence intentional elbow rotation must never deadlock IK")
         self.assertEqual(out_up[9][:3], el_up[:3])
 
-    def test_debug_overlay_draws_auto_frame_face_square(self):
-        """Debug overlay ([D]) renders a crisp square at the exact Auto-Frame Face (cx, cy) coordinate."""
+    def test_debug_overlay_renders_spatial_guides_without_face_ptz(self):
+        """Debug overlay ([D]) renders spatial guides cleanly after Auto-Frame FaceFollowPTZ removal."""
         import numpy as np
         from sensor.tracking_overlay import TrackingOverlay
 
@@ -1935,18 +1935,9 @@ class TestTrackingMath(unittest.TestCase):
         out = ov.draw_spatial_debug(
             canvas,
             video_rect=(0, 0, 640, 480),
-            face_ptz_info={
-                "enabled": True,
-                "valid": True,
-                "cx": 0.50,
-                "cy": 0.30,
-                "target_u": 0.50,
-                "target_v": 0.25,
-                "zoom": 1.25,
-            },
         )
-        # Exact center crosshair at (320, 144) must be painted bright amber (50, 225, 255)
-        self.assertGreater(int(out[144, 320, 2]), 200, "Face Frame debug crosshair/square must render at exact (cx, cy)")
+        self.assertEqual(out.shape, (480, 640, 3))
+        self.assertGreater(int(out.sum()), 0, "Spatial debug overlay must still draw framing & HUD guides")
 
     def test_buscando_tracking_fixes_xy_ceiling_adaptive_roi_and_sgbm_backoff(self):
         """Verifies Buscando diagnosis fixes: physical XY accel ceiling, adaptive 320->384->480 recovery + Auto-ROI, and SGBM CPU backoff."""

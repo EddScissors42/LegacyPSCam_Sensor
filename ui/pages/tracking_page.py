@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QSlider
 )
 
-from ui.theme import PALETTE, CALIB_PRESETS
+from ui.theme import PALETTE, CALIB_PRESETS, is_dark_mode
 from ui.widgets import CalibPresetCard, SettingBlock
 
 
@@ -31,16 +31,10 @@ class UITrackingPageMixin:
         card_layout.setContentsMargins(16, 14, 16, 14)
         card_layout.setSpacing(10)
 
-        lbl_head = QLabel("Tracking Quality", main_card)
-        lbl_head.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        lbl_sub = QLabel("Pick a preset that matches your PC, or fine-tune individual options below.", main_card)
-        lbl_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        card_layout.addWidget(lbl_head)
-        card_layout.addWidget(lbl_sub)
+        self.lbl_calib_head = QLabel("Tracking Quality", main_card)
+        self.lbl_calib_sub = QLabel("Pick a preset that matches your PC, or fine-tune individual options below.", main_card)
+        card_layout.addWidget(self.lbl_calib_head)
+        card_layout.addWidget(self.lbl_calib_sub)
 
         # 4 Quality Preset cards in a crisp 2x2 grid (Performance, Balanced, High, Custom)
         cards_grid = QGridLayout()
@@ -60,13 +54,6 @@ class UITrackingPageMixin:
         # On-demand AI Model Download Status Banner (hidden unless downloading Full AI to %APPDATA%)
         self.model_dl_box = QFrame(main_card)
         self.model_dl_box.setObjectName("modelDownloadBox")
-        self.model_dl_box.setStyleSheet("""
-            QFrame#modelDownloadBox {
-                background-color: #EFF6FF;
-                border: 1px solid #93C5FD;
-                border-radius: 8px;
-            }
-        """)
         mdl_layout = QHBoxLayout(self.model_dl_box)
         mdl_layout.setContentsMargins(12, 8, 12, 8)
         mdl_layout.setSpacing(10)
@@ -82,33 +69,20 @@ class UITrackingPageMixin:
         # 2-Player Lite AI Warning Banner (displayed right below model selection when 2 Players is active)
         self.two_player_warn_box = QFrame(main_card)
         self.two_player_warn_box.setObjectName("twoPlayerWarnBox")
-        self.two_player_warn_box.setStyleSheet("""
-            QFrame#twoPlayerWarnBox {
-                background-color: #FFFBEB;
-                border: 1px solid #FDE68A;
-                border-radius: 11px;
-            }
-        """)
         tp_warn_layout = QHBoxLayout(self.two_player_warn_box)
         tp_warn_layout.setContentsMargins(12, 9, 12, 9)
         tp_warn_layout.setSpacing(10)
 
-        lbl_tp_icon = QLabel("!", self.two_player_warn_box)
-        lbl_tp_icon.setFixedSize(20, 20)
-        lbl_tp_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_tp_icon.setStyleSheet(
-            "font-size: 11px; font-weight: bold; color: #FFFFFF; background-color: #D97706; border-radius: 10px; border: none;"
-        )
-        tp_warn_layout.addWidget(lbl_tp_icon, alignment=Qt.AlignmentFlag.AlignTop)
+        self.lbl_tp_icon = QLabel("!", self.two_player_warn_box)
+        self.lbl_tp_icon.setFixedSize(20, 20)
+        self.lbl_tp_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tp_warn_layout.addWidget(self.lbl_tp_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_2p_model_warning = QLabel(
             "Tip for 2 Players: Performance mode is recommended to keep both dancers smooth and responsive.",
             self.two_player_warn_box,
         )
         self.lbl_2p_model_warning.setWordWrap(True)
-        self.lbl_2p_model_warning.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; color: #92400E; background: transparent; border: none;"
-        )
         tp_warn_layout.addWidget(self.lbl_2p_model_warning, stretch=1)
         self.two_player_warn_box.setVisible(int(self.cfg.get("max_players", 1)) >= 2)
         card_layout.addWidget(self.two_player_warn_box)
@@ -139,37 +113,24 @@ class UITrackingPageMixin:
         card_layout.addWidget(self.block_players_mode)
 
         # Auto-height callout
-        auto_h = QFrame(main_card)
-        auto_h.setStyleSheet(f"""
-            QFrame {{
-                background-color: {PALETTE["input_bg"]};
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 11px;
-            }}
-        """)
-        ah_layout = QHBoxLayout(auto_h)
+        self.auto_h_frame = QFrame(main_card)
+        ah_layout = QHBoxLayout(self.auto_h_frame)
         ah_layout.setContentsMargins(14, 10, 14, 10)
         ah_layout.setSpacing(10)
-        lbl_ruler = QLabel("", auto_h)
+        lbl_ruler = QLabel("", self.auto_h_frame)
         lbl_ruler.setVisible(False)
         ah_text = QVBoxLayout()
         ah_text.setSpacing(2)
-        ah_title = QLabel("Automatic Height Adjustment", auto_h)
-        ah_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        ah_sub = QLabel(
+        self.ah_title = QLabel("Automatic Height Adjustment", self.auto_h_frame)
+        self.ah_sub = QLabel(
             "Automatically adapts to your height and room distance while you dance — no manual calibration needed.",
-            auto_h
+            self.auto_h_frame
         )
-        ah_sub.setWordWrap(True)
-        ah_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        ah_text.addWidget(ah_title)
-        ah_text.addWidget(ah_sub)
+        self.ah_sub.setWordWrap(True)
+        ah_text.addWidget(self.ah_title)
+        ah_text.addWidget(self.ah_sub)
         ah_layout.addLayout(ah_text, stretch=1)
-        card_layout.addWidget(auto_h)
+        card_layout.addWidget(self.auto_h_frame)
 
         # Advanced settings controls (hidden for now per user request)
         self.btn_toggle_adv = QPushButton("Show Advanced Filter Settings ▼", main_card)
@@ -239,19 +200,13 @@ class UITrackingPageMixin:
         cust_layout.setContentsMargins(16, 14, 16, 14)
         cust_layout.setSpacing(10)
 
-        lbl_cust_head = QLabel("Fine-Tune Tracking", self.custom_tracking_card)
-        lbl_cust_head.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        lbl_cust_sub = QLabel(
+        self.lbl_cust_head = QLabel("Fine-Tune Tracking", self.custom_tracking_card)
+        self.lbl_cust_sub = QLabel(
             "Adjust individual options below. Changing any setting switches your preset to Custom.",
             self.custom_tracking_card,
         )
-        lbl_cust_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        cust_layout.addWidget(lbl_cust_head)
-        cust_layout.addWidget(lbl_cust_sub)
+        cust_layout.addWidget(self.lbl_cust_head)
+        cust_layout.addWidget(self.lbl_cust_sub)
 
         # Row 1: Tracking Model + Video Detail
         row_opt_1 = QHBoxLayout()
@@ -336,3 +291,77 @@ class UITrackingPageMixin:
         self.stacked_view.addWidget(self.scroll_calib)
         self._sync_tracking_option_combos()
         self._update_calib_cards_ui()
+        self._refresh_tracking_page_theme()
+
+    def _refresh_tracking_page_theme(self) -> None:
+        """Refreshes inline colors and callout banners on the Tracking page from PALETTE."""
+        dark = is_dark_mode()
+        heading_13 = f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+        body_muted = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+
+        for attr in ("lbl_calib_head", "lbl_cust_head"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(heading_13)
+        for attr in ("lbl_calib_sub", "lbl_cust_sub"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(body_muted)
+
+        if hasattr(self, "model_dl_box"):
+            self.model_dl_box.setStyleSheet(f"""
+                QFrame#modelDownloadBox {{
+                    background-color: {PALETTE["ps_blue_tint"]};
+                    border: 1px solid {PALETTE["ps_blue_border"]};
+                    border-radius: 8px;
+                }}
+            """)
+        if hasattr(self, "lbl_model_dl_status"):
+            self.lbl_model_dl_status.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "two_player_warn_box"):
+            self.two_player_warn_box.setStyleSheet(f"""
+                QFrame#twoPlayerWarnBox {{
+                    background-color: {PALETTE["status_warn_bg"]};
+                    border: 1px solid {PALETTE["status_warn_border"]};
+                    border-radius: 11px;
+                }}
+            """)
+        if hasattr(self, "lbl_tp_icon"):
+            self.lbl_tp_icon.setStyleSheet(
+                f"font-size: 11px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
+                f"background-color: {PALETTE['status_warn']}; border-radius: 10px; border: none;"
+            )
+        if hasattr(self, "lbl_2p_model_warning"):
+            self.lbl_2p_model_warning.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; "
+                f"color: {'#FCD34D' if dark else '#92400E'}; background: transparent; border: none;"
+            )
+        if hasattr(self, "auto_h_frame"):
+            self.auto_h_frame.setStyleSheet(f"""
+                QFrame {{
+                    background-color: {PALETTE["input_bg"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 11px;
+                }}
+            """)
+        if hasattr(self, "ah_title"):
+            self.ah_title.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "ah_sub"):
+            self.ah_sub.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "adv_drawer"):
+            self.adv_drawer.setStyleSheet(f"""
+                QFrame {{
+                    background-color: {PALETTE["bg_card"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 8px;
+                }}
+            """)
+        for attr in ("lbl_smooth", "lbl_conf"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(
+                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                )

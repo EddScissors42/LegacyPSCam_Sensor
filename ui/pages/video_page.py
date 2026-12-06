@@ -32,6 +32,67 @@ class UIVideoPageMixin:
 
         self.scroll_video = self._create_scroll_page(self.page_video)
         self.stacked_view.addWidget(self.scroll_video)
+        self._refresh_video_page_theme()
+
+    def _refresh_video_page_theme(self) -> None:
+        """Refreshes inline colors and icons on the Video Settings page from PALETTE."""
+        heading_13 = f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+        heading_14 = f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+        body_muted = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        body_dim = f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_dim']}; background: transparent; border: none;"
+        status_ok = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['status_ok']}; background: transparent; border: none;"
+
+        for attr in ("lbl_pscam_conn_title", "lbl_webcam_conn_title"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(heading_14)
+        if hasattr(self, "lbl_phone_cam_conn_title"):
+            self.lbl_phone_cam_conn_title.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+        for attr in ("lbl_ps_title", "lbl_wc_title", "lbl_qr_hdr", "lbl_ph_title", "lbl_disp_title"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(heading_13)
+        for attr in ("lbl_pscam_info", "lbl_webcam_info", "lbl_wc_sub", "lbl_phone_cam_info", "lbl_steps", "lbl_disp_sub"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(body_muted)
+        if hasattr(self, "lbl_net_help"):
+            self.lbl_net_help.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_qr_caption"):
+            self.lbl_qr_caption.setStyleSheet(body_dim)
+        if hasattr(self, "lbl_pscam_ready_info"):
+            self.lbl_pscam_ready_info.setStyleSheet(status_ok)
+        if hasattr(self, "lbl_phone_cam_ready_info"):
+            self.lbl_phone_cam_ready_info.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_ok']}; background: transparent; border: none;"
+            )
+        # Keep QR frame strictly white so phone cameras scan reliably in both Light & Dark Mode
+        if hasattr(self, "qr_frame_box"):
+            self.qr_frame_box.setStyleSheet(f"""
+                QFrame {{
+                    background-color: #FFFFFF;
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 14px;
+                }}
+            """)
+        if hasattr(self, "lbl_phone_cam_url"):
+            self.lbl_phone_cam_url.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['ps_blue']}; "
+                f"background-color: {PALETTE['ps_blue_tint']}; padding: 7px 11px; border-radius: 9px; border: 1px solid {PALETTE['spec_badge_border']};"
+            )
+        if hasattr(self, "phone_cam_troubleshoot_pill"):
+            self.phone_cam_troubleshoot_pill.setStyleSheet(f"""
+                QFrame#phoneTroubleshootPill {{
+                    background-color: {PALETTE["bg_card_subtle"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 14px;
+                }}
+            """)
+        if hasattr(self, "lbl_webcam_icon"):
+            self.lbl_webcam_icon.setPixmap(self.pix_status_err)
+        if hasattr(self, "lbl_phone_cam_icon"):
+            self.lbl_phone_cam_icon.setPixmap(self.pix_status_warn)
 
     def _build_pscam_section(self, layout: QVBoxLayout):
         """Constructs PlayStation 4 Camera disconnected balloon & connected options card."""
@@ -80,11 +141,8 @@ class UIVideoPageMixin:
         ps_conn_layout.setContentsMargins(16, 12, 16, 12)
         ps_conn_layout.setSpacing(3)
 
-        lbl_ps_title = QLabel("PlayStation®Camera", self.pscam_card)
-        lbl_ps_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        ps_conn_layout.addWidget(lbl_ps_title)
+        self.lbl_ps_title = QLabel("PlayStation®Camera", self.pscam_card)
+        ps_conn_layout.addWidget(self.lbl_ps_title)
 
         self.lbl_pscam_ready_info = QLabel("Connected and ready to dance at 60 FPS", self.pscam_card)
         self.lbl_pscam_ready_info.setStyleSheet(
@@ -145,17 +203,11 @@ class UIVideoPageMixin:
         web_conn_layout.setContentsMargins(16, 14, 16, 14)
         web_conn_layout.setSpacing(10)
 
-        lbl_wc_title = QLabel("Webcam", self.webcam_card)
-        lbl_wc_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        web_conn_layout.addWidget(lbl_wc_title)
+        self.lbl_wc_title = QLabel("Webcam", self.webcam_card)
+        web_conn_layout.addWidget(self.lbl_wc_title)
 
-        lbl_wc_sub = QLabel("Choose your camera, picture quality, and capture speed.", self.webcam_card)
-        lbl_wc_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        web_conn_layout.addWidget(lbl_wc_sub)
+        self.lbl_wc_sub = QLabel("Choose your camera, picture quality, and capture speed.", self.webcam_card)
+        web_conn_layout.addWidget(self.lbl_wc_sub)
 
         # 1. Row 1: Camera Device (Full width block)
         block_dev = SettingBlock(
@@ -310,25 +362,19 @@ class UIVideoPageMixin:
         qr_box_layout.addWidget(self.lbl_phone_qr_img)
         qr_left_col.addWidget(self.qr_frame_box)
 
-        lbl_qr_caption = QLabel("Scan with your phone", self.phone_cam_qr_card)
-        lbl_qr_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_qr_caption.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_dim']}; background: transparent; border: none;"
-        )
-        qr_left_col.addWidget(lbl_qr_caption)
+        self.lbl_qr_caption = QLabel("Scan with your phone", self.phone_cam_qr_card)
+        self.lbl_qr_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qr_left_col.addWidget(self.lbl_qr_caption)
         qr_row.addLayout(qr_left_col)
 
         # Right column: Clear numbered steps + Direct link bar
         instr_col = QVBoxLayout()
         instr_col.setSpacing(10)
 
-        lbl_qr_hdr = QLabel("How to Connect", self.phone_cam_qr_card)
-        lbl_qr_hdr.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        instr_col.addWidget(lbl_qr_hdr)
+        self.lbl_qr_hdr = QLabel("How to Connect", self.phone_cam_qr_card)
+        instr_col.addWidget(self.lbl_qr_hdr)
 
-        lbl_steps = QLabel(
+        self.lbl_steps = QLabel(
             "<div style='line-height: 145%;'>"
             "<b>1. Same Wi-Fi</b> — Join the same network as this PC.<br>"
             "<b>2. Scan QR Code</b> — Point your phone camera here or open the link below.<br>"
@@ -336,11 +382,8 @@ class UIVideoPageMixin:
             "</div>",
             self.phone_cam_qr_card
         )
-        lbl_steps.setWordWrap(True)
-        lbl_steps.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        instr_col.addWidget(lbl_steps)
+        self.lbl_steps.setWordWrap(True)
+        instr_col.addWidget(self.lbl_steps)
         instr_col.addStretch()
 
         url_bar = QHBoxLayout()
@@ -370,26 +413,16 @@ class UIVideoPageMixin:
         # Troubleshooting pill (mini explanation + Wi-Fi adapter & Firewall controls)
         self.phone_cam_troubleshoot_pill = QFrame(self.phone_cam_qr_card)
         self.phone_cam_troubleshoot_pill.setObjectName("phoneTroubleshootPill")
-        self.phone_cam_troubleshoot_pill.setStyleSheet(f"""
-            QFrame#phoneTroubleshootPill {{
-                background-color: #F8F9FB;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 14px;
-            }}
-        """)
         pill_layout = QVBoxLayout(self.phone_cam_troubleshoot_pill)
         pill_layout.setContentsMargins(14, 10, 14, 10)
         pill_layout.setSpacing(8)
 
-        lbl_net_help = QLabel(
+        self.lbl_net_help = QLabel(
             "<b>Can't connect?</b> Switch your PC's Wi-Fi adapter or allow Windows Firewall if the page won't open.",
             self.phone_cam_troubleshoot_pill,
         )
-        lbl_net_help.setWordWrap(True)
-        lbl_net_help.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        pill_layout.addWidget(lbl_net_help)
+        self.lbl_net_help.setWordWrap(True)
+        pill_layout.addWidget(self.lbl_net_help)
 
         net_bar = QHBoxLayout()
         net_bar.setSpacing(8)
@@ -430,11 +463,8 @@ class UIVideoPageMixin:
         ph_conn_layout.setContentsMargins(16, 14, 16, 14)
         ph_conn_layout.setSpacing(10)
 
-        lbl_ph_title = QLabel("Phone Camera", self.phone_cam_card)
-        lbl_ph_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        ph_conn_layout.addWidget(lbl_ph_title)
+        self.lbl_ph_title = QLabel("Phone Camera", self.phone_cam_card)
+        ph_conn_layout.addWidget(self.lbl_ph_title)
 
         # Row 1: Connected Smartphone Info (Pulled to the top)
         block_ph_dev = SettingBlock(
@@ -507,17 +537,11 @@ class UIVideoPageMixin:
         disp_layout.setContentsMargins(16, 14, 16, 14)
         disp_layout.setSpacing(10)
 
-        lbl_disp_title = QLabel("Display Options", self.display_card)
-        lbl_disp_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        disp_layout.addWidget(lbl_disp_title)
+        self.lbl_disp_title = QLabel("Display Options", self.display_card)
+        disp_layout.addWidget(self.lbl_disp_title)
 
-        lbl_disp_sub = QLabel("Adjust camera rotation and what appears in the preview window.", self.display_card)
-        lbl_disp_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        disp_layout.addWidget(lbl_disp_sub)
+        self.lbl_disp_sub = QLabel("Adjust camera rotation and what appears in the preview window.", self.display_card)
+        disp_layout.addWidget(self.lbl_disp_sub)
 
         # Block: Camera Orientation
         block_orient = SettingBlock(

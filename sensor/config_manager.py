@@ -50,12 +50,6 @@ DEFAULT_CONFIG = {
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
     "tracking_tuning_version": 5,
-    "face_follow_enabled": True,
-    "face_follow_zoom": 1.22,
-    "face_follow_smoothing": 0.20,
-    "face_follow_y_bias": 0.06,
-    "face_follow_spin_fallback": True,
-    "face_follow_adaptive_zoom": False,
     "person_lock_enabled": True,
     "inertial_coasting_enabled": True,
     "inertial_coasting_max_ms": 250,
@@ -74,7 +68,8 @@ DEFAULT_CONFIG = {
     "static_ghost_filter_enabled": True,
     "exclusion_zones": [],
     "room_memory_enabled": True,
-    "room_calibration_cache": {}
+    "room_calibration_cache": {},
+    "dark_mode": False,
 }
 
 PRESETS_PSCAM = [

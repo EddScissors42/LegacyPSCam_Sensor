@@ -34,7 +34,7 @@ from sensor.kinect_shared_memory import (
 from sensor.pose_tracker import (
     PoseTracker, HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, apply_camera_space_translation, apply_slot_snap,
-    FaceFollowPTZ, avg, lerp
+    avg, lerp
 )
 from sensor.camera_manager import CameraManager, FrameBusReader
 from sensor.tracking_overlay import TrackingOverlay
@@ -474,13 +474,14 @@ def test_calibrator():
     print("  -> SkeletonCalibrator PASSED (All 3 Tiers verified + Kinect coordinate standard + Slot Selection)")
 
 def test_pose_tracker():
-    print("[TEST] PoseTracker (high-frequency monotonic timestamps, body mask & FaceFollowPTZ)...")
+    print("[TEST] PoseTracker (high-frequency monotonic timestamps & body mask)...")
+    import sensor
+    import sensor.calibration as _cal
+    assert not hasattr(sensor, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor"
+    assert not hasattr(_cal, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor.calibration"
+
     tracker = PoseTracker()
     dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-
-    # Test FaceFollowPTZ auto-framing
-    ptz = FaceFollowPTZ(cfg={"face_follow_enabled": True, "face_follow_zoom": 1.25})
-    assert ptz.valid is False
 
     class MockPt:
         def __init__(self, x, y):
@@ -490,15 +491,6 @@ def test_pose_tracker():
             self.presence = 0.95
 
     mock_lms = [MockPt(0.5, 0.3)] * 33
-    ptz.update_from_norm(mock_lms, mirrored=True)
-    assert ptz.valid is True
-    assert abs(ptz.cx - 0.5) < 0.05
-    assert abs(ptz.cy - (0.3 + 0.06)) < 0.05
-
-    dummy_mask = np.zeros((240, 320), dtype=np.uint8)
-    out_frame, out_mask = ptz.apply(dummy, dummy_mask)
-    assert out_frame.shape == (480, 640, 3)
-    assert out_mask.shape == (240, 320)
 
     # Test 320x240 native body mask generation
     built_mask = tracker.build_body_mask(mock_lms, PoseTracker.MASK_INTERNAL_W, PoseTracker.MASK_INTERNAL_H)
@@ -595,7 +587,7 @@ def test_pose_tracker():
             httpd.shutdown()
             httpd.server_close()
 
-    print("  -> PoseTracker & ModelManager PASSED (Monotonic timestamp, FaceFollowPTZ & %APPDATA% cache validated)")
+    print("  -> PoseTracker & ModelManager PASSED (Monotonic timestamp & %APPDATA% cache validated)")
 
 def test_overlay():
     print("[TEST] TrackingOverlay (ROI silhouette, 320x240 upscaling & skeleton)...")
@@ -885,9 +877,16 @@ def test_project_structure():
         assert win.font_heading == "National Park", f"Expected National Park heading font, got {win.font_heading}"
         assert win.font_body == "Inter Tight", f"Expected Inter Tight body font, got {win.font_body}"
 
-        # Verification of Experimental tab (Virtual Phone & Benchmark removed)
-        assert hasattr(win, "btn_tab_exp"), "Experimental tab button must exist"
-        assert hasattr(win, "page_exp"), "Experimental page widget must exist"
+        # Verification of Experimental relocation (sidebar button + full-window root_stack page) & Dark Mode
+        assert not hasattr(win, "btn_tab_exp"), "Experimental top tab must be removed from all devices"
+        assert not hasattr(win, "page_exp"), "Legacy stacked Experimental tab page must be removed"
+        assert not hasattr(win, "auto_frame_box"), "Auto-Frame PTZ UI box must be removed"
+        assert not hasattr(win, "chk_face"), "Auto-Frame PTZ checkbox must be removed"
+        assert hasattr(win, "btn_experimental"), "Sidebar Experimental button must exist above Open Logs Folder"
+        assert hasattr(win, "experimental_page"), "Full-window ExperimentalPage must exist in root_stack"
+        assert win.root_stack.count() == 3, "root_stack must hold main_shell, credits_page, and experimental_page"
+        assert win.experimental_page.btn_back.text() == "<", "ExperimentalPage must have '<' back button"
+        assert hasattr(win.experimental_page, "chk_dark_mode"), "ExperimentalPage must expose Dark Mode toggle"
         assert not hasattr(win, "chk_vphone_enabled"), "Virtual Phone toggle must be removed from UI"
         assert not hasattr(win, "vphone_box"), "Virtual Phone box must be removed from UI"
         assert not hasattr(win, "benchmark_box"), "Legacy Benchmark box must be removed from UI"
@@ -904,11 +903,18 @@ def test_project_structure():
         assert _assets_mod.SPLASH_IMAGE_PATH is not None and _assets_mod.SPLASH_IMAGE_PATH.exists(), "Bundled splash.png must exist"
         assert hasattr(win, "cb_res") and hasattr(win, "cb_fps"), "Split resolution and FPS combos must exist in webcam card"
         assert hasattr(win, "btn_refresh"), "Refresh button in device card must exist"
-        if win.is_camera_accessible():
-            win._switch_tab("exp")
-            assert win.active_tab == "exp", "Should switch to experimental tab"
-        else:
-            assert not win.btn_tab_exp.isEnabled(), "Experimental tab must be disabled when camera is not accessible"
+
+        # Verify live Dark Mode toggle & clean restoration to Light Mode
+        prev_dark = bool(win.cfg.get("dark_mode", False))
+        win._apply_theme(True)
+        assert ui.is_dark_mode() is True
+        assert ui.PALETTE["bg_window"] == ui.PALETTE_DARK["bg_window"]
+        assert ui.PALETTE_DARK["bg_window"] in win.styleSheet()
+        win._apply_theme(False)
+        assert ui.is_dark_mode() is False
+        assert ui.PALETTE["bg_window"] == ui.PALETTE_LIGHT["bg_window"]
+        if prev_dark:
+            win._apply_theme(True)
 
         # Verify DualShock 4 & PlayStation Move Emulator UI controls and tab switching
         assert hasattr(win, "card_ds4"), "DualShock 4 sidebar card must exist"
@@ -923,24 +929,12 @@ def test_project_structure():
         assert hasattr(win, "chk_ds4_sync_lightbar"), "Light Bar sync checkbox must exist"
         assert not hasattr(win, "scoring_bridge_box"), "Legacy Virtual Phone Scoring Bridge must be removed"
 
-        # Verify Experimental features ARE visible in Camera modes (pscam/webcam/phone_cam)
-        for cam_mode in ("pscam", "webcam", "phone_cam"):
-            win._set_mode(cam_mode, animate=False)
-            assert not win.auto_frame_box.isHidden(), f"Auto-Frame box must be visible in {cam_mode} mode"
-            assert win.lbl_exp_empty.isHidden(), f"Empty placeholder must be hidden in {cam_mode} mode"
-
         win._set_mode("ds4")
         assert win.active_tab == "controller", "Should switch to controller settings tab on ds4 mode"
         assert not win.btn_tab_controller.isHidden(), "Controller settings tab must be visible in ds4 mode"
-        assert not win.btn_tab_exp.isHidden(), "Experimental tab must be visible in ds4 mode"
-        assert win.auto_frame_box.isHidden(), "Auto-frame box must be hidden in ds4 mode"
-        assert not win.lbl_exp_empty.isHidden(), "Experimental empty placeholder must be visible in ds4 mode"
         assert not hasattr(win, "emulate_kinect_box"), "Emulate Kinect box must be removed from Experimental UI"
         assert not hasattr(win, "chk_emulate_kinect"), "Emulate Kinect checkbox must be removed from Experimental UI"
         assert not hasattr(win, "lbl_emulate_tip"), "Sidebar Emulate Kinect reminder must be removed"
-        win._switch_tab("exp")
-        assert win.active_tab == "exp", "Should be able to switch to experimental tab in ds4 mode"
-        assert win.btn_tab_exp.isEnabled(), "Experimental tab must be enabled in ds4 mode"
 
         # Verify Emulate Kinect + PS Move daemon stays active in both camera and DS4 modes
         assert win.cfg.get("emulate_kinect_enabled") is True, "Emulate Kinect must always be enabled"
@@ -950,14 +944,11 @@ def test_project_structure():
 
         win._set_mode("webcam")
 
-        # Calibration & Experimental tab gating when camera is not connected
+        # Calibration tab gating when camera is not connected
         if not win.is_camera_accessible():
             assert not win.btn_tab_calib.isEnabled(), "Calibration tab must be disabled when camera is not accessible"
-            assert not win.btn_tab_exp.isEnabled(), "Experimental tab must be disabled when camera is not accessible"
             win._switch_tab("calib")
             assert win.active_tab == "video", "Switching to calib must be prevented when camera is not accessible"
-            win._switch_tab("exp")
-            assert win.active_tab == "video", "Switching to exp must be prevented when camera is not accessible"
         win._switch_tab("video")
         win.controller.cleanup()
         win.close()
@@ -1838,9 +1829,8 @@ def test_session_logger():
 
 
 def test_person_lock_subsystem():
-    print("[TEST] Modular Person Lock-In Subsystem (Inertial Coasting, Identity Lock & Smart Body PTZ)...")
+    print("[TEST] Modular Person Lock-In Subsystem (Inertial Coasting & Identity Lock)...")
     from sensor.person_lock import InertialCoastingFilter, DancerIdentityLock, PersonLockController
-    from sensor.pose_filters import FaceFollowPTZ
 
     # 1. Test InertialCoastingFilter (Kinematic Dead Reckoning & Smooth Re-entry)
     coasting = InertialCoastingFilter(cfg={
@@ -2033,52 +2023,7 @@ def test_person_lock_subsystem():
         f"2D synthesized hips inverted! px_hip_l={pf_ub.pixel_joints[12][0]}, px_hip_r={pf_ub.pixel_joints[16][0]}"
     )
 
-    # 3. Test Smart Body Framing PTZ (360° Spin Head Fallback & Adaptive Full-Body Zoom)
-    ptz = FaceFollowPTZ(cfg={
-        "face_follow_enabled": True,
-        "face_follow_zoom": 1.25,
-        "face_follow_spin_fallback": True,
-        "face_follow_adaptive_zoom": True,
-    })
-    # Simulate 360° spin where face landmarks (NOSE=0, EARS=7,8) have 0.0 visibility, but shoulders & hips are visible
-    spin_lms = make_person_lms(0.45, 0.50, sh_w=0.18)
-    spin_lms[0] = MockLM(0.45, 0.30, vis=0.01)
-    spin_lms[7] = MockLM(0.43, 0.30, vis=0.01)
-    spin_lms[8] = MockLM(0.47, 0.30, vis=0.01)
-    ptz.update_from_norm(spin_lms, mirrored=False)
-    assert ptz.valid is True, "FaceFollowPTZ must stay valid during 360° spin using torso-extrapolated head fallback"
-    assert 0.35 <= ptz.cx <= 0.55
-
-    # Simulate wide arm/leg spread near frame boundaries and verify adaptive zoom-out toward 1.0x
-    wide_lms = make_person_lms(0.50, 0.50, sh_w=0.22)
-    wide_lms[15] = MockLM(0.05, 0.10, vis=0.95)  # Left wrist high & far left
-    wide_lms[16] = MockLM(0.95, 0.10, vis=0.95)  # Right wrist high & far right
-    wide_lms[27] = MockLM(0.20, 0.94, vis=0.95)  # Left ankle low
-    wide_lms[28] = MockLM(0.80, 0.94, vis=0.95)  # Right ankle low
-    for _ in range(10):
-        ptz.update_from_norm(wide_lms, mirrored=False)
-    assert ptz.current_zoom < 1.15, f"Adaptive zoom must widen (<1.15) when limbs approach edges, got {ptz.current_zoom:.2f}"
-
-    # Verify seated/offscreen low-confidence landmarks do NOT trigger zoom-in/zoom-out pumping
-    ptz_seated = FaceFollowPTZ(cfg={
-        "face_follow_enabled": True,
-        "face_follow_zoom": 1.22,
-        "face_follow_adaptive_zoom": True,
-    })
-    for tick in range(20):
-        seated_lms = make_person_lms(0.50, 0.45, sh_w=0.20)
-        # Alternate occluded offscreen hips/ankles flickering around 0.25..0.40 visibility
-        off_vis = 0.35 if (tick % 2 == 0) else 0.15
-        seated_lms[23] = MockLM(0.45, 1.15, vis=off_vis)
-        seated_lms[24] = MockLM(0.55, 1.15, vis=off_vis)
-        seated_lms[27] = MockLM(0.45, 1.45, vis=off_vis)
-        seated_lms[28] = MockLM(0.55, 1.45, vis=off_vis)
-        ptz_seated.update_from_norm(seated_lms, mirrored=False)
-    assert abs(ptz_seated.current_zoom - 1.22) < 0.01, (
-        f"Seated offscreen landmarks must not pump zoom, got {ptz_seated.current_zoom:.3f}"
-    )
-
-    # Verify SkeletonCalibrator stabilizes monocular Head.z (prevents Just Dance native face-box zoom breathing)
+    # 3. Verify SkeletonCalibrator stabilizes monocular Head.z (prevents Just Dance native face-box zoom breathing)
     calib_z = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "depth_gain": 0.65})
     z_samples = []
     for tick in range(12):

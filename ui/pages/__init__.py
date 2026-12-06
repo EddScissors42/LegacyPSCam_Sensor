@@ -1,10 +1,10 @@
 """
 Declarative Qt 6 Page Builders package for Legacy PSCam Sensor UI.
-Separates the layout construction of the 4 navigation pages into focused modules:
+Separates the layout construction of navigation pages into focused modules:
 - video_page.py:        Page 0 — Video Settings (PS4 Camera, Webcam, Phone Camera, Display)
 - tracking_page.py:     Page 1 — Tracking & Motion Profiles (1P/2P, Auto-Height, Advanced Drawer)
-- experimental_page.py: Page 2 — Experimental Features (Auto-Frame PTZ & Virtual Phone)
-- ds4_page.py:          Page 3 — DualShock 4 Controller Settings & Scoring Bridge
+- ds4_page.py:          Page 2 — DualShock 4 Controller Settings & PlayStation Move Bridge
+- experimental_page.py: Full-Window Experimental View (root_stack index 2, Dark Mode)
 """
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon
@@ -13,14 +13,13 @@ from PySide6.QtWidgets import QWidget, QPushButton, QFrame, QScrollArea
 from ui.theme import PALETTE
 from ui.pages.video_page import UIVideoPageMixin
 from ui.pages.tracking_page import UITrackingPageMixin
-from ui.pages.experimental_page import UIExperimentalPageMixin
+from ui.pages.experimental_page import ExperimentalPage
 from ui.pages.ds4_page import UIDS4PageMixin
 
 
 class UIPagesMixin(
     UIVideoPageMixin,
     UITrackingPageMixin,
-    UIExperimentalPageMixin,
     UIDS4PageMixin,
 ):
     """
@@ -40,22 +39,15 @@ class UIPagesMixin(
         scroll.setWidget(page_widget)
         return scroll
 
-    def _create_reload_button(self, parent: QWidget, tooltip: str, on_click) -> QPushButton:
-        """Creates a crisp, unclipped square icon button using assets/icons/reload.svg."""
-        btn = QPushButton("", parent)
-        btn.setFixedSize(34, 32)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setToolTip(tooltip)
-        btn.setIcon(getattr(self, "icon_reload", QIcon()))
-        btn.setIconSize(QSize(15, 15))
-        btn.setStyleSheet(f"""
+    def _reload_button_stylesheet(self) -> str:
+        return f"""
             QPushButton {{
                 background-color: {PALETTE["blue_pastel"]};
                 color: {PALETTE["ps_blue"]};
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 13px;
                 font-weight: bold;
-                border: 1px solid #94A3B8;
+                border: 1px solid {PALETTE["input_border"]};
                 border-radius: 6px;
                 padding: 0px;
             }}
@@ -64,22 +56,44 @@ class UIPagesMixin(
                 border-color: {PALETTE["ps_blue"]};
             }}
             QPushButton:pressed {{
-                background-color: #B8E2F2;
+                background-color: {PALETTE["ps_blue_tint_hover"]};
             }}
             QPushButton:disabled {{
                 background-color: {PALETTE["input_bg"]};
                 color: {PALETTE["text_muted"]};
                 border-color: {PALETTE["border_subtle"]};
             }}
-        """)
+        """
+
+    def _create_reload_button(self, parent: QWidget, tooltip: str, on_click) -> QPushButton:
+        """Creates a crisp, unclipped square icon button using assets/icons/reload.svg."""
+        btn = QPushButton("", parent)
+        btn.setFixedSize(34, 32)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        btn.setIcon(getattr(self, "icon_reload", QIcon()))
+        btn.setIconSize(QSize(15, 15))
+        btn.setStyleSheet(self._reload_button_stylesheet())
         btn.clicked.connect(on_click)
+        if not hasattr(self, "_reload_buttons"):
+            self._reload_buttons = []
+        self._reload_buttons.append(btn)
         return btn
+
+    def _refresh_page_themes(self) -> None:
+        """Refreshes inline theme styles across Video, Tracking, and DualShock 4 pages."""
+        if hasattr(self, "_refresh_video_page_theme"):
+            self._refresh_video_page_theme()
+        if hasattr(self, "_refresh_tracking_page_theme"):
+            self._refresh_tracking_page_theme()
+        if hasattr(self, "_refresh_ds4_page_theme"):
+            self._refresh_ds4_page_theme()
 
 
 __all__ = [
     "UIPagesMixin",
     "UIVideoPageMixin",
     "UITrackingPageMixin",
-    "UIExperimentalPageMixin",
+    "ExperimentalPage",
     "UIDS4PageMixin",
 ]

@@ -3,8 +3,8 @@ Skalitz Tracking Engine — Kinematic Filtering & Hand-Anchor Module.
 
 Provides Hand Anchor Extrapolation (HandAnchorFilter) and dt-invariant
 2nd-order Holt-One-Euro Kinematic Smoothing (AdaptiveSmoother).
-Metric calibration, camera-space trackers, and FaceFollowPTZ live in
-`sensor.calibration` and are re-exported here for backwards compatibility.
+Metric calibration and camera-space trackers live in `sensor.calibration`
+and are re-exported here for backwards compatibility.
 """
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from sensor.calibration import (
     CameraSpaceYTracker,
     apply_camera_space_y_translation,
     apply_slot_snap,
-    FaceFollowPTZ,
 )
 
 # MediaPipe 33 Landmark Constants

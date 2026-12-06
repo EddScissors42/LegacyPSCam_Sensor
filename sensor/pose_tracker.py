@@ -47,7 +47,7 @@ from sensor.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation,
-    apply_slot_snap, FaceFollowPTZ,
+    apply_slot_snap,
 )
 from sensor.stereo_matcher import (
     StereoDepthEngine,
@@ -179,7 +179,6 @@ class PoseTracker:
         ]
         self.associator = MultiPlayerAssociator(max_players=self.max_players)
         self.static_rejector = StaticBackgroundRejector(cfg=self.cfg)
-        self.face_ptz = FaceFollowPTZ(cfg=self.cfg)
         self.stereo_mode = str(self.cfg.get("stereo_mode", STEREO_MODE_SPARSE_METRIC)).strip().lower()
         self.stereo_engine = StereoDepthEngine(baseline_m=PS4_STEREO_BASELINE_M)
 
@@ -316,7 +315,6 @@ class PoseTracker:
         reinit_needed = False
         if cfg is not None:
             self.cfg.update(cfg)
-            self.face_ptz.cfg = self.cfg
             self.static_rejector.cfg = self.cfg
             if self._apply_quality_settings(self.cfg):
                 reinit_needed = True
@@ -357,7 +355,6 @@ class PoseTracker:
             slot.reset(reset_identity=True)
         self.associator.reset()
         self.static_rejector.reset()
-        self.face_ptz.reset()
         self.stereo_engine.reset_calibration()
 
     def build_body_mask(self, norm_landmarks, width: int, height: int) -> np.ndarray:

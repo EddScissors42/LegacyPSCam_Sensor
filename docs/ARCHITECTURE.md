@@ -37,7 +37,7 @@ LegacyPSCam_Sensor/
 │   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
 │   ├── arm_surgery.py          # Cirurgia de braços pós-MediaPipe (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
 │   ├── body_mask.py            # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
-│   ├── calibration.py          # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker, SlotSnap e FaceFollowPTZ
+│   ├── calibration.py          # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker e SlotSnap
 │   ├── model_manager.py        # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
 │   ├── player_reid.py          # Memória de identidade anti-swap (AppearanceSignature, LongTermIdentityProfile, MultiPlayerAssociator) e Pose NMS
 │   ├── player_slot.py          # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e compositor de máscara indexada
@@ -59,13 +59,13 @@ LegacyPSCam_Sensor/
 ├── ui/                         # Pacote da Interface Gráfica
 │   ├── __init__.py             # Exporta LegacySensorGUI, UIPagesMixin, widgets reutilizáveis e launch_app
 │   ├── gui_qt.py               # Casca principal da janela em PySide6 / Qt 6 (sinais, layout base, pixmaps e ciclo de vida)
-│   ├── pages/                  # Pacote declarativo das 4 páginas Qt 6 (UIPagesMixin)
-│   │   ├── __init__.py         # Combina os 4 mixins de página + helpers (_create_scroll_page, _create_reload_button)
+│   ├── pages/                  # Pacote declarativo das telas Qt 6 (UIPagesMixin + ExperimentalPage)
+│   │   ├── __init__.py         # Combina os 3 mixins de aba + exporta ExperimentalPage e helpers (_create_scroll_page, _create_reload_button)
 │   │   ├── video_page.py       # Página 0: Video Settings (PS4 Camera, Webcam, Phone Camera QR e Display Options)
 │   │   ├── tracking_page.py    # Página 1: Quality Presets (Performance/Balanced/High/Custom), 1P/2P e 4 opções manuais de Tracking
-│   │   ├── experimental_page.py# Página 2: Experimental Features (Auto-Frame PTZ nos modos de câmera)
-│   │   └── ds4_page.py         # Página 3: DualShock 4 Controller Settings (com cartão PlayStation Move Emulator ZCM2)
-│   ├── styles.py               # Construtor centralizado da folha de estilos QSS (PlayStation Blue / Crisp White)
+│   │   ├── ds4_page.py         # Página 2: DualShock 4 Controller Settings (com cartão PlayStation Move Emulator ZCM2)
+│   │   └── experimental_page.py# Tela em janela inteira (root_stack índice 2): Experimental Features & Dark Mode
+│   ├── styles.py               # Construtor centralizado da folha de estilos QSS (Light & Dark Mode)
 │   ├── mixins/                 # Mixins modulares de apresentação e handlers de eventos da janela Qt 6
 │   │   ├── __init__.py         # Exports unificados dos 5 mixins da interface
 │   │   ├── device_readout.py   # UIDeviceReadoutMixin (readouts ao vivo de DS4, PS Move Emulator e Phone Camera)
@@ -173,7 +173,7 @@ flowchart TD
 - **Relações:** Instancia `ConfigManager` e aciona `ui.launch_app(cli_overrides=...)` ou `tracking_session.py`.
 
 ### 2. `gui_qt.py`, `ui/mixins/` e `ui/pages/` — Interface do Usuário (Painel de Controle PlayStation em Qt 6)
-- **Responsabilidade:** Interface visual moderna desenvolvida em **PySide6 (Qt 6)**, dividida entre a casca principal da janela (`gui_qt.py`), os 5 mixins de eventos e readouts (`ui/mixins/`), o pacote declarativo das 4 páginas de navegação (`ui/pages/`: `video_page.py`, `tracking_page.py`, `experimental_page.py`, `ds4_page.py` expostos via `UIPagesMixin`) e os componentes reutilizáveis (`widgets.py`, incluindo `SettingBlock`). Conta com animações fluidas de transição entre abas (`SlidingStackedWidget`), layout dividido com barra lateral estilizada de seleção de dispositivo (PlayStation 4 Camera, Webcam Padrão, DualShock 4 e Phone Camera), abas superiores centralizadas ("Video Settings", "Tracking", "Controller Settings", "Experimental"), paleta oficial PlayStation Blue (`#00439C`), cards com sombras suaves e ícones vetoriais anti-aliased. Permite selecionar entre os 4 Quality Presets de rastreamento (**Performance**, **Balanced — Lite AI recomendado**, **High — Full AI** e **Custom** ativado automaticamente ao alterar qualquer controle manual de `AI Model`, `Inference Quality`, `Silhouette Cutout` ou `Player Lock`), conta com calibração automática, cartão **PLAYSTATION MOVE EMULATOR (NATIVE ZCM2)** integrado dentro de `ds4_info_frame` (exibido somente quando um DualShock 4 está conectado, com amostra RGB da esfera ao vivo e toggle de sincronia da Light Bar/Rumble) e aba Experimental contextual por modo.
+- **Responsabilidade:** Interface visual moderna desenvolvida em **PySide6 (Qt 6)**, dividida entre a casca principal da janela (`gui_qt.py`), os 5 mixins de eventos e readouts (`ui/mixins/`), o pacote declarativo das páginas (`ui/pages/`: `video_page.py`, `tracking_page.py` e `ds4_page.py` expostos via `UIPagesMixin`, mais `experimental_page.py` em janela inteira no `root_stack` junto com `credits_dialog.py`) e os componentes reutilizáveis (`widgets.py`, incluindo `SettingBlock`). Conta com animações fluidas de transição (`SlidingStackedWidget`), layout dividido com barra lateral estilizada de seleção de dispositivo (PlayStation 4 Camera, Webcam Padrão, DualShock 4 e Phone Camera), abas superiores centralizadas ("Video Settings", "Tracking", "Controller Settings"), paleta PlayStation com **Light Mode e Dark Mode ao vivo** (incluindo barra de título nativa escura via DWM no Windows 10/11), cards com bordas sutis e ícones vetoriais anti-aliased. Permite selecionar entre os 4 Quality Presets de rastreamento (**Performance**, **Balanced [RECOMMENDED]**, **High** e **Custom** ativado automaticamente ao alterar qualquer controle manual de `Tracking Model`, `Tracking Detail`, `Body Silhouette` ou `Dancer Lock`), conta com calibração automática, cartão **Just Dance Motion Link (PlayStation Move ZCM2)** integrado dentro de `ds4_info_frame` (exibido somente quando um DualShock 4 está conectado, com amostra RGB da esfera ao vivo e toggle de sincronia da Light Bar/Rumble), botão **Experimental** na barra lateral acima de `Open Logs Folder` (abrindo a página em janela inteira com o toggle de **Dark Mode**) e página **Credits & Information** acessível pelo botão `i`.
 - **Ciclo de Vida do Driver e Hotplug Reativo:** Monitora a cada 1.0 segundo o hardware PnP e o ciclo de vida da PS4 Camera (`NOT_INSTALLED`, `DISCONNECTED`, `DRIVER_STOPPED`, `BOOTLOADER_UPLOADING`, `WAITING_VCAM`, `READY`).
 - **Threading Não-Bloqueante:** Tanto a enumeração de câmeras do OpenCV quanto o desligamento de câmeras pré-aquecidas em standby (`CameraController.cancel_warmup(sync=False)` com thread `CameraPrewarmCloser` serializada) e a sessão de rastreamento executam em threads assíncronas dedicadas, mantendo a janela do Qt 6 totalmente fluida a 60 FPS e sem congelamentos ao trocar de modo (ex.: `Webcam → DualShock 4` ou `Phone Camera`).
 

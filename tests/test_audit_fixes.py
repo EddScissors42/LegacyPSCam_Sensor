@@ -1224,10 +1224,12 @@ class TestAuditRegressionFixes(unittest.TestCase):
             "apply_camera_space_translation",
             "apply_camera_space_y_translation",
             "apply_slot_snap",
-            "FaceFollowPTZ",
         ):
             self.assertIs(getattr(pf, sym), getattr(cal, sym))
             self.assertIs(getattr(sensor, sym), getattr(cal, sym))
+        self.assertFalse(hasattr(cal, "FaceFollowPTZ"))
+        self.assertFalse(hasattr(pf, "FaceFollowPTZ"))
+        self.assertFalse(hasattr(sensor, "FaceFollowPTZ"))
 
         spec_txt = (Path(__file__).resolve().parent.parent / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
         self.assertIn("'sensor.calibration'", spec_txt)

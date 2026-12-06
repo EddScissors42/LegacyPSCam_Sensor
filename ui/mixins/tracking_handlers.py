@@ -11,7 +11,7 @@ import threading
 from PySide6.QtCore import QTimer, Slot
 from PySide6.QtWidgets import QMessageBox
 
-from ui.theme import CALIB_PRESETS
+from ui.theme import CALIB_PRESETS, PALETTE
 
 
 class UITrackingHandlersMixin:
@@ -103,7 +103,7 @@ class UITrackingHandlersMixin:
         label = "High (Full AI)" if variant == "full" else "Lite AI"
         if status == "downloading":
             self.model_dl_box.setStyleSheet(
-                "QFrame#modelDownloadBox { background-color: #EFF6FF; border: 1px solid #93C5FD; border-radius: 8px; }"
+                f"QFrame#modelDownloadBox {{ background-color: {PALETTE['ps_blue_tint']}; border: 1px solid {PALETTE['ps_blue_border']}; border-radius: 8px; }}"
             )
             self.lbl_model_dl_status.setText(
                 f"Downloading {label} model to persistent cache (%APPDATA%)... {max(0, pct)}%"
@@ -111,7 +111,7 @@ class UITrackingHandlersMixin:
             self.model_dl_box.setVisible(True)
         elif status == "done":
             self.model_dl_box.setStyleSheet(
-                "QFrame#modelDownloadBox { background-color: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 8px; }"
+                f"QFrame#modelDownloadBox {{ background-color: {PALETTE['status_ok_bg']}; border: 1px solid {PALETTE['status_ok_border']}; border-radius: 8px; }}"
             )
             self.lbl_model_dl_status.setText(
                 f"{label} model cached in %APPDATA% — Ready for instant launch!"
@@ -126,7 +126,7 @@ class UITrackingHandlersMixin:
             )
         else:
             self.model_dl_box.setStyleSheet(
-                "QFrame#modelDownloadBox { background-color: #FEF3C7; border: 1px solid #FCD34D; border-radius: 8px; }"
+                f"QFrame#modelDownloadBox {{ background-color: {PALETTE['status_warn_bg']}; border: 1px solid {PALETTE['status_warn_border']}; border-radius: 8px; }}"
             )
             self.lbl_model_dl_status.setText(
                 f"Could not download {label} (offline). Lite AI will be used automatically until connected."

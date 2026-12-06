@@ -172,5 +172,5 @@ O **Legacy PSCam Sensor** armazena todas as configurações e arquivos de log no
   - `config.json`: preferências de câmera, resoluções, presets e modo de jogadores.
   - `logs\`: gravações de diagnóstico (`session.log`), telemetria de dança em tempo real e benchmarks.
 - **Área de Trabalho Limpa:** Executar o `.exe` diretamente da Área de Trabalho ou pasta de Downloads nunca mais criará arquivos soltos no Desktop.
-- **Botão "Open Logs Folder":** Na barra lateral ou na aba Experimental, clique em *"Open Logs Folder"* para abrir instantaneamente o diretório de logs no Windows Explorer.
+- **Botão "Open Logs Folder":** Na barra lateral inferior, clique em *"Open Logs Folder"* para abrir instantaneamente o diretório de logs no Windows Explorer.
 - **Modo Portátil (Opcional para Pendrives):** Para manter tudo junto ao executável sem tocar no AppData, crie um arquivo vazio chamado `portable.txt` ao lado do `.exe` ou execute com `--portable`.

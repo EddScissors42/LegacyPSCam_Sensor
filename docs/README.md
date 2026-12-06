@@ -34,8 +34,8 @@ All non-essential overhead has been removed while perfecting the core components
 | Modern Device Status Cards | Visual connection badges (supersampled error 'X', warning, and success checks) with diagnostic status and integrated action buttons matching the console-inspired sidebar style. | Implemented |
 | 6-Player Coach Selection Support | Expanded lateral tracking range allowing selection of all dancer slots (Slots 1 to 6). | Implemented |
 | 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`sensor/player_slot.py`). | Implemented |
-| Auto-Framing / FaceFollow PTZ | Dynamic software pan/tilt/zoom (1.22x) keeping player face focused and centered in Just Dance (1P mode). | Implemented |
-| Device Settings & Navigation Polish | Aligned controls anatomy, experimental safety notice, and auto-return to Video Settings on device toggle. | Implemented |
+| Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
+| Dark Mode & Relocated Experimental Page | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Experimental view launched from the sidebar. | Implemented |
 | Camera Orientation Control | Real-time 0°, 90°, 180°, and 270° rotation block supporting inverted or sideways camera mounts. | Implemented |
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
 | PlayStation Move Emulator (Native ZCM2 for DS4) | Emulates a native PlayStation Move (`VID 0x054C / PID 0x0C5E`) in game memory (`LegacyMove.dll` / `LegacyMove_x64.dll`) driven by the DualShock 4 6-axis IMU (vertical thumbs-up grip) with live sphere RGB Light Bar & rumble sync. | Implemented |
@@ -43,7 +43,6 @@ All non-essential overhead has been removed while perfecting the core components
 | Emulate Kinect v2 & PS Move (Zero-File-Replacement) | Emulates Kinect v2 / Durango (`Legacy20.dll` x86 / `Legacy20_x64.dll` x64) and PlayStation Move (`LegacyMove*.dll`) directly in 32-bit and 64-bit game memory via process detection; keeps all game files on disk intact. | Implemented |
 | High-Resolution Windows Timer (1ms) | Python timer synchronization ensuring QPC 30.000 Hz pacing in `Legacy20*.dll` delivers rock-solid 30 FPS. | Implemented |
 | Person Lock-In Subsystem | Modular tracking lock combining 3D/2D inertial coasting, HSV torso color identity signature, and ROI attenuation. | Implemented |
-| Smart PTZ Auto-Framing | FaceFollow PTZ with 360° spin head fallback and adaptive zoom. | Implemented |
 | High-Speed Stereo Luminance | Direct monochrome extraction and zero-cost rectification achieving rock-solid 60 FPS on PS4 Camera. | Implemented |
 | Phone Camera via Wi-Fi WebApp | Use any iOS or Android phone as camera via QR code & local HTTPS without app installation. Sidebar card located below DualShock 4 with crisp `device_phone.svg` vector rendering. | Implemented |
 
@@ -88,7 +87,7 @@ LegacyPSCam_Sensor/
 │   ├── body_cache.py           # Ephemeral per-session body proportion learning & rigid-limb constraint solver
 │   ├── arm_surgery.py          # Post-MediaPipe arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)
 │   ├── body_mask.py            # Pure geometric anatomical silhouette mask & 2D Kinect joint projection
-│   ├── calibration.py          # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker, SlotSnap & FaceFollowPTZ
+│   ├── calibration.py          # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker & SlotSnap
 │   ├── player_reid.py          # Long-Term Identity Memory (Anti-Swap Re-ID), plausibility & Pose NMS
 │   ├── player_slot.py          # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
 │   ├── pose_filters.py         # Kinematic filters (HandAnchorFilter, dt-compensated AdaptiveSmoother) + calibration re-exports

@@ -37,12 +37,6 @@
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
     "tracking_tuning_version": 5,
-    "face_follow_enabled": true,
-    "face_follow_zoom": 1.22,
-    "face_follow_smoothing": 0.2,
-    "face_follow_y_bias": 0.06,
-    "face_follow_spin_fallback": true,
-    "face_follow_adaptive_zoom": false,
     "person_lock_enabled": true,
     "inertial_coasting_enabled": true,
     "inertial_coasting_max_ms": 250,
@@ -56,5 +50,6 @@
     "ds4_permissive_mode": true,
     "ds4_sync_lightbar": true,
     "stereo_mode": "sparse_metric",
-    "emulate_kinect_enabled": true
+    "emulate_kinect_enabled": true,
+    "dark_mode": false
 }

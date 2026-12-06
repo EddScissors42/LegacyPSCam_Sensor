@@ -157,6 +157,9 @@ class DeviceNavCard(QFrame):
         self._is_active = active
         self._refresh_visuals(hovered=False)
 
+    def refresh_theme(self):
+        self._refresh_visuals(hovered=False)
+
     def _refresh_visuals(self, hovered: bool = False):
         if self._is_active:
             self.setStyleSheet(f"""
@@ -170,12 +173,12 @@ class DeviceNavCard(QFrame):
                 f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_white']}; background: transparent; border: none;"
             )
             self.lbl_sub.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: #D8E8FF; background: transparent; border: none;"
+                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_nav_sub_active']}; background: transparent; border: none;"
             )
             if not self._pix_act.isNull():
                 self.lbl_icon.setPixmap(self._pix_act)
         else:
-            bg = "#EFEFF4" if hovered else "transparent"
+            bg = PALETTE["tab_gray_hover"] if hovered else "transparent"
             self.setStyleSheet(f"""
                 DeviceNavCard {{
                     background-color: {bg};
@@ -268,6 +271,14 @@ class CalibPresetCard(QFrame):
 
         self.set_active(False)
 
+    def set_icons(self, pix_act: Optional[QPixmap], pix_inact: Optional[QPixmap]):
+        self.pix_act = pix_act or QPixmap()
+        self.pix_inact = pix_inact or QPixmap()
+        self.set_active(self._is_active, hovered=False)
+
+    def refresh_theme(self):
+        self.set_active(self._is_active, hovered=False)
+
     def set_active(self, active: bool, hovered: bool = False):
         self._is_active = active
         if active:
@@ -300,7 +311,7 @@ class CalibPresetCard(QFrame):
             self.lbl_icon.setVisible(has_icon)
             if has_icon:
                 self.lbl_icon.setPixmap(self.pix_inact)
-            bg = "#FAFAFC" if hovered else PALETTE["bg_card"]
+            bg = PALETTE["bg_card_hover"] if hovered else PALETTE["bg_card"]
             bdr = PALETTE["input_border"] if hovered else PALETTE["border_subtle"]
             self.setStyleSheet(f"""
                 CalibPresetCard {{
@@ -357,49 +368,57 @@ class SettingBlock(QFrame):
         parent=None,
     ):
         super().__init__(parent)
+        self._object_name = object_name
+        self._font_heading = font_heading
+        self._font_body = font_body
+        self._disabled_style = disabled_style
         self.setObjectName(object_name)
         if min_height > 0:
             self.setMinimumHeight(min_height)
-
-        disabled_qss = ""
-        if disabled_style:
-            disabled_qss = f"""
-            QFrame#{object_name}:disabled {{
-                background-color: {PALETTE["input_bg"]};
-                border-color: {PALETTE["border_subtle"]};
-            }}
-            """
-        self.setStyleSheet(f"""
-            QFrame#{object_name} {{
-                background-color: #FAFAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 12px;
-            }}
-            QFrame#{object_name}:hover {{
-                background-color: #FFFFFF;
-                border-color: {PALETTE["input_border"]};
-            }}
-            {disabled_qss}
-        """)
 
         self.content_layout = QVBoxLayout(self)
         self.content_layout.setContentsMargins(14, 11, 14, 11)
         self.content_layout.setSpacing(spacing)
 
         self.lbl_title = QLabel(title, self)
-        self.lbl_title.setStyleSheet(
-            f"font-family: '{font_heading}'; font-size: 11px; font-weight: 600; "
-            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
         self.content_layout.addWidget(self.lbl_title)
 
         self.lbl_subtitle: Optional[QLabel] = None
         if subtitle:
             self.lbl_subtitle = QLabel(subtitle, self)
             self.lbl_subtitle.setWordWrap(True)
+            self.content_layout.addWidget(self.lbl_subtitle)
+
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        disabled_qss = ""
+        if self._disabled_style:
+            disabled_qss = f"""
+            QFrame#{self._object_name}:disabled {{
+                background-color: {PALETTE["input_bg"]};
+                border-color: {PALETTE["border_subtle"]};
+            }}
+            """
+        self.setStyleSheet(f"""
+            QFrame#{self._object_name} {{
+                background-color: {PALETTE["bg_card_subtle"]};
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 12px;
+            }}
+            QFrame#{self._object_name}:hover {{
+                background-color: {PALETTE["bg_card_hover"]};
+                border-color: {PALETTE["input_border"]};
+            }}
+            {disabled_qss}
+        """)
+        self.lbl_title.setStyleSheet(
+            f"font-family: '{self._font_heading}'; font-size: 11px; font-weight: 600; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
+        if self.lbl_subtitle is not None:
             self.lbl_subtitle.setStyleSheet(
-                f"font-family: '{font_body}'; font-size: 10.5px; "
+                f"font-family: '{self._font_body}'; font-size: 10.5px; "
                 f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
-            self.content_layout.addWidget(self.lbl_subtitle)
 

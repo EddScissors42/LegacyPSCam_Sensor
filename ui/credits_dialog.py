@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 
 import version
 from sensor import ENGINE_NAME, ENGINE_VERSION
-from ui.theme import PALETTE
+from ui.theme import PALETTE, is_dark_mode
 
 
 def _safe_pkg_version(pkg_name: str, fallback: str = "N/A") -> str:
@@ -81,12 +81,19 @@ class CreditsInfoPage(QWidget):
         self.info = collect_runtime_info()
 
         self.setObjectName("creditsPage")
+        self._lib_chips: List[Tuple[QLabel, str, str]] = []
+        self._build_ui()
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        """Updates all stylesheet tokens and inline labels to match Light or Dark Mode."""
+        dark = is_dark_mode()
         self.setStyleSheet(
             f"""
             QWidget#creditsPage {{
                 background-color: {PALETTE['bg_window']};
                 color: {PALETTE['text_main']};
-                font-family: '{font_body}';
+                font-family: '{self.font_body}';
             }}
             QScrollArea#creditsScroll {{
                 background: transparent;
@@ -98,8 +105,8 @@ class CreditsInfoPage(QWidget):
                 border-radius: 16px;
             }}
             QFrame#disclaimerCard {{
-                background-color: #FFFBEB;
-                border: 1px solid #FDE68A;
+                background-color: {PALETTE['status_warn_bg']};
+                border: 1px solid {PALETTE['status_warn_border']};
                 border-radius: 14px;
             }}
             QLabel#kicker {{
@@ -112,16 +119,16 @@ class CreditsInfoPage(QWidget):
             QLabel#appBadge {{
                 background-color: {PALETTE['ps_blue_tint']};
                 color: {PALETTE['ps_blue']};
-                border: 1px solid #BFDBFE;
+                border: 1px solid {PALETTE['ps_blue_border']};
                 border-radius: 10px;
                 padding: 3px 11px;
                 font-size: 11px;
                 font-weight: 700;
             }}
             QLabel#enginePill {{
-                background-color: #ECFDF5;
-                color: #047857;
-                border: 1px solid #A7F3D0;
+                background-color: {PALETTE['status_ok_bg']};
+                color: {PALETTE['status_ok']};
+                border: 1px solid {PALETTE['status_ok_border']};
                 border-radius: 9px;
                 padding: 2px 9px;
                 font-size: 11px;
@@ -137,7 +144,25 @@ class CreditsInfoPage(QWidget):
             }}
             """
         )
-        self._build_ui()
+        self.lbl_title.setStyleSheet(
+            f"font-family: '{self.font_title}'; font-size: 24px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
+        )
+        self.lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;")
+        self.lbl_dh.setStyleSheet(
+            f"color: {'#FBBF24' if dark else '#B45309'}; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;"
+        )
+        self.lbl_disc.setStyleSheet(
+            f"color: {'#FDE68A' if dark else '#78350F'}; font-size: 12px; background: transparent;"
+        )
+        self.lbl_cred.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 13px; background: transparent;")
+        self.lbl_eng.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
+        self.lbl_tools.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
+        for chip, name, ver in self._lib_chips:
+            chip.setText(f"<b>{name}</b><br><span style='color:{PALETTE['text_muted']};'>{ver}</span>")
+        self.btn_back.setStyleSheet(
+            f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"
+        )
 
     def _make_card(self, object_name: str = "creditsCard") -> Tuple[QFrame, QVBoxLayout]:
         card = QFrame(self)
@@ -183,15 +208,11 @@ class CreditsInfoPage(QWidget):
         hero_text = QVBoxLayout()
         hero_text.setSpacing(3)
 
-        lbl_title = QLabel(self.info["app_name"])
-        lbl_title.setStyleSheet(
-            f"font-family: '{self.font_title}'; font-size: 24px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
-        )
-        hero_text.addWidget(lbl_title)
+        self.lbl_title = QLabel(self.info["app_name"])
+        hero_text.addWidget(self.lbl_title)
 
-        lbl_sub = QLabel("now imagine that there’s a lovely description here")
-        lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;")
-        hero_text.addWidget(lbl_sub)
+        self.lbl_sub = QLabel("now imagine that there’s a lovely description here")
+        hero_text.addWidget(self.lbl_sub)
         hero_row.addLayout(hero_text, 1)
 
         lbl_badge = QLabel(self.info["app_version"])
@@ -201,35 +222,32 @@ class CreditsInfoPage(QWidget):
 
         # Card 1 — Unofficial Disclaimer (top, right above Credits)
         c_disc, l_disc = self._make_card("disclaimerCard")
-        lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
-        lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
-        lbl_dh.setStyleSheet("color: #B45309; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;")
-        l_disc.addWidget(lbl_dh)
+        self.lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
+        self.lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
+        l_disc.addWidget(self.lbl_dh)
 
-        lbl_disc = QLabel(
+        self.lbl_disc = QLabel(
             "Legacy PSCam Sensor is an independent, fan-made open-source project. "
             "It is <b>not official</b> and has no involvement, endorsement, or affiliation with the "
             "Legacy team, Ubisoft or Just Dance Game team. "
             "All credits belong to their respective owners."
         )
-        lbl_disc.setWordWrap(True)
-        lbl_disc.setTextFormat(Qt.TextFormat.RichText)
-        lbl_disc.setStyleSheet("color: #78350F; font-size: 12px; background: transparent;")
-        l_disc.addWidget(lbl_disc)
+        self.lbl_disc.setWordWrap(True)
+        self.lbl_disc.setTextFormat(Qt.TextFormat.RichText)
+        l_disc.addWidget(self.lbl_disc)
         col.addWidget(c_disc)
 
         # Card 2 — Credits & Inspiration
         c_cred, l_cred = self._make_card()
         self._add_kicker(l_cred, "Credits")
-        lbl_cred = QLabel(
+        self.lbl_cred = QLabel(
             "<b>Created by</b> Edd<br>"
             "<b>Inspired by</b> Legacy Sensor by <b>itsVexor</b><br>"
             "<b>License</b> MIT Open Source"
         )
-        lbl_cred.setWordWrap(True)
-        lbl_cred.setTextFormat(Qt.TextFormat.RichText)
-        lbl_cred.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 13px; background: transparent;")
-        l_cred.addWidget(lbl_cred)
+        self.lbl_cred.setWordWrap(True)
+        self.lbl_cred.setTextFormat(Qt.TextFormat.RichText)
+        l_cred.addWidget(self.lbl_cred)
         col.addWidget(c_cred)
 
         # Card 3 — Motion & AI Engine (clean Apple-style summary)
@@ -246,29 +264,27 @@ class CreditsInfoPage(QWidget):
         eng_hdr.addWidget(lbl_ep)
         l_eng.addLayout(eng_hdr)
 
-        lbl_eng = QLabel(
+        self.lbl_eng = QLabel(
             f"<b>{self.info['engine_name']}</b> — Custom 60 FPS tracking engine built for "
             f"smooth movement, natural hand response, PlayStation 4 Camera depth, and automatic room calibration.<br><br>"
             f"<b>MediaPipe Pose ({self.info['mediapipe']})</b> — Google's BlazePose 3D body tracking running "
             f"locally on your PC with bundled offline Lite &amp; Full models."
         )
-        lbl_eng.setWordWrap(True)
-        lbl_eng.setTextFormat(Qt.TextFormat.RichText)
-        lbl_eng.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
-        l_eng.addWidget(lbl_eng)
+        self.lbl_eng.setWordWrap(True)
+        self.lbl_eng.setTextFormat(Qt.TextFormat.RichText)
+        l_eng.addWidget(self.lbl_eng)
         col.addWidget(c_eng)
 
         # Card 4 — Other Tools (Zero-File Game Bridge)
         c_tools, l_tools = self._make_card()
         self._add_kicker(l_tools, "Other Tools")
-        lbl_tools = QLabel(
+        self.lbl_tools = QLabel(
             "<b>Zero-File Game Bridge</b> — Connects directly to Just Dance PC in memory "
             "(Kinect &amp; PlayStation Move) without replacing any files in your game folder."
         )
-        lbl_tools.setWordWrap(True)
-        lbl_tools.setTextFormat(Qt.TextFormat.RichText)
-        lbl_tools.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
-        l_tools.addWidget(lbl_tools)
+        self.lbl_tools.setWordWrap(True)
+        self.lbl_tools.setTextFormat(Qt.TextFormat.RichText)
+        l_tools.addWidget(self.lbl_tools)
         col.addWidget(c_tools)
 
         # Card 5 — Core Libraries (3x2 airy chips)
@@ -288,6 +304,7 @@ class CreditsInfoPage(QWidget):
             chip = QLabel(f"<b>{name}</b><br><span style='color:{PALETTE['text_muted']};'>{ver}</span>")
             chip.setObjectName("libPill")
             chip.setTextFormat(Qt.TextFormat.RichText)
+            self._lib_chips.append((chip, name, ver))
             grid.addWidget(chip, idx // 3, idx % 3)
         l_libs.addLayout(grid)
         col.addWidget(c_libs)
@@ -307,10 +324,6 @@ class CreditsInfoPage(QWidget):
         self.btn_back.setFixedSize(38, 38)
         self.btn_back.setToolTip("Back")
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_back.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }"
-            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
-        )
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
         footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)

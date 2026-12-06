@@ -101,7 +101,6 @@ class TestTrackingSessionLifecycle(unittest.TestCase):
         fake_tracker = mock.MagicMock()
         fake_tracker.slots = [_FakePoseSlot(), _FakePoseSlot()]
         fake_tracker.calibrator = fake_tracker.slots[0].calibrator
-        fake_tracker.face_ptz = mock.MagicMock(valid=False, cx=0.5, cy=0.38, target_u=0.5, target_v=0.25, current_zoom=1.0)
         fake_tracker.process_frame_multi.return_value = _FakeMultiResult()
 
         fake_bridge = mock.MagicMock()

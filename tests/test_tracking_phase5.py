@@ -414,9 +414,82 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
         self.assertTrue(hasattr(win, "btn_credits_info"))
         self.assertEqual(win.btn_credits_info.toolTip(), "Credits & Information")
         self.assertTrue(hasattr(win, "root_stack"))
-        self.assertEqual(win.root_stack.count(), 2)
+        self.assertEqual(win.root_stack.count(), 3)
         self.assertEqual(win.credits_page.btn_back.text(), "<")
+        self.assertTrue(hasattr(win, "btn_experimental"))
+        self.assertTrue(hasattr(win, "experimental_page"))
+        self.assertEqual(win.experimental_page.btn_back.text(), "<")
+        self.assertFalse(hasattr(win, "btn_tab_exp"))
         win.close()
+
+    def test_v0132_experimental_relocation_auto_frame_removal_and_dark_mode(self):
+        """v0.13.2: Verifies Auto-Framing removal, Experimental sidebar full-window page, and live Dark Mode."""
+        import os
+        import sensor
+        from sensor.config_manager import DEFAULT_CONFIG
+
+        # 1) Auto-Framing completely removed
+        self.assertFalse(hasattr(sensor, "FaceFollowPTZ"))
+        for k in (
+            "face_follow_enabled",
+            "face_follow_zoom",
+            "face_follow_smoothing",
+            "face_follow_y_bias",
+            "face_follow_spin_fallback",
+            "face_follow_adaptive_zoom",
+        ):
+            self.assertNotIn(k, DEFAULT_CONFIG)
+        self.assertIn("dark_mode", DEFAULT_CONFIG)
+        self.assertIs(DEFAULT_CONFIG["dark_mode"], False)
+
+        # 2) Stylesheet & Palette tokens swap cleanly
+        from ui.theme import PALETTE, PALETTE_LIGHT, PALETTE_DARK, apply_theme_palette, is_dark_mode
+        from ui.styles import build_main_stylesheet
+
+        dark_qss = build_main_stylesheet("Inter Tight", "National Park", "arrow.png", dark_mode=True)
+        light_qss = build_main_stylesheet("Inter Tight", "National Park", "arrow.png", dark_mode=False)
+        self.assertIn(PALETTE_DARK["bg_window"], dark_qss)
+        self.assertIn(PALETTE_LIGHT["bg_window"], light_qss)
+        self.assertNotEqual(PALETTE_DARK["bg_window"], PALETTE_LIGHT["bg_window"])
+
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6.QtWidgets import QApplication
+        import ui
+
+        app = QApplication.instance() or QApplication([])
+        win = ui.LegacySensorQtGUI(auto_discover=False)
+        orig_dark = bool(win.cfg.get("dark_mode", False))
+
+        # 3) Experimental relocated from top tabs to sidebar full-window view (root_stack index 2)
+        self.assertFalse(hasattr(win, "btn_tab_exp"))
+        self.assertFalse(hasattr(win, "chk_face"))
+        self.assertTrue(hasattr(win, "btn_experimental"))
+        self.assertEqual(win.root_stack.indexOf(win.experimental_page), 2)
+        self.assertEqual(win.stacked_view.count(), 3)
+
+        win._open_experimental_page()
+        app.processEvents()
+        win._close_experimental_page()
+        app.processEvents()
+
+        # 4) Live Dark Mode toggle round-trip without crashing any page
+        win._apply_theme(True)
+        self.assertTrue(is_dark_mode())
+        self.assertEqual(PALETTE["bg_window"], PALETTE_DARK["bg_window"])
+        self.assertTrue(win.experimental_page.chk_dark_mode.isChecked())
+        self.assertIn(PALETTE_DARK["bg_card"], win.styleSheet())
+
+        win._apply_theme(False)
+        self.assertFalse(is_dark_mode())
+        self.assertEqual(PALETTE["bg_window"], PALETTE_LIGHT["bg_window"])
+        self.assertFalse(win.experimental_page.chk_dark_mode.isChecked())
+        self.assertIn(PALETTE_LIGHT["bg_card"], win.styleSheet())
+
+        # Restore initial theme state cleanly
+        apply_theme_palette(orig_dark)
+        win.controller.cleanup()
+        win.close()
+        app.processEvents()
 
 
 if __name__ == "__main__":

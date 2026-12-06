@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from assets import ICON_DS4_GRIP_GUIDE_PATH
-from ui.theme import PALETTE
+from ui.theme import PALETTE, is_dark_mode
 from ui.widgets import SettingBlock
 
 
@@ -69,86 +69,41 @@ class UIDS4PageMixin:
         ds4_layout.setContentsMargins(16, 16, 16, 16)
         ds4_layout.setSpacing(12)
 
-        lbl_title = QLabel("DualShock® 4 Controller", ds4_card)
-        lbl_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        ds4_layout.addWidget(lbl_title)
+        self.lbl_ds4_title = QLabel("DualShock® 4 Controller", ds4_card)
+        ds4_layout.addWidget(self.lbl_ds4_title)
 
-        lbl_sub = QLabel(
+        self.lbl_ds4_sub = QLabel(
             "Use your DualShock 4 as a wireless motion controller to dance — no camera required.",
             ds4_card,
         )
-        lbl_sub.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        ds4_layout.addWidget(lbl_sub)
+        ds4_layout.addWidget(self.lbl_ds4_sub)
 
         # Warning Callout Box
-        warn_box = QFrame(ds4_card)
-        warn_box.setStyleSheet("""
-            QFrame {
-                background-color: #FFFBEB;
-                border: 1px solid #FDE68A;
-                border-radius: 11px;
-            }
-        """)
-        warn_layout = QHBoxLayout(warn_box)
+        self.ds4_warn_box = QFrame(ds4_card)
+        warn_layout = QHBoxLayout(self.ds4_warn_box)
         warn_layout.setContentsMargins(14, 11, 14, 11)
         warn_layout.setSpacing(10)
 
-        lbl_warn_icon = QLabel("!", warn_box)
-        lbl_warn_icon.setFixedSize(20, 20)
-        lbl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_warn_icon.setStyleSheet(
-            "font-size: 11px; font-weight: bold; color: #FFFFFF; background-color: #D97706; border-radius: 10px; border: none;"
-        )
-        warn_layout.addWidget(lbl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
+        self.lbl_ds4_warn_icon = QLabel("!", self.ds4_warn_box)
+        self.lbl_ds4_warn_icon.setFixedSize(20, 20)
+        self.lbl_ds4_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        warn_layout.addWidget(self.lbl_ds4_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
-        lbl_warn_text = QLabel(
+        self.lbl_ds4_warn_text = QLabel(
             "Play safely: DualShock 4 motion play is experimental. Hold the controller firmly and make sure there is clear space around you before dancing.",
-            warn_box,
+            self.ds4_warn_box,
         )
-        lbl_warn_text.setWordWrap(True)
-        lbl_warn_text.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; color: #92400E; background: transparent; border: none;"
-        )
-        warn_layout.addWidget(lbl_warn_text, stretch=1)
-        ds4_layout.addWidget(warn_box)
+        self.lbl_ds4_warn_text.setWordWrap(True)
+        warn_layout.addWidget(self.lbl_ds4_warn_text, stretch=1)
+        ds4_layout.addWidget(self.ds4_warn_box)
 
         # Permissive Mode Toggle
-        perm_box = QFrame(ds4_card)
-        perm_box.setStyleSheet(f"""
-            QFrame {{
-                background-color: #FAFAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 11px;
-            }}
-        """)
-        perm_layout = QHBoxLayout(perm_box)
+        self.ds4_perm_box = QFrame(ds4_card)
+        perm_layout = QHBoxLayout(self.ds4_perm_box)
         perm_layout.setContentsMargins(14, 10, 14, 10)
         perm_layout.setSpacing(10)
 
-        self.chk_ds4_permissive = QCheckBox("Allow third-party && compatible PS4 controllers", perm_box)
-        self.chk_ds4_permissive.setStyleSheet(f"""
-            QCheckBox {{
-                font-family: '{self.font_body}';
-                font-size: 11.5px;
-                font-weight: 500;
-                color: {PALETTE['text_main']};
-                background: transparent;
-            }}
-            QCheckBox::indicator {{
-                width: 16px;
-                height: 16px;
-                border-radius: 5px;
-                border: 1px solid {PALETTE['input_border']};
-            }}
-            QCheckBox::indicator:checked {{
-                background-color: {PALETTE['ps_blue']};
-                border-color: {PALETTE['ps_blue']};
-            }}
-        """)
+        self.chk_ds4_permissive = QCheckBox("Allow third-party && compatible PS4 controllers", self.ds4_perm_box)
         self.chk_ds4_permissive.setChecked(bool(self.cfg.get("ds4_permissive_mode", True)))
         self.chk_ds4_permissive.setToolTip(
             "Also detect licensed and third-party PS4-style controllers (Hori, Nacon, Razer, Scuf, and replicas)."
@@ -156,7 +111,7 @@ class UIDS4PageMixin:
         self.chk_ds4_permissive.stateChanged.connect(self._on_ds4_permissive_changed)
         perm_layout.addWidget(self.chk_ds4_permissive)
         perm_layout.addStretch()
-        ds4_layout.addWidget(perm_box)
+        ds4_layout.addWidget(self.ds4_perm_box)
 
         # =====================================================================
         # Disconnected Balloon (Identical structure to Webcam & PS Camera)
@@ -226,25 +181,14 @@ class UIDS4PageMixin:
         dev_ctrl_row.setContentsMargins(0, 0, 0, 0)
         dev_ctrl_row.setSpacing(8)
 
-        status_box = QFrame(block_ds4_dev)
-        status_box.setFixedHeight(32)
-        status_box.setStyleSheet(f"""
-            QFrame {{
-                background-color: #F8FAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 6px;
-                padding: 0px 8px;
-            }}
-        """)
-        st_box_layout = QHBoxLayout(status_box)
+        self.ds4_status_box = QFrame(block_ds4_dev)
+        self.ds4_status_box.setFixedHeight(32)
+        st_box_layout = QHBoxLayout(self.ds4_status_box)
         st_box_layout.setContentsMargins(6, 0, 6, 0)
 
-        self.lbl_ds4_status = QLabel("Status: Controller Connected", status_box)
-        self.lbl_ds4_status.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
-        )
+        self.lbl_ds4_status = QLabel("Status: Controller Connected", self.ds4_status_box)
         st_box_layout.addWidget(self.lbl_ds4_status)
-        dev_ctrl_row.addWidget(status_box, stretch=1)
+        dev_ctrl_row.addWidget(self.ds4_status_box, stretch=1)
 
         self.btn_refresh_ds4_icon = self._create_reload_button(
             block_ds4_dev,
@@ -316,43 +260,11 @@ class UIDS4PageMixin:
 
         self.btn_ds4_rumble = QPushButton("Test Rumble Vibration", self.ds4_info_frame)
         self.btn_ds4_rumble.setFixedHeight(36)
-        self.btn_ds4_rumble.setStyleSheet(f"""
-            QPushButton {{
-                background-color: #FFFFFF;
-                color: {PALETTE["ps_blue"]};
-                font-family: '{self.font_heading}', sans-serif;
-                font-size: 11px;
-                font-weight: bold;
-                border: 1px solid {PALETTE["tab_gray_border"]};
-                border-radius: 6px;
-                padding: 6px 16px;
-            }}
-            QPushButton:hover {{
-                border-color: {PALETTE["ps_blue"]};
-                background-color: #F8FAFC;
-            }}
-        """)
         self.btn_ds4_rumble.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ds4_rumble.clicked.connect(self._test_ds4_rumble)
 
         self.btn_ds4_reconnect = QPushButton("Reconnect Controller", self.ds4_info_frame)
         self.btn_ds4_reconnect.setFixedHeight(36)
-        self.btn_ds4_reconnect.setStyleSheet(f"""
-            QPushButton {{
-                background-color: #FFFFFF;
-                color: #0F172A;
-                font-family: '{self.font_heading}', sans-serif;
-                font-size: 11px;
-                font-weight: bold;
-                border: 1px solid {PALETTE["tab_gray_border"]};
-                border-radius: 6px;
-                padding: 6px 16px;
-            }}
-            QPushButton:hover {{
-                border-color: {PALETTE["ps_blue"]};
-                background-color: #F8FAFC;
-            }}
-        """)
         self.btn_ds4_reconnect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ds4_reconnect.clicked.connect(self._reconnect_ds4)
 
@@ -372,65 +284,37 @@ class UIDS4PageMixin:
         # =====================================================================
         self.psmove_bridge_box = QFrame(self.ds4_info_frame)
         self.psmove_bridge_box.setObjectName("settingBlockPSMoveBridge")
-        self.psmove_bridge_box.setStyleSheet(f"""
-            QFrame#settingBlockPSMoveBridge {{
-                background-color: #FAFAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 12px;
-            }}
-            QFrame#settingBlockPSMoveBridge:hover {{
-                background-color: #FFFFFF;
-                border-color: {PALETTE["input_border"]};
-            }}
-        """)
         pm_layout = QVBoxLayout(self.psmove_bridge_box)
         pm_layout.setContentsMargins(14, 12, 14, 12)
         pm_layout.setSpacing(8)
 
-        lbl_pm_title = QLabel("Just Dance Motion Link", self.psmove_bridge_box)
-        lbl_pm_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        pm_layout.addWidget(lbl_pm_title)
+        self.lbl_pm_title = QLabel("Just Dance Motion Link", self.psmove_bridge_box)
+        pm_layout.addWidget(self.lbl_pm_title)
 
         self.lbl_ds4_pm_desc = QLabel(
             "Connects your DualShock 4 directly to Just Dance as a PlayStation Move controller, with menu buttons, matching Light Bar color, and vibration on Gold Moves.",
             self.psmove_bridge_box,
         )
         self.lbl_ds4_pm_desc.setWordWrap(True)
-        self.lbl_ds4_pm_desc.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
         pm_layout.addWidget(self.lbl_ds4_pm_desc)
 
         # Status badge container with live sphere color swatch
-        pm_status_box = QFrame(self.psmove_bridge_box)
-        pm_status_box.setFixedHeight(32)
-        pm_status_box.setStyleSheet(f"""
-            QFrame {{
-                background-color: #F8FAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 6px;
-                padding: 0px 8px;
-            }}
-        """)
-        pm_st_layout = QHBoxLayout(pm_status_box)
+        self.pm_status_box = QFrame(self.psmove_bridge_box)
+        self.pm_status_box.setFixedHeight(32)
+        pm_st_layout = QHBoxLayout(self.pm_status_box)
         pm_st_layout.setContentsMargins(8, 0, 8, 0)
         pm_st_layout.setSpacing(8)
 
-        self.lbl_psmove_swatch = QLabel("", pm_status_box)
+        self.lbl_psmove_swatch = QLabel("", self.pm_status_box)
         self.lbl_psmove_swatch.setFixedSize(12, 12)
         self.lbl_psmove_swatch.setStyleSheet(
             "background-color: #00439C; border: 1px solid #CBD5E1; border-radius: 6px;"
         )
         pm_st_layout.addWidget(self.lbl_psmove_swatch)
 
-        self.lbl_ds4_pm_status = QLabel("Status: Ready (Start controller session to connect to Just Dance)", pm_status_box)
-        self.lbl_ds4_pm_status.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
+        self.lbl_ds4_pm_status = QLabel("Status: Ready (Start controller session to connect to Just Dance)", self.pm_status_box)
         pm_st_layout.addWidget(self.lbl_ds4_pm_status, stretch=1)
-        pm_layout.addWidget(pm_status_box)
+        pm_layout.addWidget(self.pm_status_box)
 
         # Light Bar & Rumble Sync checkbox
         self.chk_ds4_sync_lightbar = QCheckBox(
@@ -438,38 +322,16 @@ class UIDS4PageMixin:
             self.psmove_bridge_box,
         )
         self.chk_ds4_sync_lightbar.setChecked(bool(self.cfg.get("ds4_sync_lightbar", True)))
-        self.chk_ds4_sync_lightbar.setStyleSheet(f"""
-            QCheckBox {{
-                font-family: '{self.font_body}';
-                font-size: 11px;
-                font-weight: 600;
-                color: {PALETTE['text_main']};
-                background: transparent;
-            }}
-            QCheckBox::indicator {{
-                width: 15px;
-                height: 15px;
-                border-radius: 3px;
-                border: 1px solid {PALETTE['tab_gray_border']};
-            }}
-            QCheckBox::indicator:checked {{
-                background-color: {PALETTE['ps_blue']};
-                border-color: {PALETTE['ps_blue']};
-            }}
-        """)
         self.chk_ds4_sync_lightbar.stateChanged.connect(self._on_ds4_sync_lightbar_changed)
         pm_layout.addWidget(self.chk_ds4_sync_lightbar)
 
         # Compact button map reference
-        lbl_btn_map = QLabel(
+        self.lbl_btn_map = QLabel(
             "Buttons: R2 = Trigger (T)  •  Cross / R1 = Move (Confirm)  •  Circle = Back  •  Options = Start  •  PS = Menu",
             self.psmove_bridge_box,
         )
-        lbl_btn_map.setWordWrap(True)
-        lbl_btn_map.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        pm_layout.addWidget(lbl_btn_map)
+        self.lbl_btn_map.setWordWrap(True)
+        pm_layout.addWidget(self.lbl_btn_map)
 
         ds4_info_layout.addWidget(self.psmove_bridge_box)
 
@@ -480,17 +342,6 @@ class UIDS4PageMixin:
         # =====================================================================
         self.ds4_grip_guide_box = QFrame(ds4_card)
         self.ds4_grip_guide_box.setObjectName("settingBlockDs4GripGuide")
-        self.ds4_grip_guide_box.setStyleSheet(f"""
-            QFrame#settingBlockDs4GripGuide {{
-                background-color: #FAFAFC;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 12px;
-            }}
-            QFrame#settingBlockDs4GripGuide:hover {{
-                background-color: #FFFFFF;
-                border-color: {PALETTE["input_border"]};
-            }}
-        """)
         grip_layout = QHBoxLayout(self.ds4_grip_guide_box)
         grip_layout.setContentsMargins(12, 12, 14, 12)
         grip_layout.setSpacing(14)
@@ -505,40 +356,22 @@ class UIDS4PageMixin:
         grip_text_col.setContentsMargins(0, 2, 0, 2)
         grip_text_col.setSpacing(6)
 
-        lbl_grip_title = QLabel("How to Hold Your Controller", self.ds4_grip_guide_box)
-        lbl_grip_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        grip_text_col.addWidget(lbl_grip_title)
+        self.lbl_grip_title = QLabel("How to Hold Your Controller", self.ds4_grip_guide_box)
+        grip_text_col.addWidget(self.lbl_grip_title)
 
-        lbl_grip_body = QLabel(
+        self.lbl_grip_body = QLabel(
             "Hold the controller upright like a wand — buttons facing up, fingers wrapped around the touchpad, and your thumb resting along the side.",
             self.ds4_grip_guide_box,
         )
-        lbl_grip_body.setWordWrap(True)
-        lbl_grip_body.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        grip_text_col.addWidget(lbl_grip_body)
+        self.lbl_grip_body.setWordWrap(True)
+        grip_text_col.addWidget(self.lbl_grip_body)
 
-        lbl_grip_tip = QLabel(
+        self.lbl_grip_tip = QLabel(
             "Tip: Keep a firm grip while dancing. Use R2 as the trigger and Cross / R1 to confirm in menus.",
             self.ds4_grip_guide_box,
         )
-        lbl_grip_tip.setWordWrap(True)
-        lbl_grip_tip.setStyleSheet(f"""
-            QLabel {{
-                font-family: '{self.font_body}';
-                font-size: 10.5px;
-                font-weight: 500;
-                color: {PALETTE["ps_blue"]};
-                background-color: {PALETTE["ps_blue_tint"]};
-                border: 1px solid #D7E7FF;
-                border-radius: 8px;
-                padding: 6px 10px;
-            }}
-        """)
-        grip_text_col.addWidget(lbl_grip_tip)
+        self.lbl_grip_tip.setWordWrap(True)
+        grip_text_col.addWidget(self.lbl_grip_tip)
         grip_text_col.addStretch()
 
         grip_layout.addLayout(grip_text_col, stretch=1)
@@ -552,4 +385,149 @@ class UIDS4PageMixin:
 
         self.scroll_ds4 = self._create_scroll_page(self.page_ds4)
         self.stacked_view.addWidget(self.scroll_ds4)
+        self._refresh_ds4_page_theme()
         self._update_device_readout()
+
+    def _refresh_ds4_page_theme(self) -> None:
+        """Refreshes inline colors, cards, badges, and buttons on the DualShock 4 page from PALETTE."""
+        dark = is_dark_mode()
+        if hasattr(self, "lbl_ds4_title"):
+            self.lbl_ds4_title.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_ds4_sub"):
+            self.lbl_ds4_sub.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "ds4_warn_box"):
+            self.ds4_warn_box.setStyleSheet(f"""
+                QFrame {{
+                    background-color: {PALETTE["status_warn_bg"]};
+                    border: 1px solid {PALETTE["status_warn_border"]};
+                    border-radius: 11px;
+                }}
+            """)
+        if hasattr(self, "lbl_ds4_warn_icon"):
+            self.lbl_ds4_warn_icon.setStyleSheet(
+                f"font-size: 11px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
+                f"background-color: {PALETTE['status_warn']}; border-radius: 10px; border: none;"
+            )
+        if hasattr(self, "lbl_ds4_warn_text"):
+            self.lbl_ds4_warn_text.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
+                f"color: {'#FCD34D' if dark else '#92400E'}; background: transparent; border: none;"
+            )
+        if hasattr(self, "ds4_perm_box"):
+            self.ds4_perm_box.setStyleSheet(f"""
+                QFrame {{
+                    background-color: {PALETTE["bg_card_subtle"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 11px;
+                }}
+            """)
+        if hasattr(self, "lbl_ds4_icon"):
+            self.lbl_ds4_icon.setPixmap(self.pix_status_err)
+        if hasattr(self, "lbl_ds4_conn_title"):
+            self.lbl_ds4_conn_title.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_ds4_conn_info"):
+            self.lbl_ds4_conn_info.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        status_pill_css = f"""
+            QFrame {{
+                background-color: {PALETTE["input_bg"]};
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 6px;
+                padding: 0px 8px;
+            }}
+        """
+        for attr in ("ds4_status_box", "pm_status_box"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(status_pill_css)
+        if hasattr(self, "lbl_ds4_status"):
+            self.lbl_ds4_status.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "btn_ds4_rumble"):
+            self.btn_ds4_rumble.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {PALETTE["bg_card"]};
+                    color: {PALETTE["ps_blue"]};
+                    font-family: '{self.font_heading}', sans-serif;
+                    font-size: 11px;
+                    font-weight: bold;
+                    border: 1px solid {PALETTE["tab_gray_border"]};
+                    border-radius: 6px;
+                    padding: 6px 16px;
+                }}
+                QPushButton:hover {{
+                    border-color: {PALETTE["ps_blue"]};
+                    background-color: {PALETTE["bg_card_hover"]};
+                }}
+            """)
+        if hasattr(self, "btn_ds4_reconnect"):
+            self.btn_ds4_reconnect.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {PALETTE["bg_card"]};
+                    color: {PALETTE["text_main"]};
+                    font-family: '{self.font_heading}', sans-serif;
+                    font-size: 11px;
+                    font-weight: bold;
+                    border: 1px solid {PALETTE["tab_gray_border"]};
+                    border-radius: 6px;
+                    padding: 6px 16px;
+                }}
+                QPushButton:hover {{
+                    border-color: {PALETTE["ps_blue"]};
+                    background-color: {PALETTE["bg_card_hover"]};
+                }}
+            """)
+        for obj_name, attr in (
+            ("settingBlockPSMoveBridge", "psmove_bridge_box"),
+            ("settingBlockDs4GripGuide", "ds4_grip_guide_box"),
+        ):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(f"""
+                    QFrame#{obj_name} {{
+                        background-color: {PALETTE["bg_card_subtle"]};
+                        border: 1px solid {PALETTE["border_subtle"]};
+                        border-radius: 12px;
+                    }}
+                    QFrame#{obj_name}:hover {{
+                        background-color: {PALETTE["bg_card_hover"]};
+                        border-color: {PALETTE["input_border"]};
+                    }}
+                """)
+        for attr in ("lbl_pm_title", "lbl_grip_title"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(
+                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                )
+        for attr in ("lbl_ds4_pm_desc", "lbl_grip_body"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(
+                    f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+                )
+        if hasattr(self, "lbl_ds4_pm_status"):
+            self.lbl_ds4_pm_status.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_btn_map"):
+            self.lbl_btn_map.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_grip_tip"):
+            self.lbl_grip_tip.setStyleSheet(f"""
+                QLabel {{
+                    font-family: '{self.font_body}';
+                    font-size: 10.5px;
+                    font-weight: 500;
+                    color: {PALETTE["ps_blue"]};
+                    background-color: {PALETTE["ps_blue_tint"]};
+                    border: 1px solid {PALETTE["spec_badge_border"]};
+                    border-radius: 8px;
+                    padding: 6px 10px;
+                }}
+            """)

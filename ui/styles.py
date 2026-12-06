@@ -1,25 +1,31 @@
 """
 Qt 6 Stylesheet (QSS) Builders for Legacy PSCam Sensor.
-Centralizes the Crisp White & PlayStation Blue (#00439C) visual styling
-extracted from `ui/gui_qt.py`.
+Centralizes both Light (Crisp White & PlayStation Blue) and Dark (Obsidian Slate & Luminous Blue)
+visual styling via semantic PALETTE tokens.
 """
 from __future__ import annotations
 
-from ui.theme import PALETTE
+from ui.theme import PALETTE, PALETTE_DARK, PALETTE_LIGHT
 
 
-def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> str:
-    """Builds the main application QSS stylesheet."""
+def build_main_stylesheet(
+    font_body: str,
+    font_heading: str,
+    arrow_url: str,
+    dark_mode: bool | None = None,
+) -> str:
+    """Builds the main application QSS stylesheet using active (or explicitly requested) palette tokens."""
+    p = PALETTE if dark_mode is None else (PALETTE_DARK if dark_mode else PALETTE_LIGHT)
     return f"""
         QMainWindow, QWidget#centralWidget {{
-            background-color: {PALETTE["bg_window"]};
-            color: {PALETTE["text_main"]};
+            background-color: {p["bg_window"]};
+            color: {p["text_main"]};
             font-family: '{font_body}', 'Segoe UI', sans-serif;
         }}
         QToolTip {{
-            background-color: #1D1D1F;
-            color: #FFFFFF;
-            border: 1px solid #3A3A3C;
+            background-color: {p["tooltip_bg"]};
+            color: {p["tooltip_fg"]};
+            border: 1px solid {p["tooltip_border"]};
             border-radius: 8px;
             padding: 6px 10px;
             font-family: '{font_body}', sans-serif;
@@ -27,26 +33,26 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             font-weight: 500;
         }}
         QFrame#sidebar {{
-            background-color: {PALETTE["bg_sidebar"]};
-            border-right: 1px solid {PALETTE["border_subtle"]};
+            background-color: {p["bg_sidebar"]};
+            border-right: 1px solid {p["border_subtle"]};
         }}
         QFrame[class="card"] {{
-            background-color: {PALETTE["bg_card"]};
-            border: 1px solid {PALETTE["border_subtle"]};
+            background-color: {p["bg_card"]};
+            border: 1px solid {p["border_subtle"]};
             border-radius: 14px;
         }}
         QFrame[class="status_balloon"] {{
-            background-color: #FFFFFF;
-            border: 1px solid {PALETTE["border_subtle"]};
+            background-color: {p["bg_card"]};
+            border: 1px solid {p["border_subtle"]};
             border-radius: 14px;
         }}
         QFrame[class="spec_badge"] {{
-            background-color: {PALETTE["ps_blue_tint"]};
-            border: 1px solid #D7E7FF;
+            background-color: {p["ps_blue_tint"]};
+            border: 1px solid {p["spec_badge_border"]};
             border-radius: 11px;
         }}
         QPushButton[class="btn_cta"] {{
-            background-color: {PALETTE["ps_blue"]};
+            background-color: {p["ps_blue"]};
             color: #FFFFFF;
             font-family: '{font_heading}', sans-serif;
             font-weight: 600;
@@ -57,92 +63,92 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             border: none;
         }}
         QPushButton[class="btn_cta"]:hover {{
-            background-color: {PALETTE["ps_blue_hover"]};
+            background-color: {p["ps_blue_hover"]};
         }}
         QPushButton[class="btn_cta"]:pressed {{
-            background-color: {PALETTE["ps_blue_active"]};
+            background-color: {p["ps_blue_active"]};
         }}
         QPushButton[class="btn_cta"]:disabled {{
-            background-color: #D2D2D7;
-            color: #8E8E93;
+            background-color: {p["btn_cta_disabled_bg"]};
+            color: {p["btn_cta_disabled_fg"]};
         }}
         QPushButton[class="btn_secondary"] {{
-            background-color: {PALETTE["input_bg"]};
-            color: {PALETTE["text_main"]};
+            background-color: {p["input_bg"]};
+            color: {p["text_main"]};
             font-family: '{font_heading}', sans-serif;
             font-weight: 600;
             font-size: 11px;
             border-radius: 10px;
             padding: 8px 14px;
-            border: 1px solid {PALETTE["border_subtle"]};
+            border: 1px solid {p["border_subtle"]};
         }}
         QPushButton[class="btn_secondary"]:hover {{
-            background-color: #EAEAF0;
-            border-color: {PALETTE["input_border"]};
+            background-color: {p["btn_sec_hover"]};
+            border-color: {p["input_border"]};
         }}
         QPushButton[class="btn_secondary"]:pressed {{
-            background-color: #DFDFE6;
+            background-color: {p["btn_sec_pressed"]};
         }}
         QPushButton[class="btn_secondary"]:disabled {{
-            background-color: {PALETTE["input_bg"]};
-            color: {PALETTE["text_muted"]};
+            background-color: {p["input_bg"]};
+            color: {p["text_muted"]};
         }}
         QPushButton[class="btn_update_pill"] {{
-            background-color: {PALETTE["ps_blue_tint"]};
-            color: {PALETTE["ps_blue"]};
+            background-color: {p["ps_blue_tint"]};
+            color: {p["ps_blue"]};
             font-family: '{font_heading}', sans-serif;
             font-weight: 600;
             font-size: 10px;
-            border: 1px solid #BFDBFE;
+            border: 1px solid {p["ps_blue_border"]};
             border-radius: 11px;
             padding: 2px 11px;
         }}
         QPushButton[class="btn_update_pill"]:hover {{
-            background-color: #DCEBFF;
-            border-color: {PALETTE["ps_blue"]};
+            background-color: {p["ps_blue_tint_hover"]};
+            border-color: {p["ps_blue"]};
         }}
         QPushButton[class="btn_update_pill"]:pressed {{
-            background-color: #C7E0FF;
+            background-color: {p["ps_blue_tint_pressed"]};
         }}
         QPushButton[class="btn_balloon_action"] {{
-            background-color: #FFFFFF;
-            color: {PALETTE["ps_blue"]};
+            background-color: {p["bg_card"]};
+            color: {p["ps_blue"]};
             font-family: '{font_heading}', sans-serif;
             font-weight: 600;
             font-size: 12px;
-            border: 1px solid {PALETTE["border_subtle"]};
+            border: 1px solid {p["border_subtle"]};
             border-radius: 12px;
             padding: 10px 18px;
             text-align: center;
         }}
         QPushButton[class="btn_balloon_action"]:hover {{
-            background-color: {PALETTE["ps_blue_tint"]};
-            border-color: #BFDBFE;
+            background-color: {p["ps_blue_tint"]};
+            border-color: {p["ps_blue_border"]};
         }}
         QPushButton[class="btn_balloon_action"]:pressed {{
-            background-color: #DCEBFF;
+            background-color: {p["ps_blue_tint_hover"]};
         }}
         QPushButton[class="btn_balloon_action"]:disabled {{
-            background-color: {PALETTE["input_bg"]};
-            color: {PALETTE["text_muted"]};
-            border-color: {PALETTE["border_subtle"]};
+            background-color: {p["input_bg"]};
+            color: {p["text_muted"]};
+            border-color: {p["border_subtle"]};
         }}
         QComboBox {{
-            background-color: {PALETTE["input_bg"]};
-            color: {PALETTE["text_main"]};
+            background-color: {p["input_bg"]};
+            color: {p["text_main"]};
             font-family: '{font_body}', sans-serif;
-            border: 1px solid {PALETTE["input_border"]};
+            border: 1px solid {p["input_border"]};
             border-radius: 9px;
             padding: 5px 12px;
             font-size: 12px;
         }}
         QComboBox:hover, QComboBox:on {{
-            background-color: #FFFFFF;
-            border-color: {PALETTE["ps_blue"]};
+            background-color: {p["bg_input_focus"]};
+            border-color: {p["ps_blue"]};
         }}
         QComboBox:disabled {{
-            border-color: {PALETTE["border_subtle"]};
-            color: {PALETTE["text_muted"]};
+            border-color: {p["border_subtle"]};
+            color: {p["text_muted"]};
         }}
         QComboBox::drop-down {{
             subcontrol-origin: padding;
@@ -162,30 +168,30 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             height: 6px;
         }}
         QComboBox QAbstractItemView {{
-            background-color: #FFFFFF;
-            color: {PALETTE["text_main"]};
-            selection-background-color: {PALETTE["ps_blue"]};
+            background-color: {p["bg_popup"]};
+            color: {p["text_main"]};
+            selection-background-color: {p["ps_blue"]};
             selection-color: #FFFFFF;
-            border: 1px solid {PALETTE["input_border"]};
+            border: 1px solid {p["input_border"]};
             border-radius: 10px;
             padding: 4px;
             outline: none;
         }}
         QLineEdit {{
-            background-color: {PALETTE["input_bg"]};
-            color: {PALETTE["text_main"]};
+            background-color: {p["input_bg"]};
+            color: {p["text_main"]};
             font-family: '{font_body}', sans-serif;
-            border: 1px solid {PALETTE["input_border"]};
+            border: 1px solid {p["input_border"]};
             border-radius: 9px;
             padding: 6px 11px;
             font-size: 12px;
         }}
         QLineEdit:focus {{
-            border: 1px solid {PALETTE["ps_blue"]};
-            background-color: #FFFFFF;
+            border: 1px solid {p["ps_blue"]};
+            background-color: {p["bg_input_focus"]};
         }}
         QCheckBox {{
-            color: {PALETTE["text_main"]};
+            color: {p["text_main"]};
             font-family: '{font_body}', sans-serif;
             font-size: 12px;
             spacing: 8px;
@@ -195,28 +201,28 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             width: 17px;
             height: 17px;
             border-radius: 5px;
-            border: 1px solid {PALETTE["input_border"]};
-            background-color: #FFFFFF;
+            border: 1px solid {p["input_border"]};
+            background-color: {p["bg_card"]};
         }}
         QCheckBox::indicator:hover {{
-            border-color: {PALETTE["ps_blue"]};
+            border-color: {p["ps_blue"]};
         }}
         QCheckBox::indicator:checked {{
-            background-color: {PALETTE["ps_blue"]};
-            border-color: {PALETTE["ps_blue"]};
+            background-color: {p["ps_blue"]};
+            border-color: {p["ps_blue"]};
         }}
         QSlider::groove:horizontal {{
             height: 4px;
-            background: #E5E5EA;
+            background: {p["slider_groove"]};
             border-radius: 2px;
         }}
         QSlider::sub-page:horizontal {{
-            background: {PALETTE["ps_blue"]};
+            background: {p["ps_blue"]};
             border-radius: 2px;
         }}
         QSlider::handle:horizontal {{
-            background: #FFFFFF;
-            border: 2px solid {PALETTE["ps_blue"]};
+            background: {p["slider_handle"]};
+            border: 2px solid {p["ps_blue"]};
             width: 14px;
             height: 14px;
             margin-top: -7px;
@@ -234,12 +240,12 @@ def build_main_stylesheet(font_body: str, font_heading: str, arrow_url: str) -> 
             margin: 2px 0px;
         }}
         QScrollBar::handle:vertical {{
-            background: #D1D1D6;
+            background: {p["scrollbar_handle"]};
             min-height: 28px;
             border-radius: 3px;
         }}
         QScrollBar::handle:vertical:hover {{
-            background: #AEAEB2;
+            background: {p["scrollbar_hover"]};
         }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
             height: 0px;

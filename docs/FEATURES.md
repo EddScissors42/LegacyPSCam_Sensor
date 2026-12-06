@@ -18,9 +18,9 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 | **DualShock 4 & Compatíveis (HID)** | Driver nativo USB/Bluetooth 500+ Hz para DS4 oficial, licenciados (Hori, Nacon, Razer, Astro, Scuf) e clones (ShanWan, DragonRise) com diagnóstico de IMU `0G`. | Implementado |
 | **Rastreamento 1P & 2P Duo** | MediaPipe Pose (`Lite` & `Full` embutidos offline) com memória anti-swap Re-ID, Pose NMS, silhueta indexada `JMI2` e cores distintas (P1 Azul / P2 Laranja Claro). | Implementado |
 | **Cinemática & Cirurgia de Braços** | One-Euro 3D desacoplado XY/Z, `HandAnchorFilter`, `SessionBodyCache` (A-Pose auto-lock), `WristOpticalFlowTracker` (`PyrLK`) e `ArmTwoBoneIKSolver`. | Implementado |
-| **Enquadramento Facial Durango + FaceFollow PTZ** | Ancoragem nativa do rosto pelo UV exato da cabeça no esqueleto (`Legacy20*`) + opção experimental de zoom/pan digital `FaceFollowPTZ` (1P). | Implementado |
+| **Enquadramento Facial Durango Nativo** | Ancoragem nativa do rosto pelo UV exato da cabeça no esqueleto diretamente via `Legacy20.dll` / `Legacy20_x64.dll`. | Implementado |
 | **Person Lock-In & Gestos** | Coasting inercial 3D/2D, assinatura HSV anti-impostor, gate anti-objetos e gesto de braço levantado (`[ENTER]`) em 1P/2P. | Implementado |
-| **Interface Qt 6 (PySide6)** | Painel estilo PlayStation com `SlidingStackedWidget`, Quality Presets 2×2, hotplug PnP `< 3 ms`, Picture-in-Picture (`[P]`) e tema sazonal de festas (`30/11`–`02/01`). | Implementado |
+| **Interface Qt 6 (PySide6) + Dark Mode** | Painel estilo PlayStation com `SlidingStackedWidget`, Quality Presets 2×2, página `Experimental` e `Credits & Information` em janela inteira pela sidebar, **Dark Mode** completo com troca ao vivo e barra de título nativa escura no Windows, hotplug PnP `< 3 ms`, Picture-in-Picture (`[P]`) e tema sazonal de festas (`30/11`–`02/01`). | Implementado |
 | **Diagnóstico & Telemetria Local** | `session.log` rotativo com throttling e `session_telemetry.csv` assíncrono — 100% local, zero telemetria online. | Implementado |
 
 ---
@@ -80,10 +80,10 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ## 4. Interface Gráfica, Performance & Diagnóstico
 
-- **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`AI Model`, `Inference Quality`, `Silhouette Cutout`, `Player Lock`), além de tema festivo automático na inicialização entre `30/11` e `02/01`.
+- **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`Tracking Model`, `Tracking Detail`, `Body Silhouette`, `Dancer Lock`), botão **Experimental** na barra lateral (tela em janela inteira com **Dark Mode** ao vivo persistido em `config.json`), página **Credits & Information** e tema festivo automático na inicialização entre `30/11` e `02/01`.
 - **Janela de Rastreamento & Atalhos (`sensor/tracking_overlay.py`, `sensor/tracking_session.py`):**
   - Silhueta sombreada com contorno neon, esqueleto estilo Kinect v2 (incluindo nó de pescoço e indicadores sutis de detecção de pulso, palma e dedos/estado da mão), anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
-  - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial (incluindo mira de `FaceFollowPTZ`), `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.
+  - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial, `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.
 - **Desempenho em Gameplay:** Timer de alta resolução `1 ms` no Windows, proteção contra EcoQoS do Windows 11 (`HIGH_PRIORITY_CLASS` + `ProcessPowerThrottling` desativado), pausa automática do overlay OpenCV quando minimizado e buffers pré-alocados para manter 60 FPS estáveis.
 - **Armazenamento & Diagnóstico Local:** Preferências e logs centralizados em `%APPDATA%\LegacyPSCam_Sensor\` (ou modo portátil via `portable.txt` / `--portable`), com rotação automática (`session.log` / `session_previous.log`) e telemetria CSV assíncrona local.
 

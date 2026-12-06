@@ -631,10 +631,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 and ((time.perf_counter() - _last_bg_preview_ts) >= 1.50)
             )
 
-            # Apply dynamic Face Follow (PTZ Auto-framing) ONLY in 1-Player mode so Player 2 is never cropped out
-            face_follow_on = bool(config.get("face_follow_enabled", False)) and (max_players == 1)
-
-            # In fullscreen gameplay (tracking window behind the game, tracked, no Face Follow PTZ),
+            # In fullscreen gameplay (tracking window behind the game, tracked),
             # write the 2.46 MB 640x480 BGRA color payload on every 2nd tick (~15 Hz) while keeping
             # the 344B/664B skeleton and 76 KB 320x240 HUD silhouette mask at full native FPS (~30-60 Hz).
             skip_bgra_tick = (
@@ -643,7 +640,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 and (_preview_resize_buf is not None)
                 and is_tracked
                 and (multi_res.tracked_mask > 0)
-                and (not face_follow_on)
                 and (total_frames % 2 == 1)
             )
 
@@ -713,18 +709,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             # Detect arm raised gesture using mirrored/scaled preview coordinates so the radial ring aligns 1:1
             gesture_info = gesture_detector.update_multi(display_players_px, is_tracked=is_tracked)
 
-            tracker.face_ptz.cfg["face_follow_enabled"] = face_follow_on
-            if face_follow_on and is_tracked and tracker.last_norm_landmarks:
-                tracker.face_ptz.update_from_norm(
-                    tracker.last_norm_landmarks,
-                    mirrored=True,
-                    kinect_joints=kinect_joints,
-                )
-                kinect_frame, kinect_mask = tracker.face_ptz.apply(display_frame, display_mask)
-            else:
-                if tracker.face_ptz.valid:
-                    tracker.face_ptz.reset()
-                kinect_frame, kinect_mask = display_frame, display_mask
+            kinect_frame, kinect_mask = display_frame, display_mask
 
             # Update Shared Memory for Just Dance PC (JDB2 25-joint Durango + JDP1/JDP2 + JMI1/JMI2)
             players_3d = [
@@ -735,12 +720,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 pf.body25 if (pf is not None and pf.tracked) else None
                 for pf in multi_res.players
             ]
-            # Exact normalized 2D head/face point in the mirrored frame sent to Legacy20_x64.dll
-            # (only when experimental FaceFollowPTZ crop is OFF so coordinates map 1:1 to ColorFrame)
+            # Exact normalized 2D head/face point in the mirrored frame sent to Legacy20 / Legacy20_x64
             head_uv = None
             if (
-                not face_follow_on
-                and display_players_px
+                display_players_px
                 and display_players_px[0] is not None
                 and len(display_players_px[0]) > 3
                 and prev_w > 0
@@ -939,15 +922,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         p0_slot = tracker.slots[0]
                         d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
                         p0_px = ui_players_px[0] if ui_players_px else None
-                        face_dbg = {
-                            "enabled": bool(face_follow_on),
-                            "valid": bool(getattr(tracker.face_ptz, "valid", False)),
-                            "cx": float(getattr(tracker.face_ptz, "cx", 0.5)),
-                            "cy": float(getattr(tracker.face_ptz, "cy", 0.38)),
-                            "target_u": float(getattr(tracker.face_ptz, "target_u", 0.5)),
-                            "target_v": float(getattr(tracker.face_ptz, "target_v", 0.25)),
-                            "zoom": float(getattr(tracker.face_ptz, "current_zoom", 1.22)),
-                        }
                         display_frame = overlay.draw_spatial_debug(
                             display_frame,
                             kinect_joints=kinect_joints,
@@ -958,7 +932,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             pixel_joints=p0_px,
                             camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
                             video_rect=video_rect,
-                            face_ptz_info=face_dbg,
                         )
 
                 cv2.imshow(window_name, display_frame)

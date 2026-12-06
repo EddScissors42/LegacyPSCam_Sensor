@@ -26,7 +26,6 @@ from .calibration import (
     SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
-    FaceFollowPTZ,
 )
 from .person_lock import (
     InertialCoastingFilter,
@@ -185,7 +184,6 @@ __all__ = [
     "apply_camera_space_translation",
     "apply_camera_space_y_translation",
     "apply_slot_snap",
-    "FaceFollowPTZ",
     "InertialCoastingFilter",
     "DancerIdentityLock",
     "PersonLockController",

@@ -134,7 +134,7 @@ class UICameraHandlersMixin:
         return f"""
             QPushButton {{
                 background-color: transparent;
-                color: #AEAEB2;
+                color: {PALETTE["text_dim"]};
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 12px;
                 font-weight: 600;
@@ -144,40 +144,31 @@ class UICameraHandlersMixin:
         """
 
     def _update_tab_availability(self):
-        """Disables and grays out the Calibration and Experimental tabs when the camera is not connected/accessible."""
+        """Disables and grays out the Tracking tab when the camera is not connected/accessible."""
         accessible = self.is_camera_accessible()
         if not accessible:
             self.btn_tab_calib.setEnabled(False)
             self.btn_tab_calib.setCursor(Qt.CursorShape.ForbiddenCursor)
-            if hasattr(self, "btn_tab_exp"):
-                self.btn_tab_exp.setEnabled(False)
-                self.btn_tab_exp.setCursor(Qt.CursorShape.ForbiddenCursor)
-            if self.active_tab in ("calib", "exp"):
+            if self.active_tab == "calib":
                 fallback = "controller" if self.cfg.get("camera_mode") == "ds4" else "video"
                 self._switch_tab(fallback)
             else:
                 self.btn_tab_calib.setStyleSheet(self._disabled_tab_css())
                 self.btn_tab_calib.setIcon(QIcon(self.pix_slid_disabled))
-                if hasattr(self, "btn_tab_exp"):
-                    self.btn_tab_exp.setStyleSheet(self._disabled_tab_css())
-                    self.btn_tab_exp.setIcon(QIcon(self.pix_lab_inact))
         else:
             self.btn_tab_calib.setEnabled(True)
             self.btn_tab_calib.setCursor(Qt.CursorShape.PointingHandCursor)
-            if hasattr(self, "btn_tab_exp"):
-                self.btn_tab_exp.setEnabled(True)
-                self.btn_tab_exp.setCursor(Qt.CursorShape.PointingHandCursor)
             self._apply_tab_styles(self.active_tab)
 
     def _apply_tab_styles(self, tab_id: str):
         act_css = f"""
             QPushButton {{
-                background-color: #FFFFFF;
+                background-color: {PALETTE["tab_gray_act"]};
                 color: {PALETTE["text_main"]};
                 font-family: '{self.font_heading}', sans-serif;
                 font-size: 12px;
                 font-weight: 600;
-                border: 1px solid {PALETTE["input_border"]};
+                border: 1px solid {PALETTE["tab_gray_border"]};
                 border-radius: 10px;
             }}
         """
@@ -206,7 +197,7 @@ class UICameraHandlersMixin:
             self.btn_tab_video.setStyleSheet(inact_css)
             self.btn_tab_video.setIcon(QIcon(self.pix_gear_inact))
 
-        # Calibration Tab (Access-Gated)
+        # Calibration / Tracking Tab (Access-Gated)
         if not accessible:
             self.btn_tab_calib.setEnabled(False)
             self.btn_tab_calib.setCursor(Qt.CursorShape.ForbiddenCursor)
@@ -222,23 +213,6 @@ class UICameraHandlersMixin:
                 self.btn_tab_calib.setStyleSheet(inact_css)
                 self.btn_tab_calib.setIcon(QIcon(self.pix_slid_inact))
 
-        # Experimental Tab (Access-Gated for camera modes)
-        if hasattr(self, "btn_tab_exp"):
-            if not accessible:
-                self.btn_tab_exp.setEnabled(False)
-                self.btn_tab_exp.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_tab_exp.setStyleSheet(self._disabled_tab_css())
-                self.btn_tab_exp.setIcon(QIcon(self.pix_lab_inact))
-            else:
-                self.btn_tab_exp.setEnabled(True)
-                self.btn_tab_exp.setCursor(Qt.CursorShape.PointingHandCursor)
-                if tab_id == "exp":
-                    self.btn_tab_exp.setStyleSheet(act_css)
-                    self.btn_tab_exp.setIcon(QIcon(self.pix_lab_act))
-                else:
-                    self.btn_tab_exp.setStyleSheet(inact_css)
-                    self.btn_tab_exp.setIcon(QIcon(self.pix_lab_inact))
-
         # Controller Settings Tab (DualShock 4 Mode)
         if hasattr(self, "btn_tab_controller"):
             if tab_id == "controller":
@@ -249,7 +223,7 @@ class UICameraHandlersMixin:
                 self.btn_tab_controller.setIcon(QIcon(self.pix_ctrl_inact))
 
     def _switch_tab(self, tab_id: str):
-        if tab_id in ("calib", "exp") and not self.is_camera_accessible():
+        if tab_id == "calib" and not self.is_camera_accessible():
             return
         if self.active_tab == tab_id:
             return
@@ -261,10 +235,8 @@ class UICameraHandlersMixin:
             self._update_video_view_visibility()
         elif tab_id == "calib":
             self.stacked_view.slide_to_index(1)
-        elif tab_id == "exp":
-            self.stacked_view.slide_to_index(2)
         elif tab_id == "controller":
-            self.stacked_view.slide_to_index(3)
+            self.stacked_view.slide_to_index(2)
 
     def _set_mode(self, mode: str, animate: bool = True, persist: bool = True):
         self.cfg["camera_mode"] = mode
@@ -274,8 +246,6 @@ class UICameraHandlersMixin:
                 self.btn_tab_video.setVisible(False)
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(False)
-            if hasattr(self, "btn_tab_exp"):
-                self.btn_tab_exp.setVisible(True)
             if hasattr(self, "btn_tab_controller"):
                 self.btn_tab_controller.setVisible(True)
             self._switch_tab("controller")
@@ -296,8 +266,6 @@ class UICameraHandlersMixin:
                 self.btn_tab_video.setVisible(True)
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(True)
-            if hasattr(self, "btn_tab_exp"):
-                self.btn_tab_exp.setVisible(True)
             if mode == "phone_cam":
                 self._cancel_camera_warmup(sync=False)
                 if self.controller.devices.is_phone_cam_server_running():
@@ -315,7 +283,6 @@ class UICameraHandlersMixin:
             self._switch_tab("video")
             if hasattr(self, "btn_start"):
                 self.btn_start.setText("START TRACKING")
-        self._update_exp_view_for_mode(mode)
         self._update_start_button_state()
         if persist:
             self._save_settings()
@@ -613,8 +580,6 @@ class UICameraHandlersMixin:
     def _on_display_options_changed(self):
         if hasattr(self, "chk_hud"):
             self.cfg["show_hud"] = self.chk_hud.isChecked()
-        if hasattr(self, "chk_face"):
-            self.cfg["face_follow_enabled"] = self.chk_face.isChecked()
         self._save_settings()
 
     def _on_orientation_changed(self, index: int):

@@ -1,7 +1,7 @@
 """
 Device Readout & Live Status Presentation Mixin for Legacy PSCam Sensor Qt 6 GUI.
 Encapsulates real-time UI presentation updates for Phone Camera, DualShock 4,
-PlayStation Move Emulator, and Experimental mode views, decoupled from `ui/gui_qt.py`.
+and PlayStation Move Emulator views, decoupled from `ui/gui_qt.py`.
 """
 from __future__ import annotations
 
@@ -15,16 +15,6 @@ from ui.theme import PALETTE
 
 class UIDeviceReadoutMixin:
     """Mixin providing live status readout updates for connected input devices."""
-
-    def _update_exp_view_for_mode(self, mode: str):
-        """Adapts the Experimental tab layout according to the active controller mode."""
-        is_ds4 = (mode == "ds4")
-        if hasattr(self, "exp_warn_box"):
-            self.exp_warn_box.setVisible(not is_ds4)
-        if hasattr(self, "auto_frame_box"):
-            self.auto_frame_box.setVisible(not is_ds4)
-        if hasattr(self, "lbl_exp_empty"):
-            self.lbl_exp_empty.setVisible(is_ds4)
 
     def _update_phone_cam_status(self):
         st = self.controller.devices.get_phone_cam_status()

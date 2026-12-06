@@ -8,6 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QMessageBox
 
+from ui.theme import PALETTE
 from ui.widgets import pil_to_qpixmap
 
 
@@ -79,7 +80,8 @@ class UIPhoneHandlersMixin:
             if fw.get("port_rule_allowed"):
                 self.btn_phone_firewall.setText("Firewall OK")
                 self.btn_phone_firewall.setStyleSheet(
-                    f"background-color: #ECFDF5; color: #047857; border: 1px solid #6EE7B7; "
+                    f"background-color: {PALETTE['status_ok_bg']}; color: {PALETTE['status_ok']}; "
+                    f"border: 1px solid {PALETTE['status_ok_border']}; "
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
                 self.btn_phone_firewall.setToolTip(
@@ -88,7 +90,8 @@ class UIPhoneHandlersMixin:
             else:
                 self.btn_phone_firewall.setText("Allow Firewall")
                 self.btn_phone_firewall.setStyleSheet(
-                    f"background-color: #FEF3C7; color: #92400E; border: 1px solid #F59E0B; "
+                    f"background-color: {PALETTE['status_warn_bg']}; color: {PALETTE['status_warn']}; "
+                    f"border: 1px solid {PALETTE['status_warn_border']}; "
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
                 self.btn_phone_firewall.setToolTip(

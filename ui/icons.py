@@ -115,7 +115,7 @@ def load_ds4_file_icon(img_path: Path, target_box=(38, 26), color=(255, 255, 255
         return None
 
 
-def generate_ds4_icons_pil(target_box=(38, 26), scale: int = 4):
+def generate_ds4_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the DualShock 4 sidebar navigation card.
     Loads officialdualshock.png with vector/jpg fallback.
@@ -129,8 +129,9 @@ def generate_ds4_icons_pil(target_box=(38, 26), scale: int = 4):
     ]
     img_path = next((p for p in candidates if p.exists()), None)
 
+    inact_rgb = (124, 179, 255) if dark_mode else (0, 67, 156)
     ds4_act = load_ds4_file_icon(img_path, target_box=target_box, color=(255, 255, 255), scale=scale)
-    ds4_inact = load_ds4_file_icon(img_path, target_box=target_box, color=(0, 67, 156), scale=scale)
+    ds4_inact = load_ds4_file_icon(img_path, target_box=target_box, color=inact_rgb, scale=scale)
 
     if ds4_act is None or ds4_inact is None:
         w, h = target_box[0] * scale, target_box[1] * scale
@@ -152,12 +153,12 @@ def generate_ds4_icons_pil(target_box=(38, 26), scale: int = 4):
         if ds4_act is None:
             ds4_act = make_gamepad((255, 255, 255, 255))
         if ds4_inact is None:
-            ds4_inact = make_gamepad((0, 67, 156, 255))
+            ds4_inact = make_gamepad((*inact_rgb, 255))
 
     return ds4_act, ds4_inact
 
 
-def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4):
+def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the 'Controller Settings' top navigation tab.
     Loads controller.svg with vector fallback.
@@ -171,8 +172,10 @@ def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4):
     ]
     svg_path = next((p for p in svg_candidates if p.exists()), None)
 
-    ctrl_act = render_svg_icon_pil(svg_path, size=size, color_hex="#0F172A", scale=scale)
-    ctrl_inact = render_svg_icon_pil(svg_path, size=size, color_hex="#64748B", scale=scale)
+    act_hex = "#F2F4F8" if dark_mode else "#0F172A"
+    inact_hex = "#9BA3B4" if dark_mode else "#64748B"
+    ctrl_act = render_svg_icon_pil(svg_path, size=size, color_hex=act_hex, scale=scale)
+    ctrl_inact = render_svg_icon_pil(svg_path, size=size, color_hex=inact_hex, scale=scale)
 
     if ctrl_act is None or ctrl_inact is None:
         w, h = size[0] * scale, size[1] * scale
@@ -185,14 +188,14 @@ def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4):
             return img
 
         if ctrl_act is None:
-            ctrl_act = make_tab_gamepad((15, 23, 42, 255))
+            ctrl_act = make_tab_gamepad((242, 244, 248, 255) if dark_mode else (15, 23, 42, 255))
         if ctrl_inact is None:
-            ctrl_inact = make_tab_gamepad((100, 116, 139, 255))
+            ctrl_inact = make_tab_gamepad((155, 163, 180, 255) if dark_mode else (100, 116, 139, 255))
 
     return ctrl_act, ctrl_inact
 
 
-def generate_icons_pil(target_box=(38, 26), scale: int = 4):
+def generate_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the sidebar navigation:
     1. PlayStation 4 Camera (loaded from assets/icons/IconePSCAMERA.png with vector fallback).
@@ -207,9 +210,13 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
     ]
     png_path = next((p for p in png_candidates if p.exists()), base_dir.parent / "assets" / "icons" / "device_pscamera.png")
 
+    inact_rgb = (124, 179, 255) if dark_mode else (0, 67, 156)
+    inact_hex = "#7CB3FF" if dark_mode else "#00439C"
+    cutout_rgba = (23, 27, 36, 255) if dark_mode else (221, 240, 247, 255)
+
     # 1. PS4 Camera Icon (from file or vector fallback)
     ps_file_act = load_pscam_file_icon(png_path, target_box=target_box, color=(255, 255, 255), scale=scale)
-    ps_file_inact = load_pscam_file_icon(png_path, target_box=target_box, color=(0, 67, 156), scale=scale)
+    ps_file_inact = load_pscam_file_icon(png_path, target_box=target_box, color=inact_rgb, scale=scale)
 
     w, h = target_box[0] * scale, target_box[1] * scale
 
@@ -230,12 +237,12 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
         img_ps_inact = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(img_ps_inact)
         d.rounded_rectangle([int(w * 0.08), int(h * 0.28), int(w * 0.92), int(h * 0.54)],
-                            radius=int(5 * scale), fill=(0, 67, 156, 255))
-        d.ellipse([int(w * 0.30) - lr, cy - lr, int(w * 0.30) + lr, cy + lr], fill=(221, 240, 247, 255))
-        d.ellipse([int(w * 0.70) - lr, cy - lr, int(w * 0.70) + lr, cy + lr], fill=(221, 240, 247, 255))
-        d.rectangle([int(w * 0.44), int(h * 0.54), int(w * 0.56), int(h * 0.76)], fill=(0, 67, 156, 255))
+                            radius=int(5 * scale), fill=(*inact_rgb, 255))
+        d.ellipse([int(w * 0.30) - lr, cy - lr, int(w * 0.30) + lr, cy + lr], fill=cutout_rgba)
+        d.ellipse([int(w * 0.70) - lr, cy - lr, int(w * 0.70) + lr, cy + lr], fill=cutout_rgba)
+        d.rectangle([int(w * 0.44), int(h * 0.54), int(w * 0.56), int(h * 0.76)], fill=(*inact_rgb, 255))
         d.rounded_rectangle([int(w * 0.25), int(h * 0.76), int(w * 0.75), int(h * 0.86)],
-                            radius=int(2 * scale), fill=(0, 67, 156, 255))
+                            radius=int(2 * scale), fill=(*inact_rgb, 255))
         ps_file_inact = img_ps_inact if scale > 1 else img_ps_inact.resize(target_box, Image.Resampling.LANCZOS)
 
     # 2. Webcam Icon from device_webcam.svg (with vector fallback)
@@ -247,7 +254,7 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
     webcam_svg_path = next((p for p in webcam_svg_candidates if p.exists()), None)
 
     web_act_pil = render_svg_icon_pil(webcam_svg_path, size=target_box, color_hex="#FFFFFF", scale=scale) if webcam_svg_path else None
-    web_inact_pil = render_svg_icon_pil(webcam_svg_path, size=target_box, color_hex="#00439C", scale=scale) if webcam_svg_path else None
+    web_inact_pil = render_svg_icon_pil(webcam_svg_path, size=target_box, color_hex=inact_hex, scale=scale) if webcam_svg_path else None
 
     if web_act_pil is None or web_inact_pil is None:
         cr = int(7 * scale)
@@ -271,27 +278,27 @@ def generate_icons_pil(target_box=(38, 26), scale: int = 4):
                             radius=int(2 * scale), fill=(255, 255, 255, 255))
         web_act_pil = img_web_act if scale > 1 else img_web_act.resize(target_box, Image.Resampling.LANCZOS)
 
-        # 2.2 Inactive Webcam Icon (PlayStation Blue on light background)
+        # 2.2 Inactive Webcam Icon
         img_web_inact = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(img_web_inact)
-        d.ellipse([ccx - cr, ccy - cr, ccx + cr, ccy + cr], fill=(0, 67, 156, 255))
+        d.ellipse([ccx - cr, ccy - cr, ccx + cr, ccy + cr], fill=(*inact_rgb, 255))
         d.ellipse([ccx - int(5 * scale), ccy - int(5 * scale), ccx + int(5 * scale), ccy + int(5 * scale)],
-                  fill=(221, 240, 247, 255))
+                  fill=cutout_rgba)
         d.ellipse([ccx - int(3 * scale), ccy - int(3 * scale), ccx + int(3 * scale), ccy + int(3 * scale)],
-                  fill=(0, 67, 156, 255))
+                  fill=(*inact_rgb, 255))
         d.ellipse([ccx - int(2 * scale), ccy - int(2 * scale), ccx - int(0.5 * scale), ccy - int(0.5 * scale)],
                   fill=(255, 255, 255, 255))
-        d.rectangle([int(w * 0.45), stem_top, int(w * 0.55), stem_bottom], fill=(0, 67, 156, 255))
+        d.rectangle([int(w * 0.45), stem_top, int(w * 0.55), stem_bottom], fill=(*inact_rgb, 255))
         d.rounded_rectangle([int(w * 0.24), stem_bottom, int(w * 0.76), int(h * 0.92)],
-                            radius=int(2 * scale), fill=(0, 67, 156, 255))
+                            radius=int(2 * scale), fill=(*inact_rgb, 255))
         web_inact_pil = img_web_inact if scale > 1 else img_web_inact.resize(target_box, Image.Resampling.LANCZOS)
 
     return ps_file_act, ps_file_inact, web_act_pil, web_inact_pil
 
 
-def generate_icons(target_box=(38, 26), scale: int = 4):
+def generate_icons(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_icons_pil returning supersampled PIL.Image icons."""
-    return generate_icons_pil(target_box=target_box, scale=scale)
+    return generate_icons_pil(target_box=target_box, scale=scale, dark_mode=dark_mode)
 
 
 def render_svg_icon_pil(svg_path: Path, size: tuple = (18, 18), color_hex: str = "#0F172A", scale: int = 4):
@@ -351,9 +358,9 @@ def render_svg_icon_pil(svg_path: Path, size: tuple = (18, 18), color_hex: str =
         return None
 
 
-def generate_tab_icons_pil(size=(18, 18), scale: int = 4):
+def generate_tab_icons_pil(size=(18, 18), scale: int = 4, dark_mode: bool = False):
     """
-    Renders supersampled PIL.Image RGBA icons for the top navigation tabs:
+    Renders supersampled PIL.Image RGBA icons for the top navigation tabs & sidebar controls:
     1. Settings SVG icon for 'Video Settings' (active & inactive)
     2. Tracking SVG icon for 'Tracking' (active, inactive, & disabled)
     3. Lab SVG icon for 'Experimental' (active & inactive)
@@ -381,9 +388,9 @@ def generate_tab_icons_pil(size=(18, 18), scale: int = 4):
     ]
     lab_path = next((p for p in lab_candidates if p.exists()), None)
 
-    col_act = "#0F172A"
-    col_inact = "#64748B"
-    col_disabled = "#94A3B8"
+    col_act = "#F2F4F8" if dark_mode else "#0F172A"
+    col_inact = "#9BA3B4" if dark_mode else "#64748B"
+    col_disabled = "#565F72" if dark_mode else "#94A3B8"
 
     set_act = render_svg_icon_pil(settings_path, size=size, color_hex=col_act, scale=scale)
     set_inact = render_svg_icon_pil(settings_path, size=size, color_hex=col_inact, scale=scale)
@@ -477,9 +484,9 @@ def generate_tab_icons_pil(size=(18, 18), scale: int = 4):
             d.polygon(pts, fill=color)
             return img
 
-        col_act_tuple = (15, 23, 42, 255)
-        col_inact_tuple = (100, 116, 139, 255)
-        col_dis_tuple = (148, 163, 184, 255)
+        col_act_tuple = (242, 244, 248, 255) if dark_mode else (15, 23, 42, 255)
+        col_inact_tuple = (155, 163, 180, 255) if dark_mode else (100, 116, 139, 255)
+        col_dis_tuple = (86, 95, 114, 255) if dark_mode else (148, 163, 184, 255)
         if set_act is None:
             set_act = make_gear(col_act_tuple)
         if set_inact is None:
@@ -498,12 +505,12 @@ def generate_tab_icons_pil(size=(18, 18), scale: int = 4):
     return set_act, set_inact, slid_act, slid_inact, slid_dis, lab_act, lab_inact
 
 
-def generate_tab_icons(size=(18, 18), scale: int = 4):
+def generate_tab_icons(size=(18, 18), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_tab_icons_pil returning supersampled PIL.Image tab icons."""
-    return generate_tab_icons_pil(size=size, scale=scale)
+    return generate_tab_icons_pil(size=size, scale=scale, dark_mode=dark_mode)
 
 
-def generate_mode_icons_pil(size=(15, 15), scale: int = 4):
+def generate_mode_icons_pil(size=(15, 15), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons strictly from SVG assets present in `assets/icons/`:
     - performance (and legacy 'competitive' alias): mode_competitive.svg
@@ -522,8 +529,8 @@ def generate_mode_icons_pil(size=(15, 15), scale: int = 4):
                     return p
         return None
 
-    col_act = "#00439C"
-    col_inact = "#64748B"
+    col_act = "#5EA0FF" if dark_mode else "#00439C"
+    col_inact = "#9BA3B4" if dark_mode else "#64748B"
 
     def load_pair(name_candidates):
         svg_path = find_icon(name_candidates)
@@ -548,12 +555,12 @@ def generate_mode_icons_pil(size=(15, 15), scale: int = 4):
     }
 
 
-def generate_mode_icons(size=(15, 15), scale: int = 4):
+def generate_mode_icons(size=(15, 15), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_mode_icons_pil returning {pid: (pil_act, pil_inact)}."""
-    return generate_mode_icons_pil(size=size, scale=scale)
+    return generate_mode_icons_pil(size=size, scale=scale, dark_mode=dark_mode)
 
 
-def generate_status_icons_pil(size=(38, 38), scale: int = 4):
+def generate_status_icons_pil(size=(38, 38), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA status badges for device connection status:
     1. Error: Red circular badge with a large, crisp X.
@@ -565,51 +572,60 @@ def generate_status_icons_pil(size=(38, 38), scale: int = 4):
     pad = int(1.5 * scale)
     cx, cy = w / 2, h / 2
 
+    if dark_mode:
+        err_fill, err_out, err_fg = (58, 23, 29, 255), (127, 45, 56, 255), (248, 113, 113, 255)
+        ok_fill, ok_out, ok_fg = (19, 46, 33, 255), (36, 94, 65, 255), (74, 222, 128, 255)
+        warn_fill, warn_out, warn_fg = (56, 40, 16, 255), (112, 80, 28, 255), (251, 191, 36, 255)
+    else:
+        err_fill, err_out, err_fg = (254, 226, 226, 255), (252, 165, 165, 255), (220, 38, 38, 255)
+        ok_fill, ok_out, ok_fg = (209, 250, 229, 255), (134, 239, 172, 255), (5, 150, 105, 255)
+        warn_fill, warn_out, warn_fg = (254, 243, 199, 255), (252, 211, 77, 255), (217, 119, 6, 255)
+
     # 1. Error (Large X badge)
     img_err = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d_err = ImageDraw.Draw(img_err)
-    d_err.ellipse([pad, pad, w - pad, h - pad], fill=(254, 226, 226, 255), outline=(252, 165, 165, 255), width=int(1.2 * scale))
+    d_err.ellipse([pad, pad, w - pad, h - pad], fill=err_fill, outline=err_out, width=int(1.2 * scale))
     r = int(7.5 * scale)
     lw = int(3.2 * scale)
-    d_err.line([(cx - r, cy - r), (cx + r, cy + r)], fill=(220, 38, 38, 255), width=lw)
-    d_err.line([(cx - r, cy + r), (cx + r, cy - r)], fill=(220, 38, 38, 255), width=lw)
+    d_err.line([(cx - r, cy - r), (cx + r, cy + r)], fill=err_fg, width=lw)
+    d_err.line([(cx - r, cy + r), (cx + r, cy - r)], fill=err_fg, width=lw)
     cr = lw / 2.0
     for px, py in [(cx - r, cy - r), (cx + r, cy + r), (cx - r, cy + r), (cx + r, cy - r)]:
-        d_err.ellipse([px - cr, py - cr, px + cr, py + cr], fill=(220, 38, 38, 255))
+        d_err.ellipse([px - cr, py - cr, px + cr, py + cr], fill=err_fg)
     pil_err = img_err if scale > 1 else img_err.resize(size, Image.Resampling.LANCZOS)
 
     # 2. OK (Checkmark badge)
     img_ok = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d_ok = ImageDraw.Draw(img_ok)
-    d_ok.ellipse([pad, pad, w - pad, h - pad], fill=(209, 250, 229, 255), outline=(134, 239, 172, 255), width=int(1.2 * scale))
+    d_ok.ellipse([pad, pad, w - pad, h - pad], fill=ok_fill, outline=ok_out, width=int(1.2 * scale))
     lw = int(3.2 * scale)
     pts = [
         (cx - int(7 * scale), cy + int(0.5 * scale)),
         (cx - int(2 * scale), cy + int(5.5 * scale)),
         (cx + int(7.5 * scale), cy - int(4.5 * scale))
     ]
-    d_ok.line(pts, fill=(5, 150, 105, 255), width=lw, joint="curve")
+    d_ok.line(pts, fill=ok_fg, width=lw, joint="curve")
     cr = lw / 2.0
-    d_ok.ellipse([pts[0][0] - cr, pts[0][1] - cr, pts[0][0] + cr, pts[0][1] + cr], fill=(5, 150, 105, 255))
-    d_ok.ellipse([pts[2][0] - cr, pts[2][1] - cr, pts[2][0] + cr, pts[2][1] + cr], fill=(5, 150, 105, 255))
+    d_ok.ellipse([pts[0][0] - cr, pts[0][1] - cr, pts[0][0] + cr, pts[0][1] + cr], fill=ok_fg)
+    d_ok.ellipse([pts[2][0] - cr, pts[2][1] - cr, pts[2][0] + cr, pts[2][1] + cr], fill=ok_fg)
     pil_ok = img_ok if scale > 1 else img_ok.resize(size, Image.Resampling.LANCZOS)
 
     # 3. Warn (! badge)
     img_warn = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d_warn = ImageDraw.Draw(img_warn)
-    d_warn.ellipse([pad, pad, w - pad, h - pad], fill=(254, 243, 199, 255), outline=(252, 211, 77, 255), width=int(1.2 * scale))
+    d_warn.ellipse([pad, pad, w - pad, h - pad], fill=warn_fill, outline=warn_out, width=int(1.2 * scale))
     lw = int(3.2 * scale)
-    d_warn.line([(cx, cy - int(7 * scale)), (cx, cy + int(1.5 * scale))], fill=(217, 119, 6, 255), width=lw)
+    d_warn.line([(cx, cy - int(7 * scale)), (cx, cy + int(1.5 * scale))], fill=warn_fg, width=lw)
     cr = lw / 2.0
-    d_warn.ellipse([cx - cr, cy - int(7 * scale) - cr, cx + cr, cy - int(7 * scale) + cr], fill=(217, 119, 6, 255))
-    d_warn.ellipse([cx - cr, cy + int(1.5 * scale) - cr, cx + cr, cy + int(1.5 * scale) + cr], fill=(217, 119, 6, 255))
-    d_warn.ellipse([cx - cr, cy + int(4.5 * scale) - cr, cx + cr, cy + int(4.5 * scale) + cr], fill=(217, 119, 6, 255))
+    d_warn.ellipse([cx - cr, cy - int(7 * scale) - cr, cx + cr, cy - int(7 * scale) + cr], fill=warn_fg)
+    d_warn.ellipse([cx - cr, cy + int(1.5 * scale) - cr, cx + cr, cy + int(1.5 * scale) + cr], fill=warn_fg)
+    d_warn.ellipse([cx - cr, cy + int(4.5 * scale) - cr, cx + cr, cy + int(4.5 * scale) + cr], fill=warn_fg)
     pil_warn = img_warn if scale > 1 else img_warn.resize(size, Image.Resampling.LANCZOS)
 
     return pil_err, pil_ok, pil_warn
 
 
-def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4):
+def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the 'Phone Camera' sidebar navigation card.
     Loads assets/icons/phone.svg using render_svg_icon_pil with crisp supersampling,
@@ -624,8 +640,12 @@ def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4):
     ]
     phone_svg_path = next((p for p in phone_svg_candidates if p.exists()), None)
 
+    inact_hex = "#7CB3FF" if dark_mode else "#00439C"
+    inact_rgb = (124, 179, 255, 255) if dark_mode else (0, 67, 156, 255)
+    cutout_rgba = (23, 27, 36, 255) if dark_mode else (221, 240, 247, 255)
+
     phone_act = render_svg_icon_pil(phone_svg_path, size=target_box, color_hex="#FFFFFF", scale=scale) if phone_svg_path else None
-    phone_inact = render_svg_icon_pil(phone_svg_path, size=target_box, color_hex="#00439C", scale=scale) if phone_svg_path else None
+    phone_inact = render_svg_icon_pil(phone_svg_path, size=target_box, color_hex=inact_hex, scale=scale) if phone_svg_path else None
 
     if phone_act is None or phone_inact is None:
         w, h = target_box[0] * scale, target_box[1] * scale
@@ -663,12 +683,12 @@ def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4):
         if phone_act is None:
             phone_act = make_phone_icon((255, 255, 255, 255), (0, 67, 156, 255))
         if phone_inact is None:
-            phone_inact = make_phone_icon((0, 67, 156, 255), (221, 240, 247, 255))
+            phone_inact = make_phone_icon(inact_rgb, cutout_rgba)
 
     return phone_act, phone_inact
 
 
-def generate_reload_icon_pil(size=(15, 15), scale: int = 4):
+def generate_reload_icon_pil(size=(15, 15), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for reload/refresh buttons across the UI.
     Loads assets/icons/reload.svg tinted in PlayStation Blue (active) and Muted Slate (disabled),
@@ -683,8 +703,10 @@ def generate_reload_icon_pil(size=(15, 15), scale: int = 4):
     ]
     svg_path = next((p for p in svg_candidates if p.exists()), None)
 
-    reload_act = render_svg_icon_pil(svg_path, size=size, color_hex="#00439C", scale=scale) if svg_path else None
-    reload_dis = render_svg_icon_pil(svg_path, size=size, color_hex="#94A3B8", scale=scale) if svg_path else None
+    act_hex = "#7CB3FF" if dark_mode else "#00439C"
+    dis_hex = "#565F72" if dark_mode else "#94A3B8"
+    reload_act = render_svg_icon_pil(svg_path, size=size, color_hex=act_hex, scale=scale) if svg_path else None
+    reload_dis = render_svg_icon_pil(svg_path, size=size, color_hex=dis_hex, scale=scale) if svg_path else None
 
     if reload_act is None or reload_dis is None:
         w, h = size[0] * scale, size[1] * scale
@@ -698,13 +720,52 @@ def generate_reload_icon_pil(size=(15, 15), scale: int = 4):
             return img
 
         if reload_act is None:
-            reload_act = make_reload((0, 67, 156, 255))
+            reload_act = make_reload((124, 179, 255, 255) if dark_mode else (0, 67, 156, 255))
         if reload_dis is None:
-            reload_dis = make_reload((148, 163, 184, 255))
+            reload_dis = make_reload((86, 95, 114, 255) if dark_mode else (148, 163, 184, 255))
 
     return reload_act, reload_dis
 
 
-def generate_status_icons(size=(38, 38), scale: int = 4):
+def tint_rgba_image_pil(img_path: Path, color_rgb=(242, 244, 248)):
+    """Loads an RGBA PNG icon and tints its non-transparent pixels to `color_rgb`, preserving alpha."""
+    if not img_path or not Path(img_path).is_file():
+        return None
+    try:
+        import numpy as np
+        im = Image.open(img_path).convert("RGBA")
+        arr = np.array(im)
+        out = np.zeros_like(arr)
+        out[:, :, 0] = color_rgb[0]
+        out[:, :, 1] = color_rgb[1]
+        out[:, :, 2] = color_rgb[2]
+        out[:, :, 3] = arr[:, :, 3]
+        return Image.fromarray(out, "RGBA")
+    except Exception:
+        return None
+
+
+def get_dropdown_arrow_url(arrow_path: Path, dark_mode: bool = False) -> str:
+    """
+    Returns a forward-slash file URL string for the combobox dropdown chevron.
+    In Dark Mode, creates/reuses a light-tinted PNG in the system temp directory so chevrons stay crisp.
+    """
+    if not dark_mode or not arrow_path or not Path(arrow_path).is_file():
+        return str(arrow_path).replace("\\", "/")
+    try:
+        import tempfile
+        out_path = Path(tempfile.gettempdir()) / "legacy_pscam_ui_arrow_down_dark.png"
+        if not out_path.exists():
+            tinted = tint_rgba_image_pil(arrow_path, color_rgb=(176, 186, 206))
+            if tinted is not None:
+                tinted.save(out_path, format="PNG")
+        if out_path.exists():
+            return str(out_path).replace("\\", "/")
+    except Exception:
+        pass
+    return str(arrow_path).replace("\\", "/")
+
+
+def generate_status_icons(size=(38, 38), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_status_icons_pil returning supersampled PIL.Image status badges."""
-    return generate_status_icons_pil(size=size, scale=scale)
+    return generate_status_icons_pil(size=size, scale=scale, dark_mode=dark_mode)

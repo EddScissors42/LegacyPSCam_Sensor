@@ -1,16 +1,15 @@
 """
-Skalitz Tracking Engine — Metric Calibration, Camera-Space & PTZ Module.
+Skalitz Tracking Engine — Metric Calibration & Camera-Space Module.
 
 Provides Multi-Tier Skeleton Height Calibration (SkeletonCalibrator),
 continuous-time lateral/vertical Camera-Space Trackers (CameraSpaceXTracker,
-CameraSpaceYTracker), Coach Slot Snap, and Software FaceFollowPTZ framing.
+CameraSpaceYTracker), and Coach Slot Snap.
 """
 from __future__ import annotations
 
 import math
 from typing import Optional
 
-import cv2
 import numpy as np
 
 # MediaPipe 33 Landmark Constants needed by calibration & camera-space trackers
@@ -804,180 +803,6 @@ def apply_slot_snap(joints, cfg=None):
     return [(float(j[0]) + dx, float(j[1]), float(j[2]), float(j[3])) for j in joints]
 
 
-class FaceFollowPTZ:
-    """
-    Software Pan-Tilt-Zoom (PTZ) auto-framing & Frustum-Aligned Face/Body Follower.
-    """
-    def __init__(self, cfg=None):
-        self.cfg = cfg or {}
-        self.cx = 0.5
-        self.cy = 0.38
-        self.target_u = 0.5
-        self.target_v = 0.25
-        self.current_zoom = float(self.cfg.get('face_follow_zoom', 1.22))
-        self._zoom_hold_frames = 0
-        self.valid = False
-
-    def reset(self):
-        self.cx = 0.5
-        self.cy = 0.38
-        self.target_u = 0.5
-        self.target_v = 0.25
-        self.current_zoom = float(self.cfg.get('face_follow_zoom', 1.22))
-        self._zoom_hold_frames = 0
-        self.valid = False
-
-    def update_from_norm(self, norm_landmarks, mirrored=True, kinect_joints=None):
-        if not norm_landmarks:
-            return
-        candidates = []
-        for idx in (NOSE, LEFT_EAR, RIGHT_EAR):
-            if idx < len(norm_landmarks):
-                lm = norm_landmarks[idx]
-                vis = float(getattr(lm, 'visibility', 1.0))
-                pres = float(getattr(lm, 'presence', 1.0))
-                if min(vis, pres) >= 0.18:
-                    x = 1.0 - float(lm.x) if mirrored else float(lm.x)
-                    y = float(lm.y)
-                    candidates.append((x, y))
-
-        if not candidates and bool(self.cfg.get('face_follow_spin_fallback', True)):
-            if len(norm_landmarks) > RIGHT_SHOULDER:
-                sh_l = norm_landmarks[LEFT_SHOULDER]
-                sh_r = norm_landmarks[RIGHT_SHOULDER]
-                vis_l = min(float(getattr(sh_l, 'visibility', 1.0)), float(getattr(sh_l, 'presence', 1.0)))
-                vis_r = min(float(getattr(sh_r, 'visibility', 1.0)), float(getattr(sh_r, 'presence', 1.0)))
-                if min(vis_l, vis_r) >= 0.15:
-                    lx = 1.0 - float(sh_l.x) if mirrored else float(sh_l.x)
-                    rx = 1.0 - float(sh_r.x) if mirrored else float(sh_r.x)
-                    ly, ry = float(sh_l.y), float(sh_r.y)
-                    sh_cx = (lx + rx) * 0.5
-                    sh_cy = (ly + ry) * 0.5
-                    sh_w = max(0.08, math.hypot(rx - lx, ry - ly))
-
-                    if len(norm_landmarks) > RIGHT_HIP:
-                        hl = norm_landmarks[LEFT_HIP]
-                        hr = norm_landmarks[RIGHT_HIP]
-                        if min(float(getattr(hl, 'visibility', 1.0)), float(getattr(hr, 'visibility', 1.0))) >= 0.20:
-                            hx = ((1.0 - float(hl.x) if mirrored else float(hl.x)) + (1.0 - float(hr.x) if mirrored else float(hr.x))) * 0.5
-                            hy = (float(hl.y) + float(hr.y)) * 0.5
-                            vx = sh_cx - hx
-                            vy = sh_cy - hy
-                            candidates.append((sh_cx + vx * 0.42, sh_cy + vy * 0.42))
-                    if not candidates:
-                        candidates.append((sh_cx, max(0.05, sh_cy - sh_w * 0.55)))
-
-        if candidates:
-            tx = sum(c[0] for c in candidates) / len(candidates)
-            ty = sum(c[1] for c in candidates) / len(candidates)
-            ty += float(self.cfg.get('face_follow_y_bias', 0.06))
-            tx = max(0.0, min(1.0, float(tx)))
-            ty = max(0.0, min(1.0, float(ty)))
-            a = max(0.02, min(1.0, float(self.cfg.get('face_follow_smoothing', 0.20))))
-            if not self.valid:
-                self.cx = tx
-                self.cy = ty
-                self.current_zoom = max(1.0, float(self.cfg.get('face_follow_zoom', 1.22)))
-                self.valid = True
-            else:
-                deadzone = float(self.cfg.get('face_follow_deadzone', 0.018))
-                disp = math.hypot(tx - self.cx, ty - self.cy)
-                eff_a = a * 0.20 if disp < deadzone else a
-                self.cx = self.cx * (1.0 - eff_a) + tx * eff_a
-                self.cy = self.cy * (1.0 - eff_a) + ty * eff_a
-
-        base_zoom = max(1.0, float(self.cfg.get('face_follow_zoom', 1.22)))
-        if bool(self.cfg.get('face_follow_adaptive_zoom', False)) and base_zoom > 1.01:
-            xs, ys = [], []
-            for idx in (NOSE, LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW, LEFT_WRIST, RIGHT_WRIST, LEFT_HIP, RIGHT_HIP, LEFT_ANKLE, RIGHT_ANKLE):
-                if idx < len(norm_landmarks):
-                    lm = norm_landmarks[idx]
-                    if min(float(getattr(lm, 'visibility', 1.0)), float(getattr(lm, 'presence', 1.0))) >= 0.55:
-                        lx = 1.0 - float(lm.x) if mirrored else float(lm.x)
-                        ly = float(lm.y)
-                        if 0.0 <= lx <= 1.0 and 0.0 <= ly <= 1.0:
-                            xs.append(lx)
-                            ys.append(ly)
-            if len(xs) >= 3:
-                span_x = (max(xs) - min(xs)) + 0.18
-                span_y = (max(ys) - min(ys)) + 0.16
-                max_span = max(span_x, span_y)
-                if max_span > (1.0 / base_zoom):
-                    desired_zoom = max(1.0, min(base_zoom, 1.0 / max(0.5, max_span)))
-                else:
-                    desired_zoom = base_zoom
-
-                zoom_diff = desired_zoom - self.current_zoom
-                if zoom_diff < -0.025:
-                    self.current_zoom = 0.86 * self.current_zoom + 0.14 * desired_zoom
-                    self._zoom_hold_frames = 35
-                elif zoom_diff > 0.040:
-                    if self._zoom_hold_frames > 0:
-                        self._zoom_hold_frames -= 1
-                    else:
-                        self.current_zoom = 0.97 * self.current_zoom + 0.03 * desired_zoom
-                elif self._zoom_hold_frames > 0:
-                    self._zoom_hold_frames -= 1
-            else:
-                if self._zoom_hold_frames > 0:
-                    self._zoom_hold_frames -= 1
-                elif abs(base_zoom - self.current_zoom) > 0.040:
-                    self.current_zoom = 0.97 * self.current_zoom + 0.03 * base_zoom
-        else:
-            self.current_zoom = base_zoom
-
-        if kinect_joints and len(kinect_joints) > 3:
-            hx, hy, hz, _ = kinect_joints[3]
-            hip_y = float(kinect_joints[0][1])
-            z_safe = max(0.8, float(hz))
-            y_frustum = max(0.15, min(0.75, float(hy) - max(0.0, hip_y - 0.05)))
-            tu = 0.5 + (285.63 / 320.0) * (float(hx) / z_safe)
-            tv = 0.5 - (285.63 / 240.0) * (y_frustum / z_safe)
-            tu = max(0.15, min(0.85, float(tu)))
-            tv = max(0.14, min(0.65, float(tv)))
-            deadzone = float(self.cfg.get('face_follow_deadzone', 0.018))
-            a_t = max(0.05, min(1.0, float(self.cfg.get('face_follow_smoothing', 0.20))))
-            disp_t = math.hypot(tu - self.target_u, tv - self.target_v)
-            eff_at = a_t * 0.15 if disp_t < deadzone else a_t
-            self.target_u = self.target_u * (1.0 - eff_at) + tu * eff_at
-            self.target_v = self.target_v * (1.0 - eff_at) + tv * eff_at
-        else:
-            self.target_u = 0.5
-            self.target_v = 0.25
-
-    def apply(self, frame, mask=None):
-        if not self.cfg.get('face_follow_enabled', True):
-            return frame, mask
-        if not self.valid or frame is None:
-            return frame, mask
-        h, w = frame.shape[:2]
-        zoom = max(1.0, float(self.current_zoom))
-
-        M = np.array([
-            [zoom, 0.0, (self.target_u - zoom * self.cx) * w],
-            [0.0, zoom, (self.target_v - zoom * self.cy) * h],
-        ], dtype=np.float32)
-        out_frame = cv2.warpAffine(
-            frame, M, (w, h),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE
-        )
-        out_mask = None
-        if mask is not None:
-            mh, mw = mask.shape[:2]
-            M_mask = np.array([
-                [zoom, 0.0, (self.target_u - zoom * self.cx) * mw],
-                [0.0, zoom, (self.target_v - zoom * self.cy) * mh],
-            ], dtype=np.float32)
-            out_mask = cv2.warpAffine(
-                mask, M_mask, (mw, mh),
-                flags=cv2.INTER_NEAREST,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=0
-            )
-        return out_frame, out_mask
-
-
 __all__ = [
     "cutoff_alpha",
     "dt_adjusted_alpha",
@@ -987,5 +812,4 @@ __all__ = [
     "CameraSpaceYTracker",
     "apply_camera_space_y_translation",
     "apply_slot_snap",
-    "FaceFollowPTZ",
 ]
