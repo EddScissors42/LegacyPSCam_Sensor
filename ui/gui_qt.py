@@ -569,6 +569,7 @@ class LegacySensorQtGUI(
         from ui.credits_dialog import CreditsInfoPage
         self.credits_page = CreditsInfoPage(
             self.root_stack,
+            font_title=self.font_title,
             font_heading=self.font_heading,
             font_body=self.font_body,
             on_back=self._close_credits_page,
@@ -641,13 +642,14 @@ class LegacySensorQtGUI(
 
         self.btn_logs_folder = QPushButton("Open Logs Folder", self.sidebar_frame)
         self.btn_logs_folder.setProperty("class", "btn_secondary")
+        self.btn_logs_folder.setFixedHeight(38)
         self.btn_logs_folder.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 255, 255, 0.80); }"
+            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px 12px; }"
             "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
         )
         self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logs_folder.clicked.connect(self._open_logs_folder)
-        footer_row.addWidget(self.btn_logs_folder, 1)
+        footer_row.addWidget(self.btn_logs_folder, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_credits_info = QPushButton("", self.sidebar_frame)
         self.btn_credits_info.setProperty("class", "btn_secondary")

@@ -68,11 +68,13 @@ class CreditsInfoPage(QWidget):
     def __init__(
         self,
         parent: Optional[QWidget] = None,
+        font_title: str = "Segoe UI",
         font_heading: str = "Segoe UI",
         font_body: str = "Segoe UI",
         on_back: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent)
+        self.font_title = font_title
         self.font_heading = font_heading
         self.font_body = font_body
         self._on_back = on_back
@@ -137,8 +139,9 @@ class CreditsInfoPage(QWidget):
                 background-color: {PALETTE['bg_card']};
                 color: {PALETTE['ps_blue']};
                 border: 1px solid {PALETTE['input_border']};
-                border-radius: 21px;
-                font-size: 18px;
+                border-radius: 10px;
+                font-family: '{font_heading}';
+                font-size: 17px;
                 font-weight: 700;
                 padding: 0px 0px 2px 0px;
             }}
@@ -198,8 +201,9 @@ class CreditsInfoPage(QWidget):
         hero_text.setSpacing(3)
 
         lbl_title = QLabel(self.info["app_name"])
-        lbl_title.setFont(QFont(self.font_heading, 20, QFont.Weight.Bold))
-        lbl_title.setStyleSheet(f"color: {PALETTE['text_main']}; background: transparent;")
+        lbl_title.setStyleSheet(
+            f"font-family: '{self.font_title}'; font-size: 24px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
+        )
         hero_text.addWidget(lbl_title)
 
         lbl_sub = QLabel("Fluid, low-latency motion tracking crafted for Just Dance PC.")
@@ -216,7 +220,7 @@ class CreditsInfoPage(QWidget):
         c_cred, l_cred = self._make_card()
         self._add_kicker(l_cred, "Credits")
         lbl_cred = QLabel(
-            "<b>Created by</b> EddScissors42 (Reydner Barros)<br>"
+            "<b>Created by</b> Edd<br>"
             "<b>Inspired by</b> Legacy Sensor by <b>itsVexor</b><br>"
             "<b>License</b> MIT Open Source"
         )
@@ -301,18 +305,18 @@ class CreditsInfoPage(QWidget):
         scroll.setWidget(scroll_host)
         outer.addWidget(scroll, 1)
 
-        # Bottom-right clean '<' Back button
+        # Bottom-right clean rounded-square '<' Back button (matching UI secondary buttons)
         footer = QHBoxLayout()
-        footer.setContentsMargins(0, 4, 4, 0)
+        footer.setContentsMargins(0, 4, 0, 0)
         footer.addStretch()
         self.btn_back = QPushButton("<", self)
         self.btn_back.setObjectName("btnCreditsBack")
-        self.btn_back.setFixedSize(42, 42)
+        self.btn_back.setFixedSize(40, 40)
         self.btn_back.setToolTip("Back")
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
-        footer.addWidget(self.btn_back)
+        footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         outer.addLayout(footer)
 
 
