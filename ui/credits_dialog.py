@@ -189,7 +189,7 @@ class CreditsInfoPage(QWidget):
         )
         hero_text.addWidget(lbl_title)
 
-        lbl_sub = QLabel("Fluid, low-latency motion tracking crafted for Just Dance PC.")
+        lbl_sub = QLabel("now imagine that there’s a lovely description here")
         lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;")
         hero_text.addWidget(lbl_sub)
         hero_row.addLayout(hero_text, 1)
@@ -209,8 +209,8 @@ class CreditsInfoPage(QWidget):
         lbl_disc = QLabel(
             "Legacy PSCam Sensor is an independent, fan-made open-source project. "
             "It is <b>not official</b> and has no involvement, endorsement, or affiliation with the "
-            "Just Dance Legacy or Legacy Lab teams, Ubisoft, Sony, or Microsoft. "
-            "All trademarks belong to their respective owners."
+            "Legacy team, Ubisoft or Just Dance Game team. "
+            "All credits belong to their respective owners."
         )
         lbl_disc.setWordWrap(True)
         lbl_disc.setTextFormat(Qt.TextFormat.RichText)
