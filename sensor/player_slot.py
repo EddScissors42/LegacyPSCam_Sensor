@@ -375,6 +375,7 @@ class PlayerFrame:
     kinect_joints: Optional[List[Tuple[float, float, float, float]]] = None
     body25: Optional[Dict[str, Any]] = None
     pixel_joints: Optional[List[Tuple[int, int, float]]] = None
+    pixel_hand_details: Optional[Dict[str, Any]] = None
     body_mask: Optional[np.ndarray] = None
     norm_landmarks: Any = None
     calibration_tier: str = "none"
@@ -1165,6 +1166,22 @@ class PlayerSlotState:
             scale=cal_scale,
             depth_gain=cal_dg,
         )
+        pixel_hand_details = {
+            "left": {
+                "index": get_pixel(LEFT_INDEX),
+                "pinky": get_pixel(LEFT_PINKY),
+                "thumb": get_pixel(LEFT_THUMB),
+                "state": int(body25.get("hand_left_state", 2)) if body25 else 2,
+                "conf": int(body25.get("hand_left_conf", 1)) if body25 else 1,
+            },
+            "right": {
+                "index": get_pixel(RIGHT_INDEX),
+                "pinky": get_pixel(RIGHT_PINKY),
+                "thumb": get_pixel(RIGHT_THUMB),
+                "state": int(body25.get("hand_right_state", 2)) if body25 else 2,
+                "conf": int(body25.get("hand_right_conf", 1)) if body25 else 1,
+            },
+        }
         return PlayerFrame(
             slot_index=self.slot_index,
             tracked=True,
@@ -1172,6 +1189,7 @@ class PlayerSlotState:
             kinect_joints=snapped,
             body25=body25,
             pixel_joints=pixel_joints,
+            pixel_hand_details=pixel_hand_details,
             body_mask=body_mask,
             norm_landmarks=norm_lm,
             calibration_tier=self.calibrator.calibration_tier,

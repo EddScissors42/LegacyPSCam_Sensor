@@ -688,6 +688,27 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 else None
                 for pf in multi_res.players
             ]
+            display_players_hand_details = []
+            for pf in multi_res.players:
+                raw_hd = getattr(pf, "pixel_hand_details", None) if (pf is not None and pf.tracked) else None
+                if isinstance(raw_hd, dict):
+                    mir_hd = {}
+                    for side in ("left", "right"):
+                        sd = raw_hd.get(side)
+                        if isinstance(sd, dict):
+                            msd = {"state": int(sd.get("state", 2)), "conf": int(sd.get("conf", 0))}
+                            for k in ("index", "pinky", "thumb"):
+                                pt = sd.get(k)
+                                if pt is not None and len(pt) >= 3:
+                                    msd[k] = (
+                                        int(round((fw - 1 - pt[0]) * sx_prev)),
+                                        int(round(pt[1] * sy_prev)),
+                                        float(pt[2]),
+                                    )
+                            mir_hd[side] = msd
+                    display_players_hand_details.append(mir_hd)
+                else:
+                    display_players_hand_details.append(None)
 
             # Detect arm raised gesture using mirrored/scaled preview coordinates so the radial ring aligns 1:1
             gesture_info = gesture_detector.update_multi(display_players_px, is_tracked=is_tracked)
@@ -872,6 +893,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 # Render Skeletons on top for each active player
                 for s_idx, p_px in enumerate(ui_players_px):
                     if p_px:
+                        raw_p_hd = (
+                            display_players_hand_details[s_idx]
+                            if s_idx < len(display_players_hand_details)
+                            else None
+                        )
+                        ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
                         display_frame = overlay.draw_skeleton(
                             display_frame,
                             p_px,
@@ -879,6 +906,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             show_badge=(max_players >= 2 and not overlay.pip_mode),
                             scoring_hand="right",
                             hand_speed=hand_speed if s_idx == 0 else 0.0,
+                            hand_details=ui_p_hd,
                         )
 
                 if not overlay.pip_mode:

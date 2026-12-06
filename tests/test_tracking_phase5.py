@@ -331,5 +331,60 @@ class TestOfflineKinematicRegression(unittest.TestCase):
             self.assertGreater(rep["still_fraction_pct"], 40.0)
 
 
+class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
+    def test_draw_skeleton_with_neck_and_hand_details(self):
+        from sensor.tracking_overlay import TrackingOverlay
+
+        ov = TrackingOverlay(show_hud=True)
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        px = [
+            (320, 270, 0.95),  # 0 SpineBase
+            (320, 220, 0.95),  # 1 SpineMid
+            (320, 165, 0.95),  # 2 SpineShoulder
+            (320, 110, 0.95),  # 3 Head
+            (275, 170, 0.95),  # 4 ShoulderLeft
+            (240, 225, 0.95),  # 5 ElbowLeft
+            (225, 275, 0.92),  # 6 WristLeft
+            (218, 295, 0.90),  # 7 HandLeft
+            (365, 170, 0.95),  # 8 ShoulderRight
+            (405, 220, 0.95),  # 9 ElbowRight
+            (425, 270, 0.95),  # 10 WristRight
+            (435, 290, 0.94),  # 11 HandRight
+            (298, 275, 0.95),  # 12 HipLeft
+            (295, 355, 0.95),  # 13 KneeLeft
+            (292, 430, 0.95),  # 14 AnkleLeft
+            (288, 448, 0.90),  # 15 FootLeft
+            (342, 275, 0.95),  # 16 HipRight
+            (345, 355, 0.95),  # 17 KneeRight
+            (348, 430, 0.95),  # 18 AnkleRight
+            (352, 448, 0.90),  # 19 FootRight
+        ]
+        raw_hd = {
+            "left": {
+                "index": (212, 312, 0.90),
+                "pinky": (228, 308, 0.85),
+                "thumb": (236, 286, 0.88),
+                "state": 3,  # Closed
+                "conf": 1,
+            },
+            "right": {
+                "index": (445, 310, 0.92),
+                "pinky": (428, 306, 0.88),
+                "thumb": (416, 282, 0.90),
+                "state": 2,  # Open
+                "conf": 1,
+            },
+        }
+        mapped_hd = ov.project_hand_details_to_canvas(raw_hd, (0, 0, 640, 480), (640, 480))
+        self.assertIsNotNone(mapped_hd)
+        out = ov.draw_skeleton(canvas.copy(), px, player_idx=0, scoring_hand="right", hand_speed=1.5, hand_details=mapped_hd)
+        # Neck midpoint (320, ~136) and right finger tip (445, 310) must be drawn
+        self.assertGreater(int(out[136, 320].sum()), 0)
+        self.assertGreater(int(out[310, 445].sum()), 0)
+        # Fallback mode (hand_details=None) must also render cleanly
+        out_fb = ov.draw_skeleton(canvas.copy(), px, player_idx=1, hand_details=None)
+        self.assertGreater(int(out_fb[136, 320].sum()), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

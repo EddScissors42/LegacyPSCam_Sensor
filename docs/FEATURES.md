@@ -82,7 +82,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 - **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`AI Model`, `Inference Quality`, `Silhouette Cutout`, `Player Lock`), além de tema festivo automático na inicialização entre `30/11` e `02/01`.
 - **Janela de Rastreamento & Atalhos (`sensor/tracking_overlay.py`, `sensor/tracking_session.py`):**
-  - Silhueta sombreada com contorno neon, esqueleto P1/P2, anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
+  - Silhueta sombreada com contorno neon, esqueleto estilo Kinect v2 (incluindo nó de pescoço e indicadores sutis de detecção de pulso, palma e dedos/estado da mão), anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
   - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial (incluindo mira de `FaceFollowPTZ`), `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.
 - **Desempenho em Gameplay:** Timer de alta resolução `1 ms` no Windows, proteção contra EcoQoS do Windows 11 (`HIGH_PRIORITY_CLASS` + `ProcessPowerThrottling` desativado), pausa automática do overlay OpenCV quando minimizado e buffers pré-alocados para manter 60 FPS estáveis.
 - **Armazenamento & Diagnóstico Local:** Preferências e logs centralizados em `%APPDATA%\LegacyPSCam_Sensor\` (ou modo portátil via `portable.txt` / `--portable`), com rotação automática (`session.log` / `session_previous.log`) e telemetria CSV assíncrona local.
