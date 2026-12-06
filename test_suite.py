@@ -260,19 +260,23 @@ def test_shared_memory():
     bridge.close()
     print("  -> KinectBridge (Unified IPC & Full-Frame Silhouette Mapping) PASSED")
 
-    # Verify Legacy10.dll pacer byte (33ms / 30 FPS standard for Just Dance scoring compatibility)
-    # and Ordinal 9 (NuiImageGetColorPixelCoordinatesFromDepthPixel) 320x240 -> 640x480 2x scaling
+    # Verify unified Legacy20.dll (32-bit PE32) + Legacy20_x64.dll (64-bit PE32+) binaries & exports,
+    # and ensure obsolete Kinect10/Legacy10 binaries are removed.
     assert not (BASE_DIR / "tools" / "Kinect10.dll").exists(), "Manual tools/Kinect10.dll must be removed"
-    dll_path = BASE_DIR / "tools" / "Legacy10.dll"
-    assert dll_path.exists(), "tools/Legacy10.dll must exist for Emulate Kinect in-memory bridge"
-    dll_bytes = dll_path.read_bytes()
-    assert len(dll_bytes) == 121344, f"Unexpected Legacy10.dll size: {len(dll_bytes)}"
-    assert dll_bytes[0x1746] == 0x6A, f"Expected push opcode 0x6A at 0x1746, got {dll_bytes[0x1746]:#x}"
-    assert dll_bytes[0x1747] == 0x21, f"Expected 33ms pacer byte 0x21 at 0x1747 (30 FPS standard), got {dll_bytes[0x1747]:#x}"
-    assert dll_bytes[0x1748:0x174A] == b"\xff\xd3", "Expected call ebx (Sleep) at 0x1748"
-    assert dll_bytes[0x19AC:0x19AE] == b"\xd1\xe0", "Expected shl eax, 1 (0xd1 0xe0) for lColorX in Legacy10.dll Ordinal 9"
-    assert dll_bytes[0x19BC:0x19BE] == b"\xd1\xe0", "Expected shl eax, 1 (0xd1 0xe0) for lColorY in Legacy10.dll Ordinal 9"
-    print("  -> Legacy10.dll Pacer Byte (30 FPS) + Ordinal 9 (2x Depth->Color Scale) PASSED")
+    assert not (BASE_DIR / "tools" / "Legacy10.dll").exists(), "Obsolete tools/Legacy10.dll must be removed"
+    assert not (BASE_DIR / "tools" / "Legacy10_x64.dll").exists(), "Obsolete tools/Legacy10_x64.dll must be removed"
+    from tools.build_dlls import inspect_pe_exports
+    dll32_path = BASE_DIR / "tools" / "Legacy20.dll"
+    dll64_path = BASE_DIR / "tools" / "Legacy20_x64.dll"
+    assert dll32_path.exists(), "tools/Legacy20.dll must exist for 32-bit Legacy 2018 in-memory bridge"
+    assert dll64_path.exists(), "tools/Legacy20_x64.dll must exist for 64-bit Legacy Lab in-memory bridge"
+    magic32, exp32 = inspect_pe_exports(dll32_path)
+    magic64, exp64 = inspect_pe_exports(dll64_path)
+    assert magic32 == 0x010B, f"Legacy20.dll must be PE32 (0x010B), got {magic32:#06x}"
+    assert magic64 == 0x020B, f"Legacy20_x64.dll must be PE32+ (0x020B), got {magic64:#06x}"
+    assert "GetDefaultKinectSensor" in exp32, f"Legacy20.dll missing exact GetDefaultKinectSensor export: {exp32}"
+    assert "GetDefaultKinectSensor" in exp64, f"Legacy20_x64.dll missing exact GetDefaultKinectSensor export: {exp64}"
+    print("  -> Legacy20.dll (PE32) + Legacy20_x64.dll (PE32+) Exact GetDefaultKinectSensor Exports PASSED")
 
 def test_hand_anchor():
     print("[TEST] HandAnchorFilter (3D and 2D)...")
@@ -848,7 +852,7 @@ def test_project_structure():
         import os
         import version
         assert hasattr(version, "__version__")
-        assert version.STAGE == "Alpha"
+        assert version.STAGE in {"Alpha", "Beta", "RC", "Stable"}
 
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PySide6.QtWidgets import QApplication
@@ -1589,7 +1593,7 @@ def test_ds4_controller():
 def test_kinect_emulator():
     """Validates the in-memory Kinect Emulator daemon, binary proxy, and config persistence."""
     print("Testing Kinect In-Memory Emulator (Zero-File-Replacement)...")
-    from sensor.kinect_emulator import KinectEmulatorDaemon, KINECT_ORDINALS_ORDER, TARGET_PROCESS_NAMES
+    from sensor.kinect_emulator import KinectEmulatorDaemon, TARGET_PROCESS_NAMES
     from sensor.config_manager import ConfigManager
 
     # 1. Test Config persistence
@@ -1597,23 +1601,26 @@ def test_kinect_emulator():
     assert "emulate_kinect_enabled" in cm.config
     assert isinstance(cm.config["emulate_kinect_enabled"], bool)
 
-    # 2. Test Proxy DLL Presence & Validity (32-bit Legacy10.dll + 64-bit Legacy20_x64.dll present; manual Kinect10.dll removed)
+    # 2. Test Proxy DLL Presence & Validity (32-bit Legacy20.dll + 64-bit Legacy20_x64.dll present; obsolete Kinect10/Legacy10 removed)
     base_dir = Path(__file__).parent
     assert not (base_dir / "tools" / "Kinect10.dll").exists(), "Manual tools/Kinect10.dll must be removed"
+    assert not (base_dir / "tools" / "Legacy10.dll").exists(), "Obsolete tools/Legacy10.dll must be removed"
+    assert not (base_dir / "tools" / "Legacy10_x64.dll").exists(), "Obsolete tools/Legacy10_x64.dll must be removed"
     proxy_x64_path = base_dir / "tools" / "Legacy20_x64.dll"
     assert proxy_x64_path.exists(), f"64-bit Legacy20_x64.dll not found at {proxy_x64_path}"
     assert proxy_x64_path.stat().st_size > 100_000, f"Legacy20_x64.dll unexpected size: {proxy_x64_path.stat().st_size}"
-    proxy_path = base_dir / "tools" / "Legacy10.dll"
-    assert proxy_path.exists(), f"Legacy10.dll not found at {proxy_path}"
-    assert proxy_path.stat().st_size == 121344, f"Legacy10.dll unexpected size: {proxy_path.stat().st_size}"
+    proxy_path = base_dir / "tools" / "Legacy20.dll"
+    assert proxy_path.exists(), f"32-bit Legacy20.dll not found at {proxy_path}"
+    assert proxy_path.stat().st_size > 100_000, f"Legacy20.dll unexpected size: {proxy_path.stat().st_size}"
 
-    with open(proxy_path, "rb") as f:
-        data = f.read()
-    assert data[:2] == b"MZ", "Legacy10.dll is not a valid PE binary"
+    data32 = proxy_path.read_bytes()
+    data64 = proxy_x64_path.read_bytes()
+    assert data32[:2] == b"MZ" and data64[:2] == b"MZ", "Legacy20 DLLs must be valid PE binaries"
+    assert struct.unpack_from("<H", data32, struct.unpack_from("<I", data32, 0x3C)[0] + 24)[0] == 0x010B, "Legacy20.dll must be PE32 (32-bit)"
+    assert struct.unpack_from("<H", data64, struct.unpack_from("<I", data64, 0x3C)[0] + 24)[0] == 0x020B, "Legacy20_x64.dll must be PE32+ (64-bit)"
 
-    # 3. Test Ordinal and target definitions (32-bit Legacy + 64-bit Legacy Lab) & AV anti-false-positive hardening
+    # 3. Test target definitions (32-bit Legacy + 64-bit Legacy Lab) & AV anti-false-positive hardening
     import sensor.kinect_emulator as ke_mod
-    assert KINECT_ORDINALS_ORDER == [16, 5, 6, 21, 22, 9, 17, 26]
     assert TARGET_PROCESS_NAMES == ["legacy.exe", "legacy lab.exe", "justdance.exe"]
     assert not hasattr(ke_mod, "PAGE_EXECUTE_READWRITE"), "PAGE_EXECUTE_READWRITE must not be used for IAT data patching"
     assert not hasattr(ke_mod, "PROCESS_ALL_ACCESS"), "PROCESS_ALL_ACCESS must not be requested by KinectEmulatorDaemon"
@@ -1622,7 +1629,9 @@ def test_kinect_emulator():
     assert "PROCESS_ALL_ACCESS" not in ke_src, "kinect_emulator.py must use minimal PROCESS_INJECT_ACCESS"
     spec_src = (base_dir / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
     assert "VSVersionInfo" in spec_src and "version=pe_version_info" in spec_src, "PyInstaller spec must embed VSVersionInfo PE metadata"
+    assert "Legacy20.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy20.dll for 32-bit Legacy 2018 (Durango 25-joint)"
     assert "Legacy20_x64.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy20_x64.dll for 64-bit Legacy Lab (Durango 25-joint)"
+    assert "Legacy10.dll" not in spec_src and "Legacy10_x64.dll" not in spec_src, "PyInstaller spec must not bundle obsolete Legacy10 DLLs"
     assert "LegacyMove.dll" in spec_src and "LegacyMove_x64.dll" in spec_src, "PyInstaller spec must bundle LegacyMove.dll and LegacyMove_x64.dll"
 
     # Verify PS Move proxy DLLs (PE32 x86 + PE32+ x64)

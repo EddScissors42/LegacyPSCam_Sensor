@@ -14,7 +14,7 @@ Legacy PSCam Sensor was rebuilt from the ground up with a single goal:
 All non-essential overhead has been removed while perfecting the core components:
 1. Anatomical body tracking via Google MediaPipe Pose with the Hand Anchor Filter.
 2. 60 FPS support dedicated to the PlayStation 4 Camera and high-speed webcams.
-3. Complete Windows shared memory IPC bridge (Pose + Image/Mask) using atomic seqlock consumed by `Kinect10.dll` in Just Dance PC.
+3. Complete Windows shared memory IPC bridge (`JDB2` 25-joint Durango, `JDP1`/`JDP2` Pose, `JMI1`/`JMI2` Image/Mask) using atomic seqlock consumed by the unified open-source `Legacy20` (`Kinect20.dll`) COM proxy in Just Dance PC.
 4. Player silhouette shadow and neon contour, restoring visual feedback in both the sensor preview window and the in-game Just Dance HUD and dancer selection screen.
 
 ---
@@ -23,7 +23,7 @@ All non-essential overhead has been removed while perfecting the core components
 
 | Feature | Description | Status |
 |---|---|---|
-| Skeletal Tracking (20 Joints) | Maps human body pose to the exact 20-joint binary format consumed by Just Dance PC. | Implemented |
+| Skeletal Tracking (25 / 20 Joints) | Maps human body pose to Kinect v2 Durango 25-joint + bone quaternion (`JDB2`) and 20-joint (`JDP1`/`JDP2`) binary formats consumed by Just Dance PC. | Implemented |
 | Silhouette & Neon Contour | Real-time anatomical segmentation mask rendering player shadow and feeding Just Dance PC. | Implemented |
 | Image & Depth Bridge (JMI1 & JMI2) | `Local\LegacyWebcamKinectImage` buffer (1.3 MB) streaming BGRA frame and player mask to the game. | Implemented |
 | PlayStation 4 Camera Native WinUSB Backend | Direct user-space WinUSB driver (`sensor/ps4_backend/`), automatic OV580 firmware upload, 1280x800 @ 60 FPS isochronous capture, and eye selection (Right Eye default / Left Eye). | Implemented |
@@ -40,8 +40,8 @@ All non-essential overhead has been removed while perfecting the core components
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
 | PlayStation Move Emulator (Native ZCM2 for DS4) | Emulates a native PlayStation Move (`VID 0x054C / PID 0x0C5E`) in game memory (`LegacyMove.dll` / `LegacyMove_x64.dll`) driven by the DualShock 4 6-axis IMU (vertical thumbs-up grip) with live sphere RGB Light Bar & rumble sync. | Implemented |
 | DualShock 4 & Clones (Level A) | Native Bluetooth/USB HID driver supporting official DS4, licensed pads (Hori, Nacon, Razer, Astro, Scuf) and clone chips (ShanWan, DragonRise) with automatic IMU frozen (0G) diagnostic and resting gyro zero-bias calibration. | Implemented |
-| Emulate Kinect & PS Move (Zero-File-Replacement) | Emulates Kinect (`Legacy10*.dll`) and PlayStation Move (`LegacyMove*.dll`) directly in 32-bit and 64-bit game memory via process detection; keeps all game files on disk intact. | Implemented |
-| High-Resolution Windows Timer (1ms) | Python timer synchronization ensuring `Sleep(33)` in `Kinect10.dll` delivers solid 30 FPS. | Implemented |
+| Emulate Kinect v2 & PS Move (Zero-File-Replacement) | Emulates Kinect v2 / Durango (`Legacy20.dll` x86 / `Legacy20_x64.dll` x64) and PlayStation Move (`LegacyMove*.dll`) directly in 32-bit and 64-bit game memory via process detection; keeps all game files on disk intact. | Implemented |
+| High-Resolution Windows Timer (1ms) | Python timer synchronization ensuring QPC 30.000 Hz pacing in `Legacy20*.dll` delivers rock-solid 30 FPS. | Implemented |
 | Person Lock-In Subsystem | Modular tracking lock combining 3D/2D inertial coasting, HSV torso color identity signature, and ROI attenuation. | Implemented |
 | Smart PTZ Auto-Framing | FaceFollow PTZ with 360° spin head fallback and adaptive zoom. | Implemented |
 | High-Speed Stereo Luminance | Direct monochrome extraction and zero-cost rectification achieving rock-solid 60 FPS on PS4 Camera. | Implemented |
@@ -66,7 +66,9 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes)
+├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes, test_session_and_ps4_backend)
+├── pyproject.toml              # Static analysis (ruff) configuration
+├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
 ├── legacy_pscam_sensor.spec    # Reproducible PyInstaller spec (--onefile / --onedir with binary pruning)
 ├── THIRD_PARTY_NOTICES.md      # Licensing & third-party attribution notices
@@ -119,18 +121,17 @@ LegacyPSCam_Sensor/
 │   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
 │   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera WebApp
-├── models/                     # Pre-trained neural network models
-│   ├── pose_landmarker_lite.task  # Google MediaPipe Pose Lite model (Competitive preset)
-│   └── pose_landmarker_full.task  # Google MediaPipe Pose Full model (Balanced preset)
-└── tools/                      # Setup utilities & in-memory proxy DLLs
-    ├── Legacy10.dll            # 32-bit in-memory Kinect proxy DLL for Just Dance Legacy (Legacy.exe)
-    ├── Legacy10_x64.dll        # Legacy 64-bit Kinect v1 proxy DLL
-    ├── legacy10_x64_src/       # C++ source & .def for Legacy10_x64.dll (Kinect SDK v1.8 x64 ABI)
-    ├── Legacy20_x64.dll        # 64-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy Lab
-    ├── legacy20_x64_src/       # C++ source, kinect20_abi.h & .def for Legacy20_x64.dll
+├── models/                     # Pre-trained neural network models (bundled offline)
+│   ├── pose_landmarker_lite.task  # Google MediaPipe Pose Lite model (Performance / Balanced presets)
+│   └── pose_landmarker_full.task  # Google MediaPipe Pose Full model (High preset)
+└── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs
+    ├── build_dlls.py           # Unified ziglang C++ cross-compiler & PE export verifier (x86 + x64)
+    ├── Legacy20.dll            # 32-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy 2018 (Legacy.exe)
+    ├── Legacy20_x64.dll        # 64-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy Lab / Offline
+    ├── legacy20_src/           # Unified C++ source, kinect20_abi.h & legacy20.def for Legacy20.dll & Legacy20_x64.dll
     ├── LegacyMove.dll          # 32-bit in-memory PS Move (ZCM2) HID proxy DLL for Just Dance Legacy (Legacy.exe)
     ├── LegacyMove_x64.dll      # 64-bit in-memory PS Move (ZCM2) HID proxy DLL for Legacy Lab & Legacy Lab Offline
-    ├── legacymove_src/         # C++ source for LegacyMove.dll & LegacyMove_x64.dll (SetupAPI/HID/Kernel32 IAT hook)
+    ├── legacymove_src/         # C++ source & legacymove.def for LegacyMove.dll & LegacyMove_x64.dll
     └── get_cameras.ps1         # WinRT camera enumeration fallback script
 ```
 
@@ -139,7 +140,7 @@ LegacyPSCam_Sensor/
 ## Quick Steps
 
 1. Run the Sensor:
-   Launch `LegacyPSCam.exe` (or `LPSSkalitz.exe`) or execute `python main.py`.
+   Launch `LegacyPSCam.exe` or execute `python main.py`.
 2. Automatic In-Memory Kinect Emulation:
    The built-in in-memory Kinect emulator starts automatically on boot and streams poses/silhouettes via the Shared Memory IPC Bridge (zero game file replacement).
 3. Select Device & Start Tracking:

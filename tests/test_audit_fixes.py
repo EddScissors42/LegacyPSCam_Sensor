@@ -275,35 +275,6 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertEqual(w.btn_start.text, "PREPARING DEVICE...")
         self.assertFalse(w.btn_start.enabled)
 
-    def test_legacy10_x64_query_interface_rejects_unknown_iid(self):
-        """P0 C++: Recompiled Legacy10_x64.dll QueryInterface returns S_OK for IUnknown and E_NOINTERFACE otherwise."""
-        if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
-            self.skipTest("64-bit Windows only")
-        dll_path = PROJECT_ROOT / "tools" / "Legacy10_x64.dll"
-        if not dll_path.is_file():
-            self.skipTest("Legacy10_x64.dll not present")
-
-        script = (
-            "import ctypes, uuid\n"
-            f"dll = ctypes.WinDLL(r'{dll_path}')\n"
-            "dll.NuiCreateSensorByIndex.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]\n"
-            "dll.NuiCreateSensorByIndex.restype = ctypes.c_long\n"
-            "p_sensor = ctypes.c_void_p()\n"
-            "assert dll.NuiCreateSensorByIndex(0, ctypes.byref(p_sensor)) == 0\n"
-            "vtbl = ctypes.cast(ctypes.cast(p_sensor, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))\n"
-            "QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(vtbl[0])\n"
-            "iunk = uuid.UUID('00000000-0000-0000-C000-000000000046').bytes_le\n"
-            "bogus = uuid.UUID('11111111-2222-3333-4444-555555555555').bytes_le\n"
-            "out = ctypes.c_void_p()\n"
-            "assert QI(p_sensor, ctypes.create_string_buffer(iunk, 16), ctypes.byref(out)) == 0\n"
-            "hr_bad = QI(p_sensor, ctypes.create_string_buffer(bogus, 16), ctypes.byref(out))\n"
-            "assert (hr_bad & 0xFFFFFFFF) == 0x80004002, hex(hr_bad & 0xFFFFFFFF)\n"
-            "print('QI_OK')\n"
-        )
-        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
-        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
-        self.assertIn("QI_OK", proc.stdout)
-
     def test_legacy_lab_stillness_rigidity_and_light_move_z_flip_suppression(self):
         """Legacy Lab energy stability: resting jitter & 1-frame monocular Z flips never burst into red MALUS."""
         import math

@@ -1,7 +1,7 @@
 """
 Kinect Emulator Module — Legacy PSCam Sensor
-Emulates the Microsoft Kinect v1 sensor in-memory for Just Dance PC (Legacy Offline 2018)
-without requiring any DLL file replacement in the game directory.
+Emulates the Microsoft Kinect v2 (Durango) sensor in-memory for Just Dance PC
+(Legacy Offline 2018 32-bit & Legacy Lab 64-bit) without replacing any DLL files in the game directory.
 """
 
 import sys
@@ -122,7 +122,8 @@ class KinectEmulatorDaemon:
     """
     Background daemon that monitors running processes for Just Dance PC (Legacy 32-bit).
     When a supported 32-bit game is detected:
-      - Injects tools/Legacy10.dll and hot-patches the 8 Kinect10 IAT entries purely in RAM.
+      - Injects tools/Legacy20.dll (32-bit) or tools/Legacy20_x64.dll (64-bit) and hot-patches
+      the Kinect20.dll (Durango 25-joint COM) IAT / Delay-Import IAT entries purely in RAM.
     """
 
     def __init__(self, cfg=None):
@@ -154,8 +155,8 @@ class KinectEmulatorDaemon:
         # Enable SeDebugPrivilege when running elevated so OpenProcess succeeds on launcher/restricted DACLs
         self._se_debug_enabled: bool = self._enable_debug_privilege()
 
-        # Resolve paths to 32-bit Kinect v1, 64-bit Kinect v2 (Durango 25-joint), and PS Move proxy DLLs
-        self.proxy_dll_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy10.dll"), "Legacy10.dll")
+        # Resolve paths to 32-bit & 64-bit Kinect v2 (Durango 25-joint) and PS Move proxy DLLs
+        self.proxy_dll_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy20.dll"), "Legacy20.dll")
         self.proxy_dll_x64_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy20_x64.dll"), "Legacy20_x64.dll")
         self.proxy_dll_v2_x64_path = self.proxy_dll_x64_path
         self.psmove_dll_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("LegacyMove.dll"), "LegacyMove.dll")
@@ -392,9 +393,9 @@ class KinectEmulatorDaemon:
         return None
 
     @staticmethod
-    def _resolve_proxy_dll_path(dll_name: str = "Legacy10.dll") -> Path:
+    def _resolve_proxy_dll_path(dll_name: str = "Legacy20.dll") -> Path:
         """
-        Locates `tools/Legacy10.dll` (32-bit Kinect v1) or `tools/Legacy20_x64.dll` (64-bit Kinect v2 Durango)
+        Locates `tools/Legacy20.dll` (32-bit Kinect v2 Durango) or `tools/Legacy20_x64.dll` (64-bit Kinect v2 Durango)
         across source tree, PyInstaller `_MEIPASS`, and executable directory.
         """
         candidate_dirs: List[Path] = []
@@ -744,12 +745,12 @@ class KinectEmulatorDaemon:
 
     def _hook_running_game(self, pid: int, exe_name: str) -> bool:
         """
-        Injects tools/Legacy10.dll into the 32-bit Just Dance Legacy process
-        and patches its Kinect10 IAT entries purely in memory (RAM).
+        Injects tools/Legacy20.dll into a 32-bit Just Dance Legacy process (Legacy Offline 2018)
+        and patches its Kinect20.dll (Durango 25-joint COM) IAT / Delay-Import IAT entries purely in RAM.
         """
         proxy_path = self.proxy_dll_path
         if not proxy_path.exists():
-            self._log_diag_once(pid, "DLL_MISSING", f"Proxy DLL not found at {proxy_path}")
+            self._log_diag_once(pid, "DLL_MISSING", f"32-bit Kinect20 proxy DLL not found at {proxy_path}")
             return False
 
         h_proc = self._open_target_process_for_hook(pid, exe_name)
@@ -789,7 +790,7 @@ class KinectEmulatorDaemon:
                         k32_base = mod_addr
                     elif base_name == exe_lower:
                         exe_base = mod_addr
-                    elif "legacy10.dll" in base_name or "legacy10" in base_name:
+                    elif base_name == "legacy20.dll":
                         proxy_base = mod_addr
                 except Exception:
                     pass
@@ -868,7 +869,7 @@ class KinectEmulatorDaemon:
                                 continue
                             self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
                             fn_base = os.path.basename(mod_buf.value).lower()
-                            if fn_base == "legacy10.dll" or fn_base.startswith("legacy10."):
+                            if fn_base == "legacy20.dll":
                                 proxy_base = mod_addr
                                 break
                         except Exception:
@@ -882,69 +883,81 @@ class KinectEmulatorDaemon:
                 self._log_diag_once(
                     pid,
                     "LOADLIB_RETURNED_NULL",
-                    f"Legacy10.dll failed to load into {exe_name} (PID {pid}) from '{proxy_path}'. Check Windows Defender / antivirus exclusions.",
+                    f"Legacy20.dll failed to load into {exe_name} (PID {pid}) from '{proxy_path}'. Check Windows Defender / antivirus exclusions.",
                 )
                 return False
 
             exports_by_ord, exports_by_name = self._get_dll_exports(h_proc, proxy_base)
-            if not exports_by_ord:
-                self._log_diag_once(pid, "NO_EXPORTS", f"Could not read exports from Legacy10.dll in {exe_name} (PID {pid}).")
+            if not exports_by_name and not exports_by_ord:
+                self._log_diag_once(pid, "NO_EXPORTS", f"Could not read exports from Legacy20.dll in {exe_name} (PID {pid}).")
                 return False
 
+            # Search both standard Import Table and Delay Import Table exclusively for Kinect20.dll
+            targets_32: List[Tuple[str, int, int, Optional[int]]] = []
             ilt_rva, iat_rva = self._find_kinect_iat_descriptor(h_proc, exe_base)
-            if not iat_rva:
-                fallback_rva = 0x9CD250
-                fallback_bytes = len(KINECT_ORDINALS_ORDER) * 4
-                if self.is_target_process_name(exe_name) and self._validate_fallback_iat_rva(
-                    h_proc, exe_base, fallback_rva, fallback_bytes
-                ):
-                    iat_rva = fallback_rva
-                    print(
-                        f"[KINECT-EMU] Using validated legacy IAT fallback RVA {hex(fallback_rva)} for {exe_name} (PID {pid})"
-                    )
-                else:
-                    self._log_diag_once(
-                        pid,
-                        "NO_KINECT_IAT",
-                        f"Kinect10.dll import descriptor not found and legacy fallback RVA {hex(fallback_rva)} failed PE32 bounds validation in {exe_name} (PID {pid}).",
-                    )
-                    return False
-            iat_addr = exe_base + iat_rva
+            if ilt_rva and iat_rva:
+                targets_32.append(("IAT", ilt_rva, iat_rva, None))
+            d_int, d_iat, d_hmod = self._find_kinect_delay_iat_descriptor(h_proc, exe_base)
+            if d_int and d_iat:
+                targets_32.append(("Delay-IAT", d_int, d_iat, d_hmod))
 
-            # Prefer dynamic ILT (OriginalFirstThunk) matching so any ordinal order or named import works
-            new_iat_pointers: List[int] = []
-            if ilt_rva:
+            if not targets_32:
+                self._log_diag_once(
+                    pid,
+                    "NO_KINECT20_IAT",
+                    f"Kinect20.dll import/delay-import descriptor not found in 32-bit {exe_name} (PID {pid}).",
+                )
+                return False
+
+            patched_any = False
+            for label, lookup_rva, target_iat_rva, hmod_rva in targets_32:
                 new_iat_pointers = self._resolve_iat_via_ilt(
-                    h_proc, exe_base, ilt_rva, exports_by_ord, exports_by_name
+                    h_proc, exe_base, lookup_rva, exports_by_ord, exports_by_name
                 )
+                if not new_iat_pointers:
+                    continue
 
-            if not new_iat_pointers:
-                for ord_val in KINECT_ORDINALS_ORDER:
-                    fn_addr = exports_by_ord.get(ord_val)
-                    if not fn_addr:
-                        return False
-                    new_iat_pointers.append(fn_addr)
+                iat_addr = exe_base + target_iat_rva
+                iat_bytes = bytearray()
+                for ptr in new_iat_pointers:
+                    iat_bytes.extend(ptr.to_bytes(4, "little"))
 
-            iat_bytes = bytearray()
-            for ptr in new_iat_pointers:
-                iat_bytes.extend(ptr.to_bytes(4, "little"))
-
-            old_protect = wintypes.DWORD()
-            if self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), PAGE_READWRITE, ctypes.byref(old_protect)):
-                written = ctypes.c_size_t(0)
-                ok_write = self._k32.WriteProcessMemory(
-                    h_proc, ctypes.c_void_p(iat_addr), bytes(iat_bytes), len(iat_bytes), ctypes.byref(written)
-                )
-                self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), old_protect, ctypes.byref(old_protect))
-                if ok_write and written.value == len(iat_bytes):
-                    print(
-                        f"[KINECT-EMU] Attached to {exe_name} (PID {pid}): patched {len(new_iat_pointers)} Kinect10 IAT entries via {proxy_path.name}"
+                old_protect = wintypes.DWORD()
+                if self._k32.VirtualProtectEx(
+                    h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), PAGE_READWRITE, ctypes.byref(old_protect)
+                ):
+                    written = ctypes.c_size_t(0)
+                    ok_write = self._k32.WriteProcessMemory(
+                        h_proc, ctypes.c_void_p(iat_addr), bytes(iat_bytes), len(iat_bytes), ctypes.byref(written)
                     )
-                    with self._lock:
-                        self.kinect_hooked = True
-                    return True
+                    self._k32.VirtualProtectEx(
+                        h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), old_protect, ctypes.byref(old_protect)
+                    )
+                    if ok_write and written.value == len(iat_bytes):
+                        if hmod_rva:
+                            hmod_addr = exe_base + hmod_rva
+                            hmod_bytes = int(proxy_base).to_bytes(4, "little")
+                            old_hp = wintypes.DWORD()
+                            if self._k32.VirtualProtectEx(
+                                h_proc, ctypes.c_void_p(hmod_addr), 4, PAGE_READWRITE, ctypes.byref(old_hp)
+                            ):
+                                self._k32.WriteProcessMemory(
+                                    h_proc, ctypes.c_void_p(hmod_addr), hmod_bytes, 4, None
+                                )
+                                self._k32.VirtualProtectEx(
+                                    h_proc, ctypes.c_void_p(hmod_addr), 4, old_hp, ctypes.byref(old_hp)
+                                )
+                        print(
+                            f"[KINECT-EMU] Attached to 32-bit {exe_name} (PID {pid}): patched {len(new_iat_pointers)} Kinect20 (Durango 25-joint) {label} entries via {proxy_path.name}"
+                        )
+                        patched_any = True
 
-            self._log_diag_once(pid, "IAT_PATCH_FAIL", f"Failed to patch Kinect10 IAT in {exe_name} (PID {pid}).")
+            if patched_any:
+                with self._lock:
+                    self.kinect_hooked = True
+                return True
+
+            self._log_diag_once(pid, "IAT_PATCH_FAIL", f"Failed to patch 32-bit Kinect20 IAT in {exe_name} (PID {pid}).")
             return False
 
         except Exception as exc:
@@ -1156,7 +1169,7 @@ class KinectEmulatorDaemon:
     def _hook_psmove_only(self, pid: int, exe_name: str, is_64bit: bool) -> bool:
         """
         Injects ONLY tools/LegacyMove.dll (32-bit) or tools/LegacyMove_x64.dll (64-bit)
-        into the target Just Dance process without loading Legacy10*.dll or patching Kinect10.
+        into the target Just Dance process without loading Legacy20*.dll or patching Kinect20.
         Used exclusively when DualShock 4 (PS Move) mode is active so the game never sees a
         phantom Kinect sensor alongside the virtual PlayStation Move controller.
         """
@@ -1406,7 +1419,7 @@ class KinectEmulatorDaemon:
         return None
 
     def _get_dll_exports(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
-        """Maps ordinal -> VA and export_name -> VA for 32-bit Legacy10.dll proxy."""
+        """Maps ordinal -> VA and export_name -> VA for 32-bit Legacy20.dll proxy."""
         by_ord: Dict[int, int] = {}
         by_name: Dict[bytes, int] = {}
         nt_raw = self._read_remote_pe32_header(h_proc, mod_base)
@@ -1458,12 +1471,12 @@ class KinectEmulatorDaemon:
         return by_ord, by_name
 
     def _get_dll_exports_by_ordinal(self, h_proc, mod_base: int) -> Dict[int, int]:
-        """Maps ordinal -> remote virtual address for 32-bit Legacy10.dll proxy."""
+        """Maps ordinal -> remote virtual address for 32-bit Legacy20.dll proxy."""
         by_ord, _ = self._get_dll_exports(h_proc, mod_base)
         return by_ord
 
     def _find_kinect_iat_descriptor(self, h_proc, exe_base: int) -> Tuple[Optional[int], Optional[int]]:
-        """Finds (OriginalFirstThunk, FirstThunk) RVAs for Kinect10.dll in 32-bit game executable."""
+        """Finds (OriginalFirstThunk, FirstThunk) RVAs for Kinect20.dll in 32-bit PE32 executable."""
         nt_raw = self._read_remote_pe32_header(h_proc, exe_base)
         if nt_raw is None:
             return None, None
@@ -1489,15 +1502,60 @@ class KinectEmulatorDaemon:
                 name_buf = ctypes.create_string_buffer(32)
                 if self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva), name_buf, 32, None):
                     dll_name = name_buf.value.lower()
-                    if b"kinect10" in dll_name or b"legacy10" in dll_name:
+                    if b"kinect20" in dll_name or b"legacy20" in dll_name:
                         return (orig_first_thunk or None), (first_thunk or None)
 
             curr_rva += 20
 
         return None, None
 
+    def _find_kinect_delay_iat_descriptor(
+        self, h_proc, exe_base: int
+    ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        """Finds Delay Import Table (rvaINT, rvaIAT, rvaHmod) for Kinect20.dll in 32-bit PE32 executable."""
+        nt_raw = self._read_remote_pe32_header(h_proc, exe_base)
+        if nt_raw is None:
+            return None, None, None
+
+        # PE32 OptionalHeader starts at +0x18; DataDirectory[13] (Delay Import) is at +0x18 + 0x60 + 13*8 = +0xE0
+        delay_dir_rva = int.from_bytes(nt_raw[0xE0:0xE4], "little")
+        if not delay_dir_rva:
+            return None, None, None
+
+        desc_buf = ctypes.create_string_buffer(32)
+        curr_rva = delay_dir_rva
+
+        for _ in range(256):
+            if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + curr_rva), desc_buf, 32, None):
+                break
+            if desc_buf.raw == b"\x00" * 32:
+                break
+
+            attrs = int.from_bytes(desc_buf.raw[0x00:0x04], "little")
+            name_rva = int.from_bytes(desc_buf.raw[0x04:0x08], "little")
+            hmod_rva = int.from_bytes(desc_buf.raw[0x08:0x0C], "little")
+            iat_rva = int.from_bytes(desc_buf.raw[0x0C:0x10], "little")
+            int_rva = int.from_bytes(desc_buf.raw[0x10:0x14], "little")
+
+            if (attrs & 1) == 0 and name_rva >= exe_base:
+                name_rva -= exe_base
+                hmod_rva = (hmod_rva - exe_base) if hmod_rva >= exe_base else hmod_rva
+                iat_rva = (iat_rva - exe_base) if iat_rva >= exe_base else iat_rva
+                int_rva = (int_rva - exe_base) if int_rva >= exe_base else int_rva
+
+            if name_rva:
+                name_buf = ctypes.create_string_buffer(32)
+                if self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva), name_buf, 32, None):
+                    dll_name = name_buf.value.lower()
+                    if b"kinect20" in dll_name or b"legacy20" in dll_name:
+                        return (int_rva or None), (iat_rva or None), (hmod_rva or None)
+
+            curr_rva += 32
+
+        return None, None, None
+
     def _find_kinect_iat_rva(self, h_proc, exe_base: int) -> Optional[int]:
-        """Finds FirstThunk RVA for Kinect10.dll in 32-bit game executable import directory."""
+        """Finds FirstThunk RVA for Kinect20.dll in 32-bit game executable import directory."""
         _, first_thunk = self._find_kinect_iat_descriptor(h_proc, exe_base)
         return first_thunk
 
@@ -1509,7 +1567,7 @@ class KinectEmulatorDaemon:
         exports_by_ord: Dict[int, int],
         exports_by_name: Dict[bytes, int],
     ) -> List[int]:
-        """Walks the 32-bit Import Lookup Table to match each Kinect10 import dynamically by ordinal or name."""
+        """Walks the 32-bit Import Lookup Table to match each Kinect20 import dynamically by ordinal or name."""
         resolved: List[int] = []
         entry_buf = ctypes.c_uint32(0)
         name_buf = ctypes.create_string_buffer(128)
@@ -1603,7 +1661,7 @@ class KinectEmulatorDaemon:
         return None
 
     def _get_dll_exports_64(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
-        """Maps ordinal -> VA and export_name -> VA for 64-bit Legacy10_x64.dll proxy."""
+        """Maps ordinal -> VA and export_name -> VA for 64-bit Legacy20_x64.dll proxy."""
         by_ord: Dict[int, int] = {}
         by_name: Dict[bytes, int] = {}
         nt_raw = self._read_remote_pe64_header(h_proc, mod_base)
@@ -1725,7 +1783,7 @@ class KinectEmulatorDaemon:
         exports_by_ord: Dict[int, int],
         exports_by_name: Dict[bytes, int],
     ) -> List[int]:
-        """Walks a 64-bit Import/Delay-Import Lookup Table (8-byte thunks) to match Kinect10 imports."""
+        """Walks a 64-bit Import/Delay-Import Lookup Table (8-byte thunks) to match Kinect20 imports."""
         resolved: List[int] = []
         entry_buf = ctypes.c_uint64(0)
         name_buf = ctypes.create_string_buffer(128)

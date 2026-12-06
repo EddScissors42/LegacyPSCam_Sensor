@@ -1,0 +1,80 @@
+# Changelog — Legacy PSCam Sensor
+
+All notable chronological changes to **Legacy PSCam Sensor** are documented here.
+For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
+
+---
+
+## v0.13.x (Current Development Line)
+
+### Unified Kinect v2 (`Legacy20`) Architecture, CI Hardening & Docs Sanitation
+- **100% `Legacy20` Unification (32-bit + 64-bit):**
+  - Dropped legacy Kinect v1 proxy DLLs (`tools/Legacy10.dll`, `tools/Legacy10_x64.dll`, `tools/legacy10_x64_src/`).
+  - Unified both 32-bit (`tools/Legacy20.dll` for `Legacy.exe` / Just Dance Legacy 2018 Offline) and 64-bit (`tools/Legacy20_x64.dll` for `Legacy Lab.exe` / `LegacyLab_Offline.exe`) onto a single open-source C++ Kinect v2 / Durango COM codebase under `tools/legacy20_src/` (`legacy20.cpp`, `kinect20_abi.h`, `legacy20.def`).
+  - Added reproducible cross-target C++ build & PE export verification script (`tools/build_dlls.py`) supporting `--check` for CI without mutating tracked binaries.
+  - Updated `sensor/kinect_emulator.py` to hook `Kinect20.dll` (both standard IAT and Delay-Import IAT) on 32-bit and 64-bit targets, removing hardcoded legacy `0x9CD250` fallback RVAs.
+- **CI/CD & Testing:**
+  - Added `pyproject.toml` with `ruff` critical bug rules (`E9`, `F63`, `F7`, `F82`) wired into `.github/workflows/ci.yml` alongside `python tools/build_dlls.py --check`.
+  - Pinned `pyinstaller==6.13.0` in `.github/workflows/release.yml` and updated bundled DLL verification to `Legacy20.dll` + `Legacy20_x64.dll`.
+  - Added `tests/test_session_and_ps4_backend.py` covering `tracking_session.run_tracking_session` lifecycle, `PS4FirmwareManager`, `PS4DriverInstaller`, and PE/export validation for all 4 proxy DLLs.
+- **Documentation:**
+  - Extracted chronological history into `CHANGELOG.md`, slimmed `docs/FEATURES.md` into a concise current-state catalog, and synced `README.md` and `docs/*` to the unified `Legacy20` architecture.
+
+### 60 FPS Pipeline Optimization, Calibration Split & UI Theme Consistency
+- **60 FPS Hot-Loop Optimizations:** Pre-allocated reusable buffers (`_work_bgr_buf`, `_infer_bgr`, `_infer_rgb`, `_hd_flip_buf`, `_ui_canvas_buf`) and module-level joint extractors in `tracking_session.py`, `pose_tracker.py`, and `player_slot.py` to minimize per-frame allocations.
+- **Modular Calibration Split:** Extracted `SkeletonCalibrator`, `CameraSpaceXTracker`, `CameraSpaceYTracker`, `FaceFollowPTZ`, and `apply_slot_snap` into `sensor/calibration.py` with full backwards-compatible re-exports in `sensor/pose_filters.py`.
+- **UI Palette & Seasonal Theme:** Unified Qt 6 colors in `ui/theme.py` / `ui/styles.py` and added startup-only festive sidebar accent detection (`30/11`–`02/01`) evaluated cleanly during boot.
+- **Durango Native Face Framing:** Anchored Kinect v2 face framing directly to the skeleton head UV packed in `Body25Header` with `FACE_ZOOM_OUT_SCALE = 1.375f` (+37.5% natural framing margin).
+
+---
+
+## v0.13.0 (Alpha)
+- **Tracking & Pipeline Stabilization (Phases 1 & 2):**
+  - Hardened `AdaptiveSmoother` (One-Euro 3D continuous-time filter with decoupled XY/Z damping, 1-frame monocular Z-flip suppression, and physical acceleration limiting for Legacy Lab `CurrentEnergyFactor`).
+  - Hardened `config_manager.py` with atomic writes and schema sanitization.
+  - Hardened Phone Camera HTTPS/WSS server (`sensor/phone_camera.py`, `sensor/tls_manager.py`) and DS4 overlapped HID I/O (`sensor/ds4_controller.py`).
+  - Hardened C++ proxy DLLs (`Legacy20_x64.dll` COM `QueryInterface`, `LegacyMove*.dll` IAT hooks) and Qt 6 UI responsiveness.
+- **DualShock 4 Native PlayStation Move (ZCM2) Emulation:**
+  - Introduced `tools/LegacyMove.dll` (x86) & `tools/LegacyMove_x64.dll` (x64) + `Local\LegacyPSMoveState` (`PSM1` 128B) with vertical thumbs-up grip rotation, 100 Hz overlapped ZCM2 reports, and live sphere RGB Light Bar & rumble sync.
+  - Permanently removed the obsolete Virtual Phone (`/smartphone`) subsystem and related config/UI code.
+- **Post-MediaPipe Arm Surgery & Camera Upgrades:**
+  - Added `sensor/arm_surgery.py` (`WristOpticalFlowTracker` with forward-backward `PyrLK` + `ArmTwoBoneIKSolver`).
+  - Added `SessionBodyCache` A-Pose auto-lock (`sensor/body_cache.py`), HSV skin/shirt separation, Floor-Plane Lock, 360° Spin Continuity, ROI low-light gamma calibration, and PS4 Camera Fast-Shutter ISP + Depth-Gated Silhouette + Dual-Eye Occluded Arm Rescue.
+
+---
+
+## v0.11.0 – v0.12.x (Alpha)
+- **64-bit Legacy Lab & Legacy Lab Offline Support:**
+  - Added 64-bit in-memory DLL injection, Delay-Import Table patching, `SeDebugPrivilege` elevation diagnostics, and zombie PID filtering in `sensor/kinect_emulator.py`.
+  - Introduced Kinect v2 / Durango 25-joint + bone quaternion IPC channel (`Local\LegacyWebcamKinectBody25`, `JDB2` 1680B) and `Legacy20_x64.dll`.
+- **Tracking Quality Presets & Modularization:**
+  - Redesigned the Tracking tab into a 2×2 hardware preset grid (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) with manual controls (`AI Model`, `Inference Quality`, `Silhouette Cutout`, `Player Lock`).
+  - Modularized monoliths into `ui/pages/`, `ui/mixins/`, `ui/controllers/`, `sensor/camera_win32.py`, `sensor/camera_capture.py`, `sensor/framebus_reader.py`, `sensor/body_mask.py`, and `sensor/player_reid.py`.
+  - Added zero-freeze asynchronous camera pre-warming and standby cancellation.
+
+---
+
+## v0.10.0 – v0.10.1 (Alpha)
+- **Windows 11 Anti-Throttling & Full Neural Silhouette:**
+  - Added `set_realtime_process_qos` (`HIGH_PRIORITY_CLASS` + disabling `ProcessPowerThrottling` EcoQoS) to prevent Windows 11 from demoting the sensor to E-cores when Just Dance is fullscreen.
+  - Added Picture-in-Picture Always-On-Top mode (`[P]`) and enabled PS4 Camera Stereo Vision by default.
+- **Android Thermal Stability & Wi-Fi Resilience (Phone Camera):**
+  - Added **Cool Mode** (auto-dim after 15 s, adaptive FPS thermal governor, cold camera standby after 25 s idle) and `requestVideoFrameCallback` streaming.
+  - Added Win32 physical LAN adapter prioritization, multi-IP SAN TLS certificates (per-installation RSA-2048 key), and one-click `Allow Firewall` rule helper.
+- **2-Player Stability:**
+  - Added Pose NMS duplicate suppression (`suppress_duplicate_poses`), multi-candidate spatial inertia association, 650 ms crowd coasting, and anti-swallow silhouette isolation.
+
+---
+
+## v0.8.0 – v0.9.5 (Alpha)
+- **2-Player Duo Mode (`v0.9.0`):** Simultaneous 2-dancer tracking with `JDP2` (664B), `JMI2` indexed silhouette mask (`1` = P1, `2` = P2), anti-swap appearance/trajectory memory, and P1 Blue / P2 Orange rendering.
+- **Phone Camera via Wi-Fi WebApp (`v0.8.5`):** Pure-Python QR Code pairing and self-signed HTTPS/WSS mobile browser streaming (iOS & Android, zero app install).
+- **Person Lock-In & Session Logger (`v0.8.1` – `v0.8.2`):** Modular `InertialCoastingFilter`, `DancerIdentityLock`, Smart PTZ Auto-Framing, rotating `session.log`, and asynchronous CSV telemetry.
+- **HUD Modernization & Reactive Start Button (`v0.9.1` – `v0.9.5`):** Translucent glass pills, neon silhouette glow, radial arm-raise `[ENTER]` progress ring, and contextual device readiness checks.
+
+---
+
+## v0.2.4 – v0.5.4 (Alpha)
+- **Qt 6 PlayStation-Inspired UI (`v0.2.4` – `v0.2.8`):** Unified interface on PySide6 / Qt 6 with `SlidingStackedWidget`, responsive `QScrollArea`, Camera Orientation (`0°/90°/180°/270°`), and Experimental tab.
+- **DualShock 4 HID Driver (`v0.3.0` – `v0.5.x`):** Native Windows USB/Bluetooth HID support for official Sony DS4, licensed third-party controllers (Hori, Nacon, Razer, Astro, Scuf), and clones (ShanWan, DragonRise) with IMU frozen `0G` diagnostic.
+- **Core Sensor Foundation:** Native PS4 Camera WinUSB user-space backend (`sensor/ps4_backend/`), MediaPipe Lite & Full model management, `HandAnchorFilter`, multi-tier `SkeletonCalibrator`, and zero-file-replacement in-memory emulation.

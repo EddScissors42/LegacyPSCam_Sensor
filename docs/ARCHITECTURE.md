@@ -50,7 +50,7 @@ LegacyPSCam_Sensor/
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
 │   ├── telemetry_benchmark.py  # Utilitários de benchmark comparativo de telemetria CSV e alinhamento temporal
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
-│   ├── kinect_emulator.py      # Emulador in-memory de Kinect (Legacy10.dll x86 / Legacy20_x64.dll Durango x64) e PS Move (LegacyMove*.dll)
+│   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge (JDP1 344B + JDP2 664B + JDB2 1680B + JMI1/2 1.3MB + JXC1 28B)
 │   ├── tracking_session.py     # Orquestrador do loop de rastreamento (1P/2P) e eventos de teclado
 │   ├── tracking_overlay.py     # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
@@ -87,17 +87,16 @@ LegacyPSCam_Sensor/
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
 │   └── webapp/                 # Templates HTML5/CSS/JS estáticos do Phone Camera WebApp (mobile_webapp.html, expired_session.html)
 ├── models/
-│   ├── pose_landmarker_lite.task  # Modelo MediaPipe Pose Lite (Perfil Competitivo — embutido offline)
-│   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full (Perfil Equilibrado — cache sob demanda em %APPDATA%\models)
+│   ├── pose_landmarker_lite.task  # Modelo MediaPipe Pose Lite (Perfis Performance/Balanced — embutido offline)
+│   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full (Perfil High — embutido offline)
 └── tools/
-    ├── Legacy10.dll               # DLL proxy Kinect v1 de 32 bits injetada em memória (Legacy.exe)
-    ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango (Kinect20.dll COM, 25 joints + quatérnios) exclusiva para Legacy Lab / Offline 64-bit
-    ├── legacy20_x64_src/          # Código-fonte C++ e ABI COM vtable-exact da Legacy20_x64.dll (Kinect SDK v2.0 x64)
-    ├── Legacy10_x64.dll           # DLL proxy Kinect v1 64-bit legada (preservada para compatibilidade de testes)
-    ├── legacy10_x64_src/          # Código-fonte C++ e arquivo .def da Legacy10_x64.dll (ABI Kinect SDK v1.8 x64)
+    ├── build_dlls.py              # Script unificado de compilação C++ (ziglang) e verificação PE/exports (x86 + x64)
+    ├── Legacy20.dll               # DLL proxy Kinect v2 / Durango de 32 bits injetada em memória (Legacy.exe / Legacy 2018)
+    ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango de 64 bits injetada em memória (Legacy Lab / Offline)
+    ├── legacy20_src/              # Código-fonte C++ unificado, kinect20_abi.h e legacy20.def (Kinect SDK v2.0 x86 + x64)
     ├── LegacyMove.dll             # DLL proxy PlayStation Move ZCM2 de 32 bits injetada em memória (Legacy.exe)
     ├── LegacyMove_x64.dll         # DLL proxy PlayStation Move ZCM2 de 64 bits injetada em memória (Legacy Lab / Offline)
-    ├── legacymove_src/            # Código-fonte C++ da LegacyMove.dll / LegacyMove_x64.dll (SetupAPI/HID/Kernel32 IAT)
+    ├── legacymove_src/            # Código-fonte C++ e legacymove.def da LegacyMove.dll / LegacyMove_x64.dll
     └── get_cameras.ps1            # Script PowerShell auxiliar para enumeração de câmeras WinRT
 ```
 
@@ -146,10 +145,10 @@ flowchart TD
     end
 
     subgraph GAME_LAYER["Camada do Jogo"]
-        DLL["Kinect10.dll\n(Proxy Win32 no jogo)"]
-        GAME["Just Dance PC\n(Legacy Offline Engine)"]
-        MEM_POSE -->|NuiSkeletonGetNextFrame| DLL
-        MEM_IMG -->|NuiImageStreamGetNextFrame| DLL
+        DLL["Kinect20.dll -> Legacy20*.dll\n(Proxy COM Durango x86/x64 no jogo)"]
+        GAME["Just Dance PC\n(Legacy 2018 & Legacy Lab)"]
+        MEM_POSE -->|IBodyFrameReader / JDB2| DLL
+        MEM_IMG -->|IColor / IBodyIndex / IInfrared| DLL
         DLL --> GAME
     end
 
@@ -216,10 +215,11 @@ flowchart TD
   5. `draw_hud` e `draw_controller_hud`: Interface moderna dividida em cápsulas flutuantes (modo câmera: Branding, FPS & IPC, Status dos Dançarinos e Atalhos; modo DualShock 4: Branding, Telemetria Hz/Bateria/PS Move, Orbe RGB da esfera sincronizada, Motion Force 3D e mapa de botões PS Move). Suporta 3 modos cicláveis com a tecla `[H]` (Modo 0: Completo, Modo 1: Minimalista, Modo 2: Desligado/Espelho Puro).
 
 ### 7. `kinect_shared_memory.py` — Ponte IPC Multi-Canal (`KinectBridge`)
-- **Responsabilidade:** Gerencia os três canais de memória mapeada consumidos pelo `Kinect10.dll`:
-  1. `KinectSharedMemory` (`Local\LegacyWebcamKinectPose`, 344 bytes, `JDP1`): Coordenadas e confiança das 20 articulações corporais.
-  2. `KinectImageSharedMemory` (`Local\LegacyWebcamKinectImage` JMI1 e `Local\LegacyWebcamKinectImageV2` JMI2, 1.305.632 bytes): Frame de vídeo BGRA 640x480 e máscara de jogador 320x240 (player index mask) para a silhueta no HUD do jogo e seleção de dançarinos. Alimentado com máscara anatômica compatível com o limiar de 64 (0x40) do `Kinect10.dll`.
-  3. `KinectCoachXSharedMemory` (`Local\LegacyWebcamKinectCoachX`, 28 bytes, `JXC1`): Posição horizontal do coach.
+- **Responsabilidade:** Gerencia os canais de memória mapeada consumidos pelas proxies unificadas `Legacy20.dll` / `Legacy20_x64.dll`:
+  1. `KinectBody25SharedMemory` (`Local\LegacyWebcamKinectBody25`, 1.680 bytes, `JDB2`): 25 articulações Kinect v2 / Durango + orientações ósseas em quatérnios + UV exato da cabeça (1P/2P).
+  2. `KinectSharedMemory` (`Local\LegacyWebcamKinectPose` `JDP1` 344B e `Local\LegacyWebcamKinectPoseV2` `JDP2` 664B): Coordenadas e confiança das 20 articulações corporais (compatibilidade de telemetria e fallback).
+  3. `KinectImageSharedMemory` (`Local\LegacyWebcamKinectImage` `JMI1` e `Local\LegacyWebcamKinectImageV2` `JMI2`, 1.305.632 bytes): Frame de vídeo BGRA 640x480 e máscara de jogador 320x240 (player index mask) para a silhueta no HUD do jogo e seleção de dançarinos.
+  4. `KinectCoachXSharedMemory` (`Local\LegacyWebcamKinectCoachX`, 28 bytes, `JXC1`): Posição horizontal do coach.
 - **Protocolo Seqlock:** Todos os canais implementam escrita atômica lockless (ímpar durante escrita, par ao finalizar), garantindo leituras consistentes pelo Just Dance PC sem travar threads.
 
 ### 8. `config_manager.py` — Persistência de Configurações
@@ -258,7 +258,7 @@ flowchart TD
 - **Responsabilidade:** Detecção instantânea do processo do Just Dance Legacy (32-bit `Legacy.exe`) e **Legacy Lab / Legacy Lab Offline (64-bit `Legacy Lab.exe`, `LegacyLab_Offline.exe`)** com injeção seletiva por modo diretamente na memória RAM, sem injeção dupla desnecessária e sem modificar arquivos no disco:
   1. **Detecção Leve via Toolhelp32:** Varredura em tempo real (< 0.5 ms) identificando processos 32-bit (`Legacy.exe`, `JustDance.exe`) e 64-bit (`Legacy Lab.exe`, `LegacyLab_Offline.exe`), rejeitando launchers (`legacylab-launcher.exe`).
   2. **Injeção Seletiva por Modo (Zero Injeção Dupla):**
-     - **Modos de Câmera (`pscam`, `webcam`, `phone_cam`):** Injeta exclusivamente `tools/Legacy10.dll` (32 bits) ou `tools/Legacy20_x64.dll` (64 bits — proxy COM nativo Kinect v2 / Durango com 25 joints, pool double-buffered e leitura única de `JMI2` por tick) e aplica patch atômico na IAT / Delay-IAT do Kinect (canais `JDB2`/`JDP2`/`JMI2`/`JDP1`/`JMI1`/`JXC1`).
+     - **Modos de Câmera (`pscam`, `webcam`, `phone_cam`):** Injeta exclusivamente `tools/Legacy20.dll` (32 bits — Legacy 2018) ou `tools/Legacy20_x64.dll` (64 bits — Legacy Lab / Offline), ambas compiladas a partir de `tools/legacy20_src/` (proxy COM nativo Kinect v2 / Durango com 25 joints, pool double-buffered e leitura única de `JMI2` por tick), aplicando patch atômico na IAT e Delay-Import IAT de `Kinect20.dll` (`GetDefaultKinectSensor`).
      - **Modo DualShock 4 (`ds4`):** Injeta exclusivamente `tools/LegacyMove.dll` (32 bits) ou `tools/LegacyMove_x64.dll` (64 bits) para emulação nativa de PlayStation Move ZCM2 (`Local\LegacyPSMoveState`), mantendo o Kinect totalmente fora do processo para evitar conflito de sensores.
      - Se o usuário trocar de modo com o jogo já aberto, o daemon anexa a DLL correspondente sob demanda.
   3. **Hardening & Diagnóstico:** Staging seguro em `%APPDATA%\LegacyPSCam_Sensor\tools\`, `PAGE_READWRITE`, diagnóstico explícito de `ERROR_ACCESS_DENIED (5)` e exposição de `kinect_hooked` e `psmove_hooked` em `get_status()`.

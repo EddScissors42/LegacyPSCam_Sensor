@@ -14,7 +14,7 @@ This application is written in Python with zero bloatware to deliver low-latency
 
 ### Zero-File-Replacement In-Memory Emulation (Kinect & PlayStation Move)
 
-- **In-Memory Kinect Emulator:** Automatically hooks 32-bit Just Dance Legacy (`tools/Legacy10.dll`) and 64-bit Legacy Lab / Legacy Lab Offline (`tools/Legacy10_x64.dll`) in RAM without modifying or replacing any DLL in the game directory.
+- **In-Memory Kinect v2 Emulator (`Legacy20`):** Automatically hooks 32-bit Just Dance Legacy 2018 (`tools/Legacy20.dll`) and 64-bit Legacy Lab / Legacy Lab Offline (`tools/Legacy20_x64.dll`) via native `Kinect20.dll` COM emulation in RAM without modifying or replacing any DLL in the game directory.
 - **In-Memory PlayStation Move (ZCM2) Emulator:** Hooks the game's Windows HID/SetupAPI calls (`tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll`) to expose a native PlayStation Move controller (`VID 0x054C / PID 0x0C5E`) fed by the DualShock 4's 6-axis IMU via shared memory (`Local\LegacyPSMoveState`), syncing the game's sphere RGB color and rumble directly back to the DS4 Light Bar and motors.
 
 ### Compatibility
@@ -40,4 +40,4 @@ This application is written in Python with zero bloatware to deliver low-latency
 
 This project is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details.
 
-For detailed setup, architecture, API contracts, and developer docs, see [`docs/`](docs/README.md).
+For detailed setup, architecture, API contracts, and developer docs, see [`docs/`](docs/README.md) and [`CHANGELOG.md`](CHANGELOG.md).

@@ -60,7 +60,7 @@ O **Legacy PSCam Sensor** conecta-se ao Just Dance PC automaticamente através d
    - **Just Dance Legacy 2018 Offline (32-bit):** `Legacy.exe` ou `JustDance.exe`
    - **Just Dance Legacy Lab / Legacy Lab Offline (64-bit):** `Legacy Lab.exe` ou `LegacyLab_Offline.exe`
 3. O daemon `KinectEmulatorDaemon` detecta a instância do jogo aberta e injeta na memória RAM:
-   - **Sensor Corporal (Kinect):** `tools/Legacy10.dll` (32-bit) ou `tools/Legacy10_x64.dll` (64-bit), mantendo qualquer DLL original no disco 100% intacta.
+   - **Sensor Corporal (Kinect v2 / Durango):** `tools/Legacy20.dll` (32-bit para `Legacy.exe`) ou `tools/Legacy20_x64.dll` (64-bit para `Legacy Lab.exe` / `LegacyLab_Offline.exe`), mantendo qualquer DLL original no disco 100% intacta.
    - **Controle de Movimento (PlayStation Move ZCM2):** `tools/LegacyMove.dll` (32-bit) ou `tools/LegacyMove_x64.dll` (64-bit), permanecendo 100% invisível ao jogo quando você joga pela câmera e ativando instantaneamente um PS Move nativo ao iniciar o modo **DualShock 4**.
 
 ---
@@ -68,10 +68,10 @@ O **Legacy PSCam Sensor** conecta-se ao Just Dance PC automaticamente através d
 ## 4. Executando a Aplicação
 
 Escolha o formato que preferir na página de Releases:
-- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil com Splash Screen instantâneo (`"Hold on... and warm up!"`), modelo Lite embutido offline e download sob demanda do modelo Full para `%APPDATA%\LegacyPSCam_Sensor\models\`.
+- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil com Splash Screen instantâneo (`"Hold on... and warm up!"`) e modelos de IA **Lite** e **Full** embutidos offline.
 - **Pasta Portátil Rápida (`LegacyPSCam-Portable-Windows.zip` — `--onedir`):** Extraia uma única vez em qualquer pasta e abra `LegacyPSCam.exe` em menos de 1 segundo (sem re-extração em `%TEMP%`).
 
-Você também pode usar o launcher local (`LPSSkalitz.exe`) ou executar diretamente via Python com `python main.py`:
+Você também pode executar diretamente via Python com `python main.py`:
 ```cmd
 LegacyPSCam.exe
 ```

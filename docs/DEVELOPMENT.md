@@ -97,13 +97,13 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|
 | `test_project_structure` | `sensor/`, `ui/`, `assets/` | Integridade da estrutura modular, interface Qt 6 (`LegacySensorQtGUI`, `UIPagesMixin`), `launch_app`, assets e instanciação offscreen Qt6. |
 | `test_config` | `sensor/config_manager.py` | Leitura, escrita, persistência e parsing de presets de resolução/FPS. |
-| `test_shared_memory` | `sensor/kinect_shared_memory.py` | Tamanho exato de 344 bytes (JDP1) e 664 bytes (JDP2), paridade seqlock, máscara JMI1/JMI2, isolamento por `tagname` customizado e pacer de 33ms da `Legacy10.dll`. |
+| `test_shared_memory` | `sensor/kinect_shared_memory.py` | Tamanho exato de 344 bytes (`JDP1`), 664 bytes (`JDP2`) e 1.680 bytes (`JDB2`), paridade seqlock, máscara `JMI1`/`JMI2`, isolamento por `tagname` customizado e verificação PE32/PE32+ + export exato `GetDefaultKinectSensor` de `Legacy20.dll` e `Legacy20_x64.dll`. |
 | `test_hand_anchor` | `sensor/pose_filters.py` | Extrapolação correta do antebraço em 3D/2D e guarda anatômica contra estiramento excessivo e dobramento invertido do punho. |
 | `test_adaptive_smoother` | `sensor/pose_filters.py` | Filtro One-Euro 3D contínuo em tempo com derivada filtrada desacoplada XY/Z, raio de histerese suave em repouso (`15 mm XY / 20 mm Z`), guarda dedicado contra Z-flips monoculares de 1 frame (`2,35 m/s`), anti-whiplash, limitador físico de aceleração de saída para `Legacy Lab` (`CurrentEnergyFactor`), supressão >60% de jitter alternado `±2.5 cm` a 22 FPS, rampa lenta contínua `0.30 m/s` sem inversões/pulsações, resposta instantânea em golpes rápidos, proteção contra saltos >35 cm, One-Euro 1D no `CameraSpaceXTracker` e invariância exata de constante de tempo em 30/60/120 FPS. |
 | `test_calibrator` | `sensor/pose_filters.py` | Validação de eixos do Kinect nos 3 tiers, refinamento progressivo de escala ereta, ausência de *Z-popping* estéreo por membro, `apply_slot_snap` $C^0$-contínuo e `CameraSpaceYTracker` (agachamentos/saltos). |
@@ -114,7 +114,7 @@ A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados 
 | `test_ps4_native_backend` | `sensor/ps4_backend/` | Verificação de pacote INF, validação SHA-1/SHA-256 do firmware OV580, depacketizer UVC, demultiplexação independente dos dois sensores (Olho Direito e Esquerdo) e captura ao vivo em hardware físico a 60 FPS. |
 | `test_stereo_vision_engine` | `sensor/stereo_matcher.py` | Calibração de fábrica rígida ($B=85.2\text{ mm}$), sinal correto de `stereoRectify`, triangulação sub-pixel `PyrLK` (curta ~1m em 1280x800 e longa >3.2m no olho direito) + auto-calibração vertical epipolar, máscara de profundidade densa (320x240) e integração com `SkeletonCalibrator`. |
 | `test_ds4_controller` | `sensor/ds4_controller.py` | Identificação de VID/PID oficiais e clones (ShanWan, DragonRise), filtro permissivo, pontuação de interface HID, CRC-32 de Output Report `0x11`, gatilho analógico `R2`, streaming PS Move (`set_psmove_streaming`), sincronia Light Bar/rumble, travamento de escala IMU em repouso e trava permanente de offset IMU contra queda livre 0G no Report `0x11` (coberto também em `tests/test_tracking_math.py`). |
-| `test_kinect_emulator` | `sensor/kinect_emulator.py` & `tools/Legacy10_x64.dll` | Ciclo de vida do daemon em segundo plano para Just Dance Legacy 32-bit e Legacy Lab / Legacy Lab Offline 64-bit, match exato de executável (anti-substring), validação PE32/PE32+, integridade binária de `Legacy10*.dll` e `LegacyMove*.dll`, pacer QPC 30.000 Hz exato + `E_NUI_FRAME_NO_DATA` em polling 0ms na `Legacy10_x64.dll`, chave `psmove_hooked` e roteamento de callbacks de status. |
+| `test_kinect_emulator` | `sensor/kinect_emulator.py` & `tools/Legacy20*.dll` | Ciclo de vida do daemon em segundo plano para Just Dance Legacy 2018 (32-bit) e Legacy Lab / Legacy Lab Offline (64-bit), match exato de executável (anti-substring), validação PE32/PE32+, integridade binária de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`, pipeline COM Durango ao vivo + pacer QPC 30.000 Hz, chave `psmove_hooked` e roteamento de callbacks de status. |
 | `test_session_logger` | `sensor/session_logger.py` | Rotação/limpeza automática de sessão anterior, diagnóstico de sistema (SO, CPU, RAM), mapeamento de controles, streaming CSV assíncrono com escaping `csv.writer`, drenagem sem perda de linhas e restauração de exception hooks. |
 | `test_person_lock_subsystem` | `sensor/person_lock.py`, `player_reid.py`, `player_slot.py` & `pose_filters.py` | Predição inercial em micro-quedas (coasting 3D/2D + translação de máscara + LERP de reentrada), trava de identidade por histograma HSV do tronco e continuidade espacial, gate multi-camada anti-objetos na aquisição em sala vazia (cabeça/escala + segmentação neural do tronco + confirmação temporal de 4 frames), fallback anti-giro 360° e zoom adaptativo no `FaceFollowPTZ`, e chaves modulares de bypass. |
 | `test_arm_raise_gesture` | `sensor/gesture_detector.py` | Máquina de estados do gesto de braço levantado (`[ENTER]`), progresso percentual, disparo e cooldown. |
@@ -145,15 +145,29 @@ Para testes unitários focados em módulos específicos, adicione casos `unittes
 
 ---
 
+## 🔨 Compilação Reprodutível das DLLs Proxy C++ (`tools/build_dlls.py`)
+
+As 4 DLLs proxy nativas (`Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`) são compiladas de forma reprodutível a partir de `tools/legacy20_src/` e `tools/legacymove_src/` usando `ziglang` (`pip install ziglang`):
+
+```powershell
+# Recompilar todas as 4 DLLs (x86 + x64) em tools/ e validar cabeçalhos PE + exports exatos
+python LegacyPSCam_Sensor/tools/build_dlls.py
+
+# Modo verificação de CI (compila em diretório temporário sem sobrescrever tools/*.dll)
+python LegacyPSCam_Sensor/tools/build_dlls.py --check
+```
+
+---
+
 ## 📦 Integração Contínua (CI) e Publicação Automática de Releases (GitHub Actions)
 
 O projeto conta com dois workflows dedicados no GitHub Actions:
 
 1. **CI Contínuo ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
-   - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando validação de bytecode (`compileall`), `python -u test_suite.py` (incluindo todos os módulos em `tests/`) e smoke test CLI (`--version` / `--help`).
+   - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando análise estática (`ruff check` configurado em `pyproject.toml`), validação de bytecode (`compileall`), compilação e verificação de exports C++ (`python tools/build_dlls.py --check`), `python -u test_suite.py` (incluindo todos os módulos em `tests/`) e smoke test CLI (`--version` / `--help`).
 2. **Build & Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`legacy_pscam_sensor.spec`](../legacy_pscam_sensor.spec)):**
    - Valida automaticamente que a tag git coincide com `__version__` em `version.py` e lê `STAGE` dinamicamente (publicando `prerelease: true` quando `STAGE != 'Stable'`).
-   - Executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação dos arquivos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
+   - Utiliza `pyinstaller==6.13.0` fixado para builds reprodutíveis, executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll`, `LegacyMove_x64.dll` e modelos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
 
 ### Como disparar uma nova Release:
 1. **Automático via Git Tag:**

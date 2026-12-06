@@ -650,59 +650,6 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreater(off_step, 0.35)
         self.assertLess(off_step, 0.45, "1:1 metric lateral scale must not overshoot real room width")
 
-    def test_legacy10_x64_qpc_30hz_pacer_and_no_data_polling(self):
-        import os
-        import subprocess
-        import struct
-
-        if os.name != "nt" or struct.calcsize("P") != 8:
-            self.skipTest("64-bit Windows required to load tools/Legacy10_x64.dll")
-
-        dll_path = ROOT_DIR / "tools" / "Legacy10_x64.dll"
-        self.assertTrue(dll_path.exists())
-
-        probe_code = (
-            "import ctypes, json\n"
-            f"dll = ctypes.WinDLL(r'{dll_path}')\n"
-            "dll.NuiInitialize.argtypes = [ctypes.c_uint32]\n"
-            "dll.NuiInitialize.restype = ctypes.c_long\n"
-            "dll.NuiSkeletonTrackingEnable.argtypes = [ctypes.c_void_p, ctypes.c_uint32]\n"
-            "dll.NuiSkeletonTrackingEnable.restype = ctypes.c_long\n"
-            "dll.NuiSkeletonGetNextFrame.argtypes = [ctypes.c_uint32, ctypes.c_void_p]\n"
-            "dll.NuiSkeletonGetNextFrame.restype = ctypes.c_uint32\n"
-            "dll.NuiShutdown.argtypes = []\n"
-            "dll.NuiShutdown.restype = None\n"
-            "assert dll.NuiInitialize(0x08) == 0\n"
-            "assert dll.NuiSkeletonTrackingEnable(None, 0) == 0\n"
-            "buf = ctypes.create_string_buffer(2664)\n"
-            "hr1 = dll.NuiSkeletonGetNextFrame(0, buf)\n"
-            "hr_dup = dll.NuiSkeletonGetNextFrame(0, buf)\n"
-            "ts_list = []\n"
-            "for _ in range(6):\n"
-            "    hr = dll.NuiSkeletonGetNextFrame(100, buf)\n"
-            "    assert hr == 0, f'Expected S_OK, got {hr:#x}'\n"
-            "    ts = ctypes.c_int64.from_buffer(buf, 0).value\n"
-            "    ts_list.append(ts)\n"
-            "dll.NuiShutdown()\n"
-            "dts = [ts_list[i] - ts_list[i-1] for i in range(1, len(ts_list))]\n"
-            "print(json.dumps({'hr1': hr1, 'hr_dup': hr_dup, 'dts': dts}))\n"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", probe_code],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        self.assertEqual(proc.returncode, 0, f"DLL probe failed: {proc.stderr}\n{proc.stdout}")
-        import json
-        res = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertEqual(res["hr1"], 0, "First frame must return S_OK")
-        self.assertEqual(res["hr_dup"], 0x83010001, "Immediate 0ms poll must return E_NUI_FRAME_NO_DATA")
-        # QPC 30.000 Hz pacer must produce smooth ~33ms deltas (never 15ms/47ms GetTickCount64 staircasing)
-        for dt_ms in res["dts"]:
-            self.assertGreaterEqual(dt_ms, 28, f"Timestamp delta too short: {res['dts']}")
-            self.assertLessEqual(dt_ms, 40, f"Timestamp delta too long (GetTickCount64 jitter?): {res['dts']}")
-
     def test_adaptive_smoother_prevents_hand_wrist_slingshot_on_fast_swing(self):
         import math
 

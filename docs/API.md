@@ -70,7 +70,7 @@ Offset 0x18 + (JointIndex * 16):
 
 ### 1.1 Canal Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 1.680 Bytes)
 
-Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (25 articulações + orientações em quatérnios) do **Just Dance Legacy Lab / Offline (64-bit)**, consumido exclusivamente pela proxy COM `tools/Legacy20_x64.dll` (`Kinect20.dll!GetDefaultKinectSensor`):
+Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (25 articulações + orientações em quatérnios + UV exato da cabeça) do **Just Dance Legacy 2018 Offline (32-bit)** e **Legacy Lab / Offline (64-bit)**, consumido pelas proxies COM unificadas `tools/Legacy20.dll` (x86) e `tools/Legacy20_x64.dll` (x64) via `Kinect20.dll!GetDefaultKinectSensor`:
 
 - **Identificador (Tag):** `Local\LegacyWebcamKinectBody25`
 - **Tamanho Total:** Exatamente **1.680 bytes** (`32 + 2 × 824`)
@@ -93,7 +93,7 @@ Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (
 
 O jogo Just Dance PC consome a imagem da câmera e a máscara de profundidade do jogador através de canais de memória mapeada do Windows para compor o HUD da dança e a silhueta ("sombrinha") do jogador no canto inferior da tela e na seleção de dançarinos.
 
-O `Kinect10.dll` implementa suporte duplo e busca primeiro o canal **V2 (`JMI2`)**, retrocedendo para o canal **V1 (`JMI1`)** se V2 não existir. O `LegacyPSCam_Sensor` alimenta ambos simultaneamente:
+As proxies `Legacy20.dll` / `Legacy20_x64.dll` buscam primeiro o canal **V2 (`JMI2`)**, retrocedendo para o canal **V1 (`JMI1`)** se V2 não existir. O `LegacyPSCam_Sensor` alimenta ambos simultaneamente:
 
 #### Canal V1: `Local\LegacyWebcamKinectImage` (JMI1)
 - **Identificador (Tag):** `Local\LegacyWebcamKinectImage`
@@ -109,7 +109,7 @@ O `Kinect10.dll` implementa suporte duplo e busca primeiro o canal **V2 (`JMI2`)
 - **Payload 1 — Frame BGRA (1.228.800 bytes):**
   - Matriz de 640x480 pixels em formato `BGRA` (4 bytes por pixel), sempre espelhado horizontalmente após a inferência bruta do MediaPipe para alinhamento 1:1 com o esqueleto 3D Kinect.
 - **Payload 2 — Máscara de Jogador (76.800 bytes):**
-  - Matriz de 320x240 pixels em formato `uint8`. **Atenção:** O `Kinect10.dll` testa estritamente `byte >= 0x40` (64 em decimal) para classificar o pixel como Jogador 1. Pixels do corpo utilizam valor **`255`**; fundo contém valor **`0`**.
+  - Matriz de 320x240 pixels em formato `uint8`. Pixels do corpo utilizam valor **`255`** (`>= 0x40` para compatibilidade com leitores V1); fundo contém valor **`0`**.
 
 #### Canal V2: `Local\LegacyWebcamKinectImageV2` (JMI2)
 - **Identificador (Tag):** `Local\LegacyWebcamKinectImageV2`
@@ -143,7 +143,7 @@ O `Kinect10.dll` implementa suporte duplo e busca primeiro o canal **V2 (`JMI2`)
   - `timestamp_ms` (uint64): Timestamp Unix em milissegundos
 
 > [!NOTE]
-> No modo de rastreamento ao vivo, o campo `enabled` é mantido como `0` (`False`) porque o esqueleto gravado em `JDP1` e `JDP2` já contém o deslocamento lateral $X$ de seleção de dançarino. Ativar `enabled = 1` faria o `Kinect10.dll` somar `coachX` novamente via rotina `0x1020`, duplicando artificialmente o deslocamento lateral do jogador e projetando a cabeça para fora do enquadramento.
+> No modo de rastreamento ao vivo, o campo `enabled` é mantido como `0` (`False`) porque o esqueleto gravado em `JDB2`, `JDP1` e `JDP2` já contém o deslocamento lateral $X$ de seleção de dançarino, evitando duplicar o deslocamento lateral do jogador.
 
 ---
 
@@ -167,7 +167,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
    shared_memory.write(struct.pack('<I', seq))
    shared_memory.flush()
    ```
-2. **Leitura (`Kinect10.dll` no jogo):**
+2. **Leitura (`Legacy20.dll` / `Legacy20_x64.dll` no jogo):**
    - O jogo lê o valor de `seq` no offset 8.
    - Se `seq & 1 == 1` (ímpar), significa que o Python está gravando naquele instante. A DLL descarta a leitura e repete.
    - A DLL copia os 320 bytes para um buffer local.
@@ -178,8 +178,8 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 ## 2. Emulador de Kinect em Memória e Ponte IPC (`sensor.kinect_emulator`)
 
 O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
-- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_k2 = Y_k1 - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p, com pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
-- **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** `tools/Legacy10.dll` (Kinect v1 20 articulações).
+- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_k2 = Y_k1 - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p com enquadramento facial ancorado no UV da cabeça, pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
+- **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** Exclusivamente `tools/Legacy20.dll` (mesma base C++ unificada de `tools/legacy20_src/` compilada em PE32 x86, injetada via IAT e Delay-Import IAT de `Kinect20.dll`).
 - **Modo DualShock 4:** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
 
 ### 2.1 Sincronização de Timer de Alta Resolução (1 ms) no Python
@@ -462,16 +462,15 @@ O pacote `sensor.stereo_matcher` implementa o pipeline óptico de visão estére
 
 ## 11. Emulador de Kinect e PlayStation Move em Memória (`sensor.kinect_emulator`)
 
-O módulo `sensor.kinect_emulator` emula os sensores **Kinect** (`tools/Legacy10.dll` / `tools/Legacy10_x64.dll`) e **PlayStation Move ZCM2** (`tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll`) diretamente na memória RAM do Just Dance Legacy (32-bit) e Legacy Lab / Legacy Lab Offline (64-bit), sem exigir a substituição ou alteração de qualquer arquivo no disco do jogo:
+O módulo `sensor.kinect_emulator` emula os sensores **Kinect v2 / Durango** (`tools/Legacy20.dll` x86 / `tools/Legacy20_x64.dll` x64) e **PlayStation Move ZCM2** (`tools/LegacyMove.dll` / `tools/LegacyMove_x64.dll`) diretamente na memória RAM do Just Dance Legacy 2018 (32-bit) e Legacy Lab / Legacy Lab Offline (64-bit), sem exigir a substituição ou alteração de qualquer arquivo no disco do jogo:
 
-- `KINECT_ORDINALS_ORDER = [16, 5, 6, 21, 22, 9, 17, 26]`: Ordem dos 8 ordinais da API NUI mapeados na tabela IAT / Delay-IAT.
 - `TARGET_PROCESS_NAMES` e `TARGET_PROCESS_ALIASES`: Monitora executáveis 32-bit (`legacy.exe`, `justdance.exe`, `justdance2017.exe`, `legacyoffline.exe`) e 64-bit (`legacy lab.exe`, `legacylab.exe`, `legacylab_offline.exe`, `legacy lab offline.exe`, `legacylaboffline.exe`), ignorando launchers (`legacylab-launcher.exe`).
 - `KinectEmulatorDaemon(cfg=None)`:
   - `start() -> None` / `stop() -> None`: Inicia e encerra a thread daemon de monitoramento de processos (`KinectEmulatorDaemon`).
   - `get_status() -> Dict[str, Any]`: Retorna o estado atual (`enabled`, `running`, `connected`, `game_name`, `pid`, `mode` `"iat_hook_32"` / `"iat_hook_64"` / `"psmove_hook_32"` / `"psmove_hook_64"`, `kinect_hooked`, `psmove_hooked`).
   - `register_status_callback(cb: Callable[[bool, str, int], None]) -> None`: Registra callback acionado ao conectar ou desconectar do processo do jogo.
-  - `_hook_psmove_only(pid, exe_name, is_64bit) -> bool`: Quando `camera_mode == "ds4"`, injeta exclusivamente `LegacyMove.dll` (32-bit) ou `LegacyMove_x64.dll` (64-bit) sem carregar `Legacy10*.dll` nem expor um Kinect fantasma ao jogo.
-  - `_hook_running_game(pid, exe_name)` / `_hook_running_game_64(pid, exe_name)`: Nos modos de câmera, injeta exclusivamente `Legacy10.dll` / `Legacy10_x64.dll` e aplica o patch da IAT/Delay-IAT do Kinect.
+  - `_hook_psmove_only(pid, exe_name, is_64bit) -> bool`: Quando `camera_mode == "ds4"`, injeta exclusivamente `LegacyMove.dll` (32-bit) ou `LegacyMove_x64.dll` (64-bit) sem carregar `Legacy20*.dll` nem expor um Kinect fantasma ao jogo.
+  - `_hook_running_game(pid, exe_name)` / `_hook_running_game_64(pid, exe_name)`: Nos modos de câmera, injeta exclusivamente `Legacy20.dll` (x86) ou `Legacy20_x64.dll` (x64) e aplica o patch na IAT padrão e Delay-Import IAT de `Kinect20.dll` (`GetDefaultKinectSensor`).
   - `_scan_for_game_process() -> Optional[Dict[str, Any]]`: Varre processos ativos em $<0.5\text{ ms}$ via snapshot de kernel `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)`.
   - `_log_diag_once(pid, reason_key, message)`: Registra diagnósticos de injeção sem spam (incluindo detecção de `ERROR_ACCESS_DENIED (5)` quando o jogo roda como Administrador).
 

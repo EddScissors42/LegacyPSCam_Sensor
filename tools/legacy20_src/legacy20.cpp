@@ -1,18 +1,17 @@
 /*
- * Legacy20_x64.dll — 64-bit Native Kinect v2 / Xbox One "Durango" COM Proxy
+ * Legacy20.dll (32-bit x86) / Legacy20_x64.dll (64-bit x64)
+ * Native Kinect v2 / Xbox One "Durango" COM Proxy
  *
  * Bridges Legacy PSCam Sensor's lockless seqlock shared-memory channels:
- *   - Local\LegacyWebcamKinectBody25  (JDB2, 1,680 bytes, 1-2 Players x 25 Joints + 25 Orientations)
+ *   - Local\LegacyWebcamKinectBody25  (JDB2, 1,680 bytes, 1-2 Players x 25 Joints + 25 Orientations + Head UV)
  *   - Local\LegacyWebcamKinectImageV2 (JMI2, 1,305,632 bytes, 640x480 BGRA + 320x240 Player Index Mask)
  *   - Local\LegacyWebcamKinectImage   (JMI1, 1,305,632 bytes, 640x480 BGRA + 320x240 Binary Mask)
  *
  * Implements the official Microsoft Kinect for Windows SDK v2.0 (Kinect20.dll) COM ABI
- * for 64-bit UbiArt titles (Just Dance Legacy Lab / Legacy Lab Offline).
+ * for both 32-bit (Just Dance Legacy Offline 2018) and 64-bit (Legacy Lab / Offline) UbiArt titles.
  *
- * Build (zero external runtime DLLs):
- *   python -m ziglang c++ -target x86_64-windows-gnu -shared -O2 -fno-exceptions -fno-rtti \
- *       legacy20_x64.cpp legacy20_x64.def -o ../Legacy20_x64.dll \
- *       -lole32 -lwinmm
+ * Build both x86 & x64 (zero external runtime DLLs):
+ *   python tools/build_dlls.py
  */
 
 #include "kinect20_abi.h"
