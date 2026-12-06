@@ -91,6 +91,7 @@ LegacyPSCam_Sensor/
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full (Perfil High — embutido offline)
 └── tools/
     ├── build_dlls.py              # Script unificado de compilação C++ (ziglang) e verificação PE/exports (x86 + x64)
+    ├── replay_kinematics.py       # CLI offline de regressão cinemática (30/60 FPS) e análise de session_telemetry.csv
     ├── Legacy20.dll               # DLL proxy Kinect v2 / Durango de 32 bits injetada em memória (Legacy.exe / Legacy 2018)
     ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango de 64 bits injetada em memória (Legacy Lab / Offline)
     ├── legacy20_src/              # Código-fonte C++ unificado, kinect20_abi.h e legacy20.def (Kinect SDK v2.0 x86 + x64)
@@ -263,8 +264,8 @@ flowchart TD
      - Se o usuário trocar de modo com o jogo já aberto, o daemon anexa a DLL correspondente sob demanda.
   3. **Hardening & Diagnóstico:** Staging seguro em `%APPDATA%\LegacyPSCam_Sensor\tools\`, `PAGE_READWRITE`, diagnóstico explícito de `ERROR_ACCESS_DENIED (5)` e exposição de `kinect_hooked` e `psmove_hooked` em `get_status()`.
 
-### 14. `player_slot.py` e `player_reid.py` — Pipeline Multi-Jogador (1P/2P) & Memória Re-ID Anti-Swap
-- **Responsabilidade:** Separação modular entre o estado cinemático/máscara por slot (`player_slot.py`: `PlayerSlotState`, `PlayerFrame`, `MultiPoseFrame`, `compose_player_index_mask`) e o motor de re-identificação/plausibilidade (`player_reid.py`: `AppearanceSignature`, `LongTermIdentityProfile`, `MultiPlayerAssociator`, `is_plausible_human_dancer`, `suppress_duplicate_poses`):
+### 14. `player_slot.py` e `player_reid.py` — Pipeline Multi-Jogador (1P/2P), Memória Re-ID Anti-Swap & Anti-Fantasmas
+- **Responsabilidade:** Separação modular entre o estado cinemático/máscara por slot (`player_slot.py`: `PlayerSlotState`, `PlayerFrame`, `MultiPoseFrame`, `build_durango_body25` com roll real de palma + `HandState`, `compose_player_index_mask`) e o motor de re-identificação/plausibilidade (`player_reid.py`: `AppearanceSignature`, `LongTermIdentityProfile`, `MultiPlayerAssociator`, `StaticBackgroundRejector`, `is_plausible_human_dancer`, `suppress_duplicate_poses`):
   1. **Isolamento de Slots:** Cada dançarino opera seu próprio pipeline desacoplado com `HandAnchorFilter`, `AdaptiveSmoother`, `SkeletonCalibrator`, `CameraSpaceXTracker` e `PersonLockController`.
   2. **Detecção Dinâmica (`num_poses=3` em 2P) com Filtro Anatômico Unificado (`is_plausible_human_dancer`) e Pose NMS (`suppress_duplicate_poses`):** Em modo 2P, o MediaPipe opera com `num_poses=3`. Todos os candidatos passam pela validação anatômica unificada e por supressão de duplicatas baseada em geometria de tronco antes da atribuição de slots, eliminando falsos-positivos e propostas duplicadas.
   3. **Resolução de Inferência Otimizada (640px):** Buffer de inferência pré-redimensionado em 640px de largura, garantindo alta densidade de amostragem e estabilidade nas articulações periféricas (punhos e pés) para ambos os dançarinos.

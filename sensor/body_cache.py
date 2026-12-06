@@ -433,6 +433,8 @@ class SessionBodyCache:
         self.floor_y_norm: Optional[float] = None
         self._room_samples: int = 0
         self._floor_samples: int = 0
+        self._floor_seeded: bool = False
+        self._floor_drift_streak: int = 0
         # Automatic 1P dancer-switch detection state
         self._switch_streak: int = 0
         self.last_switch_detected: bool = False
@@ -458,6 +460,8 @@ class SessionBodyCache:
         self.floor_y_norm = None
         self._room_samples = 0
         self._floor_samples = 0
+        self._floor_seeded = False
+        self._floor_drift_streak = 0
         self._switch_streak = 0
         self.last_switch_detected = False
         self._mono_scale_ref = None
@@ -471,6 +475,22 @@ class SessionBodyCache:
         self._a_pose_prev_wrists = None
         self._appearance_reval_tick = 0
         self.appearance.reset()
+
+    def seed_floor_y(self, floor_y_norm: float) -> bool:
+        """
+        Seeds the initial floor level from fixed-room calibration memory so jumps & squats
+        have a calibrated floor plane from frame 1. Automatically re-adapts if the camera moves.
+        """
+        try:
+            f_val = float(floor_y_norm)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(f_val) or not (0.55 <= f_val <= 0.99):
+            return False
+        self.floor_y_norm = f_val
+        self._floor_seeded = True
+        self._floor_drift_streak = 0
+        return True
 
     @staticmethod
     def _is_in_frame(norm_lm: Any, kinect_idx: int, margin: float) -> bool:
@@ -595,7 +615,17 @@ class SessionBodyCache:
                     mid_y = 0.5 * (ay_l + ay_r)
                     if self.floor_y_norm is None:
                         self.floor_y_norm = mid_y
+                    elif self._floor_seeded and abs(mid_y - self.floor_y_norm) > 0.08:
+                        self._floor_drift_streak += 1
+                        if self._floor_drift_streak >= 10:
+                            # Camera moved physically: discard stale room seed and lock to live floor
+                            self._floor_seeded = False
+                            self._floor_drift_streak = 0
+                            self._floor_samples = 0
+                            self.floor_y_norm = mid_y
                     else:
+                        if self._floor_seeded:
+                            self._floor_drift_streak = 0
                         alpha_f = 0.04 if self._floor_samples < 150 else 0.005
                         self.floor_y_norm = (1.0 - alpha_f) * self.floor_y_norm + alpha_f * mid_y
                     self._floor_samples += 1

@@ -66,7 +66,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes, test_session_and_ps4_backend)
+├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes, test_session_and_ps4_backend, test_tracking_phase5)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -126,6 +126,7 @@ LegacyPSCam_Sensor/
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full model (High preset)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs
     ├── build_dlls.py           # Unified ziglang C++ cross-compiler & PE export verifier (x86 + x64)
+    ├── replay_kinematics.py    # Offline kinematic regression suite (30/60 FPS) & telemetry CSV replay CLI
     ├── Legacy20.dll            # 32-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy 2018 (Legacy.exe)
     ├── Legacy20_x64.dll        # 64-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy Lab / Offline
     ├── legacy20_src/           # Unified C++ source, kinect20_abi.h & legacy20.def for Legacy20.dll & Legacy20_x64.dll

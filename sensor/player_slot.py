@@ -248,10 +248,109 @@ def build_durango_body25(
     tfn = math.sqrt(tfx * tfx + tfy * tfy + tfz * tfz)
     torso_fwd = (tfx / tfn, tfy / tfn, tfz / tfn) if tfn > 1e-4 else (0.0, 0.0, -1.0)
 
+    def _compute_palm_basis_and_state(
+        mp_wrist_idx: int,
+        mp_index_idx: int,
+        mp_pinky_idx: int,
+        mp_thumb_idx: int,
+        side_sign: float,
+        fallback_fwd: Tuple[float, float, float],
+    ) -> Tuple[Tuple[float, float, float], int, int]:
+        """
+        Computes real 3D palm normal (true forearm/palm roll) and Kinect v2 HandState
+        (0=Unknown, 2=Open, 3=Closed, 4=Lasso) + TrackingConfidence (0=Low, 1=High)
+        from MediaPipe hand landmarks (WRIST, INDEX, PINKY, THUMB).
+        """
+        if (
+            world_lm is None
+            or norm_lm is None
+            or len(world_lm) <= mp_thumb_idx
+            or len(norm_lm) <= mp_thumb_idx
+        ):
+            return fallback_fwd, 2, 1
+
+        mw = world_lm[mp_wrist_idx]
+        mi = world_lm[mp_index_idx]
+        mpk = world_lm[mp_pinky_idx]
+        ni_v = min(
+            float(getattr(norm_lm[mp_index_idx], "visibility", 1.0)),
+            float(getattr(norm_lm[mp_index_idx], "presence", 1.0)),
+        )
+        np_v = min(
+            float(getattr(norm_lm[mp_pinky_idx], "visibility", 1.0)),
+            float(getattr(norm_lm[mp_pinky_idx], "presence", 1.0)),
+        )
+        if max(ni_v, np_v) < 0.30:
+            return fallback_fwd, 0, 0
+
+        v_idx = (
+            -(float(mi.x) - float(mw.x)) * scale,
+            -(float(mi.y) - float(mw.y)) * scale,
+            (float(mi.z) - float(mw.z)) * scale * depth_gain,
+        )
+        v_pnk = (
+            -(float(mpk.x) - float(mw.x)) * scale,
+            -(float(mpk.y) - float(mw.y)) * scale,
+            (float(mpk.z) - float(mw.z)) * scale * depth_gain,
+        )
+        d_idx = math.sqrt(v_idx[0] * v_idx[0] + v_idx[1] * v_idx[1] + v_idx[2] * v_idx[2])
+        d_pnk = math.sqrt(v_pnk[0] * v_pnk[0] + v_pnk[1] * v_pnk[1] + v_pnk[2] * v_pnk[2])
+
+        palm_fwd = fallback_fwd
+        if ni_v >= 0.35 and np_v >= 0.35:
+            cx = (v_idx[1] * v_pnk[2] - v_idx[2] * v_pnk[1]) * side_sign
+            cy = (v_idx[2] * v_pnk[0] - v_idx[0] * v_pnk[2]) * side_sign
+            cz = (v_idx[0] * v_pnk[1] - v_idx[1] * v_pnk[0]) * side_sign
+            cn = math.sqrt(cx * cx + cy * cy + cz * cz)
+            if cn > 1e-4:
+                palm_fwd = (cx / cn, cy / cn, cz / cn)
+
+        # Estimate Kinect v2 HandState from finger extension relative to wrist
+        # 2 = HandState_Open, 3 = HandState_Closed, 4 = HandState_Lasso
+        if d_idx < 0.085 and d_pnk < 0.085:
+            h_state = 3
+        elif d_idx >= 0.105 and d_pnk < 0.72 * d_idx:
+            h_state = 4
+        else:
+            h_state = 2
+        h_conf = 1 if min(ni_v, np_v) >= 0.35 else 0
+        return palm_fwd, h_state, h_conf
+
+    def _blend_fwd(
+        a: Tuple[float, float, float], b: Tuple[float, float, float], w_b: float = 0.5
+    ) -> Tuple[float, float, float]:
+        w_a = 1.0 - w_b
+        bx = a[0] * w_a + b[0] * w_b
+        by = a[1] * w_a + b[1] * w_b
+        bz = a[2] * w_a + b[2] * w_b
+        bn = math.sqrt(bx * bx + by * by + bz * bz)
+        if bn < 1e-4:
+            return a
+        return (bx / bn, by / bn, bz / bn)
+
+    palm_fwd_l, hstate_l, hconf_l = _compute_palm_basis_and_state(
+        LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0, torso_fwd
+    )
+    palm_fwd_r, hstate_r, hconf_r = _compute_palm_basis_and_state(
+        RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0, torso_fwd
+    )
+    wrist_fwd_l = _blend_fwd(torso_fwd, palm_fwd_l, 0.5)
+    wrist_fwd_r = _blend_fwd(torso_fwd, palm_fwd_r, 0.5)
+
     orients: List[Tuple[float, float, float, float]] = [(0.0, 0.0, 0.0, 1.0)] * 25
     orients[0] = _bone_orientation_quat(j25[0][:3], j25[1][:3], torso_fwd)
     for child_idx, parent_idx in _DURANGO_BONE_PARENTS.items():
-        orients[child_idx] = _bone_orientation_quat(j25[parent_idx][:3], j25[child_idx][:3], torso_fwd)
+        if child_idx == 6:
+            ref_f = wrist_fwd_l
+        elif child_idx in (7, 21):
+            ref_f = palm_fwd_l
+        elif child_idx == 10:
+            ref_f = wrist_fwd_r
+        elif child_idx in (11, 23):
+            ref_f = palm_fwd_r
+        else:
+            ref_f = torso_fwd
+        orients[child_idx] = _bone_orientation_quat(j25[parent_idx][:3], j25[child_idx][:3], ref_f)
 
     lean_x = max(-1.0, min(1.0, (spine_sh[0] - spine_base[0]) / 0.35))
     lean_y = max(-1.0, min(1.0, (spine_base[2] - spine_sh[2]) / 0.35))
@@ -260,10 +359,10 @@ def build_durango_body25(
         "joints": j25,
         "orientations": orients,
         "lean": (lean_x, lean_y),
-        "hand_left_state": 2,
-        "hand_right_state": 2,
-        "hand_left_conf": 1,
-        "hand_right_conf": 1,
+        "hand_left_state": hstate_l,
+        "hand_right_state": hstate_r,
+        "hand_left_conf": hconf_l,
+        "hand_right_conf": hconf_r,
     }
 
 
@@ -350,6 +449,17 @@ class PlayerSlotState:
         )
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
         self.body_cache = SessionBodyCache()
+        if bool(self.cfg.get("room_memory_enabled", True)):
+            rcache = self.cfg.get("room_calibration_cache")
+            if isinstance(rcache, dict) and rcache:
+                rk = self.cfg.get("_room_key")
+                if not rk:
+                    cmode = str(self.cfg.get("camera_mode", "")).strip().lower()
+                    if cmode:
+                        rk = f"{cmode}:{self.cfg.get('camera_index', 0)}"
+                rentry = rcache.get(rk) if rk else None
+                if isinstance(rentry, dict) and "floor_y_norm" in rentry:
+                    self.body_cache.seed_floor_y(rentry["floor_y_norm"])
         self.wrist_flow = WristOpticalFlowTracker()
         self.arm_ik = ArmTwoBoneIKSolver()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
@@ -496,6 +606,7 @@ class PlayerSlotState:
         other_norm_lm: Any = None,
         is_crowded: bool = False,
         infer_ms_ema: Optional[float] = None,
+        pipeline_latency_ms: Optional[float] = None,
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
@@ -909,6 +1020,11 @@ class PlayerSlotState:
             kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
 
         # 4.1 Smooth anatomical gestures (with learned forearm, palm & foot tether + percussive punch response)
+        eff_measured_lat_ms = (
+            pipeline_latency_ms
+            if (pipeline_latency_ms is not None and bool(self.cfg.get("adaptive_phase_lead_enabled", True)))
+            else None
+        )
         smoothed_kinect = self.smoother.apply(
             kinect_space,
             dt=dt_infer,
@@ -916,6 +1032,7 @@ class PlayerSlotState:
             learned_foot_length=self.body_cache.get_foot_length(),
             learned_forearm_length=self.body_cache.get_bone_length("forearm"),
             a_pose_locked=self.body_cache.a_pose_locked,
+            measured_latency_ms=eff_measured_lat_ms,
         )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection

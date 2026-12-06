@@ -7,6 +7,14 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### Tracking Engine Phase 5 — Async Stereo SGBM, Real Palm Roll/`HandState`, Universal Phase-Lead, Anti-Ghost & Room Memory
+- **Async Stereo SGBM Worker (`sensor/stereo_matcher.py`):** Offloaded steady-state `160×100` `Depth-Gated Silhouette` SGBM refreshes onto a dedicated latest-only daemon worker thread (`< 0.1 ms` on the 60 FPS main loop) with clean teardown in `PoseTracker.close()`.
+- **Durango `JDB2` Real Palm Roll & `HandState` (`sensor/player_slot.py`):** Computed true 3D palm normals from `(WRIST, INDEX, PINKY)` for `Wrist`/`Hand`/`HandTip` quaternions and populated `HandState` (`Open=2`, `Closed=3`, `Lasso=4`, `Unknown=0`) + confidence directly in `JDB2`.
+- **Universal `capture_ts` Phase-Lead (`sensor/pose_tracker.py`, `player_slot.py`, `pose_filters.py`):** Propagated measured capture-to-pose latency (`pipeline_latency_ms`) to enable conservative, jerk- & coherence-gated XY phase-lead at 30 FPS (Webcams & Phone Camera) and latency-adapted lead at 60 FPS without reversal overshoot.
+- **Anti-Reflection / Anti-TV Static Ghost Filter (`sensor/player_reid.py`, `pose_tracker.py`):** Added `StaticBackgroundRejector` to suppress frozen secondary background ghosts (TV/mirror/poster) and optional normalized `exclusion_zones` while strictly preserving a solo stationary P1 in menus.
+- **Fixed Room Calibration Memory (`config_manager.py`, `calibration.py`, `body_cache.py`, `tracking_session.py`):** Persists converged `camera_pitch_deg` and `floor_y_norm` per camera (`room_calibration_cache`) so subsequent sessions start calibrated on frame 1, with automatic drift re-adaptation if the camera is physically moved.
+- **Offline Kinematic Regression Suite (`sensor/telemetry_benchmark.py`, `tools/replay_kinematics.py`):** Added deterministic 4-scenario canonical regression benchmark (30/60 FPS) and real `session_telemetry.csv` kinematic health replay CLI, plus `tests/test_tracking_phase5.py`.
+
 ### Unified Kinect v2 (`Legacy20`) Architecture, CI Hardening & Docs Sanitation
 - **100% `Legacy20` Unification (32-bit + 64-bit):**
   - Dropped legacy Kinect v1 proxy DLLs (`tools/Legacy10.dll`, `tools/Legacy10_x64.dll`, `tools/legacy10_x64_src/`).

@@ -435,12 +435,16 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             f"Para maior estabilidade de FPS na CPU, recomenda-se o perfil 'Balanced' ou 'Performance' (Lite AI)."
         )
 
+    room_key = f"{mode}:{cam_idx}"
+    session_cfg = dict(config)
+    session_cfg["_room_key"] = room_key
+
     try:
         tracker = PoseTracker(
             detection_confidence=det_conf,
             smoothing_alpha=smoothing_alpha,
             target_height_m=target_height,
-            cfg=config,
+            cfg=session_cfg,
             model_variant=pose_model,
             max_players=max_players,
         )
@@ -999,6 +1003,36 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             })
         except Exception:
             pass
+        # Persist fixed-room camera geometry (pitch + floor_y) when converged during a valid session
+        if bool(config.get("room_memory_enabled", True)) and total_frames >= 60:
+            try:
+                p0_slot = tracker.slots[0] if getattr(tracker, "slots", None) else None
+                if p0_slot is not None:
+                    p0_cal = getattr(p0_slot, "calibrator", None)
+                    p0_bc = getattr(p0_slot, "body_cache", None)
+                    save_pitch = (
+                        float(p0_cal.camera_pitch_deg)
+                        if (p0_cal is not None and len(getattr(p0_cal, "_pitch_samples", ())) >= 20)
+                        else None
+                    )
+                    save_floor = (
+                        float(p0_bc.floor_y_norm)
+                        if (
+                            p0_bc is not None
+                            and getattr(p0_bc, "floor_y_norm", None) is not None
+                            and int(getattr(p0_bc, "_floor_samples", 0)) >= 20
+                        )
+                        else None
+                    )
+                    if save_pitch is not None or save_floor is not None:
+                        from sensor.config_manager import ConfigManager
+                        ConfigManager().update_room_calibration(
+                            room_key,
+                            pitch_deg=save_pitch,
+                            floor_y_norm=save_floor,
+                        )
+            except Exception:
+                pass
         if local_kinect_emulator is not None and started_emulator_locally:
             local_kinect_emulator.stop()
         bridge.write_empty()

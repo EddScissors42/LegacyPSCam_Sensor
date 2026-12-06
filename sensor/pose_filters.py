@@ -318,6 +318,7 @@ class AdaptiveSmoother:
         self._dt_ema = None
         self._prev_lead = None
         self._last_effective_lead_sec = 0.0
+        self._last_universal_lead_sec = 0.0
         # Orthonormal local torso/shoulder basis (u_right, u_up, u_back) for yaw-aware arm anchoring
         self._torso_u_right = (1.0, 0.0, 0.0)
         self._torso_u_up = (0.0, 1.0, 0.0)
@@ -365,6 +366,7 @@ class AdaptiveSmoother:
         self._dt_ema = None
         self._prev_lead = None
         self._last_effective_lead_sec = 0.0
+        self._last_universal_lead_sec = 0.0
         self._torso_u_right = (1.0, 0.0, 0.0)
         self._torso_u_up = (0.0, 1.0, 0.0)
         self._torso_u_back = (0.0, 0.0, 1.0)
@@ -1158,6 +1160,7 @@ class AdaptiveSmoother:
         learned_foot_length=None,
         learned_forearm_length=None,
         a_pose_locked: bool = False,
+        measured_latency_ms: Optional[float] = None,
     ):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
@@ -1171,6 +1174,7 @@ class AdaptiveSmoother:
             self._prev_lead = [(0.0, 0.0, 0.0) for _ in joints]
             self._dt_ema = None
             self._last_effective_lead_sec = 0.0
+            self._last_universal_lead_sec = 0.0
             self.last_time = now
             self._update_spin_state(joints, self.REF_DT)
             self._update_torso_frame(joints, self.REF_DT)
@@ -1252,18 +1256,27 @@ class AdaptiveSmoother:
             self._dt_ema = dt_sec
         else:
             self._dt_ema = 0.88 * self._dt_ema + 0.12 * dt_sec
+        fps_scale = max(
+            0.0,
+            min(
+                1.0,
+                (self.LEAD_ZERO_FPS_DT - self._dt_ema) / max(1e-6, self.LEAD_ZERO_FPS_DT - self.LEAD_FULL_FPS_DT),
+            ),
+        )
         if self.latency_lead_sec > 1e-4:
-            fps_scale = max(
-                0.0,
-                min(
-                    1.0,
-                    (self.LEAD_ZERO_FPS_DT - self._dt_ema) / max(1e-6, self.LEAD_ZERO_FPS_DT - self.LEAD_FULL_FPS_DT),
-                ),
-            )
             lead_sec = self.latency_lead_sec * fps_scale
         else:
             lead_sec = 0.0
+        univ_lead_sec = 0.0
+        if measured_latency_ms is not None and measured_latency_ms > 2.0:
+            meas_s = max(0.0, min(0.050, float(measured_latency_ms) / 1000.0))
+            if fps_scale > 0.0 and self.latency_lead_sec > 1e-4:
+                lead_sec = min(0.022, max(lead_sec, 0.70 * meas_s * fps_scale), 0.45 * dt_sec)
+            elif lead_sec < 1e-4:
+                # Universal conservative 30 FPS phase-lead (jerk- & coherence-gated, XY-only, <= 8 ms)
+                univ_lead_sec = min(0.008, 0.35 * meas_s, 0.24 * dt_sec)
         self._last_effective_lead_sec = lead_sec
+        self._last_universal_lead_sec = univ_lead_sec
 
         torso_z = joints[0][2] if len(joints) >= 20 else 2.0
 
@@ -1602,6 +1615,23 @@ class AdaptiveSmoother:
                     if abs(tvz) > self.LEAD_MIN_SPEED_Z and abs(tvel[2]) > 0.12 and (inst_vz * tvel[2]) > 0.0:
                         ramp_z = min(1.0, (abs(tvz) - self.LEAD_MIN_SPEED_Z) / 0.55)
                         target_lz = max(-self.LEAD_MAX_DISP_Z, min(self.LEAD_MAX_DISP_Z, tvz * lead_sec * 0.75 * ramp_z))
+                elif univ_lead_sec > 1e-4 and new_conf >= 0.45:
+                    # Universal capture_ts phase-lead for 30 FPS webcams/phones:
+                    # jerk-gated & strictly coherent XY-only (zero overshoot on stops/reversals, zero Z amplification)
+                    tv_new_xy = math.hypot(tvx, tvy)
+                    inst_xy = math.hypot(inst_vx, inst_vy)
+                    jerk_xy_u = math.hypot((rax_xy - pracc[0]) * inv_dt, (ray_xy - pracc[1]) * inv_dt)
+                    if tv_new_xy > 0.28 and tv_xy_mag > 0.16 and inst_xy > 0.16 and jerk_xy_u < 260.0:
+                        coh_xy = (inst_vx * tvel[0] + inst_vy * tvel[1]) / (inst_xy * tv_xy_mag)
+                        if coh_xy > 0.55:
+                            ramp_xy = min(1.0, (tv_new_xy - 0.28) / 0.55) * min(1.0, (coh_xy - 0.55) / 0.45)
+                            target_lx = tvx * univ_lead_sec * ramp_xy
+                            target_ly = tvy * univ_lead_sec * ramp_xy
+                            l_mag = math.hypot(target_lx, target_ly)
+                            if l_mag > 0.025:
+                                sc_l = 0.025 / l_mag
+                                target_lx *= sc_l
+                                target_ly *= sc_l
                 lx, ly, lz = target_lx, target_ly, target_lz
 
             # Slew-smooth feedforward lead transitions (including fast brake on reversal, smooth decay on stop/low-FPS)

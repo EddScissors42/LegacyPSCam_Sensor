@@ -1075,6 +1075,218 @@ class MultiPlayerAssociator:
         return assignments, is_crowded
 
 
+class _StaticZoneTrack:
+    """Lightweight temporal tracker for a candidate bbox used to identify frozen TV/poster/mirror ghosts."""
+    __slots__ = (
+        "cx",
+        "cy",
+        "bw",
+        "bh",
+        "first_ts",
+        "last_ts",
+        "prev_pts",
+        "motion_ema",
+        "ever_moved",
+        "hits",
+        "is_locked_static",
+    )
+
+    def __init__(self, cx: float, cy: float, bw: float, bh: float, pts: Tuple[Tuple[float, float], ...], now_ts: float):
+        self.cx = cx
+        self.cy = cy
+        self.bw = bw
+        self.bh = bh
+        self.first_ts = now_ts
+        self.last_ts = now_ts
+        self.prev_pts = pts
+        self.motion_ema = 0.0
+        self.ever_moved = False
+        self.hits = 1
+        self.is_locked_static = False
+
+
+class StaticBackgroundRejector:
+    """
+    Skalitz Tracking Engine — Anti-Reflection / Anti-TV / Static Background Ghost Filter (< 0.05 ms/frame).
+
+    Suppresses:
+      1. Any candidate whose torso center falls inside a user-configured normalized `exclusion_zones` box.
+      2. Secondary / extra detections (lower-scored than the primary dancer) whose normalized bbox and
+         shoulder/wrist landmarks remain frozen in place with near-zero motion for >= `lock_duration_s`
+         (e.g., background TV coach, mirror reflection, poster, or mannequin).
+
+    Safety invariant: NEVER suppresses the sole primary candidate (`idx == 0`) via automatic static lock
+    so a real human dancer standing still in the Just Dance menu is never dropped.
+    """
+
+    MAX_TRACKS = 8
+    STALE_TIMEOUT_S = 8.0
+    MATCH_CENTER_TOL = 0.035
+    MATCH_SIZE_TOL = 0.045
+    STATIC_MOTION_THRESH = 0.004
+    HUMAN_MOTION_THRESH = 0.015
+    MIN_STATIC_HITS = 15
+
+    def __init__(self, cfg: Optional[Dict[str, Any]] = None) -> None:
+        self.cfg = cfg if cfg is not None else {}
+        self.tracks: List[_StaticZoneTrack] = []
+        self.last_suppressed_count: int = 0
+
+    def reset(self) -> None:
+        self.tracks.clear()
+        self.last_suppressed_count = 0
+
+    @staticmethod
+    def _parse_exclusion_zones(cfg: Dict[str, Any]) -> List[Tuple[float, float, float, float]]:
+        raw = cfg.get("exclusion_zones", [])
+        if not isinstance(raw, (list, tuple)):
+            return []
+        zones: List[Tuple[float, float, float, float]] = []
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) == 4:
+                try:
+                    x1, y1, x2, y2 = (float(item[0]), float(item[1]), float(item[2]), float(item[3]))
+                    if all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+                        lo_x, hi_x = min(x1, x2), max(x1, x2)
+                        lo_y, hi_y = min(y1, y2), max(y1, y2)
+                        if (hi_x - lo_x) > 0.01 and (hi_y - lo_y) > 0.01:
+                            zones.append((lo_x, lo_y, hi_x, hi_y))
+                except (TypeError, ValueError):
+                    continue
+        return zones
+
+    @staticmethod
+    def _summarize_candidate(norm_lm: Any) -> Optional[Tuple[float, float, float, float, Tuple[Tuple[float, float], ...]]]:
+        if not norm_lm or len(norm_lm) <= RIGHT_HIP:
+            return None
+        sh_l = norm_lm[LEFT_SHOULDER]
+        sh_r = norm_lm[RIGHT_SHOULDER]
+        hp_l = norm_lm[LEFT_HIP]
+        hp_r = norm_lm[RIGHT_HIP]
+        xs = [float(sh_l.x), float(sh_r.x), float(hp_l.x), float(hp_r.x)]
+        ys = [float(sh_l.y), float(sh_r.y), float(hp_l.y), float(hp_r.y)]
+        cx = 0.25 * sum(xs)
+        cy = 0.25 * sum(ys)
+        bw = max(xs) - min(xs)
+        bh = max(ys) - min(ys)
+        pts_list: List[Tuple[float, float]] = [
+            (float(sh_l.x), float(sh_l.y)),
+            (float(sh_r.x), float(sh_r.y)),
+        ]
+        if len(norm_lm) > RIGHT_WRIST:
+            wr_l = norm_lm[LEFT_WRIST]
+            wr_r = norm_lm[RIGHT_WRIST]
+            pts_list.append((float(wr_l.x), float(wr_l.y)))
+            pts_list.append((float(wr_r.x), float(wr_r.y)))
+        return cx, cy, bw, bh, tuple(pts_list)
+
+    def _update_track(
+        self,
+        cx: float,
+        cy: float,
+        bw: float,
+        bh: float,
+        pts: Tuple[Tuple[float, float], ...],
+        now_ts: float,
+        lock_duration_s: float,
+    ) -> _StaticZoneTrack:
+        best_tr: Optional[_StaticZoneTrack] = None
+        best_dist = 999.0
+        for tr in self.tracks:
+            d = math.hypot(cx - tr.cx, cy - tr.cy)
+            if d < self.MATCH_CENTER_TOL and abs(bh - tr.bh) < self.MATCH_SIZE_TOL and d < best_dist:
+                best_dist = d
+                best_tr = tr
+
+        if best_tr is None:
+            tr = _StaticZoneTrack(cx, cy, bw, bh, pts, now_ts)
+            if len(self.tracks) >= self.MAX_TRACKS:
+                self.tracks.sort(key=lambda t: t.last_ts)
+                self.tracks.pop(0)
+            self.tracks.append(tr)
+            return tr
+
+        n_pts = min(len(pts), len(best_tr.prev_pts))
+        if n_pts > 0:
+            step_sum = sum(
+                math.hypot(pts[i][0] - best_tr.prev_pts[i][0], pts[i][1] - best_tr.prev_pts[i][1])
+                for i in range(n_pts)
+            )
+            mean_step = step_sum / float(n_pts)
+        else:
+            mean_step = 0.0
+
+        best_tr.motion_ema = 0.80 * best_tr.motion_ema + 0.20 * mean_step
+        best_tr.cx = 0.85 * best_tr.cx + 0.15 * cx
+        best_tr.cy = 0.85 * best_tr.cy + 0.15 * cy
+        best_tr.bw = 0.85 * best_tr.bw + 0.15 * bw
+        best_tr.bh = 0.85 * best_tr.bh + 0.15 * bh
+        best_tr.prev_pts = pts
+        best_tr.last_ts = now_ts
+        best_tr.hits += 1
+
+        if mean_step > self.HUMAN_MOTION_THRESH or best_tr.motion_ema > (self.STATIC_MOTION_THRESH * 2.0):
+            best_tr.ever_moved = True
+            best_tr.is_locked_static = False
+        elif (
+            not best_tr.ever_moved
+            and best_tr.hits >= self.MIN_STATIC_HITS
+            and (now_ts - best_tr.first_ts) >= lock_duration_s
+            and best_tr.motion_ema < self.STATIC_MOTION_THRESH
+        ):
+            best_tr.is_locked_static = True
+
+        return best_tr
+
+    def filter_candidates(
+        self,
+        candidates: List[Tuple[float, Tuple[Any, Any, Any]]],
+        now_ts: Optional[float] = None,
+        max_players: int = 1,
+    ) -> Tuple[List[Tuple[float, Tuple[Any, Any, Any]]], int]:
+        """
+        Filters sorted `(score, (w_lm, n_lm, seg_obj))` candidates through exclusion zones and
+        secondary static-ghost rejection. Returns `(kept_candidates, suppressed_count)`.
+        """
+        if not candidates or not bool(self.cfg.get("static_ghost_filter_enabled", True)):
+            self.last_suppressed_count = 0
+            return candidates, 0
+
+        now_t = time.perf_counter() if now_ts is None else float(now_ts)
+        self.tracks = [t for t in self.tracks if (now_t - t.last_ts) <= self.STALE_TIMEOUT_S]
+        zones = self._parse_exclusion_zones(self.cfg)
+        lock_duration_s = max(1.0, float(self.cfg.get("static_ghost_lock_s", 3.2)))
+
+        kept: List[Tuple[float, Tuple[Any, Any, Any]]] = []
+        suppressed = 0
+
+        for idx, cand in enumerate(candidates):
+            score, (w_lm, n_lm, seg_obj) = cand
+            summary = self._summarize_candidate(n_lm)
+            if summary is None:
+                kept.append(cand)
+                continue
+            cx, cy, bw, bh, pts = summary
+
+            # 1. Explicit exclusion zones (e.g., background TV or mirror)
+            in_zone = any((zx1 <= cx <= zx2 and zy1 <= cy <= zy2) for zx1, zy1, zx2, zy2 in zones)
+            if in_zone:
+                suppressed += 1
+                continue
+
+            tr = self._update_track(cx, cy, bw, bh, pts, now_t, lock_duration_s)
+
+            # 2. Automatic static ghost rejection ONLY for secondary/extra detections (never drops sole P1)
+            if idx >= 1 and tr.is_locked_static:
+                suppressed += 1
+                continue
+
+            kept.append(cand)
+
+        self.last_suppressed_count = suppressed
+        return kept, suppressed
+
+
 __all__ = [
     "AppearanceSignature",
     "_compare_hist_01",
@@ -1087,4 +1299,5 @@ __all__ = [
     "compute_bbox_iou",
     "LongTermIdentityProfile",
     "MultiPlayerAssociator",
+    "StaticBackgroundRejector",
 ]

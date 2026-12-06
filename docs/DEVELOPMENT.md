@@ -97,7 +97,7 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|
@@ -145,7 +145,7 @@ Para testes unitários focados em módulos específicos, adicione casos `unittes
 
 ---
 
-## 🔨 Compilação Reprodutível das DLLs Proxy C++ (`tools/build_dlls.py`)
+## 🔨 Compilação Reprodutível das DLLs Proxy C++ (`tools/build_dlls.py`) & Benchmark Cinemático (`tools/replay_kinematics.py`)
 
 As 4 DLLs proxy nativas (`Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`) são compiladas de forma reprodutível a partir de `tools/legacy20_src/` e `tools/legacymove_src/` usando `ziglang` (`pip install ziglang`):
 
@@ -155,6 +155,10 @@ python LegacyPSCam_Sensor/tools/build_dlls.py
 
 # Modo verificação de CI (compila em diretório temporário sem sobrescrever tools/*.dll)
 python LegacyPSCam_Sensor/tools/build_dlls.py --check
+
+# Executar suíte offline de regressão cinemática (30/60 FPS) ou analisar um session_telemetry.csv real
+python LegacyPSCam_Sensor/tools/replay_kinematics.py
+python LegacyPSCam_Sensor/tools/replay_kinematics.py --csv "%APPDATA%\LegacyPSCam_Sensor\logs\session_telemetry.csv"
 ```
 
 ---

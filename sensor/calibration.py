@@ -78,6 +78,32 @@ class SkeletonCalibrator:
         self._stereo_limb_hold = {5: 0, 6: 0, 9: 0, 10: 0}          # 0.5s stereo->mono bias hold across plain shirts
         self.camera_pitch_rad = 0.0     # Auto-estimated camera tilt angle (rad) for gravity/floor leveling
         self._pitch_samples = []        # Upright standing pitch buffer (median-filtered, locked after ~40 frames)
+        self._pitch_seeded_from_room = False
+        self._pitch_drift_streak = 0
+        self._seed_room_pitch()
+
+    def _seed_room_pitch(self) -> None:
+        if not bool(self.cfg.get("room_memory_enabled", True)):
+            return
+        cache = self.cfg.get("room_calibration_cache")
+        if not isinstance(cache, dict) or not cache:
+            return
+        rk = self.cfg.get("_room_key")
+        if not rk:
+            cmode = str(self.cfg.get("camera_mode", "")).strip().lower()
+            cidx = self.cfg.get("camera_index", 0)
+            if cmode:
+                rk = f"{cmode}:{cidx}"
+        entry = cache.get(rk) if rk else None
+        if isinstance(entry, dict) and "pitch_deg" in entry:
+            try:
+                p_deg = float(entry["pitch_deg"])
+                if math.isfinite(p_deg) and -25.0 <= p_deg <= 25.0:
+                    self.camera_pitch_rad = max(-0.384, min(0.384, math.radians(p_deg)))
+                    self._pitch_seeded_from_room = True
+                    self._pitch_drift_streak = 0
+            except (TypeError, ValueError):
+                pass
 
     @property
     def camera_pitch_deg(self) -> float:
@@ -98,6 +124,8 @@ class SkeletonCalibrator:
         self._stereo_limb_hold = {5: 0, 6: 0, 9: 0, 10: 0}
         self.camera_pitch_rad = 0.0
         self._pitch_samples = []
+        self._pitch_seeded_from_room = False
+        self._pitch_drift_streak = 0
 
     def observe_camera_pitch(self, joints, stereo_depths=None) -> bool:
         """
@@ -161,6 +189,19 @@ class SkeletonCalibrator:
         if abs(raw_pitch) > 0.454:
             return False
         clamped_pitch = max(-0.384, min(0.384, raw_pitch))
+
+        # Auto-invalidate seeded room pitch if the physical camera was moved (> 4 deg for 10 clean frames)
+        if self._pitch_seeded_from_room:
+            if abs(clamped_pitch - self.camera_pitch_rad) > math.radians(4.0):
+                self._pitch_drift_streak += 1
+                if self._pitch_drift_streak >= 10:
+                    self._pitch_seeded_from_room = False
+                    self._pitch_drift_streak = 0
+                    self._pitch_samples = [clamped_pitch]
+                    self.camera_pitch_rad = clamped_pitch
+                    return True
+            else:
+                self._pitch_drift_streak = 0
 
         if len(self._pitch_samples) < 40:
             self._pitch_samples.append(clamped_pitch)

@@ -69,7 +69,12 @@ DEFAULT_CONFIG = {
     "ds4_permissive_mode": True,
     "ds4_sync_lightbar": True,
     "stereo_mode": "sparse_metric",
-    "emulate_kinect_enabled": True
+    "emulate_kinect_enabled": True,
+    "adaptive_phase_lead_enabled": True,
+    "static_ghost_filter_enabled": True,
+    "exclusion_zones": [],
+    "room_memory_enabled": True,
+    "room_calibration_cache": {}
 }
 
 PRESETS_PSCAM = [
@@ -329,6 +334,56 @@ class ConfigManager:
             if isinstance(default_val, bool) and key in clean and not isinstance(clean[key], bool):
                 clean[key] = bool(clean[key]) if isinstance(clean[key], (int, float)) else default_val
 
+        # Sanitize fixed-room calibration cache (camera_pitch_deg & floor_y_norm per mode:camera_index)
+        if "room_calibration_cache" in clean:
+            raw_cache = clean["room_calibration_cache"]
+            valid_cache: Dict[str, Dict[str, float]] = {}
+            if isinstance(raw_cache, dict):
+                for rk, entry in list(raw_cache.items())[:16]:
+                    if not isinstance(rk, str) or not rk.strip() or not isinstance(entry, dict):
+                        continue
+                    clean_entry: Dict[str, float] = {}
+                    if "pitch_deg" in entry and not isinstance(entry["pitch_deg"], bool):
+                        try:
+                            p_val = float(entry["pitch_deg"])
+                            if p_val == p_val and -25.0 <= p_val <= 25.0:
+                                clean_entry["pitch_deg"] = round(p_val, 3)
+                        except (TypeError, ValueError):
+                            pass
+                    if "floor_y_norm" in entry and not isinstance(entry["floor_y_norm"], bool):
+                        try:
+                            f_val = float(entry["floor_y_norm"])
+                            if f_val == f_val and 0.55 <= f_val <= 0.99:
+                                clean_entry["floor_y_norm"] = round(f_val, 4)
+                        except (TypeError, ValueError):
+                            pass
+                    if clean_entry:
+                        try:
+                            ts_val = float(entry.get("updated_ts", 0.0))
+                            clean_entry["updated_ts"] = ts_val if ts_val == ts_val else 0.0
+                        except (TypeError, ValueError):
+                            clean_entry["updated_ts"] = 0.0
+                        valid_cache[rk.strip()[:48]] = clean_entry
+            clean["room_calibration_cache"] = valid_cache
+
+        # Sanitize optional normalized exclusion zones [[x1, y1, x2, y2], ...]
+        if "exclusion_zones" in clean:
+            raw_zones = clean["exclusion_zones"]
+            valid_zones = []
+            if isinstance(raw_zones, list):
+                for z in raw_zones[:8]:
+                    if isinstance(z, (list, tuple)) and len(z) == 4:
+                        try:
+                            coords = [float(c) for c in z]
+                            if all(c == c and 0.0 <= c <= 1.0 for c in coords):
+                                lo_x, hi_x = min(coords[0], coords[2]), max(coords[0], coords[2])
+                                lo_y, hi_y = min(coords[1], coords[3]), max(coords[1], coords[3])
+                                if (hi_x - lo_x) > 0.01 and (hi_y - lo_y) > 0.01:
+                                    valid_zones.append([round(lo_x, 4), round(lo_y, 4), round(hi_x, 4), round(hi_y, 4)])
+                        except (TypeError, ValueError):
+                            continue
+            clean["exclusion_zones"] = valid_zones
+
         return clean
 
     def apply_cli_overrides(self, overrides: Optional[Dict[str, Any]]) -> None:
@@ -410,6 +465,54 @@ class ConfigManager:
                 self.config["segmentation_mode"] = "fast"
         self.config["tracking_tuning_version"] = 5
         return True
+
+    def update_room_calibration(
+        self,
+        room_key: str,
+        pitch_deg: Optional[float] = None,
+        floor_y_norm: Optional[float] = None,
+    ) -> bool:
+        """
+        Persists fixed-room camera geometry (`camera_pitch_deg` and/or `floor_y_norm`)
+        for `room_key` (e.g., 'pscam:0' or 'webcam:0') so subsequent sessions start calibrated.
+        """
+        if not room_key or not isinstance(room_key, str):
+            return False
+        rk = room_key.strip()[:48]
+        if not rk:
+            return False
+        cache = self.config.get("room_calibration_cache")
+        if not isinstance(cache, dict):
+            cache = {}
+        entry = dict(cache.get(rk, {}))
+        changed = False
+        if pitch_deg is not None:
+            try:
+                p_val = float(pitch_deg)
+                if p_val == p_val and -25.0 <= p_val <= 25.0:
+                    entry["pitch_deg"] = round(p_val, 3)
+                    changed = True
+            except (TypeError, ValueError):
+                pass
+        if floor_y_norm is not None:
+            try:
+                f_val = float(floor_y_norm)
+                if f_val == f_val and 0.55 <= f_val <= 0.99:
+                    entry["floor_y_norm"] = round(f_val, 4)
+                    changed = True
+            except (TypeError, ValueError):
+                pass
+        if not changed:
+            return False
+        import time as _time
+        entry["updated_ts"] = round(_time.time(), 1)
+        cache[rk] = entry
+        # Cap stored room profiles to 16 most recent entries
+        if len(cache) > 16:
+            oldest_key = min(cache.keys(), key=lambda k: float(cache[k].get("updated_ts", 0.0)))
+            cache.pop(oldest_key, None)
+        self.config["room_calibration_cache"] = cache
+        return bool(self.save())
 
     def save(self):
         with self._io_lock:

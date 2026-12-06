@@ -309,3 +309,279 @@ def find_available_benchmarks(logs_dir: str | Path) -> List[Dict[str, Any]]:
     # Sort ready benchmarks first, then alphabetically
     benchmarks.sort(key=lambda b: (not b["is_ready"], b["map_name"]))
     return benchmarks
+
+
+# =============================================================================
+# Offline Kinematic Regression Suite (Skalitz Tracking Engine)
+# =============================================================================
+
+def _make_kinematic_pose(hand_x: float, hand_y: float, hand_z: float) -> List[Tuple[float, float, float, float]]:
+    """Builds a clean 20-joint standing Kinect skeleton with right arm positioned at `(hand_x, hand_y, hand_z)`."""
+    pose: List[Tuple[float, float, float, float]] = [
+        (0.0, 1.00, 2.00, 0.95),   # 0 HipCenter
+        (0.0, 1.24, 2.00, 0.95),   # 1 Spine
+        (0.0, 1.50, 2.00, 0.95),   # 2 ShoulderCenter
+        (0.0, 1.72, 1.98, 0.95),   # 3 Head
+        (-0.20, 1.48, 2.00, 0.95), # 4 ShoulderLeft
+        (-0.24, 1.20, 1.98, 0.95), # 5 ElbowLeft
+        (-0.25, 0.95, 1.96, 0.95), # 6 WristLeft
+        (-0.25, 0.85, 1.96, 0.95), # 7 HandLeft
+        (0.20, 1.48, 2.00, 0.95),  # 8 ShoulderRight
+        (0.24, 1.20, 1.98, 0.95),  # 9 ElbowRight (updated below)
+        (0.25, 0.95, 1.96, 0.95),  # 10 WristRight (updated below)
+        (0.25, 0.85, 1.96, 0.95),  # 11 HandRight (updated below)
+        (-0.10, 0.98, 2.00, 0.95), # 12 HipLeft
+        (-0.10, 0.56, 2.00, 0.95), # 13 KneeLeft
+        (-0.10, 0.14, 2.00, 0.95), # 14 AnkleLeft
+        (-0.10, 0.08, 1.92, 0.95), # 15 FootLeft
+        (0.10, 0.98, 2.00, 0.95),  # 16 HipRight
+        (0.10, 0.56, 2.00, 0.95),  # 17 KneeRight
+        (0.10, 0.14, 2.00, 0.95),  # 18 AnkleRight
+        (0.10, 0.08, 1.92, 0.95),  # 19 FootRight
+    ]
+    sh = pose[8]
+    # Place wrist 10 cm behind hand along shoulder->hand direction, elbow midway (anatomically consistent)
+    vx, vy, vz = hand_x - sh[0], hand_y - sh[1], hand_z - sh[2]
+    dist = max(0.20, math.sqrt(vx * vx + vy * vy + vz * vz))
+    ux, uy, uz = vx / dist, vy / dist, vz / dist
+    wx, wy, wz = hand_x - ux * 0.10, hand_y - uy * 0.10, hand_z - uz * 0.10
+    ex, ey, ez = sh[0] + 0.52 * (wx - sh[0]), sh[1] + 0.52 * (wy - sh[1]) - 0.04, sh[2] + 0.52 * (wz - sh[2])
+    pose[9] = (ex, ey, ez, 0.95)
+    pose[10] = (wx, wy, wz, 0.95)
+    pose[11] = (hand_x, hand_y, hand_z, 0.95)
+    return pose
+
+
+def generate_canonical_scenarios(fps: float = 30.0) -> Dict[str, List[List[Tuple[float, float, float, float]]]]:
+    """
+    Generates 4 deterministic canonical 20-joint dance scenarios for offline kinematic regression testing:
+      1. `still_with_jitter`: resting hand with +/-6mm XY, +/-12mm Z noise + two 1-frame -10cm Z-flips
+      2. `slow_ramp`: continuous 0.32 m/s arm raise + lateral sweep
+      3. `fast_snap`: crisp 2.2 m/s punch followed by dead stop (lag & overshoot test)
+      4. `rapid_reversal`: rhythmic 1.5 Hz back-and-forth swing (sawtooth & continuity test)
+    """
+    import random
+
+    rng = random.Random(2026)
+    f = max(15.0, float(fps))
+    dt = 1.0 / f
+
+    # 1. Still with jitter + 2 isolated 1-frame monocular Z-flips
+    n_still = int(round(4.0 * f))
+    flip_a, flip_b = n_still // 3, (2 * n_still) // 3
+    still_poses = []
+    for k in range(n_still):
+        z_pop = -0.10 if k in (flip_a, flip_b) else 0.0
+        still_poses.append(
+            _make_kinematic_pose(
+                0.28 + rng.gauss(0.0, 0.006),
+                1.05 + rng.gauss(0.0, 0.006),
+                1.82 + rng.gauss(0.0, 0.012) + z_pop,
+            )
+        )
+
+    # 2. Slow continuous ramp (0.32 m/s)
+    n_settle = int(round(0.6 * f))
+    n_ramp = int(round(2.0 * f))
+    n_hold = int(round(0.5 * f))
+    ramp_poses = []
+    for k in range(n_settle + n_ramp + n_hold):
+        if k < n_settle:
+            t_r = 0.0
+        elif k < n_settle + n_ramp:
+            t_r = (k - n_settle) * dt
+        else:
+            t_r = n_ramp * dt
+        ramp_poses.append(_make_kinematic_pose(0.24 + 0.22 * t_r, 0.95 + 0.23 * t_r, 1.85))
+
+    # 3. Fast snap punch (+0.52m in 0.24s) followed by dead stop
+    n_pre = int(round(0.5 * f))
+    n_punch = max(4, int(round(0.24 * f)))
+    n_stop = int(round(0.8 * f))
+    snap_poses = []
+    for k in range(n_pre + n_punch + n_stop):
+        if k < n_pre:
+            frac = 0.0
+        elif k < n_pre + n_punch:
+            frac = (k - n_pre + 1) / float(n_punch)
+        else:
+            frac = 1.0
+        snap_poses.append(_make_kinematic_pose(0.22 + 0.52 * frac, 1.28, 1.82))
+
+    # 4. Rapid rhythmic reversal (1.5 Hz sinusoid, +/-0.28m)
+    n_rev = int(round(2.5 * f))
+    rev_poses = []
+    for k in range(n_pre + n_rev):
+        t_s = max(0.0, (k - n_pre) * dt)
+        hx = 0.35 + 0.28 * math.sin(2.0 * math.pi * 1.5 * t_s)
+        hy = 1.25 + 0.08 * math.cos(2.0 * math.pi * 1.5 * t_s)
+        rev_poses.append(_make_kinematic_pose(hx, hy, 1.84))
+
+    return {
+        "still_with_jitter": still_poses,
+        "slow_ramp": ramp_poses,
+        "fast_snap": snap_poses,
+        "rapid_reversal": rev_poses,
+    }
+
+
+def evaluate_smoother_on_scenario(
+    poses: List[List[Tuple[float, float, float, float]]],
+    dt: float,
+    smoother_kwargs: Optional[Dict[str, Any]] = None,
+    measured_latency_ms: Optional[float] = None,
+    scenario_name: str = "",
+) -> Dict[str, Any]:
+    """
+    Replays a 20-joint pose sequence through `AdaptiveSmoother` and returns objective
+    kinematic health metrics (`still_jitter_mm`, `max_accel_g`, `p95_accel_g`,
+    `false_spike_count`, `snap_lag_ms`, `stop_overshoot_mm`, `passed`).
+    """
+    from sensor.pose_filters import AdaptiveSmoother
+
+    kw = dict(smoother_kwargs or {})
+    sm = AdaptiveSmoother(**kw)
+    raw_hand = []
+    out_hand = []
+    for p in poses:
+        out = sm.apply(p, dt=dt, measured_latency_ms=measured_latency_ms)
+        raw_hand.append(p[11][:3])
+        out_hand.append(out[11][:3])
+
+    raw_arr = np.asarray(raw_hand, dtype=np.float64)
+    out_arr = np.asarray(out_hand, dtype=np.float64)
+    # Evaluate G-force acceleration at 30 Hz game-scoring cadence (matching Legacy20's 30.000 Hz pacer)
+    stride = max(1, int(round((1.0 / max(1e-6, dt)) / 30.0)))
+    game_arr = out_arr[::stride]
+    game_dt = dt * stride
+    vel = np.diff(game_arr, axis=0) / max(1e-6, game_dt)
+    acc = np.diff(vel, axis=0) / max(1e-6, game_dt) / 9.81 if len(vel) >= 2 else np.zeros((1, 3), dtype=np.float64)
+    acc_mag = np.linalg.norm(acc, axis=1)
+
+    warmup = min(10, max(1, len(out_arr) // 6))
+    xy_std_m = float(np.mean(np.std(out_arr[warmup:, :2], axis=0))) if len(out_arr) > warmup else 0.0
+    still_jitter_mm = round(xy_std_m * 1000.0, 2)
+    max_accel_g = round(float(np.max(acc_mag)) if len(acc_mag) else 0.0, 2)
+    p95_accel_g = round(float(np.percentile(acc_mag, 95)) if len(acc_mag) else 0.0, 2)
+    false_spike_count = int(np.sum(acc_mag > 12.0))
+
+    # Measure 80% excursion phase lag & stop overshoot (meaningful on ramp / snap)
+    x0 = float(raw_arr[0, 0])
+    x_end = float(raw_arr[-1, 0])
+    dx_total = x_end - x0
+    snap_lag_ms = 0.0
+    stop_overshoot_mm = 0.0
+    if abs(dx_total) > 0.15:
+        thresh = x0 + 0.80 * dx_total
+        if dx_total > 0:
+            raw_cross = np.where(raw_arr[:, 0] >= thresh)[0]
+            out_cross = np.where(out_arr[:, 0] >= thresh)[0]
+            stop_overshoot_mm = round(max(0.0, float(np.max(out_arr[:, 0]) - x_end)) * 1000.0, 2)
+        else:
+            raw_cross = np.where(raw_arr[:, 0] <= thresh)[0]
+            out_cross = np.where(out_arr[:, 0] <= thresh)[0]
+            stop_overshoot_mm = round(max(0.0, float(x_end - np.min(out_arr[:, 0]))) * 1000.0, 2)
+        if len(raw_cross) > 0 and len(out_cross) > 0:
+            snap_lag_ms = round((int(out_cross[0]) - int(raw_cross[0])) * dt * 1000.0, 1)
+
+    passed = True
+    if scenario_name == "still_with_jitter":
+        passed = (still_jitter_mm <= 4.5) and (p95_accel_g <= 1.2) and (false_spike_count == 0)
+    elif scenario_name == "slow_ramp":
+        passed = (false_spike_count == 0) and (max_accel_g <= 6.0)
+    elif scenario_name == "fast_snap":
+        passed = (snap_lag_ms <= 75.0) and (stop_overshoot_mm <= 35.0)
+    elif scenario_name == "rapid_reversal":
+        passed = (max_accel_g <= 18.0) and (p95_accel_g <= 8.5)
+
+    return {
+        "scenario": scenario_name or "custom",
+        "fps": round(1.0 / max(1e-6, dt), 1),
+        "frames": len(poses),
+        "still_jitter_mm": still_jitter_mm,
+        "max_accel_g": max_accel_g,
+        "p95_accel_g": p95_accel_g,
+        "false_spike_count": false_spike_count,
+        "snap_lag_ms": snap_lag_ms,
+        "stop_overshoot_mm": stop_overshoot_mm,
+        "passed": bool(passed),
+    }
+
+
+def run_kinematic_regression_suite(
+    fps_list: Tuple[float, ...] = (30.0, 60.0),
+    smoother_kwargs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Runs all 4 canonical kinematic regression scenarios across the requested frame rates
+    (default 30 FPS Webcam/Phone with universal phase-lead & 60 FPS PS4 Camera).
+    """
+    results: List[Dict[str, Any]] = []
+    for fps in fps_list:
+        dt = 1.0 / float(fps)
+        scenarios = generate_canonical_scenarios(fps=fps)
+        base_kw = {"base_alpha": 0.75, "alpha_fast": 0.92, "latency_lead_ms": 14.0 if fps >= 50.0 else 0.0}
+        if smoother_kwargs:
+            base_kw.update(smoother_kwargs)
+        meas_lat = 12.0 if fps >= 50.0 else 16.0
+        for name, seq in scenarios.items():
+            res = evaluate_smoother_on_scenario(
+                seq,
+                dt=dt,
+                smoother_kwargs=base_kw,
+                measured_latency_ms=meas_lat,
+                scenario_name=name,
+            )
+            results.append(res)
+    return {
+        "all_passed": all(r["passed"] for r in results),
+        "results": results,
+    }
+
+
+def replay_telemetry_csv_kinematics(file_path: str | Path) -> Dict[str, Any]:
+    """
+    Evaluates kinematic health metrics on a real recorded `session_telemetry.csv`:
+    effective FPS, G-force percentiles (P50/P95/P99/Peak), spurious spike rate (>12G),
+    and resting-frame stability (`still_p95_g`).
+    """
+    parsed = parse_telemetry_csv(file_path)
+    mag = parsed["mag_g"]
+    spd = parsed["speed"]
+
+    p50_g = float(np.percentile(mag, 50)) if len(mag) else 0.0
+    p95_g = float(np.percentile(mag, 95)) if len(mag) else 0.0
+    p99_g = float(np.percentile(mag, 99)) if len(mag) else 0.0
+    peak_g = float(np.max(mag)) if len(mag) else 0.0
+    spike_frames = int(np.sum(mag > 12.0))
+
+    still_mask = spd < 0.15
+    still_count = int(np.sum(still_mask))
+    still_frac_pct = round(100.0 * still_count / max(1, len(mag)), 1)
+    still_p95_g = round(float(np.percentile(mag[still_mask], 95)) if still_count >= 5 else p50_g, 3)
+
+    if spike_frames == 0 and still_p95_g <= 1.8 and parsed["sample_rate_hz"] >= 28.0:
+        grade = "EXCELLENT"
+    elif spike_frames <= 3 and still_p95_g <= 2.6:
+        grade = "GOOD"
+    elif spike_frames <= 12:
+        grade = "FAIR"
+    else:
+        grade = "NOISY"
+
+    return {
+        "file_name": parsed["file_name"],
+        "source": parsed["source"],
+        "map_name": parsed["map_name"],
+        "sample_count": parsed["sample_count"],
+        "duration_s": parsed["duration_s"],
+        "sample_rate_hz": parsed["sample_rate_hz"],
+        "p50_g": round(p50_g, 3),
+        "p95_g": round(p95_g, 3),
+        "p99_g": round(p99_g, 3),
+        "peak_g": round(peak_g, 3),
+        "spike_frames_over_12g": spike_frames,
+        "still_fraction_pct": still_frac_pct,
+        "still_p95_g": still_p95_g,
+        "health_grade": grade,
+    }

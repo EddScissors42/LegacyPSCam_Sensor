@@ -5,6 +5,7 @@ and lazy dense depth map generation (StereoSGBM at 160x100 / 320x200)
 for the PlayStation 4 Camera (dual OmniVision OV9713 sensors + OV580 ISP bridge).
 """
 import math
+import threading
 from typing import Dict, Optional, Tuple
 import cv2
 import numpy as np
@@ -210,10 +211,18 @@ class StereoDepthEngine:
         self._morph_kernel = np.ones((5, 5), np.uint8)
         self._morph_kernel_3x3 = np.ones((3, 3), np.uint8)
         self._lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.03)
-        # Cadenced confirmed-background depth mask cache (15 Hz amortized -> ~0.6 ms/frame)
+        # Cadenced confirmed-background depth mask cache (10 Hz async worker -> < 0.1 ms on 60 FPS main loop)
         self._bg_mask_cache: Optional[np.ndarray] = None
         self._bg_mask_tick: int = 0
         self._bg_mask_ref_z: Optional[float] = None
+        self._bg_lock = threading.Lock()
+        self._bg_event = threading.Event()
+        self._bg_done_event = threading.Event()
+        self._bg_done_event.set()
+        self._bg_stop = threading.Event()
+        self._bg_pending_job: Optional[tuple] = None
+        self._bg_worker_thread: Optional[threading.Thread] = None
+        self._bg_worker_completed: int = 0
 
     def _get_sgbm(self):
         if self._sgbm is None:
@@ -250,9 +259,72 @@ class StereoDepthEngine:
     def reset_calibration(self) -> None:
         """Resets the learned vertical epipolar offset and depth mask cache."""
         self.vertical_offset_px = 0.0
-        self._bg_mask_cache = None
-        self._bg_mask_tick = 0
-        self._bg_mask_ref_z = None
+        with self._bg_lock:
+            self._bg_mask_cache = None
+            self._bg_mask_tick = 0
+            self._bg_mask_ref_z = None
+            self._bg_pending_job = None
+
+    def close(self) -> None:
+        """Cleanly stops the background SGBM worker thread (if started)."""
+        self._bg_stop.set()
+        self._bg_event.set()
+        worker = self._bg_worker_thread
+        if worker is not None and worker.is_alive():
+            try:
+                worker.join(timeout=0.5)
+            except Exception:
+                pass
+        self._bg_worker_thread = None
+
+    def _ensure_bg_worker(self) -> None:
+        if self._bg_worker_thread is not None and self._bg_worker_thread.is_alive():
+            return
+        self._bg_stop.clear()
+        self._bg_worker_thread = threading.Thread(
+            target=self._bg_worker_loop,
+            name="SkalitzStereoSGBMWorker",
+            daemon=True,
+        )
+        self._bg_worker_thread.start()
+
+    def _bg_worker_loop(self) -> None:
+        while not self._bg_stop.is_set():
+            self._bg_event.wait(timeout=0.25)
+            self._bg_event.clear()
+            if self._bg_stop.is_set():
+                break
+            with self._bg_lock:
+                job = self._bg_pending_job
+                self._bg_pending_job = None
+            if job is None:
+                continue
+            try:
+                mono_l, mono_r, pz, fx_small, target_w, target_h, margin_m, align_to_right = job
+                bg_mask = self._compute_bg_mask_from_small(
+                    mono_l,
+                    mono_r,
+                    pz=pz,
+                    fx_small=fx_small,
+                    target_w=target_w,
+                    target_h=target_h,
+                    margin_m=margin_m,
+                    align_to_right=align_to_right,
+                )
+                with self._bg_lock:
+                    self._bg_mask_cache = bg_mask
+                    self._bg_mask_ref_z = pz
+                    self._bg_worker_completed += 1
+            except Exception:
+                pass
+            finally:
+                with self._bg_lock:
+                    if self._bg_pending_job is None:
+                        self._bg_done_event.set()
+
+    def wait_bg_worker(self, timeout: float = 0.5) -> bool:
+        """Waits for any in-flight async SGBM job to finish (useful for deterministic tests)."""
+        return bool(self._bg_done_event.wait(timeout=max(0.01, float(timeout))))
 
     def triangulate_sparse_joints(
         self,
@@ -576,6 +648,44 @@ class StereoDepthEngine:
 
         return bg_mask
 
+    def _compute_bg_mask_from_small(
+        self,
+        mono_l: np.ndarray,
+        mono_r: np.ndarray,
+        pz: float,
+        fx_small: float,
+        target_w: int,
+        target_h: int,
+        margin_m: float,
+        align_to_right: bool,
+    ) -> np.ndarray:
+        inter_h, inter_w = mono_l.shape[:2]
+        min_z = max(0.55, pz - margin_m)
+        max_z = min(4.20, pz + margin_m)
+
+        disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
+        disp = disp16.astype(np.float32) / 16.0
+        valid_disp = disp > 1.0
+        depth_m = np.zeros_like(disp)
+        depth_m[valid_disp] = (fx_small * self.baseline_m) / disp[valid_disp]
+
+        is_bg = valid_disp & ((depth_m > max_z) | (depth_m < min_z))
+        if align_to_right:
+            bg_mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
+            y_idx, x_l_idx = np.where(is_bg)
+            if len(y_idx) > 0:
+                x_r_idx = np.clip(x_l_idx - disp[is_bg].astype(int), 0, inter_w - 1)
+                bg_mask[y_idx, x_r_idx] = 255
+        else:
+            bg_mask = is_bg.astype(np.uint8) * 255
+
+        # Clean isolated SGBM noise speckles and smooth edges before upscaling (prevents blocky cutouts)
+        bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        if (inter_w, inter_h) != (target_w, target_h):
+            bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+            bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
+        return bg_mask
+
     def compute_confirmed_background_mask_cached(
         self,
         rect_left: np.ndarray,
@@ -586,57 +696,72 @@ class StereoDepthEngine:
         margin_m: float = 0.65,
         cadence: int = 6,
         align_to_right: bool = True,
+        async_mode: bool = True,
     ) -> Optional[np.ndarray]:
         """
-        Cadenced Depth-Gated Background Mask for PlayStation 4 Camera (10 Hz @ 60 FPS -> ~0.35 ms avg, < 2.5 ms peak).
-        Uses a lightweight 160x100 StereoSGBM pass every `cadence` frames (or when player_z shifts > 0.25m),
-        returning the cached 320x240 mask on intermediate ticks so 60 FPS pacing never stutters.
+        Cadenced Depth-Gated Background Mask for PlayStation 4 Camera (10 Hz @ 60 FPS).
+        Uses a lightweight 160x100 StereoSGBM pass every `cadence` frames (or when player_z shifts > 0.25m).
+        After cold-start initialization, subsequent SGBM refreshes run on a dedicated daemon worker thread
+        (latest-only 1-slot queue on 16 KB downsampled mono views), keeping the 60 FPS main loop < 0.1 ms.
         """
         pz = float(max(0.85, min(3.80, player_z_m)))
         step = max(1, int(cadence))
-        z_shifted = self._bg_mask_ref_z is None or abs(pz - self._bg_mask_ref_z) > 0.25
+        with self._bg_lock:
+            cached = self._bg_mask_cache
+            ref_z = self._bg_mask_ref_z
+            tick = self._bg_mask_tick
+            self._bg_mask_tick = tick + 1
+
+        z_shifted = ref_z is None or abs(pz - ref_z) > 0.25
         need_refresh = (
-            self._bg_mask_cache is None
-            or self._bg_mask_cache.shape[:2] != (target_h, target_w)
-            or (self._bg_mask_tick % step == 0)
+            cached is None
+            or cached.shape[:2] != (target_h, target_w)
+            or (tick % step == 0)
             or z_shifted
         )
-        self._bg_mask_tick += 1
         if need_refresh:
-            min_z = max(0.55, pz - margin_m)
-            max_z = min(4.20, pz + margin_m)
             inter_w, inter_h = 160, 100
             small_l = cv2.resize(rect_left, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
             small_r = cv2.resize(rect_right, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
-            mono_l = small_l[:, :, 1] if small_l.ndim == 3 else small_l
-            mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
-
-            disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
-            disp = disp16.astype(np.float32) / 16.0
+            mono_l = np.ascontiguousarray(small_l[:, :, 1] if small_l.ndim == 3 else small_l)
+            mono_r = np.ascontiguousarray(small_r[:, :, 1] if small_r.ndim == 3 else small_r)
             fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
-            valid_disp = disp > 1.0
-            depth_m = np.zeros_like(disp)
-            depth_m[valid_disp] = (fx_small * self.baseline_m) / disp[valid_disp]
 
-            is_bg = valid_disp & ((depth_m > max_z) | (depth_m < min_z))
-            if align_to_right:
-                bg_mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
-                y_idx, x_l_idx = np.where(is_bg)
-                if len(y_idx) > 0:
-                    x_r_idx = np.clip(x_l_idx - disp[is_bg].astype(int), 0, inter_w - 1)
-                    bg_mask[y_idx, x_r_idx] = 255
-            else:
-                bg_mask = is_bg.astype(np.uint8) * 255
+            # Run synchronously on cold first frame (or when async_mode=False) so caller gets immediate mask;
+            # all subsequent steady-state refreshes execute off the 60 FPS hot thread.
+            if (not async_mode) or (cached is None) or (cached.shape[:2] != (target_h, target_w)):
+                bg_mask = self._compute_bg_mask_from_small(
+                    mono_l,
+                    mono_r,
+                    pz=pz,
+                    fx_small=fx_small,
+                    target_w=target_w,
+                    target_h=target_h,
+                    margin_m=margin_m,
+                    align_to_right=align_to_right,
+                )
+                with self._bg_lock:
+                    self._bg_mask_cache = bg_mask
+                    self._bg_mask_ref_z = pz
+                return bg_mask
 
-            # Clean isolated SGBM noise speckles and smooth edges before upscaling (prevents blocky cutouts)
-            bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel)
-            if (inter_w, inter_h) != (target_w, target_h):
-                bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-                bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
+            self._ensure_bg_worker()
+            with self._bg_lock:
+                self._bg_pending_job = (
+                    mono_l,
+                    mono_r,
+                    pz,
+                    fx_small,
+                    target_w,
+                    target_h,
+                    margin_m,
+                    align_to_right,
+                )
+                self._bg_done_event.clear()
+            self._bg_event.set()
+            return cached
 
-            self._bg_mask_cache = bg_mask
-            self._bg_mask_ref_z = pz
-        return self._bg_mask_cache
+        return cached
 
     def rescue_occluded_arm_depth(
         self,

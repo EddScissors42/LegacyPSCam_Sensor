@@ -71,6 +71,7 @@ from sensor.player_slot import (
     explain_plausibility_rejection,
     suppress_duplicate_poses,
 )
+from sensor.player_reid import StaticBackgroundRejector
 from sensor.session_logger import get_session_logger
 from sensor.model_manager import ModelManager, MODEL_FILENAMES
 
@@ -177,6 +178,7 @@ class PoseTracker:
             for i in range(2)
         ]
         self.associator = MultiPlayerAssociator(max_players=self.max_players)
+        self.static_rejector = StaticBackgroundRejector(cfg=self.cfg)
         self.face_ptz = FaceFollowPTZ(cfg=self.cfg)
         self.stereo_mode = str(self.cfg.get("stereo_mode", STEREO_MODE_SPARSE_METRIC)).strip().lower()
         self.stereo_engine = StereoDepthEngine(baseline_m=PS4_STEREO_BASELINE_M)
@@ -187,6 +189,7 @@ class PoseTracker:
         self.last_timestamp_ms = 0
         self.last_infer_perf = None
         self._last_capture_ts = None
+        self._pipeline_latency_ms_ema: Optional[float] = None
         self._infer_bgr = None
         self._infer_rgb = None
         self._low_light_lut: Optional[np.ndarray] = None
@@ -314,6 +317,7 @@ class PoseTracker:
         if cfg is not None:
             self.cfg.update(cfg)
             self.face_ptz.cfg = self.cfg
+            self.static_rejector.cfg = self.cfg
             if self._apply_quality_settings(self.cfg):
                 reinit_needed = True
             if "stereo_mode" in self.cfg:
@@ -352,6 +356,7 @@ class PoseTracker:
         for slot in self.slots:
             slot.reset(reset_identity=True)
         self.associator.reset()
+        self.static_rejector.reset()
         self.face_ptz.reset()
         self.stereo_engine.reset_calibration()
 
@@ -774,6 +779,19 @@ class PoseTracker:
                     interval_s=3.0,
                 )
 
+        if len(candidates) > 0:
+            candidates, static_suppressed = self.static_rejector.filter_candidates(
+                candidates, max_players=self.max_players
+            )
+            if static_suppressed > 0:
+                get_session_logger().log_throttled(
+                    "static_ghost_suppressed",
+                    "INFO",
+                    "TRACKING",
+                    f"StaticBackgroundRejector suppressed {static_suppressed} static/excluded background ghost(s).",
+                    interval_s=4.0,
+                )
+
         # In 1P mode take top 1; in 2P mode pass ALL NMS-filtered candidates to MultiPlayerAssociator
         valid_dets = [c[1] for c in (candidates[:1] if self.max_players == 1 else candidates)]
         return valid_dets, raw_pose_count, norm_list, seg_list
@@ -887,6 +905,8 @@ class PoseTracker:
                     primary_eye=primary_eye,
                     other_norm_lm=other_nlm,
                     is_crowded=is_crowded,
+                    infer_ms_ema=self._infer_ms_ema,
+                    pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 )
             else:
                 was_active = slot.identity_profile.active
@@ -934,6 +954,12 @@ class PoseTracker:
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
 
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
+        if capture_ts is not None:
+            raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
+            if self._pipeline_latency_ms_ema is None:
+                self._pipeline_latency_ms_ema = raw_lat_ms
+            else:
+                self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
         valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
             result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_empty_room
         )
@@ -971,6 +997,7 @@ class PoseTracker:
                 sample_bgr=sample_bgr,
                 primary_eye=primary_eye,
                 infer_ms_ema=self._infer_ms_ema,
+                pipeline_latency_ms=self._pipeline_latency_ms_ema,
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:
@@ -1030,6 +1057,11 @@ class PoseTracker:
         return True, p0.kinect_joints, p0.pixel_joints, p0.body_mask
 
     def close(self):
+        if getattr(self, "stereo_engine", None) is not None:
+            try:
+                self.stereo_engine.close()
+            except Exception:
+                pass
         if self.detector:
             try:
                 self.detector.close()

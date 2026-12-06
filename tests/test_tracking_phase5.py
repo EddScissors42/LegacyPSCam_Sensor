@@ -1,0 +1,335 @@
+"""
+Phase 5 Unit Tests — Skalitz Tracking Engine upgrades:
+  1. Async StereoSGBM background worker (non-blocking 60 FPS + clean shutdown)
+  2. Durango JDB2 real palm roll quaternions & HandState (Open/Closed/Lasso/Unknown)
+  3. Universal capture_ts phase-lead at 30 FPS (smooth lead, zero reversal overshoot)
+  4. StaticBackgroundRejector (anti-TV/reflection ghost filter + exclusion zones + solo P1 protection)
+  5. Fixed room calibration memory (ConfigManager sanitization, seeding & auto-readaptation on camera move)
+  6. Offline kinematic regression suite & CSV telemetry replay
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+class _LM:
+    __slots__ = ("x", "y", "z", "visibility", "presence")
+
+    def __init__(self, x: float, y: float, z: float = 0.0, visibility: float = 0.95, presence: float = 0.95):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.visibility = visibility
+        self.presence = presence
+
+
+def _make_norm_lm(cx: float = 0.5, cy: float = 0.5, bw: float = 0.16, bh: float = 0.36, wrist_dx: float = 0.0):
+    lms = [_LM(cx, cy - bh * 0.6) for _ in range(33)]
+    lms[11] = _LM(cx - bw * 0.5, cy - bh * 0.5)  # LEFT_SHOULDER
+    lms[12] = _LM(cx + bw * 0.5, cy - bh * 0.5)  # RIGHT_SHOULDER
+    lms[15] = _LM(cx - bw * 0.65 + wrist_dx, cy)  # LEFT_WRIST
+    lms[16] = _LM(cx + bw * 0.65 + wrist_dx, cy)  # RIGHT_WRIST
+    lms[23] = _LM(cx - bw * 0.35, cy + bh * 0.5)  # LEFT_HIP
+    lms[24] = _LM(cx + bw * 0.35, cy + bh * 0.5)  # RIGHT_HIP
+    lms[27] = _LM(cx - bw * 0.30, min(0.96, cy + bh * 1.1))  # LEFT_ANKLE
+    lms[28] = _LM(cx + bw * 0.30, min(0.96, cy + bh * 1.1))  # RIGHT_ANKLE
+    return lms
+
+
+def _make_world_and_norm_hand(idx_vec, pnk_vec, th_vec, vis: float = 0.95):
+    """Builds 33 world & norm landmarks with controlled right/left hand vectors from wrist."""
+    world = [_LM(0.0, 0.0, 0.0) for _ in range(33)]
+    norm = [_LM(0.5, 0.5, 0.0, vis, vis) for _ in range(33)]
+    # Left wrist=15, pinky=17, index=19, thumb=21
+    world[15] = _LM(0.25, 0.0, 0.0)
+    world[19] = _LM(0.25 + idx_vec[0], idx_vec[1], idx_vec[2])
+    world[17] = _LM(0.25 + pnk_vec[0], pnk_vec[1], pnk_vec[2])
+    world[21] = _LM(0.25 + th_vec[0], th_vec[1], th_vec[2])
+    # Right wrist=16, pinky=18, index=20, thumb=22
+    world[16] = _LM(-0.25, 0.0, 0.0)
+    world[20] = _LM(-0.25 - idx_vec[0], idx_vec[1], idx_vec[2])
+    world[18] = _LM(-0.25 - pnk_vec[0], pnk_vec[1], pnk_vec[2])
+    world[22] = _LM(-0.25 - th_vec[0], th_vec[1], th_vec[2])
+    return world, norm
+
+
+def _make_neutral_j20():
+    from sensor.telemetry_benchmark import _make_kinematic_pose
+
+    return _make_kinematic_pose(0.28, 1.00, 1.88)
+
+
+class TestAsyncSGBMWorker(unittest.TestCase):
+    def test_async_sgbm_worker_offloads_refreshes_and_closes_cleanly(self):
+        from sensor.stereo_matcher import StereoDepthEngine
+
+        eng = StereoDepthEngine()
+        try:
+            rng = np.random.default_rng(7)
+            tex = rng.integers(0, 255, size=(200, 320, 3), dtype=np.uint8)
+            # Cold first call populates cache immediately
+            bg1 = eng.compute_confirmed_background_mask_cached(tex, tex, player_z_m=2.0, cadence=1, async_mode=True)
+            self.assertIsNotNone(bg1)
+            self.assertEqual(bg1.shape, (240, 320))
+            self.assertEqual(eng._bg_worker_completed, 0)
+
+            # Steady-state refresh runs on dedicated async daemon worker
+            bg2 = eng.compute_confirmed_background_mask_cached(tex, tex, player_z_m=2.1, cadence=1, async_mode=True)
+            self.assertIsNotNone(bg2)
+            self.assertTrue(eng.wait_bg_worker(timeout=2.0))
+            self.assertGreaterEqual(eng._bg_worker_completed, 1)
+            self.assertIsNotNone(eng._bg_worker_thread)
+            self.assertTrue(eng._bg_worker_thread.is_alive())
+        finally:
+            eng.close()
+
+        self.assertIsNone(eng._bg_worker_thread)
+
+
+class TestDurangoPalmRollAndHandState(unittest.TestCase):
+    def test_palm_roll_rotates_hand_quaternion(self):
+        from sensor.player_slot import build_durango_body25
+
+        j20 = _make_neutral_j20()
+        # Flat palm facing forward vs palm rolled 90 deg around forearm axis
+        w_flat, n_flat = _make_world_and_norm_hand(
+            idx_vec=(0.03, 0.12, 0.0),
+            pnk_vec=(-0.04, 0.11, 0.0),
+            th_vec=(0.06, 0.05, 0.0),
+        )
+        w_roll, n_roll = _make_world_and_norm_hand(
+            idx_vec=(0.0, 0.12, 0.04),
+            pnk_vec=(0.0, 0.11, -0.04),
+            th_vec=(0.0, 0.05, 0.06),
+        )
+        b_flat = build_durango_body25(j20, world_lm=w_flat, norm_lm=n_flat, scale=1.0)
+        b_roll = build_durango_body25(j20, world_lm=w_roll, norm_lm=n_roll, scale=1.0)
+
+        q1 = b_flat["orientations"][11]
+        q2 = b_roll["orientations"][11]
+        # Both must be unit quaternions and differ substantially due to real palm roll
+        self.assertAlmostEqual(sum(c * c for c in q1), 1.0, places=4)
+        self.assertAlmostEqual(sum(c * c for c in q2), 1.0, places=4)
+        dot = abs(sum(a * b for a, b in zip(q1, q2)))
+        angle_deg = math.degrees(2.0 * math.acos(min(1.0, dot)))
+        self.assertGreater(angle_deg, 30.0, f"Expected substantial palm roll change, got {angle_deg:.1f} deg")
+
+    def test_hand_state_open_closed_lasso_and_unknown(self):
+        from sensor.player_slot import build_durango_body25
+
+        j20 = _make_neutral_j20()
+        # Open (long index & pinky)
+        w_open, n_open = _make_world_and_norm_hand((0.03, 0.12, 0.0), (-0.03, 0.11, 0.0), (0.06, 0.05, 0.0))
+        b_open = build_durango_body25(j20, world_lm=w_open, norm_lm=n_open, scale=1.0)
+        self.assertEqual(b_open["hand_right_state"], 2)
+        self.assertEqual(b_open["hand_right_conf"], 1)
+
+        # Closed fist (compact index & pinky < 8.5 cm)
+        w_closed, n_closed = _make_world_and_norm_hand((0.02, 0.055, 0.0), (-0.02, 0.05, 0.0), (0.03, 0.03, 0.0))
+        b_closed = build_durango_body25(j20, world_lm=w_closed, norm_lm=n_closed, scale=1.0)
+        self.assertEqual(b_closed["hand_right_state"], 3)
+
+        # Lasso (extended index >= 10.5cm, curled pinky < 72% of index)
+        w_lasso, n_lasso = _make_world_and_norm_hand((0.02, 0.13, 0.0), (-0.02, 0.06, 0.0), (0.04, 0.04, 0.0))
+        b_lasso = build_durango_body25(j20, world_lm=w_lasso, norm_lm=n_lasso, scale=1.0)
+        self.assertEqual(b_lasso["hand_right_state"], 4)
+
+        # Occluded fingers -> Unknown (0), Low confidence (0)
+        w_occ, n_occ = _make_world_and_norm_hand((0.02, 0.12, 0.0), (-0.02, 0.11, 0.0), (0.04, 0.04, 0.0), vis=0.10)
+        b_occ = build_durango_body25(j20, world_lm=w_occ, norm_lm=n_occ, scale=1.0)
+        self.assertEqual(b_occ["hand_right_state"], 0)
+        self.assertEqual(b_occ["hand_right_conf"], 0)
+
+
+class TestUniversalPhaseLead(unittest.TestCase):
+    def test_30fps_universal_phase_lead_advances_smooth_ramp_without_stop_overshoot(self):
+        from sensor.pose_filters import AdaptiveSmoother
+        from sensor.telemetry_benchmark import _make_kinematic_pose
+
+        dt = 1.0 / 30.0
+        sm_base = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+        sm_univ = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
+
+        out_base = []
+        out_univ = []
+        # 10 frames settle + 25 frames coherent 0.9 m/s sweep + 20 frames dead stop
+        for k in range(55):
+            if k < 10:
+                x = 0.25
+            elif k < 35:
+                x = 0.25 + (k - 10) * dt * 0.90
+            else:
+                x = 0.25 + 25 * dt * 0.90
+            p = _make_kinematic_pose(x, 1.20, 1.85)
+            out_base.append(sm_base.apply(p, dt=dt)[11][0])
+            out_univ.append(sm_univ.apply(p, dt=dt, measured_latency_ms=20.0)[11][0])
+
+        # High-FPS lead stays 0 at 30 FPS (backwards-compatible), universal lead is active
+        self.assertAlmostEqual(sm_univ._last_effective_lead_sec, 0.0, delta=1e-6)
+        self.assertGreater(sm_univ._last_universal_lead_sec, 0.004)
+        # During coherent mid-sweep (frame 28), universal lead should reduce phase lag vs base
+        self.assertGreater(out_univ[28], out_base[28] + 0.002)
+        # After dead stop (frames 35..54), stop overshoot must remain tightly bounded (< 20 mm)
+        target_end = 0.25 + 25 * dt * 0.90
+        overshoot_mm = max(0.0, max(out_univ[35:]) - target_end) * 1000.0
+        self.assertLess(overshoot_mm, 20.0, f"Unexpected stop overshoot: {overshoot_mm:.2f} mm")
+
+
+class TestStaticBackgroundRejector(unittest.TestCase):
+    def test_suppresses_frozen_secondary_ghost_but_never_drops_sole_p1(self):
+        from sensor.player_reid import StaticBackgroundRejector
+
+        rej = StaticBackgroundRejector({"static_ghost_filter_enabled": True, "static_ghost_lock_s": 1.5})
+
+        # 1. Moving P1 (idx=0) + completely frozen background TV ghost (idx=1) over 2.2 seconds
+        suppressed_total = 0
+        last_kept = []
+        for k in range(30):
+            t = k * 0.08
+            p1_lm = _make_norm_lm(cx=0.40 + 0.06 * math.sin(k * 0.5), cy=0.52, wrist_dx=0.05 * math.cos(k * 0.7))
+            tv_lm = _make_norm_lm(cx=0.82, cy=0.38, bw=0.10, bh=0.24, wrist_dx=0.0)
+            cands = [(4.0, (None, p1_lm, None)), (2.0, (None, tv_lm, None))]
+            last_kept, sup = rej.filter_candidates(cands, now_ts=t, max_players=2)
+            suppressed_total += sup
+
+        self.assertGreater(suppressed_total, 0, "Frozen secondary TV ghost should be suppressed")
+        self.assertEqual(len(last_kept), 1, "Only the real moving P1 should survive after ghost lock")
+
+        # 2. Solo P1 standing completely still in menu for 5 seconds must NEVER be dropped
+        rej.reset()
+        for k in range(40):
+            t = 10.0 + k * 0.15
+            still_p1 = _make_norm_lm(cx=0.50, cy=0.50, wrist_dx=0.0)
+            kept, sup = rej.filter_candidates([(3.5, (None, still_p1, None))], now_ts=t, max_players=1)
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(sup, 0)
+
+    def test_exclusion_zones_reject_immediately(self):
+        from sensor.player_reid import StaticBackgroundRejector
+
+        rej = StaticBackgroundRejector({
+            "static_ghost_filter_enabled": True,
+            "exclusion_zones": [[0.75, 0.0, 1.0, 0.60]],
+        })
+        p1_lm = _make_norm_lm(cx=0.45, cy=0.50)
+        tv_lm = _make_norm_lm(cx=0.88, cy=0.35)
+        kept, sup = rej.filter_candidates([(4.0, (None, p1_lm, None)), (3.0, (None, tv_lm, None))], now_ts=1.0)
+        self.assertEqual(sup, 1)
+        self.assertEqual(len(kept), 1)
+
+
+class TestFixedRoomMemory(unittest.TestCase):
+    def test_config_sanitizes_room_calibration_and_exclusion_zones(self):
+        from sensor.config_manager import ConfigManager
+
+        clean = ConfigManager._sanitize_loaded_config({
+            "room_calibration_cache": {
+                "pscam:0": {"pitch_deg": 7.5, "floor_y_norm": 0.87, "updated_ts": 100.0},
+                "bad_cam": {"pitch_deg": 99.0, "floor_y_norm": 0.12},
+            },
+            "exclusion_zones": [[0.8, 0.1, 0.95, 0.5], [1.5, 0.0, 2.0, 1.0], "invalid"],
+        })
+        self.assertIn("pscam:0", clean["room_calibration_cache"])
+        self.assertNotIn("bad_cam", clean["room_calibration_cache"])
+        self.assertAlmostEqual(clean["room_calibration_cache"]["pscam:0"]["pitch_deg"], 7.5, places=2)
+        self.assertEqual(len(clean["exclusion_zones"]), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cm = ConfigManager(config_path=Path(tmp) / "config.json")
+            ok = cm.update_room_calibration("pscam:0", pitch_deg=6.25, floor_y_norm=0.89)
+            self.assertTrue(ok)
+            cm2 = ConfigManager(config_path=Path(tmp) / "config.json")
+            cm2.load()
+            entry = cm2.config["room_calibration_cache"]["pscam:0"]
+            self.assertAlmostEqual(entry["pitch_deg"], 6.25, places=2)
+            self.assertAlmostEqual(entry["floor_y_norm"], 0.89, places=3)
+
+    def test_calibrator_and_body_cache_seed_and_readapt_on_camera_move(self):
+        from sensor.body_cache import SessionBodyCache
+        from sensor.calibration import SkeletonCalibrator
+
+        cfg = {
+            "room_memory_enabled": True,
+            "_room_key": "pscam:0",
+            "room_calibration_cache": {
+                "pscam:0": {"pitch_deg": 10.0, "floor_y_norm": 0.90, "updated_ts": 1.0},
+            },
+        }
+        cal = SkeletonCalibrator(cfg=cfg)
+        self.assertTrue(cal._pitch_seeded_from_room)
+        self.assertAlmostEqual(cal.camera_pitch_deg, 10.0, places=2)
+
+        # Feed 12 upright level (0 deg pitch) frames -> stale 10 deg seed must auto-invalidate
+        upright_0deg = _make_neutral_j20()
+        # Make shoulders & ankles have identical Z (0 deg camera pitch)
+        upright_0deg[2] = (0.0, -0.50, 2.00, 0.95)
+        upright_0deg[0] = (0.0, 0.00, 2.00, 0.95)
+        upright_0deg[3] = (0.0, -0.72, 2.00, 0.95)
+        upright_0deg[4] = (-0.20, -0.50, 2.00, 0.95)
+        upright_0deg[8] = (0.20, -0.50, 2.00, 0.95)
+        upright_0deg[14] = (-0.10, 0.50, 2.00, 0.95)
+        upright_0deg[18] = (0.10, 0.50, 2.00, 0.95)
+        for _ in range(12):
+            cal.observe_camera_pitch(upright_0deg)
+        self.assertFalse(cal._pitch_seeded_from_room)
+        self.assertLess(abs(cal.camera_pitch_deg), 2.0)
+
+        # Body cache floor seed + auto-readapt when camera moves (ankles now at 0.72 instead of 0.90)
+        bc = SessionBodyCache()
+        self.assertTrue(bc.seed_floor_y(0.90))
+        self.assertAlmostEqual(bc.floor_y_norm, 0.90, places=3)
+        moved_norm = _make_norm_lm(cx=0.5, cy=0.40, bh=0.28)
+        moved_norm[27] = _LM(0.45, 0.72)
+        moved_norm[28] = _LM(0.55, 0.72)
+        j20 = _make_neutral_j20()
+        for _ in range(12):
+            bc.observe(j20, moved_norm)
+        self.assertFalse(bc._floor_seeded)
+        self.assertAlmostEqual(bc.floor_y_norm, 0.72, delta=0.03)
+
+
+class TestOfflineKinematicRegression(unittest.TestCase):
+    def test_canonical_regression_suite_passes_30_and_60_fps(self):
+        from sensor.telemetry_benchmark import run_kinematic_regression_suite
+
+        suite = run_kinematic_regression_suite(fps_list=(30.0, 60.0))
+        self.assertTrue(suite["all_passed"], f"Regression failed: {suite['results']}")
+        self.assertEqual(len(suite["results"]), 8)
+
+    def test_replay_telemetry_csv_kinematics_on_temp_csv(self):
+        from sensor.telemetry_benchmark import replay_telemetry_csv_kinematics
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "session_telemetry.csv"
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["timestamp_ms", "ax", "ay", "az", "speed_mps", "source", "song_name"])
+                for k in range(120):
+                    ts = 1000 + k * 33  # ~30.3 Hz
+                    spd = 0.05 if k < 60 else 1.2
+                    ax = 0.02 if k < 60 else 0.8 * math.sin(k * 0.3)
+                    ay = 1.00 if k < 60 else 1.2 + 0.5 * math.cos(k * 0.3)
+                    az = 0.01
+                    w.writerow([ts, f"{ax:.4f}", f"{ay:.4f}", f"{az:.4f}", f"{spd:.3f}", "camera", "TestSong"])
+
+            rep = replay_telemetry_csv_kinematics(csv_path)
+            self.assertEqual(rep["sample_count"], 120)
+            self.assertEqual(rep["spike_frames_over_12g"], 0)
+            self.assertEqual(rep["health_grade"], "EXCELLENT")
+            self.assertGreater(rep["still_fraction_pct"], 40.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
