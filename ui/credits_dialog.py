@@ -135,23 +135,6 @@ class CreditsInfoPage(QWidget):
                 padding: 8px 12px;
                 font-size: 12px;
             }}
-            QPushButton#btnCreditsBack {{
-                background-color: {PALETTE['bg_card']};
-                color: {PALETTE['ps_blue']};
-                border: 1px solid {PALETTE['input_border']};
-                border-radius: 10px;
-                font-family: '{font_heading}';
-                font-size: 17px;
-                font-weight: 700;
-                padding: 0px 0px 2px 0px;
-            }}
-            QPushButton#btnCreditsBack:hover {{
-                background-color: {PALETTE['ps_blue_tint']};
-                border-color: {PALETTE['ps_blue']};
-            }}
-            QPushButton#btnCreditsBack:pressed {{
-                background-color: {PALETTE['blue_pastel_hover']};
-            }}
             """
         )
         self._build_ui()
@@ -316,14 +299,18 @@ class CreditsInfoPage(QWidget):
         scroll.setWidget(scroll_host)
         outer.addWidget(scroll, 1)
 
-        # Bottom-left clean rounded-square '<' Back button (matching UI secondary buttons)
+        # Bottom-left clean rounded-square '<' Back button (matching Open Logs Folder btn_secondary style)
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 4, 0, 0)
         self.btn_back = QPushButton("<", self)
-        self.btn_back.setObjectName("btnCreditsBack")
-        self.btn_back.setFixedSize(40, 40)
+        self.btn_back.setProperty("class", "btn_secondary")
+        self.btn_back.setFixedSize(38, 38)
         self.btn_back.setToolTip("Back")
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back.setStyleSheet(
+            "QPushButton { background-color: rgba(255, 255, 255, 0.80); padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }"
+            "QPushButton:hover { background-color: rgba(240, 244, 252, 0.92); }"
+        )
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
         footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
