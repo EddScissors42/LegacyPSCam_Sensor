@@ -82,7 +82,7 @@ class ExperimentalPage(QWidget):
         header_box.addWidget(self.lbl_hero_title)
 
         self.lbl_hero_sub = QLabel(
-            "Early features and interface customizations. You can toggle any option on or off anytime.",
+            "Early features and upcoming additions to try out. You can toggle any option on or off anytime.",
             col_widget,
         )
         self.lbl_hero_sub.setWordWrap(True)
@@ -120,7 +120,7 @@ class ExperimentalPage(QWidget):
 
         self.dark_mode_block = SettingBlock(
             "Dark Mode",
-            "Switch the entire application to a dark PlayStation-inspired theme for dim rooms and night sessions.",
+            "Switch the entire application to a dark theme UI",
             object_name="darkModeBlock",
             font_heading=self.font_heading,
             font_body=self.font_body,
