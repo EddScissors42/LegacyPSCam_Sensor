@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import csv
 import math
-import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -283,19 +282,18 @@ def find_available_benchmarks(logs_dir: str | Path) -> List[Dict[str, Any]]:
     csv_files = list(p.glob("*.csv"))
     groups: Dict[str, Dict[str, Path]] = {}
 
+    pattern = re.compile(r"^(.+?)_(camera|ds4|vphone)(?:_.*)?$", re.IGNORECASE)
     for f in csv_files:
-        name_lower = f.stem.lower()
-        parts = f.stem.split("_")
-        if len(parts) >= 2:
-            map_name = parts[0]
-            tag = parts[1].lower()
-            if tag in ("camera", "ds4", "vphone"):
-                resolved_tag = "camera" if tag in ("camera", "vphone") else "ds4"
-                if map_name not in groups:
-                    groups[map_name] = {}
-                # Keep latest file per tag
-                if resolved_tag not in groups[map_name] or f.stat().st_mtime > groups[map_name][resolved_tag].stat().st_mtime:
-                    groups[map_name][resolved_tag] = f
+        m = pattern.match(f.stem)
+        if m:
+            map_name = m.group(1)
+            tag = m.group(2).lower()
+            resolved_tag = "camera" if tag in ("camera", "vphone") else "ds4"
+            if map_name not in groups:
+                groups[map_name] = {}
+            # Keep latest file per tag
+            if resolved_tag not in groups[map_name] or f.stat().st_mtime > groups[map_name][resolved_tag].stat().st_mtime:
+                groups[map_name][resolved_tag] = f
 
     benchmarks = []
     for map_name, data in groups.items():

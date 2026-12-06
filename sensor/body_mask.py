@@ -1,5 +1,5 @@
 """
-Anatomical Body Silhouette Mask & 2D Kinect Joint Projection.
+Skalitz Tracking Engine — Anatomical Body Silhouette Mask & 2D Joint Projection.
 Pure geometric utilities decoupled from MediaPipe runtime state so they can be
 tested independently and reused across 1P/2P tracking pipelines at 60 FPS.
 """

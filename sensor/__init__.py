@@ -15,10 +15,14 @@ except Exception:
 
 from .camera_manager import CameraManager, LatestFrameCamera, FrameBusReader
 from .pose_filters import (
-    HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
+    HandAnchorFilter, AdaptiveSmoother,
+    KINECT_CONNECTIONS, avg, lerp
+)
+from .calibration import (
+    SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
-    FaceFollowPTZ, KINECT_CONNECTIONS, avg, lerp
+    FaceFollowPTZ,
 )
 from .person_lock import (
     InertialCoastingFilter,

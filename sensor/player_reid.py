@@ -1,6 +1,5 @@
 """
-Multi-Player Re-Identification (Anti-Swap Identity Memory), Plausibility Filtering,
-and Pose-Level Duplicate Suppression (NMS) for Legacy PSCam Sensor.
+Skalitz Tracking Engine — Multi-Player Re-Identification (Anti-Swap Memory) & Pose NMS.
 
 Extracted from `sensor/player_slot.py` for modularity while keeping
 100% backwards-compatible re-exports in `sensor/player_slot.py`.

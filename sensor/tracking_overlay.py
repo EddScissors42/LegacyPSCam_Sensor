@@ -153,6 +153,29 @@ def compute_letterbox_rect(
     return vx, vy, vw, vh
 
 
+_PILL_MASK_CACHE: Dict[Tuple[int, int, int], np.ndarray] = {}
+_PILL_MASK_CACHE_MAX = 64
+
+
+def _get_rounded_pill_mask(rw: int, rh: int, r: int) -> np.ndarray:
+    """Returns a cached 8-bit rounded-rectangle mask for (rw, rh, r) to avoid per-frame allocations."""
+    key = (rw, rh, r)
+    mask = _PILL_MASK_CACHE.get(key)
+    if mask is not None:
+        return mask
+    mask = np.zeros((rh, rw), dtype=np.uint8)
+    cv2.rectangle(mask, (r, 0), (rw - r, rh), 255, -1)
+    cv2.rectangle(mask, (0, r), (rw, rh - r), 255, -1)
+    cv2.circle(mask, (r, r), r, 255, -1)
+    cv2.circle(mask, (rw - r, r), r, 255, -1)
+    cv2.circle(mask, (r, rh - r), r, 255, -1)
+    cv2.circle(mask, (rw - r, rh - r), r, 255, -1)
+    if len(_PILL_MASK_CACHE) >= _PILL_MASK_CACHE_MAX:
+        _PILL_MASK_CACHE.pop(next(iter(_PILL_MASK_CACHE)))
+    _PILL_MASK_CACHE[key] = mask
+    return mask
+
+
 def draw_rounded_glass_pill(
     frame: np.ndarray,
     x: int,
@@ -176,18 +199,11 @@ def draw_rounded_glass_pill(
     roi = frame[y0:y1, x0:x1]
     r = min(radius, rw // 2, rh // 2)
 
-    # Local mask generation in tight ROI bounding box (< 0.05ms)
-    mask = np.zeros((rh, rw), dtype=np.uint8)
-    cv2.rectangle(mask, (r, 0), (rw - r, rh), 255, -1)
-    cv2.rectangle(mask, (0, r), (rw, rh - r), 255, -1)
-    cv2.circle(mask, (r, r), r, 255, -1)
-    cv2.circle(mask, (rw - r, r), r, 255, -1)
-    cv2.circle(mask, (r, rh - r), r, 255, -1)
-    cv2.circle(mask, (rw - r, rh - r), r, 255, -1)
-
-    bg = np.full((rh, rw, 3), bg_color, dtype=np.uint8)
+    mask = _get_rounded_pill_mask(rw, rh, r)
+    bg = np.empty((rh, rw, 3), dtype=np.uint8)
+    bg[:] = bg_color
     blended = cv2.addWeighted(bg, alpha, roi, 1.0 - alpha, 0)
-    np.copyto(roi, blended, where=(mask[:, :, None] == 255))
+    cv2.copyTo(blended, mask, roi)
 
     if border_color:
         cv2.line(roi, (r, 0), (rw - r, 0), border_color, border_thickness, cv2.LINE_AA)
@@ -707,7 +723,8 @@ class TrackingOverlay:
             # Legacy binary mask (255) -> draw as Player 1 (Blue)
             return self.draw_player_silhouette(frame, player_index_mask, color=COLOR_P1_SILHOUETTE, alpha=alpha)
 
-        for slot_idx in (0, 1):
+        active_slots = (0,) if max_val < 2 else (0, 1)
+        for slot_idx in active_slots:
             p_idx = slot_idx + 1
             p_mask = ((player_index_mask == p_idx).astype(np.uint8)) * 255
             if np.any(p_mask):
@@ -869,7 +886,7 @@ class TrackingOverlay:
                 px = max(10, min(fw - pill_w - 10, hx - pill_w // 2))
                 py = max(10, hy - r - 38) if hy - r - 38 > 10 else hy + r + 10
                 draw_rounded_glass_pill(frame, px, py, pill_w, pill_h, radius=8, bg_color=(10, 24, 16), alpha=0.85, border_color=COLOR_STATUS_OK)
-                cv2.putText(frame, f"{p_tag}ENTER SENT! \u2713", (px + 16, py + 21), cv2.FONT_HERSHEY_DUPLEX, 0.44, COLOR_STATUS_OK, 1, cv2.LINE_AA)
+                cv2.putText(frame, f"{p_tag}ENTER SENT! OK", (px + 16, py + 21), cv2.FONT_HERSHEY_DUPLEX, 0.44, COLOR_STATUS_OK, 1, cv2.LINE_AA)
             else:
                 # Radial progress ring with glowing tip
                 draw_rounded_glass_pill(frame, hx - r - 6, hy - r - 6, (r + 6) * 2, (r + 6) * 2, radius=r + 6, bg_color=(15, 18, 24), alpha=0.62, border_color=(50, 60, 75))
@@ -899,7 +916,7 @@ class TrackingOverlay:
             py = max(68, fh - 64)
             if feedback_active:
                 draw_rounded_glass_pill(frame, px, py, pill_w, pill_h, radius=10, bg_color=(10, 25, 18), alpha=0.85, border_color=COLOR_STATUS_OK)
-                cv2.putText(frame, f"{p_tag}ENTER COMMAND SENT! \u2713", (px + 36, py + 25), cv2.FONT_HERSHEY_DUPLEX, 0.52, COLOR_STATUS_OK, 1, cv2.LINE_AA)
+                cv2.putText(frame, f"{p_tag}ENTER COMMAND SENT! OK", (px + 36, py + 25), cv2.FONT_HERSHEY_DUPLEX, 0.52, COLOR_STATUS_OK, 1, cv2.LINE_AA)
             else:
                 draw_rounded_glass_pill(frame, px, py, pill_w, pill_h, radius=10, bg_color=(18, 22, 30), alpha=0.85, border_color=(0, 235, 255))
                 pct = int(progress * 100)
@@ -1184,7 +1201,7 @@ class TrackingOverlay:
         bot_y = max(60, fh - bot_h - 12)
         draw_rounded_glass_pill(frame, bot_x, bot_y, bot_w, bot_h, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.78, border_color=COLOR_GLASS_BORDER)
 
-        controls_text = "[C] Calibrate  •  [H] HUD  •  [P] PiP  •  [Q/ESC] Exit"
+        controls_text = "[C] Calibrate  |  [H] HUD  |  [P] PiP  |  [Q/ESC] Exit"
         t_sz = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)[0]
         tx = bot_x + (bot_w - t_sz[0]) // 2
         cv2.putText(frame, controls_text, (tx, bot_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (225, 230, 240), 1, cv2.LINE_AA)
@@ -1270,7 +1287,7 @@ class TrackingOverlay:
         # =====================================================================
         if is_connected and not imu_frozen:
             status_text = "CONTROLLER ACTIVE"
-            status_sub = f"Ready to Dance • Sens {sens:.2f}x"
+            status_sub = f"Ready to Dance | Sens {sens:.2f}x"
             badge_color = COLOR_STATUS_OK
         elif is_connected and imu_frozen:
             status_text = "SENSOR IMU FROZEN"
@@ -1317,7 +1334,7 @@ class TrackingOverlay:
             cv2.circle(frame, (orb_x, orb_y), 9, (255, 255, 255), 1, cv2.LINE_AA)
 
             cv2.putText(frame, "LEGACY PSCAM SENSOR", (left_x + 36, left_y + 20), cv2.FONT_HERSHEY_DUPLEX, 0.44, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-            c_tag = f"{controller_name.upper()} [{conn_type.upper()}] • {hand.upper()} HAND"
+            c_tag = f"{controller_name.upper()} [{conn_type.upper()}] | {hand.upper()} HAND"
             if len(c_tag) > 32 and left_w < 280:
                 c_tag = c_tag[:30] + ".."
             cv2.putText(frame, c_tag, (left_x + 36, left_y + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.34, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
@@ -1431,7 +1448,7 @@ class TrackingOverlay:
                 radius=10, bg_color=COLOR_GLASS_BG, alpha=0.78, border_color=COLOR_GLASS_BORDER
             )
 
-            controls_text = "[Q/ESC] Exit  •  [R] Reconnect  •  [H] Cycle HUD"
+            controls_text = "[Q/ESC] Exit  |  [R] Reconnect  |  [H] Cycle HUD"
             t_sz = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.38, 1)[0]
             tx = bot_x + (bot_w - t_sz[0]) // 2
             cv2.putText(frame, controls_text, (tx, bot_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (225, 230, 240), 1, cv2.LINE_AA)
@@ -1446,7 +1463,7 @@ class TrackingOverlay:
             frame, map_x, map_y, map_w, map_h,
             radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=COLOR_GLASS_BORDER
         )
-        m_text = "PS MOVE ZCM2  •  R2: Trigger  •  X/R1: Move  •  O: Back  •  Opt: Start"
+        m_text = "PS MOVE ZCM2  |  R2: Trigger  |  X/R1: Move  |  O: Back  |  Opt: Start"
         mt_sz = cv2.getTextSize(m_text, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)[0]
         cv2.putText(frame, m_text, (map_x + (map_w - mt_sz[0]) // 2, map_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.34, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
 

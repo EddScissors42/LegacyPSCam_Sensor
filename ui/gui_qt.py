@@ -1,14 +1,14 @@
 """
 Modern PlayStation-Themed Qt 6 User Interface for Legacy PSCam Sensor.
 Features:
-- Crisp White & Iconic PlayStation Blue (#00439C) aesthetic matching the original design.
+- Crisp White & PlayStation Blue (#0052B4) aesthetic.
 - Custom Typography:
   * 'Kanit' for the brand title ("Legacy PSCam Sensor")
   * 'National Park' for headings, navigation tabs, card titles, and interactive controls
   * 'Inter Tight' for body text, status diagnostics, descriptions, and metadata
 - High-resolution supersampled Pillow icons converted directly to QPixmap.
 - Modular architecture: window shell and lifecycle live here, page trees live in
-  `ui/pages.py`, stylesheets in `ui/styles.py`, event/readout handlers in `ui/mixins/`,
+  `ui/pages/`, stylesheets in `ui/styles.py`, event/readout handlers in `ui/mixins/`,
   and hardware/session coordination in `ui/controllers/`.
 """
 import math
@@ -41,7 +41,9 @@ from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor
 from ui.theme import (
     PALETTE, CALIB_PRESETS,
     FONT_TITLE, FONT_HEADING, FONT_BODY,
-    load_custom_fonts_qt
+    load_custom_fonts_qt,
+    is_festive_holiday_season,
+    build_light_palette,
 )
 from ui.widgets import (
     pil_to_qpixmap,
@@ -233,7 +235,6 @@ class LegacySensorQtGUI(
 ):
     """Modern Crisp-White & PlayStation Blue primary window in Qt 6."""
     cameras_refreshed_signal = Signal(list)
-    tracking_finished_signal = Signal(bool, str)
     model_download_signal = Signal(str, int, str)
     phone_firewall_signal = Signal(bool, str)
     phone_server_ready_signal = Signal(bool)
@@ -307,6 +308,7 @@ class LegacySensorQtGUI(
         self.is_adv_calib_open = False
         self._is_closing = False
         self._is_preparing_tracking = False
+        self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
 
         self._load_pixmaps()
@@ -320,7 +322,6 @@ class LegacySensorQtGUI(
         self.controller.tracking_finished.connect(self._on_tracking_finished)
         self.controller.update_available.connect(self._on_update_available)
         self.cameras_refreshed_signal.connect(self._on_cameras_refreshed)
-        self.tracking_finished_signal.connect(self._on_tracking_finished)
         self.model_download_signal.connect(self._on_model_download_progress)
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
         self.phone_server_ready_signal.connect(self._on_phone_server_ready)
@@ -500,22 +501,7 @@ class LegacySensorQtGUI(
 
     def _setup_palette(self):
         """Forces an explicit Light palette so Windows Dark Mode doesn't render combo popups in black."""
-        pal = QtGui.QPalette()
-        pal.setColor(QtGui.QPalette.ColorRole.Window, QtGui.QColor("#F5F8FC"))
-        pal.setColor(QtGui.QPalette.ColorRole.WindowText, QtGui.QColor("#0F172A"))
-        pal.setColor(QtGui.QPalette.ColorRole.Base, QtGui.QColor("#FFFFFF"))
-        pal.setColor(QtGui.QPalette.ColorRole.AlternateBase, QtGui.QColor("#F0F4FA"))
-        pal.setColor(QtGui.QPalette.ColorRole.ToolTipBase, QtGui.QColor("#0F172A"))
-        pal.setColor(QtGui.QPalette.ColorRole.ToolTipText, QtGui.QColor("#FFFFFF"))
-        pal.setColor(QtGui.QPalette.ColorRole.Text, QtGui.QColor("#0F172A"))
-        pal.setColor(QtGui.QPalette.ColorRole.Button, QtGui.QColor("#FFFFFF"))
-        pal.setColor(QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor("#0F172A"))
-        pal.setColor(QtGui.QPalette.ColorRole.BrightText, QtGui.QColor("#00439C"))
-        pal.setColor(QtGui.QPalette.ColorRole.Highlight, QtGui.QColor("#00439C"))
-        pal.setColor(QtGui.QPalette.ColorRole.HighlightedText, QtGui.QColor("#FFFFFF"))
-        pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.Text, QtGui.QColor("#94A3B8"))
-        pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor("#94A3B8"))
-        pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.WindowText, QtGui.QColor("#94A3B8"))
+        pal = build_light_palette()
         self.setPalette(pal)
         app = QApplication.instance()
         if app is not None:
@@ -577,8 +563,8 @@ class LegacySensorQtGUI(
             )
 
     def _build_sidebar(self, parent: QWidget) -> QFrame:
-        """Builds the left capture-device navigation sidebar."""
-        self.sidebar_frame = FestiveSidebarFrame(parent)
+        """Builds the left capture-device navigation sidebar (holiday theme evaluated once at startup)."""
+        self.sidebar_frame = FestiveSidebarFrame(parent) if self._is_festive_season else QFrame(parent)
         self.sidebar_frame.setObjectName("sidebar")
         self.sidebar_frame.setFixedWidth(270)
         sidebar_layout = QVBoxLayout(self.sidebar_frame)
@@ -592,7 +578,8 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(lbl_brand)
         sidebar_layout.addSpacing(2)
 
-        self.lbl_brand_subtitle = QLabel("ITS TIMEEEEEEE", self.sidebar_frame)
+        subtitle_text = "ITS TIMEEEEEEE" if self._is_festive_season else "Motion Sensor for Just Dance PC"
+        self.lbl_brand_subtitle = QLabel(subtitle_text, self.sidebar_frame)
         self.lbl_brand_subtitle.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 1.1px; color: {PALETTE['text_dim']}; background: transparent;"
         )

@@ -451,41 +451,27 @@ class SessionLogger:
 
         song = song_name or self.active_song_name
         cid = coach_id if coach_id is not None else self.active_coach_id
-        btn = btn_override or self.last_button_event
+        if btn_override:
+            btn = btn_override
+        else:
+            btn = self.last_button_event
+            if btn:
+                self.last_button_event = ""
 
-        buf = io.StringIO()
-        writer = csv.writer(buf, lineterminator="\n")
-        writer.writerow([
-            ts_ms,
-            f"{rel_s:.3f}",
-            source,
-            song,
-            cid,
-            1 if is_tracked else 0,
-            f"{ax:.4f}",
-            f"{ay:.4f}",
-            f"{az:.4f}",
-            f"{mag_g:.4f}",
-            f"{speed_mps:.3f}",
-            f"{hx:.3f}",
-            f"{hy:.3f}",
-            f"{hz:.3f}",
-            f"{sx:.3f}",
-            f"{sy:.3f}",
-            f"{sz:.3f}",
-            f"{ex:.3f}",
-            f"{ey:.3f}",
-            f"{ez:.3f}",
-            f"{wx:.3f}",
-            f"{wy:.3f}",
-            f"{wz:.3f}",
-            joints_tracked_count,
-            f"{cam_fps:.1f}",
-            f"{infer_fps:.1f}",
-            game_feedback,
-            btn,
-        ])
-        row = buf.getvalue()
+        def _csv_esc(val: Any) -> str:
+            s = str(val) if val is not None else ""
+            if "," in s or '"' in s or "\n" in s or "\r" in s:
+                return '"' + s.replace('"', '""') + '"'
+            return s
+
+        row = (
+            f"{ts_ms},{rel_s:.3f},{_csv_esc(source)},{_csv_esc(song)},{_csv_esc(cid)},"
+            f"{1 if is_tracked else 0},{ax:.4f},{ay:.4f},{az:.4f},{mag_g:.4f},{speed_mps:.3f},"
+            f"{hx:.3f},{hy:.3f},{hz:.3f},{sx:.3f},{sy:.3f},{sz:.3f},"
+            f"{ex:.3f},{ey:.3f},{ez:.3f},{wx:.3f},{wy:.3f},{wz:.3f},"
+            f"{joints_tracked_count},{cam_fps:.1f},{infer_fps:.1f},"
+            f"{_csv_esc(game_feedback)},{_csv_esc(btn)}\n"
+        )
 
         try:
             self._telemetry_queue.put_nowait(row)
@@ -612,7 +598,11 @@ class SessionLogger:
         self.log_event("INFO", "SESSION", f"Application shutting down gracefully (Session Duration: {duration}s)")
         self.flush()
 
-        # Restore original exception hooks
+        # Restore original exception hooks and unregister atexit handler
+        try:
+            atexit.unregister(self.close)
+        except Exception:
+            pass
         try:
             sys.excepthook = self._orig_excepthook
             if self._orig_threading_excepthook is not None and hasattr(threading, "excepthook"):

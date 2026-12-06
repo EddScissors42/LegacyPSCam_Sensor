@@ -37,10 +37,11 @@ LegacyPSCam_Sensor/
 │   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
 │   ├── arm_surgery.py          # Cirurgia de braços pós-MediaPipe (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
 │   ├── body_mask.py            # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
+│   ├── calibration.py          # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker, SlotSnap e FaceFollowPTZ
 │   ├── model_manager.py        # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
 │   ├── player_reid.py          # Memória de identidade anti-swap (AppearanceSignature, LongTermIdentityProfile, MultiPlayerAssociator) e Pose NMS
 │   ├── player_slot.py          # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e compositor de máscara indexada
-│   ├── pose_filters.py         # Filtros cinemáticos (HandAnchor, AdaptiveSmoother, SkeletonCalibrator, Smart Body PTZ)
+│   ├── pose_filters.py         # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother) + re-exports de calibration.py
 │   ├── person_lock.py          # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Reconhecimento de gesto de braço levantado (ENTER em 1P e 2P)
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi

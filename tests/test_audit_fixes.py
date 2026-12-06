@@ -1240,6 +1240,95 @@ class TestAuditRegressionFixes(unittest.TestCase):
         finally:
             b25.close()
 
+    def test_calibration_module_reexports_and_scalar_precision(self):
+        """Phase 3: sensor.calibration re-exports identically via pose_filters, is in .spec, and keeps float64."""
+        import sensor
+        import sensor.calibration as cal
+        import sensor.pose_filters as pf
+
+        for sym in (
+            "SkeletonCalibrator",
+            "CameraSpaceXTracker",
+            "CameraSpaceYTracker",
+            "apply_camera_space_translation",
+            "apply_camera_space_y_translation",
+            "apply_slot_snap",
+            "FaceFollowPTZ",
+        ):
+            self.assertIs(getattr(pf, sym), getattr(cal, sym))
+            self.assertIs(getattr(sensor, sym), getattr(cal, sym))
+
+        spec_txt = (Path(__file__).resolve().parent.parent / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
+        self.assertIn("'sensor.calibration'", spec_txt)
+
+        # Scalar slot snap preserves full float64 precision (no float32 round-trip loss)
+        precise_val = 0.123456789012
+        joints = [(precise_val, 1.0, 2.2, 0.99)] * 20
+        snapped = cal.apply_slot_snap(joints, {"slot_snap_enabled": True, "slot_snap_gain": 1.0, "slot_snap_deadzone": 0.06})
+        self.assertAlmostEqual(snapped[0][0], precise_val, places=11)
+
+    def test_session_logger_fast_csv_and_button_reset(self):
+        """Phase 3: Fast CSV writer escapes commas/quotes properly and clears last_button_event after recording."""
+        import csv
+        import tempfile
+        from sensor.session_logger import SessionLogger
+
+        with tempfile.TemporaryDirectory() as td:
+            sl = SessionLogger(logs_dir=Path(td))
+            try:
+                sl.start_telemetry_tracking(source="camera", song_name='Song, "Live"', coach_id=0)
+                sl.last_button_event = "CROSS"
+                sl.record_telemetry_sample(ts_ms=1000, source="camera", is_tracked=True, ax=0.1, ay=0.2, az=0.3)
+                sl.record_telemetry_sample(ts_ms=1016, source="camera", is_tracked=True, ax=0.1, ay=0.2, az=0.3)
+                sl.stop_telemetry_tracking()
+
+                csv_path = Path(td) / "session_telemetry.csv"
+                with open(csv_path, "r", encoding="utf-8", newline="") as f:
+                    rows = list(csv.reader(f))
+                self.assertGreaterEqual(len(rows), 3)
+                self.assertEqual(rows[1][3], 'Song, "Live"')
+                self.assertEqual(rows[1][-1], "CROSS")
+                self.assertEqual(rows[2][-1], "", "last_button_event must not stick across subsequent samples")
+            finally:
+                sl.close()
+
+    def test_stereo_engine_lazy_sgbm_init(self):
+        """Phase 3: StereoDepthEngine initializes SGBM matchers lazily on first use."""
+        from sensor.stereo_matcher import StereoDepthEngine
+
+        eng = StereoDepthEngine()
+        self.assertIsNone(eng._sgbm)
+        self.assertIsNone(eng._sgbm_fast)
+        self.assertIsNotNone(eng._get_sgbm_fast())
+        self.assertIsNotNone(eng._sgbm_fast)
+
+    def test_festive_holiday_season_window_boundaries(self):
+        """Phase 3: Holiday sidebar theme is active strictly from Nov 30 through Jan 2 (inclusive)."""
+        import datetime
+        from ui.theme import is_festive_holiday_season
+
+        self.assertFalse(is_festive_holiday_season(datetime.date(2026, 11, 29)))
+        self.assertTrue(is_festive_holiday_season(datetime.date(2026, 11, 30)))
+        self.assertTrue(is_festive_holiday_season(datetime.date(2026, 12, 25)))
+        self.assertTrue(is_festive_holiday_season(datetime.date(2027, 1, 1)))
+        self.assertTrue(is_festive_holiday_season(datetime.date(2027, 1, 2)))
+        self.assertFalse(is_festive_holiday_season(datetime.date(2027, 1, 3)))
+        self.assertFalse(is_festive_holiday_season(datetime.date(2026, 6, 15)))
+
+    def test_telemetry_benchmark_underscore_song_names(self):
+        """Phase 3: find_available_benchmarks supports song names containing underscores."""
+        import tempfile
+        from sensor.telemetry_benchmark import find_available_benchmarks
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "Rasputin_Gold_camera.csv").write_text("ts\n", encoding="utf-8")
+            (p / "Rasputin_Gold_ds4.csv").write_text("ts\n", encoding="utf-8")
+            benches = find_available_benchmarks(p)
+            self.assertEqual(len(benches), 1)
+            self.assertEqual(benches[0]["map_name"], "Rasputin_Gold")
+            self.assertTrue(benches[0]["is_ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

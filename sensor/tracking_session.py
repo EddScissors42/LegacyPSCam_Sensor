@@ -21,7 +21,30 @@ from sensor.gesture_detector import (
     dispatch_enter_keystroke,
 )
 
-_send_enter_keystroke = dispatch_enter_keystroke
+
+def _extract_joint_xyz(j):
+    """Module-level joint position extractor (avoids per-frame closure allocation in 60 FPS loop)."""
+    if isinstance(j, (tuple, list)) and len(j) >= 3:
+        return (float(j[0]), float(j[1]), float(j[2]))
+    return (float(getattr(j, "x", 0.0)), float(getattr(j, "y", 0.0)), float(getattr(j, "z", 0.0)))
+
+
+def _extract_joint_conf(j) -> float:
+    """Module-level joint confidence extractor."""
+    if isinstance(j, (tuple, list)) and len(j) >= 4:
+        return float(j[3])
+    return float(getattr(j, "confidence", 1.0))
+
+
+def _safe_destroy_window(window_name: str) -> None:
+    """Destroys only the specific OpenCV tracking window without disrupting unrelated windows."""
+    try:
+        cv2.destroyWindow(window_name)
+    except Exception:
+        try:
+            cv2.destroyAllWindows()
+        except Exception:
+            pass
 
 
 def fit_window_size(frame_w: int, frame_h: int, max_w: int = 1280, max_h: int = 800) -> Tuple[int, int]:
@@ -63,28 +86,16 @@ def apply_pip_window_state(
 
     if os.name == "nt":
         try:
-            user32 = ctypes.windll.user32
-            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-            user32.FindWindowW.restype = wintypes.HWND
-            user32.SetWindowPos.argtypes = [
-                wintypes.HWND,
-                wintypes.HWND,
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_int,
-                wintypes.UINT,
-            ]
-            user32.SetWindowPos.restype = wintypes.BOOL
-
-            hwnd = user32.FindWindowW(None, window_name)
-            if hwnd:
-                # HWND_TOPMOST = -1, HWND_NOTOPMOST = -2
-                z_order = wintypes.HWND(-1 if pip_active else -2)
-                SWP_NOMOVE = 0x0002
-                SWP_NOSIZE = 0x0001
-                SWP_SHOWWINDOW = 0x0040
-                user32.SetWindowPos(hwnd, z_order, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            user32 = _get_user32()
+            if user32 is not None:
+                hwnd = user32.FindWindowW(None, window_name)
+                if hwnd:
+                    # HWND_TOPMOST = -1, HWND_NOTOPMOST = -2
+                    z_order = wintypes.HWND(-1 if pip_active else -2)
+                    SWP_NOMOVE = 0x0002
+                    SWP_NOSIZE = 0x0001
+                    SWP_SHOWWINDOW = 0x0040
+                    user32.SetWindowPos(hwnd, z_order, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
         except Exception:
             pass
 
@@ -474,6 +485,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     _last_canvas_probe_ts = 0.0
     _last_frame_dims = None
     _last_bg_preview_ts = 0.0
+    _hd_flip_buf = None
 
     track_fps_counter = 0
     track_fps_last_time = time.time()
@@ -737,22 +749,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             total_frames += 1
             hand_speed = 0.0
             try:
-                def _j_xyz(j):
-                    if isinstance(j, (tuple, list)) and len(j) >= 3:
-                        return (float(j[0]), float(j[1]), float(j[2]))
-                    return (float(getattr(j, "x", 0.0)), float(getattr(j, "y", 0.0)), float(getattr(j, "z", 0.0)))
-
-                def _j_conf(j):
-                    if isinstance(j, (tuple, list)) and len(j) >= 4:
-                        return float(j[3])
-                    return float(getattr(j, "confidence", 1.0))
-
                 idx_sh, idx_el, idx_wr, idx_hd = (8, 9, 10, 11)
-                h_pos = _j_xyz(kinect_joints[idx_hd]) if (kinect_joints and len(kinect_joints) > idx_hd) else (0.0, 0.0, 0.0)
-                s_r = _j_xyz(kinect_joints[idx_sh]) if (kinect_joints and len(kinect_joints) > idx_sh) else (0.0, 0.0, 0.0)
-                e_r = _j_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
-                w_r = _j_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
-                j_count = sum(1 for j in kinect_joints if _j_conf(j) > 0.3) if kinect_joints else 0
+                h_pos = _extract_joint_xyz(kinect_joints[idx_hd]) if (kinect_joints and len(kinect_joints) > idx_hd) else (0.0, 0.0, 0.0)
+                s_r = _extract_joint_xyz(kinect_joints[idx_sh]) if (kinect_joints and len(kinect_joints) > idx_sh) else (0.0, 0.0, 0.0)
+                e_r = _extract_joint_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
+                w_r = _extract_joint_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
+                j_count = sum(1 for j in kinect_joints if _extract_joint_conf(j) > 0.3) if kinect_joints else 0
                 # Camera tracking has no IMU: use scoring-hand velocity relative to
                 # the shoulder so telemetry can reveal landmark/energy spikes.
                 now_telemetry = time.perf_counter()
@@ -837,8 +839,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 cw_ui, ch_ui = _ui_canvas_size
                 if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
                     _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
-                # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame
-                preview_src_bgr = cv2.flip(frame, 1) if (fw > prev_w and cw_ui > prev_w) else display_frame
+                # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
+                # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
+                if fw > prev_w and cw_ui > prev_w:
+                    if _hd_flip_buf is None or _hd_flip_buf.shape != frame.shape:
+                        _hd_flip_buf = np.empty_like(frame)
+                    cv2.flip(frame, 1, dst=_hd_flip_buf)
+                    preview_src_bgr = _hd_flip_buf
+                else:
+                    preview_src_bgr = display_frame
                 ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
                     preview_src_bgr,
                     cw_ui,
@@ -995,7 +1004,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         bridge.write_empty()
         camera.release()
         tracker.close()
-        cv2.destroyAllWindows()
+        _safe_destroy_window(window_name)
         print("[INFO] Tracking session ended.")
         if on_close_callback:
             on_close_callback()
@@ -1208,7 +1217,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
             pass
         if local_emulator is not None and started_emulator_locally:
             local_emulator.stop()
-        cv2.destroyAllWindows()
+        _safe_destroy_window(window_name)
         print("[INFO] DualShock 4 tracking session ended.")
         if on_close_callback:
             on_close_callback()

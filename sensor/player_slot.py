@@ -723,6 +723,9 @@ class PlayerSlotState:
             self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=hips_visible)
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
+        else:
+            # Posture-invariant scale refinement from learned bone lengths when ankles are occluded
+            self.calibrator.refine_scale_from_composite_height(self.body_cache.get_composite_height_m())
 
         # 3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor: Torso + Ankles + Occluded Arm Rescue + Depth Gate)
         # Under heavy CPU load (> 26 ms) once stereo baseline Z is locked, cadence sparse triangulation to 1/2 frames

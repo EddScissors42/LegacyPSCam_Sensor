@@ -186,14 +186,10 @@ class KinectSharedMemory:
 
             odd_written = False
             try:
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
                 tracked_val = 1 if tracked and joints else 0
 
-                self.mm.seek(0)
-                self.mm.write(struct.pack(HEADER_FMT, MAGIC, VERSION, self.seq, tracked_val, ts_ms))
-                odd_written = True
-
+                # Pack payload BEFORE opening odd seqlock window (sub-microsecond contention)
                 if joints and tracked_val == 1:
                     flat_floats = []
                     count = min(len(joints), JOINT_COUNT)
@@ -202,9 +198,16 @@ class KinectSharedMemory:
                         flat_floats.extend((float(x), float(y), float(z), float(conf)))
                     if count < JOINT_COUNT:
                         flat_floats.extend([0.0] * ((JOINT_COUNT - count) * 4))
-                    self.mm.write(struct.pack(FULL_JOINTS_FMT, *flat_floats))
+                    payload_bytes = struct.pack(FULL_JOINTS_FMT, *flat_floats)
                 else:
-                    self.mm.write(ZERO_JOINTS_BYTES)
+                    payload_bytes = ZERO_JOINTS_BYTES
+
+                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
+                hdr_bytes = struct.pack(HEADER_FMT, MAGIC, VERSION, self.seq, tracked_val, ts_ms)
+
+                self.mm.seek(0)
+                self.mm.write(hdr_bytes + payload_bytes)
+                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
@@ -284,13 +287,10 @@ class KinectMultiPoseSharedMemory:
                 if tracked_mask == 0:
                     return self.write_empty()
 
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
 
-                self.mm.seek(0)
-                self.mm.write(struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, tracked_mask, ts_ms))
-                odd_written = True
-
+                # Pack all slot bytes BEFORE opening odd seqlock window
+                slot_chunks = []
                 for body in bodies:
                     if body and tracked_mask > 0:
                         flat_floats = []
@@ -300,9 +300,16 @@ class KinectMultiPoseSharedMemory:
                             flat_floats.extend((float(x), float(y), float(z), float(conf)))
                         if count < JOINT_COUNT:
                             flat_floats.extend([0.0] * ((JOINT_COUNT - count) * 4))
-                        self.mm.write(struct.pack(FULL_JOINTS_FMT, *flat_floats))
+                        slot_chunks.append(struct.pack(FULL_JOINTS_FMT, *flat_floats))
                     else:
-                        self.mm.write(ZERO_JOINTS_BYTES)
+                        slot_chunks.append(ZERO_JOINTS_BYTES)
+
+                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
+                hdr_bytes = struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, tracked_mask, ts_ms)
+
+                self.mm.seek(0)
+                self.mm.write(hdr_bytes + b"".join(slot_chunks))
+                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
@@ -483,23 +490,11 @@ class KinectBody25SharedMemory:
                 if tracked_mask == 0:
                     return self.write_empty()
 
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
                 head_uv_packed = self._pack_head_uv(head_uv)
 
-                self.mm.seek(0)
-                self.mm.write(struct.pack(
-                    BODY25_HEADER_FMT,
-                    BODY25_MAGIC,
-                    BODY25_VERSION,
-                    self.seq,
-                    tracked_mask,
-                    ts_ms,
-                    float(floor_y),
-                    head_uv_packed,
-                ))
-                odd_written = True
-
+                # Pack all 25-joint slot payloads BEFORE opening odd seqlock window
+                slot_chunks = []
                 for slot in slots:
                     if slot is not None and slot.get("joints") and len(slot["joints"]) >= BODY25_JOINT_COUNT:
                         j_flat = []
@@ -514,19 +509,37 @@ class KinectBody25SharedMemory:
                             else:
                                 o_flat.extend((0.0, 0.0, 0.0, 1.0))
                         lx, ly = slot.get("lean", (0.0, 0.0))
-                        self.mm.write(struct.pack(BODY25_JOINTS_FMT, *j_flat))
-                        self.mm.write(struct.pack(BODY25_ORIENTS_FMT, *o_flat))
-                        self.mm.write(struct.pack(
-                            BODY25_META_FMT,
-                            float(lx),
-                            float(ly),
-                            int(slot.get("hand_left_state", 2)),
-                            int(slot.get("hand_right_state", 2)),
-                            int(slot.get("hand_left_conf", 1)),
-                            int(slot.get("hand_right_conf", 1)),
-                        ))
+                        slot_chunks.append(
+                            struct.pack(BODY25_JOINTS_FMT, *j_flat)
+                            + struct.pack(BODY25_ORIENTS_FMT, *o_flat)
+                            + struct.pack(
+                                BODY25_META_FMT,
+                                float(lx),
+                                float(ly),
+                                int(slot.get("hand_left_state", 2)),
+                                int(slot.get("hand_right_state", 2)),
+                                int(slot.get("hand_left_conf", 1)),
+                                int(slot.get("hand_right_conf", 1)),
+                            )
+                        )
                     else:
-                        self.mm.write(ZERO_BODY25_SLOT_BYTES)
+                        slot_chunks.append(ZERO_BODY25_SLOT_BYTES)
+
+                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
+                hdr_bytes = struct.pack(
+                    BODY25_HEADER_FMT,
+                    BODY25_MAGIC,
+                    BODY25_VERSION,
+                    self.seq,
+                    tracked_mask,
+                    ts_ms,
+                    float(floor_y),
+                    head_uv_packed,
+                )
+
+                self.mm.seek(0)
+                self.mm.write(hdr_bytes + b"".join(slot_chunks))
+                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)

@@ -1,5 +1,5 @@
 """
-Surgical Arm Tracking Post-Processors for Legacy PSCam Sensor (MediaPipe BlazePose Enhancement).
+Skalitz Tracking Engine — Surgical Arm Post-Processing Module.
 
 Addresses the two structural weaknesses of single-pass 256x256 BlazePose arm inference
 across all cameras (PS4 Camera, USB Webcams, Phone Camera) in < 0.6 ms/frame:

@@ -8,7 +8,6 @@ from ctypes import wintypes
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import sys
 import threading
 import time

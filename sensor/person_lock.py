@@ -1,5 +1,5 @@
 """
-Modular Person Lock-In Subsystem for Legacy PSCam Sensor.
+Skalitz Tracking Engine — Modular Person Lock-In & Inertial Coasting Subsystem.
 
 Provides three decoupled, individually toggleable components to keep the camera
 locked onto the active dancer at 60 FPS (< 0.25 ms combined CPU overhead):

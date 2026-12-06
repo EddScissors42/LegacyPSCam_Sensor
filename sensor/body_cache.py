@@ -1,5 +1,5 @@
 """
-Ephemeral Per-Session Passive Body & Room Calibration Cache for Legacy PSCam Sensor.
+Skalitz Tracking Engine — Ephemeral Per-Session Body & Room Calibration Cache.
 
 Passively learns each dancer's true anatomical bone lengths (`upper_arm`, `forearm`,
 `thigh`, `calf`, `torso`, `shoulder_width`) and room context (`room_baseline_z`,

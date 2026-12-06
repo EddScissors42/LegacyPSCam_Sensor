@@ -165,3 +165,42 @@ def load_custom_fonts_qt() -> dict:
 def get_font_family() -> str:
     """Returns the primary body font family for the Qt 6 interface."""
     return load_custom_fonts_qt().get("body", FONT_BODY)
+
+
+def is_festive_holiday_season(today=None) -> bool:
+    """
+    Returns True during the holiday season (Nov 30 through Jan 2, inclusive)
+    using the local system date. Evaluated once during startup so the UI theme
+    never changes unexpectedly mid-session.
+    """
+    import datetime
+    d = today if today is not None else datetime.date.today()
+    return (d.month == 11 and d.day >= 30) or d.month == 12 or (d.month == 1 and d.day <= 2)
+
+
+def build_light_palette():
+    """Creates the unified Crisp-White & PlayStation Blue QPalette from PALETTE."""
+    from PySide6 import QtGui
+    pal = QtGui.QPalette()
+    pal.setColor(QtGui.QPalette.ColorRole.Window, QtGui.QColor(PALETTE["bg_window"]))
+    pal.setColor(QtGui.QPalette.ColorRole.WindowText, QtGui.QColor(PALETTE["text_main"]))
+    pal.setColor(QtGui.QPalette.ColorRole.Base, QtGui.QColor(PALETTE["bg_card"]))
+    pal.setColor(QtGui.QPalette.ColorRole.AlternateBase, QtGui.QColor(PALETTE["input_bg"]))
+    pal.setColor(QtGui.QPalette.ColorRole.ToolTipBase, QtGui.QColor(PALETTE["text_main"]))
+    pal.setColor(QtGui.QPalette.ColorRole.ToolTipText, QtGui.QColor("#FFFFFF"))
+    pal.setColor(QtGui.QPalette.ColorRole.Text, QtGui.QColor(PALETTE["text_main"]))
+    pal.setColor(QtGui.QPalette.ColorRole.Button, QtGui.QColor(PALETTE["bg_card"]))
+    pal.setColor(QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor(PALETTE["text_main"]))
+    pal.setColor(QtGui.QPalette.ColorRole.BrightText, QtGui.QColor(PALETTE["ps_blue"]))
+    pal.setColor(QtGui.QPalette.ColorRole.Highlight, QtGui.QColor(PALETTE["ps_blue"]))
+    pal.setColor(QtGui.QPalette.ColorRole.HighlightedText, QtGui.QColor("#FFFFFF"))
+    pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.Text, QtGui.QColor(PALETTE["text_dim"]))
+    pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor(PALETTE["text_dim"]))
+    pal.setColor(QtGui.QPalette.ColorGroup.Disabled, QtGui.QPalette.ColorRole.WindowText, QtGui.QColor(PALETTE["text_dim"]))
+    return pal
+
+
+def apply_light_palette(target) -> None:
+    """Applies the unified light palette to a QApplication or QWidget."""
+    pal = build_light_palette()
+    target.setPalette(pal)

@@ -84,10 +84,12 @@ LegacyPSCam_Sensor/
 │   ├── stereo_matcher.py       # Stereo Vision Engine (Rectification, Sub-Pixel PyrLK 3D, Depth Mask)
 │   ├── pose_tracker.py         # MediaPipe 1P/2P engine & multi-player slot dispatch
 │   ├── body_cache.py           # Ephemeral per-session body proportion learning & rigid-limb constraint solver
+│   ├── arm_surgery.py          # Post-MediaPipe arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)
 │   ├── body_mask.py            # Pure geometric anatomical silhouette mask & 2D Kinect joint projection
+│   ├── calibration.py          # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker, SlotSnap & FaceFollowPTZ
 │   ├── player_reid.py          # Long-Term Identity Memory (Anti-Swap Re-ID), plausibility & Pose NMS
 │   ├── player_slot.py          # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
-│   ├── pose_filters.py         # Kinematic filters (HandAnchor, dt-compensated AdaptiveSmoother, Calibrator, PTZ)
+│   ├── pose_filters.py         # Kinematic filters (HandAnchorFilter, dt-compensated AdaptiveSmoother) + calibration re-exports
 │   ├── person_lock.py          # Modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Raised-arm ENTER gesture detector (1P & 2P)
 │   ├── model_manager.py        # Persistent %APPDATA%\models manager (strict SHA-256 + on-demand download)
@@ -102,6 +104,7 @@ LegacyPSCam_Sensor/
 │   ├── tracking_overlay.py     # Skeleton, HUD, and silhouette renderer
 │   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDP1, JDP2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry
+│   ├── update_checker.py       # Asynchronous GitHub Releases update checker (stdlib only)
 │   └── config_manager.py       # config.json persistence & AppData/Portable path resolution
 ├── ui/                         # User Interface package
 │   ├── controllers/            # Decoupled MVP controllers (App, Camera, Device, Session)
@@ -121,8 +124,10 @@ LegacyPSCam_Sensor/
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full model (Balanced preset)
 └── tools/                      # Setup utilities & in-memory proxy DLLs
     ├── Legacy10.dll            # 32-bit in-memory Kinect proxy DLL for Just Dance Legacy (Legacy.exe)
-    ├── Legacy10_x64.dll        # 64-bit in-memory Kinect proxy DLL for Just Dance Legacy Lab (Legacy Lab.exe / LegacyLab_Offline.exe)
+    ├── Legacy10_x64.dll        # Legacy 64-bit Kinect v1 proxy DLL
     ├── legacy10_x64_src/       # C++ source & .def for Legacy10_x64.dll (Kinect SDK v1.8 x64 ABI)
+    ├── Legacy20_x64.dll        # 64-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy Lab
+    ├── legacy20_x64_src/       # C++ source, kinect20_abi.h & .def for Legacy20_x64.dll
     ├── LegacyMove.dll          # 32-bit in-memory PS Move (ZCM2) HID proxy DLL for Just Dance Legacy (Legacy.exe)
     ├── LegacyMove_x64.dll      # 64-bit in-memory PS Move (ZCM2) HID proxy DLL for Legacy Lab & Legacy Lab Offline
     ├── legacymove_src/         # C++ source for LegacyMove.dll & LegacyMove_x64.dll (SetupAPI/HID/Kernel32 IAT hook)

@@ -74,39 +74,42 @@ def is_legacy_2018_foreground() -> bool:
     return bool(exe and exe in LEGACY_2018_PROCESS_NAMES)
 
 
+if os.name == "nt":
+    from ctypes import wintypes as _wintypes
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", _wintypes.DWORD),
+            ("cntUsage", _wintypes.DWORD),
+            ("th32ProcessID", _wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", _wintypes.DWORD),
+            ("cntThreads", _wintypes.DWORD),
+            ("th32ParentProcessID", _wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", _wintypes.DWORD),
+            ("szExeFile", _wintypes.WCHAR * 260),
+        ]
+else:
+    _PROCESSENTRY32W = None
+
+
 def is_legacy_lab_running() -> bool:
     """
     Fast (< 1 ms) Win32 Toolhelp32 exact-name check for whether Just Dance Legacy Lab is running.
     Returns False on non-Windows platforms or if only Legacy 2018 / launchers are running.
     """
-    if os.name != "nt":
+    if os.name != "nt" or _PROCESSENTRY32W is None:
         return False
     try:
-        from ctypes import wintypes
-
         TH32CS_SNAPPROCESS = 0x00000002
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", wintypes.DWORD),
-                ("cntUsage", wintypes.DWORD),
-                ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.c_void_p),
-                ("th32ModuleID", wintypes.DWORD),
-                ("cntThreads", wintypes.DWORD),
-                ("th32ParentProcessID", wintypes.DWORD),
-                ("pcPriClassBase", ctypes.c_long),
-                ("dwFlags", wintypes.DWORD),
-                ("szExeFile", wintypes.WCHAR * 260),
-            ]
-
         k32 = ctypes.windll.kernel32
         h_snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         invalid = ctypes.c_void_p(-1).value
         if not h_snap or h_snap == -1 or h_snap == invalid:
             return False
-        pe = PROCESSENTRY32W()
-        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        pe = _PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         try:
             if k32.Process32FirstW(h_snap, ctypes.byref(pe)):
                 while True:
@@ -393,6 +396,7 @@ class ArmRaiseGestureDetector:
         return {
             "enabled": self.enabled,
             "suppressed_by_legacy_lab": False,
+            "suppressed_by_foreground": False,
             "holding": holding and not self.triggered,
             "progress": progress,
             "elapsed": elapsed,

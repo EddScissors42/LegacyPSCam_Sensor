@@ -95,6 +95,7 @@ a = Analysis(
         'sensor.arm_surgery',
         'sensor.body_cache',
         'sensor.body_mask',
+        'sensor.calibration',
         'sensor.camera_capture',
         'sensor.camera_manager',
         'sensor.camera_win32',

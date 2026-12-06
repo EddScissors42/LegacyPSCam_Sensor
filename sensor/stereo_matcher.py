@@ -1,7 +1,7 @@
 """
-Stereo Vision Engine for Legacy PSCam Sensor.
+Skalitz Tracking Engine — PS4 Camera Stereo Vision Module.
 Implements epipolar rectification, fast sparse landmark 3D triangulation (<0.3ms),
-and lightweight dense depth map generation (StereoSGBM at 320x200, ~3ms)
+and lazy dense depth map generation (StereoSGBM at 160x100 / 320x200)
 for the PlayStation 4 Camera (dual OmniVision OV9713 sensors + OV580 ISP bridge).
 """
 import math
@@ -202,41 +202,50 @@ class StereoDepthEngine:
         # Dynamic epipolar vertical offset (vL - vR in pixels) auto-calibrated at runtime
         self.vertical_offset_px = 0.0
 
-        # Lightweight StereoSGBM preserved for API backwards compatibility
-        self._sgbm = cv2.StereoSGBM_create(
-            minDisparity=0,
-            numDisparities=48,
-            blockSize=5,
-            P1=8 * 1 * 5 * 5,
-            P2=32 * 1 * 5 * 5,
-            disp12MaxDiff=1,
-            uniquenessRatio=10,
-            speckleWindowSize=50,
-            speckleRange=2,
-            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
-        )
-
-        # Ultra-fast 160x100 SGBM dedicated to real-time 60 FPS background depth-gating (< 2.5 ms peak, < 0.4 ms avg)
-        self._sgbm_fast = cv2.StereoSGBM_create(
-            minDisparity=0,
-            numDisparities=32,
-            blockSize=5,
-            P1=8 * 1 * 5 * 5,
-            P2=32 * 1 * 5 * 5,
-            disp12MaxDiff=1,
-            uniquenessRatio=10,
-            speckleWindowSize=25,
-            speckleRange=2,
-            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
-        )
+        # Lazy-initialized StereoSGBM matchers (zero init/RAM cost on webcams and Phone Camera)
+        self._sgbm = None
+        self._sgbm_fast = None
 
         # Morphological kernels for depth mask cleanup
         self._morph_kernel = np.ones((5, 5), np.uint8)
+        self._morph_kernel_3x3 = np.ones((3, 3), np.uint8)
         self._lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.03)
         # Cadenced confirmed-background depth mask cache (15 Hz amortized -> ~0.6 ms/frame)
         self._bg_mask_cache: Optional[np.ndarray] = None
         self._bg_mask_tick: int = 0
         self._bg_mask_ref_z: Optional[float] = None
+
+    def _get_sgbm(self):
+        if self._sgbm is None:
+            self._sgbm = cv2.StereoSGBM_create(
+                minDisparity=0,
+                numDisparities=48,
+                blockSize=5,
+                P1=8 * 1 * 5 * 5,
+                P2=32 * 1 * 5 * 5,
+                disp12MaxDiff=1,
+                uniquenessRatio=10,
+                speckleWindowSize=50,
+                speckleRange=2,
+                mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
+            )
+        return self._sgbm
+
+    def _get_sgbm_fast(self):
+        if self._sgbm_fast is None:
+            self._sgbm_fast = cv2.StereoSGBM_create(
+                minDisparity=0,
+                numDisparities=32,
+                blockSize=5,
+                P1=8 * 1 * 5 * 5,
+                P2=32 * 1 * 5 * 5,
+                disp12MaxDiff=1,
+                uniquenessRatio=10,
+                speckleWindowSize=25,
+                speckleRange=2,
+                mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
+            )
+        return self._sgbm_fast
 
     def reset_calibration(self) -> None:
         """Resets the learned vertical epipolar offset and depth mask cache."""
@@ -480,7 +489,7 @@ class StereoDepthEngine:
         mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
         # SGBM Disparity (scaled by 16 in OpenCV)
-        disp16 = self._sgbm.compute(mono_l, mono_r)
+        disp16 = self._get_sgbm().compute(mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         # Scale focal length to 320x200
@@ -537,7 +546,7 @@ class StereoDepthEngine:
         mono_l = small_l[:, :, 1] if small_l.ndim == 3 else small_l
         mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
-        disp16 = self._sgbm.compute(mono_l, mono_r)
+        disp16 = self._get_sgbm().compute(mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
@@ -559,8 +568,8 @@ class StereoDepthEngine:
             bg_mask = is_bg.astype(np.uint8) * 255
 
         # Morphological opening to eliminate isolated 1-pixel false matches, then dilation
-        bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        bg_mask = cv2.dilate(bg_mask, np.ones((3, 3), np.uint8), iterations=1)
+        bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel_3x3)
+        bg_mask = cv2.dilate(bg_mask, self._morph_kernel_3x3, iterations=1)
 
         if (inter_w, inter_h) != (target_w, target_h):
             bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_NEAREST)
@@ -602,7 +611,7 @@ class StereoDepthEngine:
             mono_l = small_l[:, :, 1] if small_l.ndim == 3 else small_l
             mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
-            disp16 = self._sgbm_fast.compute(mono_l, mono_r)
+            disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
             disp = disp16.astype(np.float32) / 16.0
             fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
             valid_disp = disp > 1.0
@@ -620,7 +629,7 @@ class StereoDepthEngine:
                 bg_mask = is_bg.astype(np.uint8) * 255
 
             # Clean isolated SGBM noise speckles and smooth edges before upscaling (prevents blocky cutouts)
-            bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+            bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel)
             if (inter_w, inter_h) != (target_w, target_h):
                 bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
                 bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
