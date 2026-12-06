@@ -245,7 +245,7 @@ class CreditsInfoPage(QWidget):
         l_eng.addLayout(eng_hdr)
 
         lbl_eng = QLabel(
-            f"<b>{self.info['engine_name']}</b> — Our custom 60 FPS tracking engine built for "
+            f"<b>{self.info['engine_name']}</b> — Custom 60 FPS tracking engine built for "
             f"smooth movement, natural hand response, PlayStation 4 Camera depth, and automatic room calibration.<br><br>"
             f"<b>MediaPipe Pose ({self.info['mediapipe']})</b> — Google's BlazePose 3D body tracking running "
             f"locally on your PC with bundled offline Lite &amp; Full models.<br><br>"
@@ -305,10 +305,9 @@ class CreditsInfoPage(QWidget):
         scroll.setWidget(scroll_host)
         outer.addWidget(scroll, 1)
 
-        # Bottom-right clean rounded-square '<' Back button (matching UI secondary buttons)
+        # Bottom-left clean rounded-square '<' Back button (matching UI secondary buttons)
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 4, 0, 0)
-        footer.addStretch()
         self.btn_back = QPushButton("<", self)
         self.btn_back.setObjectName("btnCreditsBack")
         self.btn_back.setFixedSize(40, 40)
@@ -316,7 +315,8 @@ class CreditsInfoPage(QWidget):
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
-        footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
+        footer.addStretch()
         outer.addLayout(footer)
 
 
