@@ -174,10 +174,15 @@ O projeto conta com dois workflows dedicados no GitHub Actions:
    - Utiliza `pyinstaller==6.13.0` fixado para builds reprodutíveis, executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll`, `LegacyMove_x64.dll` e modelos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
 
 ### Como disparar uma nova Release:
-1. **Automático via Git Tag:**
+1. **Sincronizar a branch `release` com a `main` e criar a Git Tag (Obrigatório):**
+   Antes de gerar qualquer tag, atualize `version.py` na `main`, valide os testes (`19/19 PASSED`), envie para `origin/main` e faça merge de tudo da `main` na branch `release`:
    ```powershell
-   git tag v0.10.2
-   git push origin v0.10.2
+   git checkout release
+   git merge main
+   git push origin release
+   git tag -a vX.Y.Z -m "Release vX.Y.Z"
+   git push origin vX.Y.Z
+   git checkout main
    ```
    O GitHub Actions validará a tag contra `version.py`, rodará os testes, compilará e testará os executáveis e publicará `LegacyPSCam.exe`, `LegacyPSCam-Portable-Windows.zip` e `SHA256SUMS.txt` na página de Releases.
 
