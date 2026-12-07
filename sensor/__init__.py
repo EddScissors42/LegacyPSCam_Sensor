@@ -114,10 +114,14 @@ _LAZY_SYMBOL_MAP = {
     "detect_controller_name": (".ds4_controller", "detect_controller_name"),
     "is_known_ds4_target": (".ds4_controller", "is_known_ds4_target"),
     "is_compatible_ds4_path": (".ds4_controller", "is_compatible_ds4_path"),
-    # Telemetry Benchmark
+    # Telemetry Benchmark & GPU Acceleration
     "parse_telemetry_csv": (".telemetry_benchmark", "parse_telemetry_csv"),
     "compare_telemetries": (".telemetry_benchmark", "compare_telemetries"),
     "find_available_benchmarks": (".telemetry_benchmark", "find_available_benchmarks"),
+    "GPUAccelerator": (".gpu_accelerator", "GPUAccelerator"),
+    "GPUCapabilities": (".gpu_accelerator", "GPUCapabilities"),
+    "GPUPoseBackend": (".gpu_accelerator", "GPUPoseBackend"),
+    "get_gpu_accelerator": (".gpu_accelerator", "get_gpu_accelerator"),
 }
 
 _LAZY_SUBMODULES = {
@@ -138,6 +142,7 @@ _LAZY_SUBMODULES = {
     "psmove_shared_memory",
     "ds4_controller",
     "telemetry_benchmark",
+    "gpu_accelerator",
 }
 
 
@@ -266,4 +271,8 @@ __all__ = [
     "get_kinect_emulator",
     "SessionLogger",
     "get_session_logger",
+    "GPUAccelerator",
+    "GPUCapabilities",
+    "GPUPoseBackend",
+    "get_gpu_accelerator",
 ]

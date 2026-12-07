@@ -354,7 +354,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         local_kinect_emulator.start()
 
     from sensor.session_logger import get_session_logger
+    from sensor.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
+    gpu_accel = get_gpu_accelerator()
+    gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
+    gpu_accel.reset_session_stats()
+    session_logger.log_gpu_diagnostics(
+        gpu_accel.get_telemetry_snapshot(),
+        event_label="Tracking Session GPU Init",
+    )
 
     def _cleanup_early(cam_obj=None):
         if _prev_cv2_threads is not None:
@@ -791,6 +799,19 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     cam_fps=cam_fps,
                     infer_fps=measured_track_fps,
                     game_feedback="",
+                    gpu_backend=gpu_accel.active_backend,
+                    gpu_preproc_ms=gpu_accel.last_preproc_ms,
+                    infer_ms=gpu_accel.last_infer_ms,
+                )
+                session_logger.log_throttled(
+                    "gpu_telem_periodic",
+                    "INFO",
+                    "GPU-TELEM",
+                    f"backend={gpu_accel.active_backend}, neural={gpu_accel.caps.neural_backend}, "
+                    f"preproc_ema={gpu_accel.preproc_ms_ema:.2f}ms, infer_ema={gpu_accel.infer_ms_ema:.2f}ms, "
+                    f"frames_gpu={gpu_accel.frames_gpu}, frames_cpu={gpu_accel.frames_cpu}, "
+                    f"fallbacks={gpu_accel.fallback_count}",
+                    interval_s=15.0,
                 )
             except Exception as e:
                 try:
@@ -997,10 +1018,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             f"bones_cm={summ['bones_cm']}, comp_h={summ.get('composite_height_m')}m, "
                             f"room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
                         )
+            gpu_snap = gpu_accel.get_telemetry_snapshot()
+            get_session_logger().log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
             get_session_logger().stop_telemetry_tracking({
                 "duration_s": dur,
                 "total_frames": total_frames,
                 "avg_fps": round(total_frames / max(1.0, dur), 1),
+                "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
+                "gpu_preproc_ema_ms": gpu_snap.get("preproc_ms_ema", 0.0),
+                "infer_ema_ms": gpu_snap.get("infer_ms_ema", 0.0),
             })
         except Exception:
             pass
@@ -1076,7 +1102,15 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     local_emulator.enabled = True
     local_emulator.start()
     from sensor.session_logger import get_session_logger
+    from sensor.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
+    gpu_accel = get_gpu_accelerator()
+    gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
+    gpu_accel.reset_session_stats()
+    session_logger.log_gpu_diagnostics(
+        gpu_accel.get_telemetry_snapshot(),
+        event_label="Tracking Session GPU Init",
+    )
 
     psmove_bridge = get_psmove_bridge()
     ds4.set_psmove_streaming(True)

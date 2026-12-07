@@ -21,7 +21,8 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 | **Enquadramento Facial Durango Nativo** | Ancoragem nativa do rosto pelo UV exato da cabeça no esqueleto diretamente via `Legacy20.dll` / `Legacy20_x64.dll`. | Implementado |
 | **Person Lock-In & Gestos** | Coasting inercial 3D/2D, assinatura HSV anti-impostor, gate anti-objetos e gesto de braço levantado (`[ENTER]`) em 1P/2P. | Implementado |
 | **Interface Qt 6 (PySide6) + Dark Mode** | Painel estilo PlayStation com `SlidingStackedWidget`, Quality Presets 2×2, página `Experimental` e `Credits & Information` em janela inteira pela sidebar, **Dark Mode** completo com troca ao vivo e barra de título nativa escura no Windows, hotplug PnP `< 3 ms`, Picture-in-Picture (`[P]`) e tema sazonal de festas (`30/11`–`02/01`). | Implementado |
-| **Diagnóstico & Telemetria Local** | `session.log` rotativo com throttling e `session_telemetry.csv` assíncrono — 100% local, zero telemetria online. | Implementado |
+| **GPU Acceleration (Experimental)** | Descoberta OpenCL (NVIDIA/AMD/Intel), pipeline `UMat` fundido com **Auto-Benchmark Guard**, probe seguro de `MediaPipe Delegate.GPU`, protocolo `GPUPoseBackend` (preparado para DirectML) e telemetria `[GPU]`/`[GPU-TELEM]` + CSV. | Experimental |
+| **Diagnóstico & Telemetria Local** | `session.log` rotativo com throttling (incluindo diagnósticos `[GPU]`) e `session_telemetry.csv` assíncrono (`gpu_backend`, `gpu_preproc_ms`, `infer_ms`) — 100% local, zero telemetria online. | Implementado |
 
 ---
 

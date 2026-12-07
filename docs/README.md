@@ -36,6 +36,7 @@ All non-essential overhead has been removed while perfecting the core components
 | 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`sensor/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
 | Dark Mode & Relocated Experimental Page | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Experimental view launched from the sidebar. | Implemented |
+| GPU Acceleration (Experimental) | OpenCV OpenCL (`UMat`) fused preprocessing & stereo remap with Auto-Benchmark Guard, dynamic MediaPipe GPU delegate probe, DirectML-ready `GPUPoseBackend` protocol, and structured `[GPU]`/`[GPU-TELEM]` + CSV telemetry. | Experimental |
 | Camera Orientation Control | Real-time 0°, 90°, 180°, and 270° rotation block supporting inverted or sideways camera mounts. | Implemented |
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
 | PlayStation Move Emulator (Native ZCM2 for DS4) | Emulates a native PlayStation Move (`VID 0x054C / PID 0x0C5E`) in game memory (`LegacyMove.dll` / `LegacyMove_x64.dll`) driven by the DualShock 4 6-axis IMU (vertical thumbs-up grip) with live sphere RGB Light Bar & rumble sync. | Implemented |
@@ -93,6 +94,7 @@ LegacyPSCam_Sensor/
 │   ├── pose_filters.py         # Kinematic filters (HandAnchorFilter, dt-compensated AdaptiveSmoother) + calibration re-exports
 │   ├── person_lock.py          # Modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Raised-arm ENTER gesture detector (1P & 2P)
+│   ├── gpu_accelerator.py      # Experimental GPU Acceleration (OpenCL UMat, Auto-Benchmark Guard, MediaPipe GPU probe & GPUPoseBackend hook)
 │   ├── model_manager.py        # Persistent %APPDATA%\models manager (strict SHA-256 + on-demand download)
 │   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones
 │   ├── qr_encoder.py           # Pure-Python ISO/IEC 18004 QR Code encoder

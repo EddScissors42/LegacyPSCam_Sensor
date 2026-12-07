@@ -51,5 +51,6 @@
     "ds4_sync_lightbar": true,
     "stereo_mode": "sparse_metric",
     "emulate_kinect_enabled": true,
-    "dark_mode": false
+    "dark_mode": false,
+    "gpu_acceleration_enabled": false
 }

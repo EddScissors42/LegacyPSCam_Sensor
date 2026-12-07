@@ -34,7 +34,9 @@ class ExperimentalPage(QWidget):
         font_heading: str = "Segoe UI",
         font_body: str = "Segoe UI",
         dark_mode_enabled: bool = False,
+        gpu_accel_enabled: bool = False,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
+        on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent)
@@ -42,13 +44,18 @@ class ExperimentalPage(QWidget):
         self.font_heading = font_heading
         self.font_body = font_body
         self._on_dark_mode_toggled = on_dark_mode_toggled
+        self._on_gpu_accel_toggled = on_gpu_accel_toggled
         self._on_back = on_back
+        self._gpu_status_tone: str = "neutral"
 
         self.setObjectName("experimentalPage")
-        self._build_ui(dark_mode_enabled=bool(dark_mode_enabled))
+        self._build_ui(
+            dark_mode_enabled=bool(dark_mode_enabled),
+            gpu_accel_enabled=bool(gpu_accel_enabled),
+        )
         self.refresh_theme()
 
-    def _build_ui(self, dark_mode_enabled: bool = False) -> None:
+    def _build_ui(self, dark_mode_enabled: bool = False, gpu_accel_enabled: bool = False) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 22, 28, 18)
         outer.setSpacing(12)
@@ -137,6 +144,39 @@ class ExperimentalPage(QWidget):
         card_layout.addWidget(self.dark_mode_block)
         col.addWidget(self.appearance_card)
 
+        # Card 2 — Performance & Hardware (GPU Acceleration)
+        self.perf_card = QFrame(col_widget)
+        self.perf_card.setProperty("class", "card")
+        perf_layout = QVBoxLayout(self.perf_card)
+        perf_layout.setContentsMargins(16, 16, 16, 16)
+        perf_layout.setSpacing(12)
+
+        self.lbl_perf_section_title = QLabel("Performance & Hardware", self.perf_card)
+        perf_layout.addWidget(self.lbl_perf_section_title)
+
+        self.gpu_accel_block = SettingBlock(
+            "GPU Acceleration",
+            "Offload camera preprocessing and stereo vision to your GPU via OpenCL when faster than CPU.",
+            object_name="gpuAccelBlock",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            min_height=104,
+            spacing=8,
+            parent=self.perf_card,
+        )
+        self.chk_gpu_accel = QCheckBox("Enable GPU Acceleration", self.gpu_accel_block)
+        self.chk_gpu_accel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_gpu_accel.setChecked(gpu_accel_enabled)
+        self.chk_gpu_accel.toggled.connect(self._handle_gpu_accel_toggled)
+        self.gpu_accel_block.content_layout.addWidget(self.chk_gpu_accel)
+
+        self.lbl_gpu_status = QLabel("Detecting GPU hardware...", self.gpu_accel_block)
+        self.lbl_gpu_status.setWordWrap(True)
+        self.gpu_accel_block.content_layout.addWidget(self.lbl_gpu_status)
+
+        perf_layout.addWidget(self.gpu_accel_block)
+        col.addWidget(self.perf_card)
+
         col.addStretch()
         host_lay.addWidget(col_widget, 10)
         host_lay.addStretch(1)
@@ -162,11 +202,41 @@ class ExperimentalPage(QWidget):
         if self._on_dark_mode_toggled is not None:
             self._on_dark_mode_toggled(bool(checked))
 
+    def _handle_gpu_accel_toggled(self, checked: bool) -> None:
+        if self._on_gpu_accel_toggled is not None:
+            self._on_gpu_accel_toggled(bool(checked))
+
     def set_dark_mode_checked(self, checked: bool) -> None:
         """Synchronizes checkbox state without re-emitting toggle callback."""
         prev = self.chk_dark_mode.blockSignals(True)
         self.chk_dark_mode.setChecked(bool(checked))
         self.chk_dark_mode.blockSignals(prev)
+
+    def set_gpu_accel_checked(self, checked: bool) -> None:
+        """Synchronizes GPU Acceleration checkbox without re-emitting toggle callback."""
+        prev = self.chk_gpu_accel.blockSignals(True)
+        self.chk_gpu_accel.setChecked(bool(checked))
+        self.chk_gpu_accel.blockSignals(prev)
+
+    def set_gpu_status(self, tone: str, text: str) -> None:
+        """Updates the live GPU hardware & backend status pill inside the GPU Acceleration block."""
+        self._gpu_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
+        self.lbl_gpu_status.setText(str(text))
+        self._style_gpu_status_pill()
+
+    def _style_gpu_status_pill(self) -> None:
+        tone = getattr(self, "_gpu_status_tone", "neutral")
+        if tone == "ok":
+            bg, fg, bdr = PALETTE["status_ok_bg"], PALETTE["status_ok"], PALETTE["status_ok_border"]
+        elif tone == "warn":
+            bg, fg, bdr = PALETTE["status_warn_bg"], PALETTE["status_warn"], PALETTE["status_warn_border"]
+        else:
+            bg, fg, bdr = PALETTE["input_bg"], PALETTE["text_muted"], PALETTE["border_subtle"]
+        self.lbl_gpu_status.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
+            f"color: {fg}; background-color: {bg}; border: 1px solid {bdr}; "
+            f"border-radius: 8px; padding: 6px 10px;"
+        )
 
     def refresh_theme(self) -> None:
         """Refreshes all colors and child blocks from the active PALETTE."""
@@ -214,7 +284,13 @@ class ExperimentalPage(QWidget):
             f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; "
             f"color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
+        self.lbl_perf_section_title.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
         self.dark_mode_block.refresh_theme()
+        self.gpu_accel_block.refresh_theme()
+        self._style_gpu_status_pill()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"

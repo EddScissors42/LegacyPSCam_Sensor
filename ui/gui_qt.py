@@ -246,6 +246,7 @@ class LegacySensorQtGUI(
     phone_firewall_signal = Signal(bool, str)
     phone_server_ready_signal = Signal(bool)
     pre_tracking_validated_signal = Signal(bool, str, str, str)
+    gpu_status_signal = Signal(str, str)
 
     def __init__(
         self,
@@ -338,6 +339,7 @@ class LegacySensorQtGUI(
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
         self.phone_server_ready_signal.connect(self._on_phone_server_ready)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
+        self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
@@ -606,7 +608,9 @@ class LegacySensorQtGUI(
             font_heading=self.font_heading,
             font_body=self.font_body,
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
+            gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
             on_dark_mode_toggled=self._on_dark_mode_toggled,
+            on_gpu_accel_toggled=self._on_gpu_accel_toggled,
             on_back=self._close_experimental_page,
         )
         self.root_stack.addWidget(self.experimental_page)
@@ -751,9 +755,10 @@ class LegacySensorQtGUI(
             self.root_stack.slide_to_index(0)
 
     def _open_experimental_page(self) -> None:
-        """Slides the full main window smoothly to the Experimental view."""
+        """Slides the full main window smoothly to the Experimental view and refreshes GPU status off-thread."""
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(2)
+        self._refresh_gpu_status_async(run_benchmark=bool(self.cfg.get("gpu_acceleration_enabled", False)))
 
     def _close_experimental_page(self) -> None:
         """Slides back from Experimental to the main application view."""
@@ -766,6 +771,53 @@ class LegacySensorQtGUI(
         self.cfg["dark_mode"] = dark
         self._apply_theme(dark)
         self._save_settings()
+
+    def _on_gpu_accel_toggled(self, enabled: bool) -> None:
+        """Persists Experimental GPU Acceleration toggle and benchmarks/configures OpenCL off the UI thread."""
+        val = bool(enabled)
+        self.cfg["gpu_acceleration_enabled"] = val
+        self._save_settings()
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_gpu_status(
+                "neutral",
+                "Benchmarking GPU vs CPU..." if val else "Disabling GPU Acceleration...",
+            )
+        self._refresh_gpu_status_async(run_benchmark=val, log_result=True)
+
+    def _refresh_gpu_status_async(self, run_benchmark: bool = False, log_result: bool = False) -> None:
+        """Probes/configures GPUAccelerator in a daemon thread so Qt 6 UI never blocks."""
+        import threading
+        enabled = bool(self.cfg.get("gpu_acceleration_enabled", False))
+
+        def _worker():
+            try:
+                from sensor.gpu_accelerator import get_gpu_accelerator
+                acc = get_gpu_accelerator()
+                acc.configure(enabled, run_benchmark=run_benchmark)
+                tone, text = acc.get_ui_status_summary()
+                if log_result:
+                    try:
+                        from sensor.session_logger import get_session_logger
+                        get_session_logger().log_gpu_diagnostics(
+                            acc.get_telemetry_snapshot(),
+                            event_label="Experimental UI GPU Toggle",
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                tone, text = "warn", f"GPU probe error: {exc}"
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.gpu_status_signal.emit(tone, text)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True, name="GPUAccelProbe").start()
+
+    @Slot(str, str)
+    def _on_gpu_status_ready(self, tone: str, text: str) -> None:
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_gpu_status(tone, text)
 
     def _apply_theme(self, dark_mode: bool) -> None:
         """Refreshes palette, QSS, icons, title bar, and all child views for Light/Dark Mode."""

@@ -44,6 +44,7 @@ LegacyPSCam_Sensor/
 │   ├── pose_filters.py         # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother) + re-exports de calibration.py
 │   ├── person_lock.py          # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Reconhecimento de gesto de braço levantado (ENTER em 1P e 2P)
+│   ├── gpu_accelerator.py      # Aceleração GPU Experimental (OpenCL UMat fundido, Auto-Benchmark Guard, probe MediaPipe GPU e hook GPUPoseBackend)
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
 │   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
@@ -64,7 +65,7 @@ LegacyPSCam_Sensor/
 │   │   ├── video_page.py       # Página 0: Video Settings (PS4 Camera, Webcam, Phone Camera QR e Display Options)
 │   │   ├── tracking_page.py    # Página 1: Quality Presets (Performance/Balanced/High/Custom), 1P/2P e 4 opções manuais de Tracking
 │   │   ├── ds4_page.py         # Página 2: DualShock 4 Controller Settings (com cartão PlayStation Move Emulator ZCM2)
-│   │   └── experimental_page.py# Tela em janela inteira (root_stack índice 2): Experimental Features & Dark Mode
+│   │   └── experimental_page.py# Tela em janela inteira (root_stack índice 2): Experimental Features (Dark Mode & GPU Acceleration)
 │   ├── styles.py               # Construtor centralizado da folha de estilos QSS (Light & Dark Mode)
 │   ├── mixins/                 # Mixins modulares de apresentação e handlers de eventos da janela Qt 6
 │   │   ├── __init__.py         # Exports unificados dos 5 mixins da interface

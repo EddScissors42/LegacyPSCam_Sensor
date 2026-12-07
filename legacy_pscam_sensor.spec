@@ -102,6 +102,7 @@ a = Analysis(
         'sensor.ds4_controller',
         'sensor.framebus_reader',
         'sensor.gesture_detector',
+        'sensor.gpu_accelerator',
         'sensor.kinect_emulator',
         'sensor.kinect_shared_memory',
         'sensor.model_manager',

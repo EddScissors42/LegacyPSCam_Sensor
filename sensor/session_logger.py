@@ -60,7 +60,8 @@ TELEMETRY_CSV_HEADER = (
     "shoulder_r_x,shoulder_r_y,shoulder_r_z,"
     "elbow_r_x,elbow_r_y,elbow_r_z,"
     "wrist_r_x,wrist_r_y,wrist_r_z,"
-    "joints_tracked_count,cam_fps,infer_fps,game_feedback,controller_btn\n"
+    "joints_tracked_count,cam_fps,infer_fps,game_feedback,controller_btn,"
+    "gpu_backend,gpu_preproc_ms,infer_ms\n"
 )
 
 
@@ -291,6 +292,20 @@ class SessionLogger:
             app_dir = get_app_data_dir()
             cfg_p = get_config_path()
 
+            gpu_info = "Not available"
+            try:
+                from sensor.gpu_accelerator import get_gpu_accelerator
+                caps = get_gpu_accelerator().probe_hardware()
+                if caps.opencl_available:
+                    gpu_info = (
+                        f"{caps.device_name} ({caps.device_type}, {caps.vendor_name}, "
+                        f"{caps.driver_version or 'OpenCL'}, {caps.compute_units} CUs)"
+                    )
+                else:
+                    gpu_info = f"OpenCL unavailable ({caps.device_name})"
+            except Exception as exc:
+                gpu_info = f"Probe error ({exc})"
+
             banner = [
                 "=" * 80,
                 f"  {APP_NAME} — Session Diagnostic Log",
@@ -300,6 +315,7 @@ class SessionLogger:
                 f"  Operating System: {os_details}",
                 f"  Processor:        {cpu_model} ({cpu_cores} Logical Cores)",
                 f"  Memory (RAM):     {ram_info}",
+                f"  GPU / OpenCL:     {gpu_info}",
                 f"  Privileges:       {priv_info}",
                 f"  Python Runtime:   {py_ver} ({'Frozen PE Executable' if is_frozen else 'Interpreted Script'})",
                 f"  Executable Path:  {exe_path}",
@@ -333,6 +349,36 @@ class SessionLogger:
 
         lines.append(f"PSCam4Win Legacy Status: Installed={pscam_installed}, Running={pscam_running}")
         self.log_event("INFO", "CAMERA", "\n".join(lines))
+
+    def log_gpu_diagnostics(self, snapshot: Dict[str, Any], event_label: str = "GPU Acceleration Status") -> None:
+        """Logs structured GPU hardware, benchmark, delegate probe, and runtime telemetry to session.log."""
+        try:
+            lines = [
+                f"{event_label}:",
+                f"  • Requested: {snapshot.get('requested_enabled', False)} | Active Backend: {snapshot.get('active_backend', 'cpu_disabled')} | Neural Backend: {snapshot.get('neural_backend', 'mediapipe_cpu')}",
+                f"  • Hardware: {snapshot.get('device_name', 'None')} ({snapshot.get('device_type', 'None')}, {snapshot.get('vendor_name', 'Unknown')}, {snapshot.get('driver_version', '')}, CUs={snapshot.get('compute_units', 0)})",
+                f"  • MediaPipe GPU Delegate: supported={snapshot.get('mp_gpu_supported')} ({snapshot.get('mp_gpu_reason', 'Not probed')}) | DirectML Ready={snapshot.get('directml_available', False)}",
+            ]
+            if snapshot.get("bench_ran"):
+                lines.append(
+                    f"  • Auto-Benchmark: CPU={snapshot.get('bench_cpu_ms', 0.0):.2f} ms vs "
+                    f"OpenCL={snapshot.get('bench_gpu_ms', 0.0):.2f} ms (speedup={snapshot.get('bench_speedup', 0.0):.2f}x)"
+                )
+            if snapshot.get("frames_gpu", 0) or snapshot.get("frames_cpu", 0):
+                lines.append(
+                    f"  • Session Counters: preproc_gpu={snapshot.get('frames_gpu', 0)}, preproc_cpu={snapshot.get('frames_cpu', 0)}, "
+                    f"stereo_remap_gpu={snapshot.get('stereo_remap_gpu', 0)}, stereo_remap_cpu={snapshot.get('stereo_remap_cpu', 0)}, "
+                    f"fallbacks={snapshot.get('fallback_count', 0)}"
+                )
+                lines.append(
+                    f"  • Latency EMA: preproc={snapshot.get('preproc_ms_ema', 0.0):.2f} ms | infer={snapshot.get('infer_ms_ema', 0.0):.2f} ms"
+                )
+            lines.append(f"  • Reason: {snapshot.get('status_reason', '')}")
+            if snapshot.get("last_error"):
+                lines.append(f"  • Last Error: {snapshot.get('last_error')}")
+            self.log_event("INFO", "GPU", "\n".join(lines))
+        except Exception:
+            pass
 
     def log_controller_state(self, controller_type: str, name: str, details: Dict[str, Any]) -> None:
         """Logs detailed device hardware state for connected controllers."""
@@ -433,6 +479,9 @@ class SessionLogger:
         infer_fps: float = 0.0,
         game_feedback: str = "",
         btn_override: str = "",
+        gpu_backend: str = "cpu",
+        gpu_preproc_ms: float = 0.0,
+        infer_ms: float = 0.0,
     ) -> None:
         """
         Pushes a single dance telemetry sample into the non-blocking writer queue.
@@ -470,7 +519,8 @@ class SessionLogger:
             f"{hx:.3f},{hy:.3f},{hz:.3f},{sx:.3f},{sy:.3f},{sz:.3f},"
             f"{ex:.3f},{ey:.3f},{ez:.3f},{wx:.3f},{wy:.3f},{wz:.3f},"
             f"{joints_tracked_count},{cam_fps:.1f},{infer_fps:.1f},"
-            f"{_csv_esc(game_feedback)},{_csv_esc(btn)}\n"
+            f"{_csv_esc(game_feedback)},{_csv_esc(btn)},"
+            f"{_csv_esc(gpu_backend)},{float(gpu_preproc_ms):.3f},{float(infer_ms):.3f}\n"
         )
 
         try:

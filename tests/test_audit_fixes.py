@@ -1259,9 +1259,10 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 with open(csv_path, "r", encoding="utf-8", newline="") as f:
                     rows = list(csv.reader(f))
                 self.assertGreaterEqual(len(rows), 3)
+                btn_col = rows[0].index("controller_btn")
                 self.assertEqual(rows[1][3], 'Song, "Live"')
-                self.assertEqual(rows[1][-1], "CROSS")
-                self.assertEqual(rows[2][-1], "", "last_button_event must not stick across subsequent samples")
+                self.assertEqual(rows[1][btn_col], "CROSS")
+                self.assertEqual(rows[2][btn_col], "", "last_button_event must not stick across subsequent samples")
             finally:
                 sl.close()
 

@@ -74,6 +74,7 @@ from sensor.player_slot import (
 from sensor.player_reid import StaticBackgroundRejector
 from sensor.session_logger import get_session_logger
 from sensor.model_manager import ModelManager, MODEL_FILENAMES
+from sensor.gpu_accelerator import get_gpu_accelerator
 
 
 def _resolve_model_path(model_variant: str = "lite", auto_download: bool = True) -> Path:
@@ -269,7 +270,6 @@ class PoseTracker:
         self.slots[0].last_norm_landmarks = val
 
     def _init_detector(self):
-        base_options = python.BaseOptions(model_asset_path=str(self.model_path))
         if self.max_players >= 2:
             # 2-Player mode: slightly more forgiving detection/presence/tracking thresholds so
             # overlapping arms/shoulders during duo interactions don't drop a dancer instantaneously,
@@ -287,18 +287,58 @@ class PoseTracker:
             track_c = max(0.50, min(0.65, det_c))
             detector_num_poses = 1
         use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "fast")
-        options = vision.PoseLandmarkerOptions(
-            base_options=base_options,
-            running_mode=vision.RunningMode.VIDEO,
-            num_poses=detector_num_poses,
-            min_pose_detection_confidence=det_c,
-            min_pose_presence_confidence=pres_c,
-            min_tracking_confidence=track_c,
-            output_segmentation_masks=use_neural_seg,
-        )
-        self.detector = vision.PoseLandmarker.create_from_options(options)
+
+        gpu_acc = get_gpu_accelerator()
+        want_mp_gpu = bool(self.cfg.get("gpu_acceleration_enabled", False))
+        delegate_label = "CPU"
+        self.detector = None
+
+        if want_mp_gpu and hasattr(python.BaseOptions, "Delegate"):
+            try:
+                gpu_base = python.BaseOptions(
+                    model_asset_path=str(self.model_path),
+                    delegate=python.BaseOptions.Delegate.GPU,
+                )
+                gpu_opts = vision.PoseLandmarkerOptions(
+                    base_options=gpu_base,
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_poses=detector_num_poses,
+                    min_pose_detection_confidence=det_c,
+                    min_pose_presence_confidence=pres_c,
+                    min_tracking_confidence=track_c,
+                    output_segmentation_masks=use_neural_seg,
+                )
+                self.detector = vision.PoseLandmarker.create_from_options(gpu_opts)
+                delegate_label = "GPU"
+                gpu_acc.record_mediapipe_probe(True, "MediaPipe GPU delegate active")
+            except Exception as exc:
+                first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else repr(exc)
+                reason = f"{type(exc).__name__}: {first_line[:160]}"
+                gpu_acc.record_mediapipe_probe(False, reason)
+                try:
+                    get_session_logger().log_event(
+                        "INFO",
+                        "GPU",
+                        f"MediaPipe GPU delegate unavailable; falling back cleanly to CPU (XNNPACK): {reason}",
+                    )
+                except Exception:
+                    pass
+                self.detector = None
+
+        if self.detector is None:
+            base_options = python.BaseOptions(model_asset_path=str(self.model_path))
+            options = vision.PoseLandmarkerOptions(
+                base_options=base_options,
+                running_mode=vision.RunningMode.VIDEO,
+                num_poses=detector_num_poses,
+                min_pose_detection_confidence=det_c,
+                min_pose_presence_confidence=pres_c,
+                min_tracking_confidence=track_c,
+                output_segmentation_masks=use_neural_seg,
+            )
+            self.detector = vision.PoseLandmarker.create_from_options(options)
         print(
-            f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}) initialized "
+            f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
             f"(model={self.model_path.name}, num_poses={detector_num_poses}, det={det_c:.2f}, "
             f"pres={pres_c:.2f}, track={track_c:.2f}, infer={getattr(self, 'infer_quality_mode', 'auto')}, "
             f"seg={getattr(self, 'segmentation_mode', 'accurate')})."
@@ -692,19 +732,28 @@ class PoseTracker:
             src_bgr = frame_bgr
 
         sh, sw = src_bgr.shape[:2]
+        gpu_acc = get_gpu_accelerator()
         if sw > max_infer_w:
             infer_w = max_infer_w
             infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
-            if self._infer_bgr is None or self._infer_bgr.shape[:2] != (infer_h, infer_w):
-                self._infer_bgr = np.empty((infer_h, infer_w, 3), dtype=np.uint8)
-                self._infer_rgb = np.empty((infer_h, infer_w, 3), dtype=np.uint8)
-            cv2.resize(src_bgr, (infer_w, infer_h), dst=self._infer_bgr, interpolation=cv2.INTER_LINEAR)
-            cv2.cvtColor(self._infer_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
+            self._infer_bgr, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
+                src_bgr,
+                infer_w,
+                infer_h,
+                gamma_lut=None,
+                dst_bgr=self._infer_bgr,
+                dst_rgb=self._infer_rgb,
+            )
             sample_bgr = frame_bgr if roi_box is not None else self._infer_bgr
         else:
-            if self._infer_rgb is None or self._infer_rgb.shape[:2] != (sh, sw):
-                self._infer_rgb = np.empty((sh, sw, 3), dtype=np.uint8)
-            cv2.cvtColor(src_bgr, cv2.COLOR_BGR2RGB, dst=self._infer_rgb)
+            _, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
+                src_bgr,
+                sw,
+                sh,
+                gamma_lut=None,
+                dst_bgr=None,
+                dst_rgb=self._infer_rgb,
+            )
             sample_bgr = frame_bgr
 
         self._apply_low_light_gamma(self._infer_rgb)
@@ -956,7 +1005,9 @@ class PoseTracker:
         active_slots = self.slots[: self.max_players]
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
 
+        t_det_start = time.perf_counter()
         result = self.detector.detect_for_video(mp_image, timestamp_ms)
+        get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
         if capture_ts is not None:
             raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
             if self._pipeline_latency_ms_ema is None:

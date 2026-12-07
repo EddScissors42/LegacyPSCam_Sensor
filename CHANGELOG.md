@@ -7,6 +7,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### Experimental GPU Acceleration (OpenCL + Telemetry & DirectML-Ready Hook)
+- **GPU Acceleration Engine (`sensor/gpu_accelerator.py`):** Added zero-dependency OpenCV OpenCL (`UMat`) fused preprocessing (`resize + gamma LUT + BGR->RGB`) and cached stereo `cv2.remap`, guarded by an **Auto-Benchmark Guard** (CPU vs OpenCL latency measurement with automatic `cpu_fallback` when CPU is faster on iGPUs), safe dynamic probing of `MediaPipe Delegate.GPU` with graceful XNNPACK fallback, and the `GPUPoseBackend` extension protocol preparing a smooth future transition to ONNX Runtime DirectML.
+- **GPU Diagnostics & CSV Telemetry (`sensor/session_logger.py`, `sensor/tracking_session.py`, `sensor/pose_tracker.py`):** Added `GPU / OpenCL:` to the `session.log` startup banner, structured `[GPU]` init/summary diagnostics, periodic throttled `[GPU-TELEM]` runtime summaries, and 3 new CSV columns (`gpu_backend`, `gpu_preproc_ms`, `infer_ms`) in `session_telemetry.csv`.
+- **Experimental UI & Tests (`ui/pages/experimental_page.py`, `ui/gui_qt.py`, `tests/test_gpu_accelerator.py`):** Added the `GPU Acceleration` card with non-blocking async hardware probe/benchmark and live Light/Dark-themed status pill inside the full-window `Experimental` view, persisted via `gpu_acceleration_enabled` in `config.json`.
+
 ### UI Refresh — Relocated Experimental View, Full Dark Mode & Auto-Framing Removal
 - **Experimental Relocated to Sidebar Full-Window View (`ui/pages/experimental_page.py`, `ui/gui_qt.py`):** Removed the top `Experimental` tab across all devices (`pscam`, `webcam`, `phone_cam`, `ds4`), added a dedicated `Experimental` button directly above `Open Logs Folder` in the sidebar, and moved Experimental into a full-window `root_stack` view styled with Tracking-style `SettingBlock` cards and a bottom-left `<` back button.
 - **Full Live-Switching Dark Mode (`ui/theme.py`, `ui/styles.py`, `ui/icons.py`, `ui/widgets.py`, `ui/pages/*`, `ui/credits_dialog.py`):** Added a PlayStation-inspired Dark Mode (`PALETTE_DARK`) toggle inside Experimental, persisted via `dark_mode` in `config.json`, with instant live theme switching across all pages, cards, combobox popups, recolored icons, and native Windows 10/11 dark title bars (`DwmSetWindowAttribute`).
