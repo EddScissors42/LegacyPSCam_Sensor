@@ -31,8 +31,6 @@ if "matplotlib" not in sys.modules:
         sys.modules["matplotlib"] = _m
         sys.modules["matplotlib.pyplot"] = _plt
 
-from sensor.config_manager import ConfigManager
-from sensor.session_logger import get_session_logger
 from version import WINDOW_TITLE, VERSION_STRING, APP_NAME
 
 def _close_pyi_splash() -> None:
@@ -59,6 +57,8 @@ def run():
         raise
 
     # Initialize unified diagnostic session logger only after CLI flags (--version/--help) succeed
+    from sensor.config_manager import ConfigManager
+    from sensor.session_logger import get_session_logger
     logger = get_session_logger()
     logger.initialize()
     logger.log_system_environment()
