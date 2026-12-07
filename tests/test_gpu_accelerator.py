@@ -57,8 +57,8 @@ class TestGPUAccelerator(unittest.TestCase):
         self.assertEqual(acc.caps.aux_cap_hz, 30)
         tone, txt = acc.get_ui_status_summary()
         self.assertEqual(tone, "ok")
-        self.assertIn("5th Thread", txt)
-        self.assertIn("30 Hz Eco Cap", txt)
+        self.assertIn("Active", txt)
+        self.assertIn("Eco Mode", txt)
 
         # Auto-Benchmark Guard: when GPU exceeds safe aux budget (> 8.0 ms on iGPU), must select cpu_fallback
         acc.caps.bench_gpu_ms = 14.5
@@ -68,7 +68,7 @@ class TestGPUAccelerator(unittest.TestCase):
         self.assertFalse(acc.is_opencl_aux_active)
         tone, txt = acc.get_ui_status_summary()
         self.assertEqual(tone, "warn")
-        self.assertIn("CPU Fallback", txt)
+        self.assertIn("Using CPU", txt)
 
         # Option B extension hook: custom neural backend satisfies GPUPoseBackend protocol
         class _DummyDirectMLBackend:

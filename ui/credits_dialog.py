@@ -110,6 +110,7 @@ class CreditsInfoPage(QWidget):
                 border-radius: 14px;
             }}
             QLabel#kicker {{
+                font-family: '{self.font_heading}';
                 color: {PALETTE['text_muted']};
                 font-size: 11px;
                 font-weight: 700;
@@ -117,6 +118,7 @@ class CreditsInfoPage(QWidget):
                 background: transparent;
             }}
             QLabel#appBadge {{
+                font-family: '{self.font_heading}';
                 background-color: {PALETTE['ps_blue_tint']};
                 color: {PALETTE['ps_blue']};
                 border: 1px solid {PALETTE['ps_blue_border']};
@@ -126,6 +128,7 @@ class CreditsInfoPage(QWidget):
                 font-weight: 700;
             }}
             QLabel#enginePill {{
+                font-family: '{self.font_heading}';
                 background-color: {PALETTE['status_ok_bg']};
                 color: {PALETTE['status_ok']};
                 border: 1px solid {PALETTE['status_ok_border']};
@@ -135,6 +138,7 @@ class CreditsInfoPage(QWidget):
                 font-weight: 700;
             }}
             QLabel#libPill {{
+                font-family: '{self.font_body}';
                 background-color: {PALETTE['bg_window']};
                 color: {PALETTE['text_main']};
                 border: 1px solid {PALETTE['border_subtle']};
@@ -147,20 +151,31 @@ class CreditsInfoPage(QWidget):
         self.lbl_title.setStyleSheet(
             f"font-family: '{self.font_title}'; font-size: 24px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent;"
         )
-        self.lbl_sub.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;")
+        self.lbl_sub.setStyleSheet(
+            f"font-family: '{self.font_body}'; color: {PALETTE['text_muted']}; font-size: 13px; background: transparent;"
+        )
         self.lbl_dh.setStyleSheet(
-            f"color: {'#FBBF24' if dark else '#B45309'}; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;"
+            f"font-family: '{self.font_heading}'; color: {'#FBBF24' if dark else '#B45309'}; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; background: transparent;"
         )
         self.lbl_disc.setStyleSheet(
-            f"color: {'#FDE68A' if dark else '#78350F'}; font-size: 12px; background: transparent;"
+            f"font-family: '{self.font_body}'; color: {'#FDE68A' if dark else '#78350F'}; font-size: 12px; background: transparent;"
         )
-        self.lbl_cred.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 13px; background: transparent;")
-        self.lbl_eng.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
-        self.lbl_tools.setStyleSheet(f"color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;")
+        self.lbl_cred.setStyleSheet(
+            f"font-family: '{self.font_body}'; color: {PALETTE['text_main']}; font-size: 13px; background: transparent;"
+        )
+        self.lbl_eng.setStyleSheet(
+            f"font-family: '{self.font_body}'; color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;"
+        )
+        self.lbl_tools.setStyleSheet(
+            f"font-family: '{self.font_body}'; color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;"
+        )
         for chip, name, ver in self._lib_chips:
-            chip.setText(f"<b>{name}</b><br><span style='color:{PALETTE['text_muted']};'>{ver}</span>")
+            chip.setText(
+                f"<span style=\"font-family:'{self.font_heading}'; font-weight:700;\">{name}</span><br>"
+                f"<span style=\"font-family:'{self.font_body}'; color:{PALETTE['text_muted']};\">{ver}</span>"
+            )
         self.btn_back.setStyleSheet(
-            f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
+            f"QPushButton {{ font-family: '{self.font_heading}'; background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"
         )
 
@@ -334,12 +349,24 @@ class CreditsInfoPage(QWidget):
 class CreditsInfoDialog(QDialog):
     """Optional standalone dialog wrapper around CreditsInfoPage for backwards compatibility."""
 
-    def __init__(self, parent: QWidget | None = None, font_heading: str = "Segoe UI", font_body: str = "Segoe UI"):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        font_title: str = "Segoe UI",
+        font_heading: str = "Segoe UI",
+        font_body: str = "Segoe UI",
+    ):
         super().__init__(parent)
         self.setWindowTitle("Credits & Information — Legacy PSCam Sensor")
         self.setModal(True)
         self.resize(620, 620)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.page = CreditsInfoPage(self, font_heading=font_heading, font_body=font_body, on_back=self.accept)
+        self.page = CreditsInfoPage(
+            self,
+            font_title=font_title,
+            font_heading=font_heading,
+            font_body=font_body,
+            on_back=self.accept,
+        )
         lay.addWidget(self.page)

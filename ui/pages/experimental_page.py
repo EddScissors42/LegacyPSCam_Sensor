@@ -155,16 +155,16 @@ class ExperimentalPage(QWidget):
         perf_layout.addWidget(self.lbl_perf_section_title)
 
         self.gpu_accel_block = SettingBlock(
-            "GPU Camera Assist (5th Thread)",
-            "Runs a lightweight background OpenCL thread in parallel with pose tracking to prepare camera BGRA frames without blocking the CPU or saturating integrated GPUs (30 Hz Eco Cap on iGPUs).",
+            "GPU Assist",
+            "Uses a small amount of your graphics card in the background to help process camera video, taking load off your processor without slowing down the game.",
             object_name="gpuAccelBlock",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=112,
+            min_height=108,
             spacing=8,
             parent=self.perf_card,
         )
-        self.chk_gpu_accel = QCheckBox("Enable GPU Camera Assist (5th Thread)", self.gpu_accel_block)
+        self.chk_gpu_accel = QCheckBox("Enable GPU Assist", self.gpu_accel_block)
         self.chk_gpu_accel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_gpu_accel.setChecked(gpu_accel_enabled)
         self.chk_gpu_accel.toggled.connect(self._handle_gpu_accel_toggled)

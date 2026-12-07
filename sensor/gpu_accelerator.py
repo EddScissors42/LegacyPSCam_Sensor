@@ -595,31 +595,22 @@ class GPUAccelerator:
         """Returns (tone: 'ok'|'warn'|'neutral', display_text) for the ExperimentalPage status pill."""
         with self._lock:
             c = self.caps
-            dev_label = c.device_name if c.opencl_available else "No OpenCL GPU detected"
+            dev_label = c.device_name if c.opencl_available else "No compatible graphics card detected"
             if not c.requested_enabled:
                 if c.opencl_available:
-                    return (
-                        "neutral",
-                        f"Detected: {dev_label} ({c.device_type}, {c.driver_version or 'OpenCL'}) — Off",
-                    )
-                return ("neutral", f"Detected: {dev_label} — Off")
+                    return ("neutral", f"Detected: {dev_label} — Off")
+                return ("neutral", f"{dev_label} — Off")
 
             if c.active_backend == "opencl_aux":
-                return (
-                    "ok",
-                    f"Active (5th Thread) • {dev_label} ({c.device_type} • {c.aux_cap_hz} Hz Eco Cap • {c.bench_gpu_ms:.1f} ms)",
-                )
+                mode_tag = "Eco Mode" if c.device_type == "iGPU" else "Background Assist"
+                return ("ok", f"Active • {dev_label} ({mode_tag})")
 
             if c.active_backend == "opencl":
-                extra = f" ({c.bench_speedup:.2f}x vs CPU)" if c.bench_ran else ""
-                return ("ok", f"Active (OpenCL + 5th Thread) • {dev_label}{extra}")
+                return ("ok", f"Active • {dev_label}")
 
-            if c.opencl_available and c.bench_ran:
-                return (
-                    "warn",
-                    f"CPU Fallback — {dev_label} ({c.bench_gpu_ms:.1f}ms GPU exceeded safe budget)",
-                )
-            return ("warn", f"CPU Fallback — {c.status_reason}")
+            if c.opencl_available:
+                return ("warn", f"Using CPU — {dev_label} did not meet performance target")
+            return ("warn", "Using CPU — No compatible graphics card detected")
 
 
 _GPU_SINGLETON: Optional[GPUAccelerator] = None
