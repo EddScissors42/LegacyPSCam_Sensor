@@ -906,6 +906,8 @@ class KinectBridge:
     """
     def __init__(self):
         self._lock = threading.RLock()
+        self._pose_lock = threading.RLock()
+        self._image_lock = threading.RLock()
         self.pose = KinectSharedMemory()
         self.pose_v2 = KinectMultiPoseSharedMemory()
         self.body25 = KinectBody25SharedMemory()
@@ -932,22 +934,19 @@ class KinectBridge:
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
             return p1_ok and p2_ok and b25_ok and i_ok
 
-    def write_multi(
+    def write_pose_only(
         self,
         players_joints,
-        frame_bgr,
-        player_index_mask,
         tracked_mask: Optional[int] = None,
-        skip_bgra: bool = False,
         players_body25=None,
         floor_y: float = 0.90,
         head_uv=None,
-    ):
+    ) -> bool:
         """
-        Writes 1 or 2 player skeletons (legacy 20-joint + native Kinect v2 25-joint Durango)
-        and their combined player_index_mask (0=bg, 1=P1, 2=P2) to all shared memory channels atomically.
+        Lock-isolated fast path (< 0.1 ms) writing ONLY the lightweight skeleton channels
+        (JDP1 344B, JDP2 664B, JDB2 1680B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
         """
-        with self._lock:
+        with self._pose_lock:
             bodies = list(players_joints[:MAX_PLAYERS]) if players_joints else []
             while len(bodies) < MAX_PLAYERS:
                 bodies.append(None)
@@ -976,34 +975,87 @@ class KinectBridge:
             p1_ok = self.pose.write_pose(primary_joints, tracked=bool(primary_joints is not None))
             p2_ok = self.pose_v2.write_poses(bodies, tracked=any_tracked)
             b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
-            i_ok = self.image.write_image_and_mask(
+            self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
+            return p1_ok and p2_ok and b25_ok
+
+    def write_image_only(
+        self,
+        frame_bgr,
+        player_index_mask,
+        tracked: bool = True,
+        tracked_mask: Optional[int] = None,
+        is_player_index_mask: bool = True,
+        skip_bgra: bool = False,
+    ) -> bool:
+        """
+        Lock-isolated image/silhouette writer (JMI1/JMI2 1.3 MB) safe to invoke concurrently
+        on a dedicated worker thread while `write_pose_only()` runs on the pose thread.
+        """
+        with self._image_lock:
+            return self.image.write_image_and_mask(
                 frame_bgr,
                 player_index_mask,
-                tracked=any_tracked,
+                tracked=tracked,
                 tracked_mask=tracked_mask,
-                is_player_index_mask=True,
+                is_player_index_mask=is_player_index_mask,
                 skip_bgra=skip_bgra,
             )
-            self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and b25_ok and i_ok
+
+    def write_multi(
+        self,
+        players_joints,
+        frame_bgr,
+        player_index_mask,
+        tracked_mask: Optional[int] = None,
+        skip_bgra: bool = False,
+        players_body25=None,
+        floor_y: float = 0.90,
+        head_uv=None,
+    ):
+        """
+        Writes 1 or 2 player skeletons (legacy 20-joint + native Kinect v2 25-joint Durango)
+        and their combined player_index_mask (0=bg, 1=P1, 2=P2) to all shared memory channels.
+        """
+        if tracked_mask is None:
+            bodies = list(players_joints[:MAX_PLAYERS]) if players_joints else []
+            tracked_mask = sum(1 << i for i, b in enumerate(bodies) if b is not None and len(b) > 0)
+        any_tracked = (tracked_mask > 0)
+        pose_ok = self.write_pose_only(
+            players_joints,
+            tracked_mask=tracked_mask,
+            players_body25=players_body25,
+            floor_y=floor_y,
+            head_uv=head_uv,
+        )
+        img_ok = self.write_image_only(
+            frame_bgr,
+            player_index_mask,
+            tracked=any_tracked,
+            tracked_mask=tracked_mask,
+            is_player_index_mask=True,
+            skip_bgra=skip_bgra,
+        )
+        return pose_ok and img_ok
 
     def write_empty(self):
-        with self._lock:
-            p1_ok = self.pose.write_empty()
-            p2_ok = self.pose_v2.write_empty()
-            b25_ok = self.body25.write_empty()
-            i_ok = self.image.write_empty()
-            self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and b25_ok and i_ok
+        with self._pose_lock:
+            with self._image_lock:
+                p1_ok = self.pose.write_empty()
+                p2_ok = self.pose_v2.write_empty()
+                b25_ok = self.body25.write_empty()
+                i_ok = self.image.write_empty()
+                self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
+                return p1_ok and p2_ok and b25_ok and i_ok
 
     def close(self):
-        with self._lock:
-            self.pose.close()
-            self.pose_v2.close()
-            self.body25.close()
-            self.image.close()
-            self.coach_x.close()
-            print("[INFO] All IPC shared memory channels closed.")
+        with self._pose_lock:
+            with self._image_lock:
+                self.pose.close()
+                self.pose_v2.close()
+                self.body25.close()
+                self.image.close()
+                self.coach_x.close()
+                print("[INFO] All IPC shared memory channels closed.")
 
 
 _bridge_singleton: Optional[KinectBridge] = None

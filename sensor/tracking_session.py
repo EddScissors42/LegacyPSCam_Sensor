@@ -324,11 +324,16 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # Enable Windows 1ms high-precision timer + disable Windows 11 EcoQoS background throttling
     set_high_resolution_timer(True)
     set_realtime_process_qos(True)
+    from sensor.async_pipeline import (
+        AsyncBridgeImageWorker,
+        AsyncPoseWorker,
+        compute_optimal_opencv_threads,
+    )
     _prev_cv2_threads = None
+    _active_cv2_threads = compute_optimal_opencv_threads()
     try:
         _prev_cv2_threads = int(cv2.getNumThreads())
-        if _prev_cv2_threads > 2:
-            cv2.setNumThreads(2)
+        cv2.setNumThreads(_active_cv2_threads)
     except Exception:
         _prev_cv2_threads = None
 
@@ -491,7 +496,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
     apply_window_icon(window_name)
     window_hwnd = _find_window_hwnd(window_name)
-    _preview_resize_buf = None
     _ui_canvas_buf = None
     _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
     _last_canvas_probe_ts = 0.0
@@ -499,16 +503,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     _last_bg_preview_ts = 0.0
     _hd_flip_buf = None
 
-    track_fps_counter = 0
-    track_fps_last_time = time.time()
-    measured_track_fps = float(target_fps)
-    telemetry_prev_hand = None
-
     dev_label = "PS Camera" if mode == "pscam" else ("Phone Camera" if mode == "phone_cam" else "Webcam")
     mode_label = f"{dev_label} ({camera.actual_w}x{camera.actual_h})"
 
     t_start_session = time.time()
     total_frames = 0
+    preview_frames = 0
     phone_disconnect_since = None
     PHONE_RECONNECT_GRACE_S = 6.0
 
@@ -520,21 +520,29 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         pass
 
     try:
-        from sensor.session_logger import get_session_logger
         preset_name = str(config.get("tracking_preset", "balanced"))
         infer_q = str(config.get("infer_quality_mode", "auto"))
         seg_m = str(config.get("segmentation_mode", "accurate"))
         p_lock = bool(config.get("person_lock_enabled", True))
         cfg_summary = (
             f"{w}x{h}@{target_fps}FPS, mode={mode}, players={max_players}P, "
-            f"preset={preset_name}, model={pose_model}, infer={infer_q}, seg={seg_m}, lock={p_lock}"
+            f"preset={preset_name}, model={pose_model}, infer={infer_q}, seg={seg_m}, lock={p_lock}, "
+            f"cv2_threads={_active_cv2_threads}/{os.cpu_count() or 4}c"
         )
-        get_session_logger().map_active_controller(
+        session_logger.log_event(
+            "INFO",
+            "PIPELINE",
+            f"Multi-core async pipeline started: cpu_cores={os.cpu_count() or 4}, "
+            f"cv2_threads={_active_cv2_threads}, "
+            f"webcam_backend={getattr(camera, '_webcam_backend_name', '') or mode}, "
+            f"fourcc={getattr(camera, '_webcam_fourcc', '') or 'native'}",
+        )
+        session_logger.map_active_controller(
             controller_type="camera",
             name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
             details=cfg_summary,
         )
-        get_session_logger().start_telemetry_tracking(
+        session_logger.start_telemetry_tracking(
             source="camera",
             song_name="DanceSession",
             coach_id=0,
@@ -543,10 +551,60 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     except Exception:
         pass
 
+    # Launch decoupled multi-core workers:
+    # - AsyncBridgeImageWorker: 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
+    # - AsyncPoseWorker: MediaPipe + Stereo + Filters + Gesture + <0.1ms write_pose_only()
+    image_worker = AsyncBridgeImageWorker(bridge)
+    image_worker.start()
+    pose_worker = AsyncPoseWorker(
+        camera=camera,
+        tracker=tracker,
+        bridge=bridge,
+        image_worker=image_worker,
+        gesture_detector=gesture_detector,
+        session_logger=session_logger,
+        gpu_accel=gpu_accel,
+        ps4_eye=ps4_eye,
+        max_players=max_players,
+        stop_event=stop_event,
+    )
+    pose_worker.start()
+
+    last_rendered_seq = -1
+    last_pkt_w, last_pkt_h = int(camera.actual_w or w), int(camera.actual_h or h)
+
+    def _handle_preview_hotkey(key_code: int, cur_fw: int, cur_fh: int) -> bool:
+        """Processes keyboard shortcuts on the OpenCV main thread. Returns True to exit session."""
+        nonlocal camera_orientation, _last_canvas_probe_ts
+        if key_code in (27, ord('q'), ord('Q')):  # ESC or Q
+            print("[INFO] Exit requested by user.")
+            return True
+        elif key_code in (ord('c'), ord('C')):
+            pose_worker.request_recalibrate()
+            print("[INFO] Height/skeleton & identity memory recalibration triggered!")
+        elif key_code in (ord('h'), ord('H')):
+            overlay.toggle_hud()
+        elif key_code in (ord('d'), ord('D')):
+            dbg_on = overlay.toggle_debug()
+            print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
+        elif key_code in (ord('p'), ord('P')):
+            pip_on = overlay.toggle_pip()
+            apply_pip_window_state(window_name, pip_on, cur_fw, cur_fh, normal_win_size)
+            if not pip_on:
+                _last_canvas_probe_ts = 0.0
+            print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
+        elif key_code in (ord('o'), ord('O')):
+            camera_orientation = (camera_orientation + 90) % 360
+            camera.set_orientation(camera_orientation)
+            print(f"[INFO] Camera orientation toggled to: {camera_orientation}°")
+        return False
+
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
+            if pose_worker.last_error is not None:
+                raise pose_worker.last_error
 
             if mode == "phone_cam" and getattr(camera, "phone_cam_server", None) is not None:
                 if camera.phone_cam_server.is_client_connected:
@@ -562,73 +620,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         print("[PHONE-CAM] Smartphone disconnected (grace window expired). Ending tracking session...")
                         break
 
-            ret, frame, cam_fps = camera.read(only_new=True)
-            if not ret or frame is None:
-                key = cv2.waitKey(1) & 0xFF
-                if key in (27, ord('q'), ord('Q')):
-                    break
-                elif key in (ord('c'), ord('C')):
-                    tracker.recalibrate()
-                    print("[INFO] Height/skeleton & identity memory recalibration triggered!")
-                elif key in (ord('h'), ord('H')):
-                    overlay.toggle_hud()
-                elif key in (ord('d'), ord('D')):
-                    overlay.toggle_debug()
-                elif key in (ord('p'), ord('P')):
-                    pip_on = overlay.toggle_pip()
-                    apply_pip_window_state(window_name, pip_on, camera.actual_w or w, camera.actual_h or h, normal_win_size)
-                    print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
-                elif key in (ord('o'), ord('O')):
-                    camera_orientation = (camera_orientation + 90) % 360
-                    camera.set_orientation(camera_orientation)
-                    print(f"[INFO] Camera orientation toggled to: {camera_orientation}°")
-                if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
-                    break
-                time.sleep(0.0015)
-                continue
-
-            t_loop_cpu_start = time.perf_counter()
-            frame_secondary = None
-            if getattr(tracker, "stereo_mode", "disabled") != "disabled":
-                if ps4_eye == "left":
-                    if hasattr(camera, "read_right_mono"):
-                        frame_secondary = camera.read_right_mono()
-                    if frame_secondary is None:
-                        st_data = camera.read_stereo(only_new=False)
-                        if st_data:
-                            frame_secondary = st_data.get("right_bgr")
-                else:
-                    if hasattr(camera, "read_left_mono"):
-                        frame_secondary = camera.read_left_mono()
-                    if frame_secondary is None and hasattr(camera, "read_left_eye"):
-                        frame_secondary = camera.read_left_eye(mono=True)
-                    if frame_secondary is None:
-                        st_data = camera.read_stereo(only_new=False)
-                        if st_data:
-                            frame_secondary = st_data.get("left_bgr")
-
-            # Process 1 or 2 poses on pristine RAW frame with MediaPipe (guarantees correct anatomical limbs)
-            capture_ts = getattr(camera, "last_read_capture_ts", None)
-            multi_res = tracker.process_frame_multi(
-                frame, frame_left=frame_secondary, primary_eye=ps4_eye, capture_ts=capture_ts
-            )
-            is_tracked = multi_res.any_tracked
-            primary_p = multi_res.primary_player
-            kinect_joints = primary_p.kinect_joints if primary_p else None
-            body_mask = multi_res.player_index_mask
-
-            # Measure tracking FPS
-            track_fps_counter += 1
-            now = time.time()
-            dt = now - track_fps_last_time
-            if dt >= 1.0:
-                measured_track_fps = track_fps_counter / dt
-                track_fps_counter = 0
-                track_fps_last_time = now
-
-            # Determine preview visibility BEFORE scaling so when Just Dance runs fullscreen
-            # in the foreground (or tracking window is minimized), we skip the intermediate 800x500
-            # preview buffer and resize/flip directly into exact 640x480 Kinect IPC dimensions (~4x faster).
+            # Publish preview visibility state so AsyncPoseWorker optimizes frame sizing behind fullscreen game
             if not window_hwnd:
                 window_hwnd = _find_window_hwnd(window_name)
             preview_minimized = is_window_minimized(window_hwnd)
@@ -638,198 +630,25 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 and (not preview_fg)
                 and ((time.perf_counter() - _last_bg_preview_ts) >= 1.50)
             )
+            pose_worker.set_preview_visibility(preview_fg, need_bg_thumb)
 
-            # In fullscreen gameplay (tracking window behind the game, tracked),
-            # write the 2.46 MB 640x480 BGRA color payload on every 2nd tick (~15 Hz) while keeping
-            # the 344B/664B skeleton and 76 KB 320x240 HUD silhouette mask at full native FPS (~30-60 Hz).
-            skip_bgra_tick = (
-                (not preview_fg)
-                and (not need_bg_thumb)
-                and (_preview_resize_buf is not None)
-                and is_tracked
-                and (multi_res.tracked_mask > 0)
-                and (total_frames % 2 == 1)
-            )
+            pkt = pose_worker.get_latest_packet(last_rendered_seq)
+            if pkt is None:
+                key = cv2.waitKey(1) & 0xFF
+                if _handle_preview_hotkey(key, last_pkt_w, last_pkt_h):
+                    break
+                if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+                    break
+                time.sleep(0.002)
+                continue
 
-            fh, fw = frame.shape[:2]
-            if not preview_fg:
-                prev_w, prev_h = 640, 480
-                if not skip_bgra_tick:
-                    if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                        _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                    if fw != prev_w or fh != prev_h:
-                        cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                        cv2.flip(_preview_resize_buf, 1, dst=_preview_resize_buf)
-                    else:
-                        cv2.flip(frame, 1, dst=_preview_resize_buf)
-                display_frame = _preview_resize_buf
-            else:
-                # Capping the working preview buffer to <= 800px wide (e.g. 800x500 for 1280x800 PS4 Camera)
-                # preserves >100% of Kinect's 640x400 detail while keeping foreground overlay fast.
-                if fw > 800:
-                    prev_w = 800
-                    prev_h = max(200, (int(round(fh * (800.0 / float(fw)))) // 2) * 2)
-                    if _preview_resize_buf is None or _preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                        _preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                    cv2.resize(frame, (prev_w, prev_h), dst=_preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                    work_frame = _preview_resize_buf
-                else:
-                    prev_w, prev_h = fw, fh
-                    work_frame = frame
-                display_frame = cv2.flip(work_frame, 1)
+            last_rendered_seq = pkt.seq
+            fw, fh = pkt.fw, pkt.fh
+            last_pkt_w, last_pkt_h = fw, fh
+            prev_w, prev_h = pkt.prev_w, pkt.prev_h
+            display_frame = pkt.display_frame
+            display_mask = pkt.display_mask
 
-            sx_prev = prev_w / float(max(1, fw))
-            sy_prev = prev_h / float(max(1, fh))
-
-            # Always mirror mask & preview coordinates AFTER un-mirrored MediaPipe inference
-            display_mask = cv2.flip(body_mask, 1) if body_mask is not None else None
-            display_players_px = [
-                [
-                    (int(round((fw - 1 - p[0]) * sx_prev)), int(round(p[1] * sy_prev)), p[2])
-                    for p in pf.pixel_joints
-                ]
-                if (pf is not None and pf.tracked and pf.pixel_joints)
-                else None
-                for pf in multi_res.players
-            ]
-            display_players_hand_details = []
-            for pf in multi_res.players:
-                raw_hd = getattr(pf, "pixel_hand_details", None) if (pf is not None and pf.tracked) else None
-                if isinstance(raw_hd, dict):
-                    mir_hd = {}
-                    for side in ("left", "right"):
-                        sd = raw_hd.get(side)
-                        if isinstance(sd, dict):
-                            msd = {"state": int(sd.get("state", 2)), "conf": int(sd.get("conf", 0))}
-                            for k in ("index", "pinky", "thumb"):
-                                pt = sd.get(k)
-                                if pt is not None and len(pt) >= 3:
-                                    msd[k] = (
-                                        int(round((fw - 1 - pt[0]) * sx_prev)),
-                                        int(round(pt[1] * sy_prev)),
-                                        float(pt[2]),
-                                    )
-                            mir_hd[side] = msd
-                    display_players_hand_details.append(mir_hd)
-                else:
-                    display_players_hand_details.append(None)
-
-            # Detect arm raised gesture using mirrored/scaled preview coordinates so the radial ring aligns 1:1
-            gesture_info = gesture_detector.update_multi(display_players_px, is_tracked=is_tracked)
-
-            kinect_frame, kinect_mask = display_frame, display_mask
-
-            # Update Shared Memory for Just Dance PC (JDB2 25-joint Durango + JDP1/JDP2 + JMI1/JMI2)
-            players_3d = [
-                pf.kinect_joints if (pf is not None and pf.tracked) else None
-                for pf in multi_res.players
-            ]
-            players_body25 = [
-                pf.body25 if (pf is not None and pf.tracked) else None
-                for pf in multi_res.players
-            ]
-            # Exact normalized 2D head/face point in the mirrored frame sent to Legacy20 / Legacy20_x64
-            head_uv = None
-            if (
-                display_players_px
-                and display_players_px[0] is not None
-                and len(display_players_px[0]) > 3
-                and prev_w > 0
-                and prev_h > 0
-            ):
-                hx_px, hy_px, h_conf = display_players_px[0][3]
-                if h_conf > 0.05:
-                    head_uv = (
-                        max(0.0, min(1.0, float(hx_px) / float(prev_w))),
-                        max(0.0, min(1.0, float(hy_px) / float(prev_h))),
-                    )
-
-            if is_tracked and multi_res.tracked_mask > 0:
-                bridge.write_multi(
-                    players_3d,
-                    kinect_frame,
-                    kinect_mask,
-                    tracked_mask=multi_res.tracked_mask,
-                    skip_bgra=skip_bgra_tick,
-                    players_body25=players_body25,
-                    head_uv=head_uv,
-                )
-            else:
-                # Keep live camera image flowing to Just Dance even when untracked (zero skeleton/mask)
-                bridge.pose.write_empty()
-                bridge.pose_v2.write_empty()
-                bridge.body25.write_empty()
-                bridge.image.write_image_and_mask(kinect_frame, None, tracked=False)
-                bridge.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-
-            total_frames += 1
-            hand_speed = 0.0
-            try:
-                idx_sh, idx_el, idx_wr, idx_hd = (8, 9, 10, 11)
-                h_pos = _extract_joint_xyz(kinect_joints[idx_hd]) if (kinect_joints and len(kinect_joints) > idx_hd) else (0.0, 0.0, 0.0)
-                s_r = _extract_joint_xyz(kinect_joints[idx_sh]) if (kinect_joints and len(kinect_joints) > idx_sh) else (0.0, 0.0, 0.0)
-                e_r = _extract_joint_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
-                w_r = _extract_joint_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
-                j_count = sum(1 for j in kinect_joints if _extract_joint_conf(j) > 0.3) if kinect_joints else 0
-                # Camera tracking has no IMU: use scoring-hand velocity relative to
-                # the shoulder so telemetry can reveal landmark/energy spikes.
-                now_telemetry = time.perf_counter()
-                rel_hand = (h_pos[0] - s_r[0], h_pos[1] - s_r[1], h_pos[2] - s_r[2])
-                if is_tracked and telemetry_prev_hand is not None:
-                    prev_rel, prev_t = telemetry_prev_hand
-                    sample_dt = now_telemetry - prev_t
-                    if 0.012 <= sample_dt <= 0.15:
-                        hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel))) / sample_dt
-                telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
-                session_logger.record_telemetry_sample(
-                    ts_ms=int(time.time() * 1000),
-                    source="camera",
-                    song_name=None,
-                    coach_id=0,
-                    is_tracked=is_tracked,
-                    ax=0.0,
-                    ay=0.0,
-                    az=0.0,
-                    speed_mps=hand_speed,
-                    hand_pos=h_pos,
-                    shoulder_r=s_r,
-                    elbow_r=e_r,
-                    wrist_r=w_r,
-                    joints_tracked_count=j_count,
-                    cam_fps=cam_fps,
-                    infer_fps=measured_track_fps,
-                    game_feedback="",
-                    gpu_backend=gpu_accel.active_backend,
-                    gpu_preproc_ms=gpu_accel.last_preproc_ms,
-                    infer_ms=gpu_accel.last_infer_ms,
-                )
-                session_logger.log_throttled(
-                    "gpu_telem_periodic",
-                    "INFO",
-                    "GPU-TELEM",
-                    f"backend={gpu_accel.active_backend}, neural={gpu_accel.caps.neural_backend}, "
-                    f"preproc_ema={gpu_accel.preproc_ms_ema:.2f}ms, infer_ema={gpu_accel.infer_ms_ema:.2f}ms, "
-                    f"frames_gpu={gpu_accel.frames_gpu}, frames_cpu={gpu_accel.frames_cpu}, "
-                    f"fallbacks={gpu_accel.fallback_count}",
-                    interval_s=15.0,
-                )
-            except Exception as e:
-                try:
-                    session_logger.log_throttled(
-                        "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
-                    )
-                except Exception:
-                    pass
-
-            # Report pure tracking + IPC CPU latency (MediaPipe + stereo + Arm Surgery + filters + bridge IPC,
-            # strictly excluding camera arrival wait and optional HD preview rendering) so foreground preview
-            # overhead never starves 1P MediaPipe down to 320x200 px before switching to fullscreen Just Dance.
-            tracking_cpu_ms = (time.perf_counter() - t_loop_cpu_start) * 1000.0
-            tracker.report_loop_cpu_ms(tracking_cpu_ms)
-
-            # Skip OpenCV overlay & imshow when tracking window is minimized, and throttle heavily (~0.67 Hz
-            # lightweight refresh using already-scaled 640x480 display_frame) when hidden behind fullscreen Just Dance
-            # (not foreground and not PiP always-on-top) to eliminate 4 Hz (+20 ms) frame-pacer stutters.
             should_render_preview = False
             is_bg_preview = False
             if not preview_minimized:
@@ -839,13 +658,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     _last_bg_preview_ts = time.perf_counter()
                     should_render_preview = True
                     is_bg_preview = True
-            if should_render_preview and is_bg_preview:
+
+            if should_render_preview and is_bg_preview and display_frame is not None:
                 # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
                 cv2.imshow(window_name, display_frame)
-            elif should_render_preview:
-                # Independent HD UI canvas that follows the *window* aspect (never stretching text/HUD).
-                # When the camera image aspect changes (e.g. phone rotated), resize the window to match
-                # the image aspect so the video fills the window cleanly without black borders.
+                preview_frames += 1
+            elif should_render_preview and display_frame is not None:
                 now_canvas = time.perf_counter()
                 if (fw, fh) != _last_frame_dims:
                     _last_frame_dims = (fw, fh)
@@ -870,70 +688,69 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
                 # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
                 # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
-                if fw > prev_w and cw_ui > prev_w:
-                    if _hd_flip_buf is None or _hd_flip_buf.shape != frame.shape:
-                        _hd_flip_buf = np.empty_like(frame)
-                    cv2.flip(frame, 1, dst=_hd_flip_buf)
+                if fw > prev_w and cw_ui > prev_w and pkt.raw_frame is not None:
+                    if _hd_flip_buf is None or _hd_flip_buf.shape != pkt.raw_frame.shape:
+                        _hd_flip_buf = np.empty_like(pkt.raw_frame)
+                    cv2.flip(pkt.raw_frame, 1, dst=_hd_flip_buf)
                     preview_src_bgr = _hd_flip_buf
                 else:
                     preview_src_bgr = display_frame
+
                 ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
                     preview_src_bgr,
                     cw_ui,
                     ch_ui,
-                    players_px=display_players_px,
+                    players_px=pkt.players_px,
                     src_size=(prev_w, prev_h),
-                    gesture_info=gesture_info,
+                    gesture_info=pkt.gesture_info,
                     gesture_src_size=(prev_w, prev_h),
                     canvas_buf=_ui_canvas_buf,
                 )
                 vx, vy, vw, vh = video_rect
 
                 # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
-                if is_tracked and display_mask is not None and vw > 0 and vh > 0:
+                if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
                     overlay.draw_multi_player_silhouettes(ui_frame[vy : vy + vh, vx : vx + vw], display_mask)
-                display_frame = ui_frame
+                rendered_frame = ui_frame
 
                 # Render Skeletons on top for each active player
                 for s_idx, p_px in enumerate(ui_players_px):
                     if p_px:
                         raw_p_hd = (
-                            display_players_hand_details[s_idx]
-                            if s_idx < len(display_players_hand_details)
+                            pkt.players_hand_details[s_idx]
+                            if s_idx < len(pkt.players_hand_details)
                             else None
                         )
                         ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
-                        display_frame = overlay.draw_skeleton(
-                            display_frame,
+                        rendered_frame = overlay.draw_skeleton(
+                            rendered_frame,
                             p_px,
                             player_idx=s_idx,
                             show_badge=(max_players >= 2 and not overlay.pip_mode),
                             scoring_hand="right",
-                            hand_speed=hand_speed if s_idx == 0 else 0.0,
+                            hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
                             hand_details=ui_p_hd,
                         )
 
                 if not overlay.pip_mode:
-                    primary_calib = primary_p.is_calibrated if primary_p else tracker.calibrator.is_calibrated
-                    primary_tier = primary_p.calibration_tier if primary_p else tracker.calibrator.calibration_tier
                     emu_st = local_kinect_emulator.get_status() if local_kinect_emulator is not None else None
-                    display_frame = overlay.draw_hud(
-                        display_frame,
+                    rendered_frame = overlay.draw_hud(
+                        rendered_frame,
                         camera_info_str=mode_label,
-                        is_tracked=is_tracked,
-                        cam_fps=cam_fps,
-                        track_fps=measured_track_fps,
-                        is_calibrated=primary_calib,
-                        calibration_tier=primary_tier,
+                        is_tracked=pkt.is_tracked,
+                        cam_fps=pkt.cam_fps,
+                        track_fps=pkt.track_fps,
+                        is_calibrated=pkt.primary_calibrated,
+                        calibration_tier=pkt.primary_tier,
                         max_players=max_players,
-                        tracked_mask=multi_res.tracked_mask,
+                        tracked_mask=pkt.tracked_mask,
                         phone_portrait_warning=(mode == "phone_cam" and fh > fw),
                         kinect_emu_status=emu_st,
                     )
 
                     # Render modern gesture radial progress ring & success pulse
-                    display_frame = overlay.draw_gesture_feedback(
-                        display_frame,
+                    rendered_frame = overlay.draw_gesture_feedback(
+                        rendered_frame,
                         ui_gesture_info,
                         max_players=max_players,
                     )
@@ -943,9 +760,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         p0_slot = tracker.slots[0]
                         d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
                         p0_px = ui_players_px[0] if ui_players_px else None
-                        display_frame = overlay.draw_spatial_debug(
-                            display_frame,
-                            kinect_joints=kinect_joints,
+                        rendered_frame = overlay.draw_spatial_debug(
+                            rendered_frame,
+                            kinect_joints=pkt.kinect_joints,
                             body_cache_summary=p0_slot.body_cache.get_summary(),
                             depth_source=d_src,
                             stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
@@ -955,30 +772,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             video_rect=video_rect,
                         )
 
-                cv2.imshow(window_name, display_frame)
+                cv2.imshow(window_name, rendered_frame)
+                preview_frames += 1
 
             key = cv2.waitKey(1) & 0xFF
-            if key in (27, ord('q'), ord('Q')):  # ESC or Q
-                print("[INFO] Exit requested by user.")
+            if _handle_preview_hotkey(key, fw, fh):
                 break
-            elif key in (ord('c'), ord('C')):
-                tracker.recalibrate()
-                print("[INFO] Height/skeleton & identity memory recalibration triggered!")
-            elif key in (ord('h'), ord('H')):
-                overlay.toggle_hud()
-            elif key in (ord('d'), ord('D')):
-                dbg_on = overlay.toggle_debug()
-                print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
-            elif key in (ord('p'), ord('P')):
-                pip_on = overlay.toggle_pip()
-                apply_pip_window_state(window_name, pip_on, fw, fh, normal_win_size)
-                if not pip_on:
-                    _last_canvas_probe_ts = 0.0
-                print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
-            elif key in (ord('o'), ord('O')):
-                camera_orientation = (camera_orientation + 90) % 360
-                camera.set_orientation(camera_orientation)
-                print(f"[INFO] Camera orientation toggled to: {camera_orientation}°")
 
             if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
                 break
@@ -988,11 +787,21 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         tb_str = traceback.format_exc()
         print(f"[ERROR] Exception in tracking loop: {e}\n{tb_str}")
         try:
-            from sensor.session_logger import get_session_logger
-            get_session_logger().log_event("ERROR", "TRACKING", f"Exception in tracking loop: {e}\n{tb_str}")
+            session_logger.log_event("ERROR", "TRACKING", f"Exception in tracking loop: {e}\n{tb_str}")
         except Exception:
             pass
     finally:
+        # Stop async workers in dependency order before closing bridge, camera, or tracker
+        try:
+            pose_worker.stop(timeout=2.0)
+        except Exception:
+            pass
+        try:
+            image_worker.stop(timeout=1.5)
+        except Exception:
+            pass
+        total_frames = int(getattr(pose_worker, "total_frames", 0))
+
         if _prev_cv2_threads is not None:
             try:
                 cv2.setNumThreads(_prev_cv2_threads)
@@ -1001,7 +810,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
         try:
-            from sensor.session_logger import get_session_logger
             dur = round(time.time() - t_start_session, 2)
             # Log & save rotating per-session body cache summary before discarding on session close
             for s_idx, slot in enumerate(tracker.slots[:max_players]):
@@ -1011,19 +819,33 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     if summ.get("bones_cm"):
                         if s_idx == 0:
                             bc.save_session_snapshot(slot_index=s_idx)
-                        get_session_logger().log_event(
+                        session_logger.log_event(
                             "INFO",
                             "TRACKING",
                             f"SessionBodyCache P{s_idx + 1} (learned={summ.get('learning_pct', 0)}%): "
                             f"bones_cm={summ['bones_cm']}, comp_h={summ.get('composite_height_m')}m, "
                             f"room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
                         )
+            session_logger.log_event(
+                "INFO",
+                "PIPELINE",
+                f"Multi-core session summary: pose_frames={total_frames}, preview_frames={preview_frames}, "
+                f"ipc_img_writes={image_worker.writes_completed}, ipc_img_dropped={image_worker.dropped_stale}, "
+                f"ipc_img_ema={image_worker.write_ms_ema:.2f}ms, cv2_threads={_active_cv2_threads}, "
+                f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}",
+            )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
-            get_session_logger().log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
-            get_session_logger().stop_telemetry_tracking({
+            session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
+            session_logger.stop_telemetry_tracking({
                 "duration_s": dur,
                 "total_frames": total_frames,
+                "preview_frames": preview_frames,
                 "avg_fps": round(total_frames / max(1.0, dur), 1),
+                "cv2_threads": _active_cv2_threads,
+                "ipc_img_writes": image_worker.writes_completed,
+                "ipc_img_dropped": image_worker.dropped_stale,
+                "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
+                "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
                 "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
                 "gpu_preproc_ema_ms": gpu_snap.get("preproc_ms_ema", 0.0),
                 "infer_ema_ms": gpu_snap.get("infer_ms_ema", 0.0),

@@ -27,11 +27,12 @@ LegacyPSCam_Sensor/
 │   │   ├── firmware_manager.py # Cache, download HTTPS, validação SHA-1/SHA-256 e upload USB de 512B
 │   │   ├── usb_device.py       # Ciclo de vida USB (Interfaces 0 e 1, Probe/Commit UVC, Auto-Exposure)
 │   │   ├── frame_streamer.py   # Anel isócrono de 8 URBs (EP 0x81), depacketizer e demux de olhos
-│   │   └── driver_installer.py # Verificação PnP e instalação/reparo via pnputil com UAC sob demanda
+│   │   └── driver_installer.py # Verificação PnP, instalação INF via pnputil + /scan-devices, libwdi wdi-simple e download sob demanda do Zadig
 │   ├── camera_manager.py       # Descoberta, máquina de estados PS4 Camera e fachada de re-export
 │   ├── camera_win32.py         # Interop Win32 ctypes (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32 e UAC)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
-│   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend (Phone, PS4 WinUSB, FrameBus, DirectShow)
+│   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
+│   ├── async_pipeline.py       # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, RenderPacket)
 │   ├── stereo_matcher.py       # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
 │   ├── pose_tracker.py         # Motor MediaPipe Pose (1P & 2P) e despacho por slot
 │   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
@@ -52,8 +53,8 @@ LegacyPSCam_Sensor/
 │   ├── telemetry_benchmark.py  # Utilitários de benchmark comparativo de telemetria CSV e alinhamento temporal
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
 │   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
-│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge (JDP1 344B + JDP2 664B + JDB2 1680B + JMI1/2 1.3MB + JXC1 28B)
-│   ├── tracking_session.py     # Orquestrador do loop de rastreamento (1P/2P) e eventos de teclado
+│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
+│   ├── tracking_session.py     # Orquestrador da sessão 4-thread (preview OpenCV + hotkeys + ciclo de vida dos workers assíncronos)
 │   ├── tracking_overlay.py     # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, stdlib pura)
 │   └── config_manager.py       # Gerenciamento de configurações e resolução de caminhos (%APPDATA% / logs / portable)

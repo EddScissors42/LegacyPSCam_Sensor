@@ -26,7 +26,8 @@ All non-essential overhead has been removed while perfecting the core components
 | Skeletal Tracking (25 / 20 Joints) | Maps human body pose to Kinect v2 Durango 25-joint + bone quaternion (`JDB2`) and 20-joint (`JDP1`/`JDP2`) binary formats consumed by Just Dance PC. | Implemented |
 | Silhouette & Neon Contour | Real-time anatomical segmentation mask rendering player shadow and feeding Just Dance PC. | Implemented |
 | Image & Depth Bridge (JMI1 & JMI2) | `Local\LegacyWebcamKinectImage` buffer (1.3 MB) streaming BGRA frame and player mask to the game. | Implemented |
-| PlayStation 4 Camera Native WinUSB Backend | Direct user-space WinUSB driver (`sensor/ps4_backend/`), automatic OV580 firmware upload, 1280x800 @ 60 FPS isochronous capture, and eye selection (Right Eye default / Left Eye). | Implemented |
+| PlayStation 4 Camera Native WinUSB Backend | Direct user-space WinUSB driver (`sensor/ps4_backend/`), integrated 1-click **Install / Repair PlayStation Camera Driver** UI flow (`pnputil` + `wdi-simple` + on-demand official Zadig/libwdi helper), automatic OV580 firmware upload, 1280x800 @ 60 FPS isochronous capture, and eye selection. | Implemented |
+| Multi-Core Async Pipeline (4 Threads) | Decoupled `LatestFrameCamera` → `AsyncPoseWorker` → `AsyncBridgeImageWorker` + Main OpenCV preview (`sensor/async_pipeline.py`), lock-isolated `KinectBridge` (`write_pose_only` <0.1 ms vs `write_image_only` 1.3 MB), adaptive OpenCV thread scaling, and event-driven webcam capture with MSMF→DSHOW fallback & USB stall recovery. | Implemented |
 | Real-time Hotplug Detection | Instant PnP Win32 connection/disconnection polling (< 3ms) without freezing the UI. | Implemented |
 | Hand Anchor & Palm Center Filter | Palm-center (`INDEX + PINKY`) synthesis, forearm vector extrapolation, and anatomical stretch/fold guards preventing distorted hand vectors during rapid routines. | Implemented |
 | Dynamic Anti-Jitter EMA (Decoupled XY/Z) | Velocity-dependent `dt`-compensated smoothing with decoupled XY/Z damping, calm stationary extremities, instant swing response, and single-frame glitch suppression. | Implemented |
@@ -66,7 +67,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (test_tracking_math, test_controllers_and_cli, test_audit_fixes, test_session_and_ps4_backend, test_tracking_phase5)
+├── tests/                      # Modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -82,7 +83,8 @@ LegacyPSCam_Sensor/
 │   ├── camera_manager.py       # Camera discovery, PS4 state machine & compatibility facade
 │   ├── camera_win32.py         # Win32 ctypes helpers (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32)
 │   ├── framebus_reader.py      # Direct seqlock IPC reader for PSCam4Win FrameBus YUY2 memory
-│   ├── camera_capture.py       # Zero-latency threaded LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, DirectShow)
+│   ├── camera_capture.py       # Zero-latency event-driven LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, MSMF/DSHOW + USB stall recovery)
+│   ├── async_pipeline.py       # Multi-core 4-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, RenderPacket, adaptive OpenCV threads)
 │   ├── stereo_matcher.py       # Stereo Vision Engine (Rectification, Sub-Pixel PyrLK 3D, Depth Mask)
 │   ├── pose_tracker.py         # MediaPipe 1P/2P engine & multi-player slot dispatch
 │   ├── body_cache.py           # Ephemeral per-session body proportion learning & rigid-limb constraint solver

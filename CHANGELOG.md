@@ -7,6 +7,18 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### PS4 Camera Native WinUSB Installer, 4-Thread Multi-Core Pipeline & Webcam Resilience
+- **PS4 Camera Native WinUSB Installation & UI (`driver/legacy_pscam_device.inf`, `sensor/ps4_backend/driver_installer.py`, `ui/pages/video_page.py`, `ui/mixins/camera_handlers.py`):**
+  - Removed the broken missing `CatalogFile` reference from `driver/legacy_pscam_device.inf` (`DriverVer = 12/07/2026, 2.1.0.0`) and retired the dead `PSCam4Win-Setup.exe` fallback.
+  - Added structured `install_or_repair_driver_detailed()` (`already_installed`, `ok`, `cancelled`, `dse_blocked`, `error`), `pnputil /scan-devices` post-install rescan, local `wdi-simple.exe` (libwdi CLI) support, and verified on-demand official `zadig-2.9.exe` (libwdi v1.5.1) download into `%APPDATA%\LegacyPSCam_Sensor\tools\`.
+  - Exposed a styled **Install / Repair PlayStation Camera Driver** button inside the PS4 Camera status balloon for `NOT_INSTALLED` and `DRIVER_STOPPED` states with non-blocking async UAC execution and guided 3-step Zadig instructions if Windows DSE blocks unsigned INF staging.
+- **4-Thread Multi-Core Async Pipeline (`sensor/async_pipeline.py`, `sensor/kinect_shared_memory.py`, `sensor/tracking_session.py`):**
+  - Split `KinectBridge` into lock-isolated `write_pose_only()` (`< 0.1 ms` skeleton seqlock) and `write_image_only()` (`1.3 MB` BGRA + mask seqlock) so heavy color/mask copies never stall skeleton updates.
+  - Decoupled `run_tracking_session` into 4 parallel CPU threads (`LatestFrameCamera` → `AsyncPoseWorker` → `AsyncBridgeImageWorker` depth-1 latest-only writer + Main Thread OpenCV `cv2.imshow`/hotkeys) with adaptive `compute_optimal_opencv_threads()` (`2` / `3` / `4` threads based on CPU core count) and `[PIPELINE]` session telemetry.
+- **Webcam FPS & USB Stability (`sensor/camera_capture.py`, `tests/test_async_pipeline_and_webcam.py`):**
+  - Added lock-safe event-driven wakeup (`wait_for_new_frame`) eliminating 1.5–3 ms polling sleep jitter between capture and pose threads.
+  - Added explicit negotiated backend/FourCC decoding & logging (`[MSMF/MJPG]` / `[DSHOW/MJPG]`), automatic `CAP_MSMF → CAP_DSHOW` fallback when MSMF delivers zero frames within 2.0 s, and automatic mid-session USB webcam stall recovery (`>= 20` consecutive read failures or `> 2.5 s` without frames), covered by 12 new unit tests in `tests/test_async_pipeline_and_webcam.py`.
+
 ### Experimental GPU Acceleration (OpenCL + Telemetry & DirectML-Ready Hook)
 - **GPU Acceleration Engine (`sensor/gpu_accelerator.py`):** Added zero-dependency OpenCV OpenCL (`UMat`) fused preprocessing (`resize + gamma LUT + BGR->RGB`) and cached stereo `cv2.remap`, guarded by an **Auto-Benchmark Guard** (CPU vs OpenCL latency measurement with automatic `cpu_fallback` when CPU is faster on iGPUs), safe dynamic probing of `MediaPipe Delegate.GPU` with graceful XNNPACK fallback, and the `GPUPoseBackend` extension protocol preparing a smooth future transition to ONNX Runtime DirectML.
 - **GPU Diagnostics & CSV Telemetry (`sensor/session_logger.py`, `sensor/tracking_session.py`, `sensor/pose_tracker.py`):** Added `GPU / OpenCL:` to the `session.log` startup banner, structured `[GPU]` init/summary diagnostics, periodic throttled `[GPU-TELEM]` runtime summaries, and 3 new CSV columns (`gpu_backend`, `gpu_preproc_ms`, `infer_ms`) in `session_telemetry.csv`.

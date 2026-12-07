@@ -129,9 +129,15 @@ class UIVideoPageMixin:
         card_layout.addLayout(text_col, stretch=1)
         ps_disc_layout.addWidget(self.pscam_status_card)
 
-        # Retained hidden for backward compatibility
-        self.btn_launch_pscam = QPushButton(self.pscam_disconnected_box)
-        self.btn_launch_pscam.setVisible(False)
+        # Native 1-Click PS4 Camera WinUSB Driver Install/Repair action button
+        self.btn_install_ps4_driver = QPushButton("Install PlayStation Camera Driver", self.pscam_disconnected_box)
+        self.btn_install_ps4_driver.setProperty("class", "btn_balloon_action")
+        self.btn_install_ps4_driver.setFixedHeight(42)
+        self.btn_install_ps4_driver.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_install_ps4_driver.clicked.connect(self._install_ps4_driver_async)
+        self.btn_install_ps4_driver.setVisible(False)
+        ps_disc_layout.addWidget(self.btn_install_ps4_driver)
+        self.btn_launch_pscam = self.btn_install_ps4_driver
         layout.addWidget(self.pscam_disconnected_box)
 
         # 1.2 Connected Options Card (compact so Display Options sits right underneath)

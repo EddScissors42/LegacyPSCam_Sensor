@@ -122,6 +122,10 @@ _LAZY_SYMBOL_MAP = {
     "GPUCapabilities": (".gpu_accelerator", "GPUCapabilities"),
     "GPUPoseBackend": (".gpu_accelerator", "GPUPoseBackend"),
     "get_gpu_accelerator": (".gpu_accelerator", "get_gpu_accelerator"),
+    "compute_optimal_opencv_threads": (".async_pipeline", "compute_optimal_opencv_threads"),
+    "RenderPacket": (".async_pipeline", "RenderPacket"),
+    "AsyncBridgeImageWorker": (".async_pipeline", "AsyncBridgeImageWorker"),
+    "AsyncPoseWorker": (".async_pipeline", "AsyncPoseWorker"),
 }
 
 _LAZY_SUBMODULES = {
@@ -143,6 +147,7 @@ _LAZY_SUBMODULES = {
     "ds4_controller",
     "telemetry_benchmark",
     "gpu_accelerator",
+    "async_pipeline",
 }
 
 
@@ -275,4 +280,8 @@ __all__ = [
     "GPUCapabilities",
     "GPUPoseBackend",
     "get_gpu_accelerator",
+    "compute_optimal_opencv_threads",
+    "RenderPacket",
+    "AsyncBridgeImageWorker",
+    "AsyncPoseWorker",
 ]

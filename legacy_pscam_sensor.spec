@@ -92,6 +92,7 @@ a = Analysis(
         'PySide6.QtSvg',
         'sensor',
         'sensor.arm_surgery',
+        'sensor.async_pipeline',
         'sensor.body_cache',
         'sensor.body_mask',
         'sensor.calibration',

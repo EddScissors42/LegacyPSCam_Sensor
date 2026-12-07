@@ -23,8 +23,7 @@ Signature   = "$Windows NT$"
 Class       = "USBDevice"
 ClassGuid   = {88bae032-5a81-49f0-bc3d-a4ff138216d6}
 Provider    = %ProviderName%
-CatalogFile = legacy_pscam_device.cat
-DriverVer   = 11/17/2026, 2.0.0.0
+DriverVer   = 12/07/2026, 2.1.0.0
 
 [ClassInstall32]
 Addreg = WinUSBDeviceClassReg

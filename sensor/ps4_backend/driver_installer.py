@@ -140,24 +140,95 @@ class PS4DriverInstaller:
     @staticmethod
     def get_fallback_installer_path() -> Optional[Path]:
         """
-        Locates the signed fallback driver installer (`tools/PSCam4Win-Setup.exe`)
-        in case Windows Driver Signature Enforcement rejects an unsigned INF catalog.
+        Locates a local libwdi/Zadig WinUSB helper (`tools/wdi-simple.exe` or cached
+        `%APPDATA%\\LegacyPSCam_Sensor\\tools\\zadig-2.9.exe`) used when Windows
+        Driver Signature Enforcement rejects an unsigned INF package.
         """
         candidates: list[Path] = []
         if getattr(sys, "frozen", False):
             exe_dir = Path(sys.executable).resolve().parent
-            candidates.append(exe_dir / "tools" / "PSCam4Win-Setup.exe")
+            candidates.append(exe_dir / "tools" / "wdi-simple.exe")
             if hasattr(sys, "_MEIPASS"):
-                candidates.append(Path(sys._MEIPASS) / "tools" / "PSCam4Win-Setup.exe")
+                candidates.append(Path(sys._MEIPASS) / "tools" / "wdi-simple.exe")
 
         pkg_root = Path(__file__).resolve().parent.parent.parent
-        candidates.append(pkg_root / "tools" / "PSCam4Win-Setup.exe")
-        candidates.append(pkg_root.parent / "tools" / "PSCam4Win-Setup.exe")
+        candidates.append(pkg_root / "tools" / "wdi-simple.exe")
+
+        try:
+            from sensor.config_manager import get_app_data_dir
+            appdata_tools = get_app_data_dir() / "tools"
+            candidates.append(appdata_tools / "wdi-simple.exe")
+            candidates.append(appdata_tools / "zadig-2.9.exe")
+        except Exception:
+            pass
 
         for c in candidates:
             if c.is_file():
                 return c
         return None
+
+    ZADIG_RELEASE_URL = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
+    ZADIG_FILENAME = "zadig-2.9.exe"
+
+    @classmethod
+    def download_zadig_helper(cls, timeout_s: float = 30.0) -> tuple[bool, Optional[Path], str]:
+        """
+        Downloads the official open-source Zadig (libwdi v1.5.1) WinUSB helper into
+        `%APPDATA%\\LegacyPSCam_Sensor\\tools\\zadig-2.9.exe` using atomic swap and PE header validation.
+        """
+        import urllib.request
+        try:
+            from sensor.config_manager import get_app_data_dir
+            tools_dir = get_app_data_dir() / "tools"
+            tools_dir.mkdir(parents=True, exist_ok=True)
+            dest = tools_dir / cls.ZADIG_FILENAME
+            if dest.is_file() and dest.stat().st_size > 1_000_000:
+                return True, dest, f"Cached {cls.ZADIG_FILENAME} ready."
+
+            tmp_dest = tools_dir / f".{cls.ZADIG_FILENAME}.tmp"
+            req = urllib.request.Request(
+                cls.ZADIG_RELEASE_URL,
+                headers={"User-Agent": "LegacyPSCam-Sensor"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                data = resp.read()
+
+            if len(data) < 1_000_000 or len(data) > 20_000_000 or data[:2] != b"MZ":
+                return False, None, "Downloaded Zadig binary failed integrity check (invalid PE header or size)."
+
+            tmp_dest.write_bytes(data)
+            os.replace(tmp_dest, dest)
+            return True, dest, f"Downloaded {cls.ZADIG_FILENAME} ({len(data) / (1024 * 1024):.1f} MB)."
+        except Exception as exc:
+            return False, None, f"Could not download Zadig helper: {exc}"
+
+    @staticmethod
+    def trigger_device_rescan() -> bool:
+        """Asks Windows PnP Manager to rescan USB devices so a newly installed WinUSB driver binds immediately."""
+        if os.name != "nt":
+            return False
+        try:
+            sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+            pnputil_exe = Path(sys_root) / "System32" / "pnputil.exe"
+            res = subprocess.run(
+                [str(pnputil_exe), "/scan-devices"],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=8,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _run_wdi_simple_elevated(wdi_path: Path, vid: int, pid: int, iface: Optional[int] = None) -> tuple[bool, str]:
+        """Runs open-source libwdi `wdi-simple.exe` elevated to bind Microsoft WinUSB cleanly even with DSE enabled."""
+        if os.name != "nt" or not wdi_path.is_file():
+            return False, "wdi-simple.exe not available."
+        args = f'--name "PlayStation 4 Camera" --vid 0x{vid:04X} --pid 0x{pid:04X} --type 0'
+        if iface is not None:
+            args += f" --iid {int(iface)}"
+        return PS4DriverInstaller._run_executable_elevated(str(wdi_path), args, timeout_s=45.0)
 
     @staticmethod
     def query_published_inf_packages(use_cache: bool = True) -> list[dict]:
@@ -308,16 +379,15 @@ class PS4DriverInstaller:
         }
 
     @staticmethod
-    def _run_pnputil_elevated(args_str: str, timeout_s: float = 30.0) -> tuple[bool, str]:
+    def _run_executable_elevated(exe_path: str, args_str: str, timeout_s: float = 30.0) -> tuple[bool, str]:
         """
-        Executes `pnputil.exe <args_str>` via a single UAC elevation prompt (ShellExecuteExW 'runas')
-        and waits for completion. Never elevates the main LegacySensor process.
+        Executes `exe_path <args_str>` via a single UAC elevation prompt (ShellExecuteExW 'runas')
+        and waits for completion. Never elevates the main LegacyPSCam process.
         """
         if os.name != "nt":
-            return False, "PnPUtil is only supported on Windows."
+            return False, "Elevated driver helper is only supported on Windows."
 
         sys_root = os.environ.get("SystemRoot", r"C:\Windows")
-        pnputil_exe = str(Path(sys_root) / "System32" / "pnputil.exe")
 
         class SHELLEXECUTEINFOW(ctypes.Structure):
             _fields_ = [
@@ -346,9 +416,9 @@ class PS4DriverInstaller:
         sei.fMask = SEE_MASK_NOCLOSEPROCESS
         sei.hwnd = None
         sei.lpVerb = "runas"
-        sei.lpFile = pnputil_exe
+        sei.lpFile = exe_path
         sei.lpParameters = args_str
-        sei.lpDirectory = str(Path(sys_root) / "System32")
+        sei.lpDirectory = str(Path(exe_path).parent if Path(exe_path).parent.exists() else Path(sys_root) / "System32")
         sei.nShow = SW_HIDE
 
         shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -375,62 +445,109 @@ class PS4DriverInstaller:
                 WAIT_TIMEOUT = 0x00000102
                 wait_res = kernel32.WaitForSingleObject(sei.hProcess, int(timeout_s * 1000))
                 if wait_res == WAIT_TIMEOUT:
-                    return False, f"PnPUtil timed out after {timeout_s:.0f}s (process still active)."
+                    return False, f"Driver installer timed out after {timeout_s:.0f}s (process still active)."
                 if wait_res != WAIT_OBJECT_0:
-                    return False, f"Failed waiting for PnPUtil completion (wait code {wait_res})."
+                    return False, f"Failed waiting for driver installer completion (wait code {wait_res})."
                 exit_code = ctypes.wintypes.DWORD(0)
                 if not kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(exit_code)):
-                    return False, f"Could not retrieve PnPUtil exit code (Win32 error {ctypes.get_last_error()})."
+                    return False, f"Could not retrieve installer exit code (Win32 error {ctypes.get_last_error()})."
                 code = exit_code.value
-                # Only after confirmed process exit: 0 = installed, 259 = ERROR_NO_MORE_ITEMS (staged, device unplugged), 3010 = reboot needed
+                # 0 = installed, 259 = ERROR_NO_MORE_ITEMS (staged while device unplugged), 3010 = reboot needed
                 if code in (0, 259, 3010):
                     return True, f"WinUSB driver package staged successfully (code {code})."
-                return False, f"PnPUtil returned exit code {code} (package may require catalog signature in production builds)."
+                return False, f"PnPUtil returned exit code {code} (Windows Driver Signature Enforcement may require libwdi/Zadig)."
             finally:
                 kernel32.CloseHandle(sei.hProcess)
 
         return True, "Administrative helper executed."
 
     @staticmethod
+    def _run_pnputil_elevated(args_str: str, timeout_s: float = 30.0) -> tuple[bool, str]:
+        """Executes `pnputil.exe <args_str>` via a single UAC elevation prompt."""
+        sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+        pnputil_exe = str(Path(sys_root) / "System32" / "pnputil.exe")
+        return PS4DriverInstaller._run_executable_elevated(pnputil_exe, args_str, timeout_s=timeout_s)
+
+    @staticmethod
+    def install_or_repair_driver_detailed(
+        force_reinstall: bool = False,
+        allow_fallback_installer: bool = True,
+    ) -> dict:
+        """
+        Ensures Microsoft WinUSB is associated with the PlayStation 4 Camera and returns
+        a structured result dict: `{"ok": bool, "code": str, "message": str, "helper_path": str}`.
+        Order:
+          1. Fast short-circuit if WinUSB is already active/staged (unless `force_reinstall=True`).
+          2. If `wdi-simple.exe` (libwdi CLI) is present locally, bind WinUSB cleanly for Bootloader & Streaming PIDs.
+          3. Stage & install `driver/legacy_pscam_device.inf` via elevated `pnputil.exe` + `/scan-devices`.
+          4. If blocked by Windows Driver Signature Enforcement, report `code="dse_blocked"` so the UI
+             can offer 1-click official Zadig (libwdi) download & launch.
+        """
+        status = PS4DriverInstaller.verify_driver_status()
+        if not force_reinstall and (status["winusb_interface_active"] or status["driver_store_staged"]):
+            return {
+                "ok": True,
+                "code": "already_installed",
+                "message": "PlayStation 4 Camera WinUSB driver is already installed and verified.",
+                "helper_path": "",
+            }
+
+        # Path A: Native libwdi CLI (wdi-simple.exe) if available locally (works even with DSE enabled)
+        fallback = PS4DriverInstaller.get_fallback_installer_path() if allow_fallback_installer else None
+        if fallback is not None and fallback.name.lower() == "wdi-simple.exe":
+            ok_wdi, msg_wdi = PS4DriverInstaller._run_wdi_simple_elevated(fallback, VID_OMNIVISION, PID_BOOTLOADER)
+            if ok_wdi:
+                PS4DriverInstaller._run_wdi_simple_elevated(fallback, VID_OMNIVISION, PID_STREAM_FINAL, iface=0)
+                PS4DriverInstaller.trigger_device_rescan()
+                PS4DriverInstaller.invalidate_cache()
+                return {
+                    "ok": True,
+                    "code": "ok",
+                    "message": "PlayStation 4 Camera WinUSB driver installed via libwdi.",
+                    "helper_path": str(fallback),
+                }
+            if "cancelled" in msg_wdi.lower():
+                return {"ok": False, "code": "cancelled", "message": msg_wdi, "helper_path": str(fallback)}
+
+        # Path B: Native `driver/legacy_pscam_device.inf` via elevated pnputil.exe
+        inf_path = PS4DriverInstaller.get_inf_path()
+        if not inf_path.is_file():
+            return {
+                "ok": False,
+                "code": "error",
+                "message": f"Driver INF file not found at {inf_path}.",
+                "helper_path": "",
+            }
+
+        args = f'/add-driver "{inf_path}" /install'
+        ok, msg = PS4DriverInstaller._run_pnputil_elevated(args)
+        if ok:
+            PS4DriverInstaller.trigger_device_rescan()
+        PS4DriverInstaller.invalidate_cache()
+        if ok or PS4DriverInstaller.is_driver_installed(use_cache=False):
+            return {"ok": True, "code": "ok", "message": msg, "helper_path": ""}
+
+        if "cancelled" in msg.lower():
+            return {"ok": False, "code": "cancelled", "message": msg, "helper_path": ""}
+
+        return {
+            "ok": False,
+            "code": "dse_blocked",
+            "message": msg,
+            "helper_path": str(fallback) if (fallback is not None and fallback.is_file()) else "",
+        }
+
+    @staticmethod
     def install_or_repair_driver(
         force_reinstall: bool = False,
         allow_fallback_installer: bool = True,
     ) -> tuple[bool, str]:
-        """
-        Ensures WinUSB is associated with the PlayStation 4 Camera.
-        If already active and `force_reinstall=False`, returns immediately without UAC prompt.
-        If `pnputil` fails due to Windows Driver Signature Enforcement on an unsigned INF catalog,
-        automatically falls back to `tools/PSCam4Win-Setup.exe` when available.
-        """
-        status = PS4DriverInstaller.verify_driver_status()
-        if not force_reinstall and (status["winusb_interface_active"] or status["driver_store_staged"]):
-            return True, "PlayStation 4 Camera WinUSB driver is already installed and verified."
-
-        inf_path = PS4DriverInstaller.get_inf_path()
-        if not inf_path.is_file():
-            return False, f"Driver INF file not found at {inf_path}."
-
-        args = f'/add-driver "{inf_path}" /install'
-        ok, msg = PS4DriverInstaller._run_pnputil_elevated(args)
-        PS4DriverInstaller.invalidate_cache()
-        if ok or PS4DriverInstaller.is_driver_installed(use_cache=False):
-            return True, msg
-
-        # Fallback to signed PSCam4Win-Setup.exe installer if pnputil rejected unsigned catalog
-        if allow_fallback_installer and "cancelled" not in msg.lower():
-            fallback_exe = PS4DriverInstaller.get_fallback_installer_path()
-            if fallback_exe is not None and fallback_exe.is_file():
-                try:
-                    os.startfile(str(fallback_exe))
-                    return (
-                        False,
-                        f"{msg}\n\nLaunched signed fallback driver installer ({fallback_exe.name}). "
-                        "Complete the setup wizard and click Start Tracking again.",
-                    )
-                except Exception as exc:
-                    return False, f"{msg} (Fallback installer launch failed: {exc})"
-
-        return ok, msg
+        """Backwards-compatible tuple wrapper around `install_or_repair_driver_detailed()`."""
+        res = PS4DriverInstaller.install_or_repair_driver_detailed(
+            force_reinstall=force_reinstall,
+            allow_fallback_installer=allow_fallback_installer,
+        )
+        return bool(res["ok"]), str(res["message"])
 
     @staticmethod
     def uninstall_own_driver() -> tuple[bool, str]:

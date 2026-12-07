@@ -67,6 +67,7 @@ class LatestFrameCamera:
         self.lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
+        self._new_frame_event = threading.Event()
 
         self.latest_frame = None
         self.latest_ret = False
@@ -77,6 +78,14 @@ class LatestFrameCamera:
         self.actual_w = target_w
         self.actual_h = target_h
         self.actual_fps = target_fps
+        self._webcam_backend_name = ""
+        self._webcam_fourcc = ""
+        self._open_ts = time.perf_counter()
+        self._last_good_frame_ts = self._open_ts
+        self._consecutive_read_failures = 0
+        self._stall_recovery_count = 0
+        self._last_recovery_ts = 0.0
+        self._tried_dshow_fallback = False
 
         self.fps_counter = 0
         self.fps_last_time = time.time()
@@ -138,64 +147,159 @@ class LatestFrameCamera:
         print("[CAMERA] Native WinUSB PS4 backend unavailable; attempting fallback...")
         return False
 
-    def _open_directshow_or_framebus(self):
-        """Opens DirectShow / OpenCV VideoCapture (and FrameBus fallback for legacy PS4 driver)."""
-        if self.is_pscam and os.name == "nt":
-            self.fb_reader = FrameBusReader()
+    @staticmethod
+    def _decode_fourcc(fourcc_val) -> str:
+        """Decodes OpenCV CAP_PROP_FOURCC numeric code into a readable 4-char string (e.g. 'MJPG')."""
+        try:
+            code = int(fourcc_val)
+            if code <= 0:
+                return "UNKNOWN"
+            chars = "".join(chr((code >> (8 * i)) & 0xFF) for i in range(4))
+            if all(32 <= ord(ch) <= 126 for ch in chars):
+                return chars.strip() or "UNKNOWN"
+        except Exception:
+            pass
+        return "UNKNOWN"
 
-        # Standard USB webcams on Windows: prefer CAP_MSMF (Media Foundation) with HW transforms off
-        # so UVC drivers properly negotiate MJPG and deliver full 30/60 FPS at 720p/1080p instead of
-        # falling back to 10-15 FPS YUY2 under CAP_DSHOW. Legacy PS4 Camera keeps CAP_DSHOW strictly.
+    @staticmethod
+    def _log_camera_event(level: str, message: str) -> None:
+        try:
+            from .session_logger import get_session_logger
+            get_session_logger().log_event(level, "CAMERA", message)
+        except Exception:
+            pass
+
+    def _open_webcam_capture(self, prefer_dshow: bool = False) -> bool:
+        """
+        Opens and negotiates OpenCV VideoCapture for standard USB webcams or legacy DirectShow PS4 Camera.
+        Returns True if VideoCapture opened successfully.
+        """
+        backend_name = "AUTO"
+        cap = None
         with _CAMERA_HW_LOCK:
             if not self.is_pscam and os.name == "nt":
-                os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-                self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_MSMF)
-                if not self.cap.isOpened():
-                    self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
-                if not self.cap.isOpened():
-                    self.cap = cv2.VideoCapture(self.camera_index)
-            else:
-                self.cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
-                if not self.cap.isOpened():
-                    self.cap = cv2.VideoCapture(self.camera_index)
-
-            if not self.cap.isOpened():
-                if self.fb_reader and self.fb_reader.is_connected:
-                    self.actual_w = self.target_w
-                    self.actual_h = self.target_h
-                    self.actual_fps = float(self.target_fps)
-                else:
-                    raise RuntimeError(f"Não foi possível abrir a câmera índice {self.camera_index}.")
-            else:
-                # For standard USB webcams, request MJPG BEFORE resolution/FPS at >= 30 FPS
-                # so DirectShow unlocks real 30/60 FPS instead of falling back to 15 FPS YUY2.
-                # PlayStation 4 Camera (is_pscam=True) MUST ALWAYS preserve native YUY2/NV12.
-                if not self.is_pscam and self.target_fps >= 30:
+                if not prefer_dshow:
+                    os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+                    cap = cv2.VideoCapture(self.camera_index, cv2.CAP_MSMF)
+                    backend_name = "MSMF"
+                if cap is None or not cap.isOpened():
+                    if cap is not None:
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                    cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+                    backend_name = "DSHOW"
+                if not cap.isOpened():
                     try:
-                        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                        cap.release()
                     except Exception:
                         pass
+                    cap = cv2.VideoCapture(self.camera_index)
+                    backend_name = "AUTO"
+            else:
+                cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+                backend_name = "DSHOW"
+                if not cap.isOpened():
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    cap = cv2.VideoCapture(self.camera_index)
+                    backend_name = "AUTO"
 
-                # Request resolution & FPS
-                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_w)
-                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_h)
-                self.cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+            if not cap.isOpened():
+                self.cap = cap
+                return False
 
-                # Minimize buffer size to 1 frame to eliminate latency
+            # For standard USB webcams, request MJPG BEFORE resolution/FPS at >= 30 FPS
+            # so MSMF/DirectShow unlocks real 30/60 FPS instead of falling back to 15 FPS YUY2.
+            # PlayStation 4 Camera (is_pscam=True) MUST ALWAYS preserve native YUY2/NV12.
+            if not self.is_pscam and self.target_fps >= 30:
                 try:
-                    self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                 except Exception:
                     pass
 
-                self.actual_w = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_w
-                self.actual_h = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.target_h
-                prop_fps = self.cap.get(cv2.CAP_PROP_FPS)
-                self.actual_fps = prop_fps if prop_fps and prop_fps > 0 else self.target_fps
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_h)
+            cap.set(cv2.CAP_PROP_FPS, self.target_fps)
 
-        print(
-            f"[CAMERA] Aberta câmera {self.camera_index}: Solicitado {self.target_w}x{self.target_h}@{self.target_fps}fps | "
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+
+            self.cap = cap
+            self.actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_w
+            self.actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.target_h
+            prop_fps = cap.get(cv2.CAP_PROP_FPS)
+            self.actual_fps = prop_fps if prop_fps and prop_fps > 0 else self.target_fps
+            self._webcam_backend_name = backend_name
+            self._webcam_fourcc = self._decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
+            now_mono = time.perf_counter()
+            self._open_ts = now_mono
+            self._last_good_frame_ts = now_mono
+            self._consecutive_read_failures = 0
+
+        msg = (
+            f"Aberta câmera {self.camera_index} [{self._webcam_backend_name}/{self._webcam_fourcc}]: "
+            f"Solicitado {self.target_w}x{self.target_h}@{self.target_fps}fps | "
             f"Obtido: {self.actual_w}x{self.actual_h}@{self.actual_fps:.1f}fps"
         )
+        print(f"[CAMERA] {msg}")
+        self._log_camera_event("INFO", msg)
+        return True
+
+    def _recover_webcam_stream(self, *, prefer_dshow: bool = False, reason: str = "stall") -> bool:
+        """
+        Safely reopens a stalled USB webcam stream without terminating the tracking session.
+        """
+        self._last_recovery_ts = time.perf_counter()
+        old_backend = self._webcam_backend_name or "AUTO"
+        with _CAMERA_HW_LOCK:
+            if self.cap is not None:
+                try:
+                    self.cap.release()
+                except Exception:
+                    pass
+                self.cap = None
+
+        ok = self._open_webcam_capture(prefer_dshow=prefer_dshow)
+        if ok:
+            self._stall_recovery_count += 1
+            msg = (
+                f"Webcam stream recovered ({reason}): {old_backend} -> "
+                f"{self._webcam_backend_name}/{self._webcam_fourcc} "
+                f"(recoveries={self._stall_recovery_count})"
+            )
+            print(f"[CAMERA] {msg}")
+            self._log_camera_event("WARN", msg)
+            return True
+
+        err_msg = f"Webcam stream recovery attempt failed ({reason}, prefer_dshow={prefer_dshow})."
+        print(f"[CAMERA] {err_msg}")
+        self._log_camera_event("WARN", err_msg)
+        return False
+
+    def _open_directshow_or_framebus(self):
+        """Opens DirectShow / Media Foundation OpenCV VideoCapture (and FrameBus fallback for legacy PS4 driver)."""
+        if self.is_pscam and os.name == "nt":
+            self.fb_reader = FrameBusReader()
+
+        opened = self._open_webcam_capture(prefer_dshow=False)
+        if not opened:
+            if self.fb_reader and self.fb_reader.is_connected:
+                self.actual_w = self.target_w
+                self.actual_h = self.target_h
+                self.actual_fps = float(self.target_fps)
+                print(
+                    f"[CAMERA] FrameBus IPC conectado para câmera {self.camera_index}: "
+                    f"{self.actual_w}x{self.actual_h}@{self.actual_fps:.1f}fps"
+                )
+            else:
+                raise RuntimeError(f"Não foi possível abrir a câmera índice {self.camera_index}.")
+
         self._start_capture_thread()
 
     def _open_and_negotiate(self):
@@ -254,7 +358,7 @@ class LatestFrameCamera:
                     time.sleep(0.0015)
                     continue
 
-            # 3. Standard DirectShow Path
+            # 3. Standard DirectShow / Media Foundation Path
             if not ret or frame is None:
                 if self.cap and self.cap.isOpened():
                     ret, frame = self.cap.read()
@@ -264,10 +368,45 @@ class LatestFrameCamera:
                             frame = fb_frame
                             ret = True
                 else:
+                    if not self.is_pscam and not self.is_phone_cam and not self.is_prewarming:
+                        self._consecutive_read_failures += 1
+                        now_mono = time.perf_counter()
+                        if (now_mono - self._last_recovery_ts) >= 3.0 and (
+                            self._consecutive_read_failures >= 20 or (now_mono - self._last_good_frame_ts) >= 2.5
+                        ):
+                            self._recover_webcam_stream(
+                                prefer_dshow=(self._webcam_backend_name == "DSHOW" or self._tried_dshow_fallback),
+                                reason="closed_cap_recovery",
+                            )
+                            continue
                     time.sleep(0.003)
                     continue
 
             if not ret or frame is None:
+                if not self.is_pscam and not self.is_phone_cam and not self.is_prewarming:
+                    self._consecutive_read_failures += 1
+                    now_mono = time.perf_counter()
+                    # Automatic MSMF -> DirectShow fallback if MSMF delivers zero frames in 2.0s
+                    if (
+                        self.frame_seq == 0
+                        and self._webcam_backend_name == "MSMF"
+                        and not self._tried_dshow_fallback
+                        and (now_mono - self._open_ts) >= 2.0
+                    ):
+                        self._tried_dshow_fallback = True
+                        self._recover_webcam_stream(prefer_dshow=True, reason="msmf_no_first_frame")
+                        continue
+                    # Mid-session USB webcam stall auto-recovery (>= 20 failed reads or > 2.5s stall)
+                    if (
+                        self.frame_seq > 0
+                        and (now_mono - self._last_recovery_ts) >= 3.0
+                        and (self._consecutive_read_failures >= 20 or (now_mono - self._last_good_frame_ts) >= 2.5)
+                    ):
+                        self._recover_webcam_stream(
+                            prefer_dshow=(self._webcam_backend_name == "DSHOW" or self._tried_dshow_fallback),
+                            reason=f"usb_stall_failures={self._consecutive_read_failures}",
+                        )
+                        continue
                 time.sleep(0.003)
                 continue
 
@@ -285,6 +424,8 @@ class LatestFrameCamera:
             # Apply camera orientation rotation if configured
             frame = self._apply_orientation(frame)
             cap_ts = time.perf_counter()
+            self._consecutive_read_failures = 0
+            self._last_good_frame_ts = cap_ts
 
             with self.lock:
                 self.latest_frame = frame
@@ -301,10 +442,24 @@ class LatestFrameCamera:
                     self.fps_counter = 0
                     self.fps_last_time = now
                 prewarming = self.is_prewarming
+                self._new_frame_event.set()
 
             # Low-CPU standby throttling while pre-warming in menu (< 0.4% CPU)
             if prewarming:
                 self._wake_event.wait(0.08)
+
+    def wait_for_new_frame(self, timeout: float = 0.015) -> bool:
+        """
+        Event-driven wakeup for AsyncPoseWorker: returns immediately if an unconsumed frame is
+        already buffered, otherwise waits on `_new_frame_event` without polling sleep jitter.
+        """
+        with self.lock:
+            if not self.running or self._stop_event.is_set():
+                return False
+            if self.latest_frame is not None and self.frame_seq != self.last_consumed_seq:
+                return True
+            self._new_frame_event.clear()
+        return bool(self._new_frame_event.wait(timeout=max(0.001, float(timeout))))
 
     def read(self, only_new=False):
         """
@@ -453,6 +608,7 @@ class LatestFrameCamera:
         self.running = False
         self._stop_event.set()
         self._wake_event.set()
+        self._new_frame_event.set()
         thread_still_alive = False
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=1.5)
