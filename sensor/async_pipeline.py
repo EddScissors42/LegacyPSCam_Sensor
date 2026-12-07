@@ -59,7 +59,7 @@ class RenderPacket:
     track_fps: float
     hand_speed: float = 0.0
     primary_calibrated: bool = False
-    primary_tier: int = 1
+    primary_tier: Any = "none"
 
 
 class AsyncBridgeImageWorker:
@@ -561,10 +561,10 @@ class AsyncPoseWorker:
                     if primary_p is not None
                     else getattr(self._tracker.calibrator, "is_calibrated", False)
                 )
-                primary_tier = int(
-                    getattr(primary_p, "calibration_tier", getattr(self._tracker.calibrator, "calibration_tier", 1))
+                primary_tier = (
+                    getattr(primary_p, "calibration_tier", getattr(self._tracker.calibrator, "calibration_tier", "none"))
                     if primary_p is not None
-                    else getattr(self._tracker.calibrator, "calibration_tier", 1)
+                    else getattr(self._tracker.calibrator, "calibration_tier", "none")
                 )
                 with self._packet_lock:
                     self._packet_seq += 1

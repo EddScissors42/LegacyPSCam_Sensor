@@ -39,7 +39,7 @@ class _FakeMultiRes:
             p.pixel_joints = [(320, 240, 0.9)] * 20
             p.pixel_hand_details = None
             p.is_calibrated = True
-            p.calibration_tier = 2
+            p.calibration_tier = "full_body"
             self.players = [p, None]
             self.primary_player = p
         else:
@@ -143,8 +143,8 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
 
         fake_tracker = mock.MagicMock()
         fake_tracker.stereo_mode = "disabled"
-        fake_tracker.calibrator.is_calibrated = True
-        fake_tracker.calibrator.calibration_tier = 2
+        fake_tracker.calibrator.is_calibrated = False
+        fake_tracker.calibrator.calibration_tier = "none"
         fake_tracker.process_frame_multi.return_value = _FakeMultiRes(tracked=True)
 
         fake_bridge = mock.MagicMock()

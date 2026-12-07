@@ -659,6 +659,9 @@ try {{
 
             progress_file = work_dir / "progress.txt"
             result_file = work_dir / "result.txt"
+            # Pre-create with standard user ownership so elevated process writes and non-elevated reads cleanly
+            progress_file.write_text("", encoding="utf-8")
+            result_file.write_text("", encoding="utf-8")
             ps1_path = work_dir / "install_winusb.ps1"
             ps1_path.write_text(
                 PS4DriverInstaller._build_signed_install_ps1(
@@ -743,13 +746,16 @@ try {{
 
             # Parse structured result written by the elevated script
             if result_file.is_file():
-                res_raw = result_file.read_text(encoding="utf-8", errors="ignore").strip()
-                parts = res_raw.split("|", 2)
-                if len(parts) == 3:
-                    tag, code_s, detail = parts
-                    if tag == "OK":
-                        return True, f"Signed WinUSB driver package installed successfully (code {code_s})."
-                    return False, detail or f"Signed WinUSB installer failed (code {code_s})."
+                try:
+                    res_raw = result_file.read_text(encoding="utf-8", errors="ignore").strip()
+                    parts = res_raw.split("|", 2)
+                    if len(parts) == 3:
+                        tag, code_s, detail = parts
+                        if tag == "OK":
+                            return True, f"Signed WinUSB driver package installed successfully (code {code_s})."
+                        return False, detail or f"Signed WinUSB installer failed (code {code_s})."
+                except Exception:
+                    pass
 
             if exit_code in (0, 259, 3010):
                 return True, f"Signed WinUSB driver package installed successfully (code {exit_code})."
