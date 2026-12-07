@@ -247,6 +247,7 @@ class LegacySensorQtGUI(
     phone_server_ready_signal = Signal(bool)
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
+    ps4_driver_progress_signal = Signal(int, str)
 
     def __init__(
         self,
@@ -338,6 +339,7 @@ class LegacySensorQtGUI(
         self.model_download_signal.connect(self._on_model_download_progress)
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
         self.phone_server_ready_signal.connect(self._on_phone_server_ready)
+        self.ps4_driver_progress_signal.connect(self._on_ps4_driver_progress)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 

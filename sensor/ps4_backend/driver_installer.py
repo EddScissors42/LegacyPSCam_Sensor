@@ -171,33 +171,75 @@ class PS4DriverInstaller:
     ZADIG_FILENAME = "zadig-2.9.exe"
 
     @classmethod
-    def download_zadig_helper(cls, timeout_s: float = 30.0) -> tuple[bool, Optional[Path], str]:
+    def download_zadig_helper(
+        cls,
+        timeout_s: float = 30.0,
+        progress_callback=None,
+    ) -> tuple[bool, Optional[Path], str]:
         """
         Downloads the official open-source Zadig (libwdi v1.5.1) WinUSB helper into
         `%APPDATA%\\LegacyPSCam_Sensor\\tools\\zadig-2.9.exe` using atomic swap and PE header validation.
+        Optional `progress_callback(percent: int, step_text: str)` reports live progress.
         """
         import urllib.request
+
+        def _emit(pct: int, step: str) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(max(0, min(100, int(pct))), str(step))
+                except Exception:
+                    pass
+
         try:
             from sensor.config_manager import get_app_data_dir
             tools_dir = get_app_data_dir() / "tools"
             tools_dir.mkdir(parents=True, exist_ok=True)
             dest = tools_dir / cls.ZADIG_FILENAME
             if dest.is_file() and dest.stat().st_size > 1_000_000:
+                _emit(100, f"Cached {cls.ZADIG_FILENAME} ready.")
                 return True, dest, f"Cached {cls.ZADIG_FILENAME} ready."
 
+            _emit(5, "Connecting to GitHub (libwdi / Zadig 2.9)...")
             tmp_dest = tools_dir / f".{cls.ZADIG_FILENAME}.tmp"
             req = urllib.request.Request(
                 cls.ZADIG_RELEASE_URL,
                 headers={"User-Agent": "LegacyPSCam-Sensor"},
             )
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                data = resp.read()
+                total_len = 0
+                try:
+                    hdr_len = resp.headers.get("Content-Length") if getattr(resp, "headers", None) is not None else None
+                    total_len = int(hdr_len) if hdr_len else 0
+                except Exception:
+                    total_len = 0
 
+                if total_len > 0:
+                    chunks = []
+                    downloaded = 0
+                    while downloaded < total_len:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        downloaded += len(chunk)
+                        pct = 10 + int(min(1.0, downloaded / float(total_len)) * 80)
+                        _emit(
+                            pct,
+                            f"Downloading {cls.ZADIG_FILENAME} "
+                            f"({downloaded / (1024 * 1024):.1f} / {total_len / (1024 * 1024):.1f} MB)...",
+                        )
+                    data = b"".join(chunks)
+                else:
+                    _emit(45, f"Downloading {cls.ZADIG_FILENAME}...")
+                    data = resp.read()
+
+            _emit(94, "Verifying executable integrity (PE header)...")
             if len(data) < 1_000_000 or len(data) > 20_000_000 or data[:2] != b"MZ":
                 return False, None, "Downloaded Zadig binary failed integrity check (invalid PE header or size)."
 
             tmp_dest.write_bytes(data)
             os.replace(tmp_dest, dest)
+            _emit(100, f"Downloaded {cls.ZADIG_FILENAME} ({len(data) / (1024 * 1024):.1f} MB).")
             return True, dest, f"Downloaded {cls.ZADIG_FILENAME} ({len(data) / (1024 * 1024):.1f} MB)."
         except Exception as exc:
             return False, None, f"Could not download Zadig helper: {exc}"
@@ -472,19 +514,24 @@ class PS4DriverInstaller:
     def install_or_repair_driver_detailed(
         force_reinstall: bool = False,
         allow_fallback_installer: bool = True,
+        progress_callback=None,
     ) -> dict:
         """
         Ensures Microsoft WinUSB is associated with the PlayStation 4 Camera and returns
         a structured result dict: `{"ok": bool, "code": str, "message": str, "helper_path": str}`.
-        Order:
-          1. Fast short-circuit if WinUSB is already active/staged (unless `force_reinstall=True`).
-          2. If `wdi-simple.exe` (libwdi CLI) is present locally, bind WinUSB cleanly for Bootloader & Streaming PIDs.
-          3. Stage & install `driver/legacy_pscam_device.inf` via elevated `pnputil.exe` + `/scan-devices`.
-          4. If blocked by Windows Driver Signature Enforcement, report `code="dse_blocked"` so the UI
-             can offer 1-click official Zadig (libwdi) download & launch.
+        Optional `progress_callback(percent: int, step_text: str)` reports step-by-step progress.
         """
+        def _emit(pct: int, step: str) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(max(0, min(100, int(pct))), str(step))
+                except Exception:
+                    pass
+
+        _emit(10, "Checking current WinUSB driver status...")
         status = PS4DriverInstaller.verify_driver_status()
         if not force_reinstall and (status["winusb_interface_active"] or status["driver_store_staged"]):
+            _emit(100, "WinUSB driver already installed and verified.")
             return {
                 "ok": True,
                 "code": "already_installed",
@@ -495,11 +542,15 @@ class PS4DriverInstaller:
         # Path A: Native libwdi CLI (wdi-simple.exe) if available locally (works even with DSE enabled)
         fallback = PS4DriverInstaller.get_fallback_installer_path() if allow_fallback_installer else None
         if fallback is not None and fallback.name.lower() == "wdi-simple.exe":
+            _emit(30, "Binding WinUSB to Bootloader interface (UAC)...")
             ok_wdi, msg_wdi = PS4DriverInstaller._run_wdi_simple_elevated(fallback, VID_OMNIVISION, PID_BOOTLOADER)
             if ok_wdi:
+                _emit(65, "Binding WinUSB to Streaming interface...")
                 PS4DriverInstaller._run_wdi_simple_elevated(fallback, VID_OMNIVISION, PID_STREAM_FINAL, iface=0)
+                _emit(85, "Rescanning Windows USB devices (PnP)...")
                 PS4DriverInstaller.trigger_device_rescan()
                 PS4DriverInstaller.invalidate_cache()
+                _emit(95, "WinUSB driver bound via libwdi.")
                 return {
                     "ok": True,
                     "code": "ok",
@@ -507,11 +558,14 @@ class PS4DriverInstaller:
                     "helper_path": str(fallback),
                 }
             if "cancelled" in msg_wdi.lower():
+                _emit(0, "Installation cancelled (UAC declined).")
                 return {"ok": False, "code": "cancelled", "message": msg_wdi, "helper_path": str(fallback)}
 
         # Path B: Native `driver/legacy_pscam_device.inf` via elevated pnputil.exe
+        _emit(25, "Locating native WinUSB INF package...")
         inf_path = PS4DriverInstaller.get_inf_path()
         if not inf_path.is_file():
+            _emit(0, "Driver INF package not found.")
             return {
                 "ok": False,
                 "code": "error",
@@ -519,17 +573,23 @@ class PS4DriverInstaller:
                 "helper_path": "",
             }
 
+        _emit(45, "Registering WinUSB INF via pnputil (waiting for UAC)...")
         args = f'/add-driver "{inf_path}" /install'
         ok, msg = PS4DriverInstaller._run_pnputil_elevated(args)
         if ok:
+            _emit(75, "Rescanning Windows USB devices (PnP)...")
             PS4DriverInstaller.trigger_device_rescan()
+        _emit(88, "Verifying WinUSB driver registration...")
         PS4DriverInstaller.invalidate_cache()
         if ok or PS4DriverInstaller.is_driver_installed(use_cache=False):
+            _emit(95, "WinUSB driver package registered successfully.")
             return {"ok": True, "code": "ok", "message": msg, "helper_path": ""}
 
         if "cancelled" in msg.lower():
+            _emit(0, "Installation cancelled (UAC declined).")
             return {"ok": False, "code": "cancelled", "message": msg, "helper_path": ""}
 
+        _emit(50, "Windows Driver Signature Enforcement blocked unsigned INF.")
         return {
             "ok": False,
             "code": "dse_blocked",

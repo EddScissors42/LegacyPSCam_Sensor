@@ -496,6 +496,16 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
 
             gui._apply_pscam_state({"state": "READY"})
             self.assertTrue(gui.btn_install_ps4_driver.isHidden())
+
+            # Clean progress bar updates step text, percentage, and visibility
+            self.assertTrue(gui.ps4_driver_progress_box.isHidden())
+            gui._on_ps4_driver_progress(45, "Registering WinUSB INF via pnputil (waiting for UAC)...")
+            self.assertFalse(gui.ps4_driver_progress_box.isHidden())
+            self.assertEqual(gui.ps4_driver_progress_bar.value(), 45)
+            self.assertEqual(gui.lbl_ps4_driver_pct.text(), "45%")
+            self.assertIn("pnputil", gui.lbl_ps4_driver_step.text())
+            gui._hide_ps4_driver_progress()
+            self.assertTrue(gui.ps4_driver_progress_box.isHidden())
         finally:
             gui.close()
 

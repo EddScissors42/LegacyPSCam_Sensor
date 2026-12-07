@@ -6,7 +6,7 @@ and Additional Display Options sections.
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QCheckBox, QFrame, QSizePolicy
+    QComboBox, QCheckBox, QFrame, QProgressBar, QSizePolicy
 )
 
 from ui.theme import PALETTE
@@ -93,6 +93,38 @@ class UIVideoPageMixin:
             self.lbl_webcam_icon.setPixmap(self.pix_status_err)
         if hasattr(self, "lbl_phone_cam_icon"):
             self.lbl_phone_cam_icon.setPixmap(self.pix_status_warn)
+        if hasattr(self, "ps4_driver_progress_box"):
+            self.ps4_driver_progress_box.setStyleSheet(f"""
+                QFrame#ps4DriverProgressBox {{
+                    background-color: {PALETTE["bg_card_subtle"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 12px;
+                }}
+            """)
+        if hasattr(self, "ps4_driver_progress_bar"):
+            pct = self.ps4_driver_progress_bar.value()
+            bar_color = PALETTE["status_ok"] if pct >= 100 else PALETTE["ps_blue"]
+            self.ps4_driver_progress_bar.setStyleSheet(f"""
+                QProgressBar {{
+                    background-color: {PALETTE["border_subtle"]};
+                    border: none;
+                    border-radius: 3px;
+                }}
+                QProgressBar::chunk {{
+                    background-color: {bar_color};
+                    border-radius: 3px;
+                }}
+            """)
+        if hasattr(self, "lbl_ps4_driver_step"):
+            self.lbl_ps4_driver_step.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_ps4_driver_pct"):
+            pct = self.ps4_driver_progress_bar.value() if hasattr(self, "ps4_driver_progress_bar") else 0
+            pct_color = PALETTE["status_ok"] if pct >= 100 else PALETTE["ps_blue"]
+            self.lbl_ps4_driver_pct.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {pct_color}; background: transparent; border: none;"
+            )
 
     def _build_pscam_section(self, layout: QVBoxLayout):
         """Constructs PlayStation 4 Camera disconnected balloon & connected options card."""
@@ -138,6 +170,58 @@ class UIVideoPageMixin:
         self.btn_install_ps4_driver.setVisible(False)
         ps_disc_layout.addWidget(self.btn_install_ps4_driver)
         self.btn_launch_pscam = self.btn_install_ps4_driver
+
+        # Clean driver installation progress indicator (thin bar + last completed step + % underneath)
+        self.ps4_driver_progress_box = QFrame(self.pscam_disconnected_box)
+        self.ps4_driver_progress_box.setObjectName("ps4DriverProgressBox")
+        self.ps4_driver_progress_box.setStyleSheet(f"""
+            QFrame#ps4DriverProgressBox {{
+                background-color: {PALETTE["bg_card_subtle"]};
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 12px;
+            }}
+        """)
+        prog_layout = QVBoxLayout(self.ps4_driver_progress_box)
+        prog_layout.setContentsMargins(14, 10, 14, 10)
+        prog_layout.setSpacing(6)
+
+        self.ps4_driver_progress_bar = QProgressBar(self.ps4_driver_progress_box)
+        self.ps4_driver_progress_bar.setRange(0, 100)
+        self.ps4_driver_progress_bar.setValue(0)
+        self.ps4_driver_progress_bar.setTextVisible(False)
+        self.ps4_driver_progress_bar.setFixedHeight(6)
+        self.ps4_driver_progress_bar.setStyleSheet(f"""
+            QProgressBar {{
+                background-color: {PALETTE["border_subtle"]};
+                border: none;
+                border-radius: 3px;
+            }}
+            QProgressBar::chunk {{
+                background-color: {PALETTE["ps_blue"]};
+                border-radius: 3px;
+            }}
+        """)
+        prog_layout.addWidget(self.ps4_driver_progress_bar)
+
+        prog_meta_row = QHBoxLayout()
+        prog_meta_row.setContentsMargins(0, 0, 0, 0)
+        prog_meta_row.setSpacing(8)
+
+        self.lbl_ps4_driver_step = QLabel("Preparing WinUSB driver installation...", self.ps4_driver_progress_box)
+        self.lbl_ps4_driver_step.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+        self.lbl_ps4_driver_pct = QLabel("0%", self.ps4_driver_progress_box)
+        self.lbl_ps4_driver_pct.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ps4_driver_pct.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+        )
+        prog_meta_row.addWidget(self.lbl_ps4_driver_step, stretch=1)
+        prog_meta_row.addWidget(self.lbl_ps4_driver_pct)
+        prog_layout.addLayout(prog_meta_row)
+
+        self.ps4_driver_progress_box.setVisible(False)
+        ps_disc_layout.addWidget(self.ps4_driver_progress_box)
         layout.addWidget(self.pscam_disconnected_box)
 
         # 1.2 Connected Options Card (compact so Display Options sits right underneath)

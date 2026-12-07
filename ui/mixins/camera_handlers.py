@@ -623,6 +623,41 @@ class UICameraHandlersMixin:
         self._save_settings()
         self._schedule_camera_warmup(300)
 
+    @Slot(int, str)
+    def _on_ps4_driver_progress(self, percent: int, step_text: str):
+        """Updates the clean PS4 Camera WinUSB driver progress bar, last step text, and percentage."""
+        if getattr(self, "_is_closing", False):
+            return
+        pct = max(0, min(100, int(percent)))
+        if hasattr(self, "ps4_driver_progress_box"):
+            self.ps4_driver_progress_box.setVisible(True)
+        if hasattr(self, "ps4_driver_progress_bar"):
+            self.ps4_driver_progress_bar.setValue(pct)
+            bar_color = PALETTE["status_ok"] if pct >= 100 else PALETTE["ps_blue"]
+            self.ps4_driver_progress_bar.setStyleSheet(f"""
+                QProgressBar {{
+                    background-color: {PALETTE["border_subtle"]};
+                    border: none;
+                    border-radius: 3px;
+                }}
+                QProgressBar::chunk {{
+                    background-color: {bar_color};
+                    border-radius: 3px;
+                }}
+            """)
+        if hasattr(self, "lbl_ps4_driver_step") and step_text:
+            self.lbl_ps4_driver_step.setText(str(step_text))
+        if hasattr(self, "lbl_ps4_driver_pct"):
+            pct_color = PALETTE["status_ok"] if pct >= 100 else PALETTE["ps_blue"]
+            self.lbl_ps4_driver_pct.setText(f"{pct}%")
+            self.lbl_ps4_driver_pct.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {pct_color}; background: transparent; border: none;"
+            )
+
+    def _hide_ps4_driver_progress(self):
+        if hasattr(self, "ps4_driver_progress_box"):
+            self.ps4_driver_progress_box.setVisible(False)
+
     def _install_ps4_driver_async(self):
         """Runs native PS4 Camera WinUSB driver installation in a daemon thread (never blocks Qt 6 UI)."""
         if getattr(self, "_is_installing_ps4_driver", False):
@@ -632,20 +667,36 @@ class UICameraHandlersMixin:
         if hasattr(self, "btn_install_ps4_driver"):
             self.btn_install_ps4_driver.setEnabled(False)
             self.btn_install_ps4_driver.setText("Installing WinUSB Driver...")
+        self._on_ps4_driver_progress(5, "Starting PlayStation Camera WinUSB setup...")
+
+        def _report(pct: int, step: str) -> None:
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                if hasattr(self, "ps4_driver_progress_signal"):
+                    self.ps4_driver_progress_signal.emit(int(pct), str(step))
+            except Exception:
+                pass
 
         def _worker():
             try:
                 from sensor.ps4_backend.driver_installer import PS4DriverInstaller
                 force = (getattr(self, "_current_pscam_state", "") == "DRIVER_STOPPED")
-                res = PS4DriverInstaller.install_or_repair_driver_detailed(force_reinstall=force)
+                res = PS4DriverInstaller.install_or_repair_driver_detailed(
+                    force_reinstall=force,
+                    progress_callback=_report,
+                )
                 if res.get("ok"):
+                    _report(97, "Initializing PlayStation Camera firmware (OV580)...")
                     # Auto-upload OV580 firmware if camera is already plugged in bootloader mode
                     try:
                         CameraManager.initialize_ps4_camera()
                     except Exception:
                         pass
+                    _report(100, "WinUSB driver installed and verified!")
             except Exception as exc:
                 res = {"ok": False, "code": "error", "message": str(exc), "helper_path": ""}
+                _report(0, f"Driver setup failed: {exc}")
             if getattr(self, "_is_closing", False):
                 return
             try:
@@ -673,21 +724,25 @@ class UICameraHandlersMixin:
         msg = str(res.get("message", ""))
 
         if ok:
+            self._on_ps4_driver_progress(100, "WinUSB driver ready!")
             QMessageBox.information(
                 self,
                 "PlayStation Camera Driver",
                 "PlayStation 4 Camera WinUSB driver is ready!\n\n"
                 "Plug your camera into a USB 3.0 port — firmware will load automatically.",
             )
+            self._hide_ps4_driver_progress()
             self._update_pscam_status()
             self._refresh_cameras_async()
             return
 
         if code == "cancelled":
+            self._hide_ps4_driver_progress()
             self._update_pscam_status()
             return
 
         if code == "dse_blocked":
+            self._on_ps4_driver_progress(50, "Windows Driver Signature required — ready to launch Zadig.")
             answer = QMessageBox.question(
                 self,
                 "Windows Driver Signature Required",
@@ -703,9 +758,11 @@ class UICameraHandlersMixin:
             if answer == QMessageBox.StandardButton.Yes:
                 self._download_and_launch_zadig_async()
             else:
+                self._hide_ps4_driver_progress()
                 self._update_pscam_status()
             return
 
+        self._hide_ps4_driver_progress()
         QMessageBox.warning(self, "PlayStation Camera Driver", msg or "Could not install WinUSB driver.")
         self._update_pscam_status()
 
@@ -716,12 +773,23 @@ class UICameraHandlersMixin:
         if hasattr(self, "btn_install_ps4_driver"):
             self.btn_install_ps4_driver.setEnabled(False)
             self.btn_install_ps4_driver.setText("Downloading Zadig Helper...")
+        self._on_ps4_driver_progress(5, "Preparing Zadig (libwdi) download...")
+
+        def _report(pct: int, step: str) -> None:
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                if hasattr(self, "ps4_driver_progress_signal"):
+                    self.ps4_driver_progress_signal.emit(int(pct), str(step))
+            except Exception:
+                pass
 
         def _worker():
             try:
                 from sensor.ps4_backend.driver_installer import PS4DriverInstaller
-                ok, z_path, msg = PS4DriverInstaller.download_zadig_helper()
+                ok, z_path, msg = PS4DriverInstaller.download_zadig_helper(progress_callback=_report)
                 if ok and z_path is not None and z_path.is_file():
+                    _report(100, f"Launching {z_path.name}...")
                     _os.startfile(str(z_path))
                     res_ok, res_msg = True, f"Zadig opened ({z_path.name}). Install WinUSB for 'USB Boot (05A9:0580)' — Legacy PSCam will detect your camera automatically."
                 else:
@@ -773,6 +841,7 @@ class UICameraHandlersMixin:
             return
         if hasattr(self, "btn_install_ps4_driver"):
             self.btn_install_ps4_driver.setEnabled(True)
+        self._hide_ps4_driver_progress()
         if ok:
             QMessageBox.information(self, "PlayStation Camera Driver", msg)
             self._update_pscam_status()
