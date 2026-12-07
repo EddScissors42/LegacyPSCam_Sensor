@@ -240,12 +240,12 @@ class AdaptiveSmoother:
     JITTER_RADIUS_Z = 0.020    # m: soft resting hysteresis radius in Z
     D_CUTOFF_XY = 1.00         # Hz: derivative low-pass cutoff for XY (strongly rejects alternating jitter)
     D_CUTOFF_Z = 0.80          # Hz: derivative LPF for Z (suppresses monocular Z force spikes -> prevents PERFECT_MALUS)
-    BETA_XY = 3.00             # Hz / (m/s): responsive continuous tracking with calm light-move energy
+    BETA_XY = 3.30             # Hz / (m/s): +10% responsive fast-move energy with calm light-move tracking
     BETA_Z = 2.05              # Hz / (m/s): preserves coherent frontal Z energy while staying calm on noise
-    TREND_GAIN_XY = 0.71       # Critically damped Holt trend gain for XY (<16ms slow-ramp lag, 0 overshoot)
+    TREND_GAIN_XY = 0.74       # Critically damped Holt trend gain for XY (+4% responsive fast-move energy)
     TREND_GAIN_Z = 0.30        # Conservative Holt trend gain for Z depth
-    FAST_ATTACK_MPS = 2.35     # m/s: instantaneous attack threshold for body/elbow swings
-    HAND_PERCUSSIVE_XY_MPS = 1.40  # m/s: coherent rapid fist-to-palm XY punch attack
+    FAST_ATTACK_MPS = 2.12     # m/s: instantaneous attack threshold for body/elbow swings (-10% trigger)
+    HAND_PERCUSSIVE_XY_MPS = 1.26  # m/s: coherent rapid fist-to-palm XY punch attack (-10% trigger)
     HAND_PERCUSSIVE_XY_UNCONF_MPS = 2.45  # m/s: unconfirmed 1-frame XY attack (blocks light-move twitches)
     HAND_PERCUSSIVE_Z_MPS = 1.00   # m/s: coherent frontal jab / hammer-flex Z attack (2-frame Z-coherent only!)
     FOOT_PERCUSSIVE_XY_MPS = 1.45  # m/s: coherent scissor-kick XY attack
@@ -258,14 +258,14 @@ class AdaptiveSmoother:
     UNCONFIRMED_LIMB_SPEED_MPS = 6.2
     CONFIRMED_LIMB_SPEED_MPS = 8.2
     UNCONFIRMED_LIMB_Z_MPS = 2.35
-    CONFIRMED_LIMB_Z_MPS = 3.80
+    CONFIRMED_LIMB_Z_MPS = 3.95
     # Output acceleration limiter (Kinect-grade physical rigidity for Legacy Lab CurrentEnergyFactor):
-    # caps unconfirmed/noisy 1-frame acceleration bursts (~5.7g XY / ~3.4g Z) and enforces a physical
-    # upper ceiling (~17.8g XY / ~6.8g Z) so 20-44g landmark snaps never pass while real 6 m/s whips stay intact.
-    MAX_OUT_ACCEL_XY_UNCONF_MPS2 = 56.0  # ~5.7g cap on unconfirmed light/medium XY twitches
-    MAX_OUT_ACCEL_XY_COH_MPS2 = 175.0    # ~17.8g physical ceiling on coherent fast XY swings & sharp attacks
+    # caps unconfirmed/noisy 1-frame acceleration bursts (~6.3g XY / ~3.4g Z) and enforces a physical
+    # upper ceiling (~18.3g XY / ~7.1g Z) so 25-44g landmark snaps never pass while real strong whips score SUPER/PERFECT.
+    MAX_OUT_ACCEL_XY_UNCONF_MPS2 = 61.5  # ~6.3g (+10%) on unconfirmed XY attacks while blocking light twitches
+    MAX_OUT_ACCEL_XY_COH_MPS2 = 179.0    # ~18.3g physical ceiling on coherent fast XY swings & sharp attacks
     MAX_OUT_ACCEL_Z_UNCONF_MPS2 = 33.4   # ~3.4g cap on unconfirmed 1-frame monocular Z snaps
-    MAX_OUT_ACCEL_Z_COH_MPS2 = 66.7      # ~6.8g physical ceiling on sustained coherent Z punches/kicks
+    MAX_OUT_ACCEL_Z_COH_MPS2 = 70.0      # ~7.1g physical ceiling on sustained coherent Z punches/kicks
     LEAD_MIN_SPEED_XY = 0.24   # m/s: zero lead below this speed (0 added stationary/slow-move jitter)
     LEAD_MIN_SPEED_Z = 0.30    # m/s: conservative Z lead threshold
     LEAD_MAX_DISP_XY = 0.045   # m: hard cap on XY feedforward projection
@@ -280,9 +280,9 @@ class AdaptiveSmoother:
     SPIN_YAW_VEL_RPS = 2.2     # rad/s (~126 deg/s) triggers spin continuity
     SPIN_HOLD_MAX_S = 0.28     # seconds to hold spin continuity across back-facing phase
     # Anatomical Jerk Sharp-Attack Boost (XY only — never touches monocular Z!)
-    JERK_ATTACK_XY_MPS3 = 450.0
+    JERK_ATTACK_XY_MPS3 = 405.0
     JERK_ATTACK_MIN_CONF = 0.65
-    JERK_ATTACK_MIN_SPEED_XY = 1.50
+    JERK_ATTACK_MIN_SPEED_XY = 1.35
 
     def __init__(self, base_alpha=0.55, alpha_fast=0.92, speed_threshold=0.15, latency_lead_ms=0.0):
         self.base_alpha = float(base_alpha)
