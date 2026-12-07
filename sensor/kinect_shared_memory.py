@@ -666,6 +666,7 @@ class KinectImageSharedMemory:
         tracked_mask: Optional[int] = None,
         is_player_index_mask: bool = False,
         skip_bgra: bool = False,
+        precomputed_bgra: Optional[np.ndarray] = None,
     ):
         """
         Writes 640x480 BGRA camera frame and 320x240 player index mask to both JMI1 and JMI2 channels
@@ -692,10 +693,16 @@ class KinectImageSharedMemory:
 
                 do_skip_bgra = bool(skip_bgra and self._has_bgra_written)
 
-                # 1. Prepare 640x480 BGRA buffer in-place (zero heap allocation, full-frame 1:1 with Kinect)
+                # 1. Prepare 640x480 BGRA buffer in-place (or consume GPU-prepared BGRA zero-convert)
                 bgra_payload = None
                 if not do_skip_bgra:
-                    if frame_bgr is not None:
+                    if (
+                        precomputed_bgra is not None
+                        and precomputed_bgra.shape == (IMAGE_H, IMAGE_W, 4)
+                        and precomputed_bgra.dtype == np.uint8
+                    ):
+                        bgra_payload = memoryview(np.ascontiguousarray(precomputed_bgra))
+                    elif frame_bgr is not None:
                         if frame_bgr.shape[0] != IMAGE_H or frame_bgr.shape[1] != IMAGE_W:
                             cv2.resize(frame_bgr, (IMAGE_W, IMAGE_H), dst=self._resized_bgr, interpolation=cv2.INTER_LINEAR)
                             src_bgr = self._resized_bgr
@@ -986,6 +993,7 @@ class KinectBridge:
         tracked_mask: Optional[int] = None,
         is_player_index_mask: bool = True,
         skip_bgra: bool = False,
+        precomputed_bgra: Optional[np.ndarray] = None,
     ) -> bool:
         """
         Lock-isolated image/silhouette writer (JMI1/JMI2 1.3 MB) safe to invoke concurrently
@@ -999,6 +1007,7 @@ class KinectBridge:
                 tracked_mask=tracked_mask,
                 is_player_index_mask=is_player_index_mask,
                 skip_bgra=skip_bgra,
+                precomputed_bgra=precomputed_bgra,
             )
 
     def write_multi(

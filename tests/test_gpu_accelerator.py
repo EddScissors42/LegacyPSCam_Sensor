@@ -41,16 +41,31 @@ class TestGPUAccelerator(unittest.TestCase):
         self.assertFalse(acc.is_opencl_active)
         self.assertEqual(acc.active_backend, "cpu_disabled")
 
-        # Auto-Benchmark Guard: when GPU is slower than CPU, must select cpu_fallback
+        # 5th-Thread GPU Camera Assist: on an iGPU within safe budget (3.5 ms <= 8.0 ms),
+        # activates opencl_aux (30 Hz Eco Cap) while keeping sync pose preprocess on fast CPU!
         acc.caps.opencl_available = True
         acc.caps.device_name = "Mock Integrated GPU"
+        acc.caps.device_type = "iGPU"
         acc.caps.bench_ran = True
         acc.caps.bench_cpu_ms = 2.0
         acc.caps.bench_gpu_ms = 3.5
         acc.caps.bench_speedup = 0.57
         acc.configure(True, run_benchmark=False)
+        self.assertEqual(acc.active_backend, "opencl_aux")
+        self.assertFalse(acc.is_opencl_active)  # sync pose path stays on fast CPU
+        self.assertTrue(acc.is_opencl_aux_active)  # 5th thread active!
+        self.assertEqual(acc.caps.aux_cap_hz, 30)
+        tone, txt = acc.get_ui_status_summary()
+        self.assertEqual(tone, "ok")
+        self.assertIn("5th Thread", txt)
+        self.assertIn("30 Hz Eco Cap", txt)
+
+        # Auto-Benchmark Guard: when GPU exceeds safe aux budget (> 8.0 ms on iGPU), must select cpu_fallback
+        acc.caps.bench_gpu_ms = 14.5
+        acc.caps.bench_speedup = 0.14
+        acc.configure(True, run_benchmark=False)
         self.assertEqual(acc.active_backend, "cpu_fallback")
-        self.assertFalse(acc.is_opencl_active)
+        self.assertFalse(acc.is_opencl_aux_active)
         tone, txt = acc.get_ui_status_summary()
         self.assertEqual(tone, "warn")
         self.assertIn("CPU Fallback", txt)

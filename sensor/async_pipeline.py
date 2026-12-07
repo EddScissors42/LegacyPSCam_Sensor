@@ -62,15 +62,214 @@ class RenderPacket:
     primary_tier: Any = "none"
 
 
+@dataclass
+class GPUCameraPacket:
+    """Latest GPU-prepared camera payload produced asynchronously by the 5th thread."""
+
+    frame_seq: int
+    bgra_640x480: np.ndarray
+    mean_luma: float
+    gpu_ms: float
+    timestamp: float
+
+
+class AsyncGPUCameraWorker:
+    """
+    5th-Thread Lightweight GPU Camera Assist Worker (OpenCL).
+
+    Runs strictly in parallel with CPU MediaPipe pose inference — NEVER blocks the pose
+    thread — and prepares 640x480 mirrored BGRA frames for the Kinect IPC bridge while
+    enforcing strict iGPU-friendly resource limits:
+      - Eco Cap: 30 Hz on integrated GPUs (matches Just Dance 30.000 Hz QPC), 60 Hz on dGPUs.
+      - Contention Guard: drops to 15 Hz for 10s if GPU latency > 8 ms for 5 consecutive jobs
+        (e.g. when Just Dance saturates the iGPU), guaranteeing zero game FPS impact.
+      - Depth-1 latest-only queue: zero frame buffering, zero latency buildup.
+    """
+
+    def __init__(
+        self,
+        gpu_accel: Any,
+        session_logger: Any = None,
+        *,
+        base_cap_hz: Optional[int] = None,
+        slow_threshold_ms: Optional[float] = None,
+    ) -> None:
+        self._gpu_accel = gpu_accel
+        self._logger = session_logger
+        is_igpu = (getattr(getattr(gpu_accel, "caps", None), "device_type", "iGPU") == "iGPU")
+        default_hz = int(getattr(getattr(gpu_accel, "caps", None), "aux_cap_hz", 30 if is_igpu else 60))
+        self.base_cap_hz: int = max(10, int(base_cap_hz if base_cap_hz is not None else default_hz))
+        self.active_cap_hz: int = self.base_cap_hz
+        self.slow_threshold_ms: float = float(
+            slow_threshold_ms if slow_threshold_ms is not None else (8.0 if is_igpu else 10.0)
+        )
+
+        self._cond = threading.Condition()
+        self._pending: Optional[Tuple[int, np.ndarray]] = None
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+
+        self._out_lock = threading.Lock()
+        self._latest_pkt: Optional[GPUCameraPacket] = None
+
+        self._last_submit_ts: float = 0.0
+        self._slow_streak: int = 0
+        self._throttle_until: float = 0.0
+        self._error_streak: int = 0
+
+        # Local mirror of telemetry stats
+        self.jobs_completed: int = 0
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
+        self.throttled_events: int = 0
+        self.last_luma: float = 0.0
+        self.gpu_ms_ema: float = 0.0
+
+    def start(self) -> None:
+        with self._cond:
+            if self._running:
+                return
+            self._running = True
+            self._thread = threading.Thread(
+                target=self._loop,
+                daemon=True,
+                name="AsyncGPUCameraWorker",
+            )
+            self._thread.start()
+
+    def submit(self, frame_seq: int, frame_bgr: Optional[np.ndarray]) -> bool:
+        """
+        Non-blocking depth-1 submission respecting the active Eco Cap Hz rate limit.
+        Returns True if accepted for GPU processing, False if rate-limited or stopped.
+        """
+        if frame_bgr is None:
+            return False
+        now = time.perf_counter()
+        min_interval = 1.0 / float(max(1, self.active_cap_hz))
+        if (now - self._last_submit_ts) < min_interval:
+            return False
+
+        with self._cond:
+            if not self._running:
+                return False
+            self._last_submit_ts = now
+            self._pending = (int(frame_seq), frame_bgr)
+            self._cond.notify()
+            return True
+
+    def consume_ready_bgra(self, max_age_s: float = 0.085) -> Optional[np.ndarray]:
+        """
+        Non-blocking lookup called by AsyncBridgeImageWorker.
+        Returns a fresh 640x480 mirrored BGRA buffer prepared on GPU if available, else None.
+        """
+        now = time.perf_counter()
+        with self._out_lock:
+            pkt = self._latest_pkt
+            if pkt is not None and (now - pkt.timestamp) <= max_age_s:
+                self.cache_hits += 1
+                if hasattr(self._gpu_accel, "aux_cache_hits"):
+                    self._gpu_accel.aux_cache_hits += 1
+                return pkt.bgra_640x480
+        self.cache_misses += 1
+        if hasattr(self._gpu_accel, "aux_cache_misses"):
+            self._gpu_accel.aux_cache_misses += 1
+        return None
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                while self._running and self._pending is None:
+                    self._cond.wait(timeout=0.1)
+                if not self._running and self._pending is None:
+                    break
+                job = self._pending
+                self._pending = None
+
+            if job is None:
+                continue
+
+            frame_seq, frame_bgr = job
+            try:
+                bgra, mean_luma, elapsed_ms = self._gpu_accel.prepare_ipc_bgra_opencl(
+                    frame_bgr, target_w=640, target_h=480, mirror=True
+                )
+                now = time.perf_counter()
+                self._error_streak = 0
+                self.jobs_completed += 1
+                self.last_luma = mean_luma
+                self.gpu_ms_ema = elapsed_ms if self.gpu_ms_ema <= 0.0 else (0.90 * self.gpu_ms_ema + 0.10 * elapsed_ms)
+
+                with self._out_lock:
+                    self._latest_pkt = GPUCameraPacket(
+                        frame_seq=frame_seq,
+                        bgra_640x480=bgra,
+                        mean_luma=mean_luma,
+                        gpu_ms=elapsed_ms,
+                        timestamp=now,
+                    )
+
+                # Contention Guard: back off to 15 Hz if GPU is busy (e.g. fullscreen Just Dance on iGPU)
+                if elapsed_ms > self.slow_threshold_ms:
+                    self._slow_streak += 1
+                    if self._slow_streak >= 5 and self.active_cap_hz > 15:
+                        self.active_cap_hz = 15
+                        self._throttle_until = now + 10.0
+                        self._slow_streak = 0
+                        self.throttled_events += 1
+                        if hasattr(self._gpu_accel, "aux_throttled_events"):
+                            self._gpu_accel.aux_throttled_events += 1
+                        if self._logger is not None:
+                            try:
+                                self._logger.log_throttled(
+                                    "gpu_aux_throttle",
+                                    "INFO",
+                                    "GPU-AUX",
+                                    f"GPU contention detected ({elapsed_ms:.1f}ms > {self.slow_threshold_ms:.1f}ms); "
+                                    f"throttling 5th thread to 15 Hz for 10s to protect game FPS.",
+                                    interval_s=10.0,
+                                )
+                            except Exception:
+                                pass
+                else:
+                    self._slow_streak = 0
+                    if self.active_cap_hz < self.base_cap_hz and now >= self._throttle_until:
+                        self.active_cap_hz = self.base_cap_hz
+            except Exception as exc:
+                self._error_streak += 1
+                if self._logger is not None:
+                    try:
+                        self._logger.log_throttled(
+                            "gpu_aux_err", "WARN", "GPU-AUX", f"5th-thread OpenCL job error: {exc}", interval_s=10.0
+                        )
+                    except Exception:
+                        pass
+                if self._error_streak >= 3:
+                    with self._cond:
+                        self._running = False
+                    break
+
+    def stop(self, timeout: float = 1.5) -> None:
+        with self._cond:
+            self._running = False
+            self._pending = None
+            self._cond.notify_all()
+            thr = self._thread
+        if thr is not None and thr.is_alive():
+            thr.join(timeout=timeout)
+        self._thread = None
+
+
 class AsyncBridgeImageWorker:
     """
     Dedicated latest-only daemon thread offloading `KinectBridge.write_image_only()`
     (640x480 BGRA color conversion + 1.3 MB mmap seqlock copy) off the pose thread.
     Depth-1 overwrite semantics guarantee zero frame queueing latency.
+    Optionally consumes GPU-prepared 640x480 BGRA frames from `AsyncGPUCameraWorker`.
     """
 
-    def __init__(self, bridge: Any) -> None:
+    def __init__(self, bridge: Any, gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None) -> None:
         self._bridge = bridge
+        self._gpu_aux_worker = gpu_aux_worker
         self._cond = threading.Condition()
         self._pending: Optional[Tuple[Any, Any, bool, int, bool]] = None
         self._running = False
@@ -134,15 +333,30 @@ class AsyncBridgeImageWorker:
             frame_bgr, mask, tracked, tracked_mask, skip_bgra = job
             t0 = time.perf_counter()
             try:
+                precomp_bgra = None
+                if not skip_bgra and self._gpu_aux_worker is not None:
+                    precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
+
                 if hasattr(self._bridge, "write_image_only"):
-                    self._bridge.write_image_only(
-                        frame_bgr,
-                        mask,
-                        tracked=tracked,
-                        tracked_mask=tracked_mask,
-                        is_player_index_mask=True,
-                        skip_bgra=skip_bgra,
-                    )
+                    if precomp_bgra is not None:
+                        self._bridge.write_image_only(
+                            frame_bgr,
+                            mask,
+                            tracked=tracked,
+                            tracked_mask=tracked_mask,
+                            is_player_index_mask=True,
+                            skip_bgra=skip_bgra,
+                            precomputed_bgra=precomp_bgra,
+                        )
+                    else:
+                        self._bridge.write_image_only(
+                            frame_bgr,
+                            mask,
+                            tracked=tracked,
+                            tracked_mask=tracked_mask,
+                            is_player_index_mask=True,
+                            skip_bgra=skip_bgra,
+                        )
                 elif hasattr(self._bridge, "image"):
                     self._bridge.image.write_image_and_mask(
                         frame_bgr,
@@ -210,6 +424,7 @@ class AsyncPoseWorker:
         ps4_eye: str = "right",
         max_players: int = 1,
         stop_event: Optional[threading.Event] = None,
+        gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None,
     ) -> None:
         self._camera = camera
         self._tracker = tracker
@@ -221,6 +436,7 @@ class AsyncPoseWorker:
         self._ps4_eye = ps4_eye
         self._max_players = max_players
         self._external_stop = stop_event
+        self._gpu_aux_worker = gpu_aux_worker
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -304,6 +520,11 @@ class AsyncPoseWorker:
                     continue
 
                 t_loop_cpu_start = time.perf_counter()
+                # Dispatch raw frame to 5th-thread GPU Camera Assist BEFORE CPU MediaPipe inference
+                # so the GPU prepares 640x480 BGRA in parallel while the CPU runs neural inference!
+                if self._gpu_aux_worker is not None:
+                    self._gpu_aux_worker.submit(self.total_frames + 1, frame)
+
                 frame_secondary = None
                 if getattr(self._tracker, "stereo_mode", "disabled") != "disabled":
                     if self._ps4_eye == "left":
@@ -596,6 +817,8 @@ class AsyncPoseWorker:
 __all__ = [
     "compute_optimal_opencv_threads",
     "RenderPacket",
+    "GPUCameraPacket",
+    "AsyncGPUCameraWorker",
     "AsyncBridgeImageWorker",
     "AsyncPoseWorker",
 ]

@@ -326,6 +326,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     set_realtime_process_qos(True)
     from sensor.async_pipeline import (
         AsyncBridgeImageWorker,
+        AsyncGPUCameraWorker,
         AsyncPoseWorker,
         compute_optimal_opencv_threads,
     )
@@ -552,9 +553,25 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         pass
 
     # Launch decoupled multi-core workers:
-    # - AsyncBridgeImageWorker: 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
-    # - AsyncPoseWorker: MediaPipe + Stereo + Filters + Gesture + <0.1ms write_pose_only()
-    image_worker = AsyncBridgeImageWorker(bridge)
+    # - Optional Thread 5 (AsyncGPUCameraWorker): lightweight parallel OpenCL BGRA prep (30Hz iGPU Eco Cap)
+    # - Thread 3 (AsyncBridgeImageWorker): 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
+    # - Thread 2 (AsyncPoseWorker): MediaPipe + Stereo + Filters + Gesture + <0.1ms write_pose_only()
+    gpu_aux_worker = None
+    if getattr(gpu_accel, "is_opencl_aux_active", False):
+        gpu_aux_worker = AsyncGPUCameraWorker(gpu_accel, session_logger=session_logger)
+        gpu_aux_worker.start()
+        try:
+            session_logger.log_event(
+                "INFO",
+                "GPU-AUX",
+                f"5th-thread GPU Camera Assist started: device={gpu_accel.caps.device_name}, "
+                f"type={gpu_accel.caps.device_type}, cap={gpu_aux_worker.base_cap_hz}Hz, "
+                f"slow_guard={gpu_aux_worker.slow_threshold_ms:.1f}ms",
+            )
+        except Exception:
+            pass
+
+    image_worker = AsyncBridgeImageWorker(bridge, gpu_aux_worker=gpu_aux_worker)
     image_worker.start()
     pose_worker = AsyncPoseWorker(
         camera=camera,
@@ -567,6 +584,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         ps4_eye=ps4_eye,
         max_players=max_players,
         stop_event=stop_event,
+        gpu_aux_worker=gpu_aux_worker,
     )
     pose_worker.start()
 
@@ -800,6 +818,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             image_worker.stop(timeout=1.5)
         except Exception:
             pass
+        if gpu_aux_worker is not None:
+            try:
+                gpu_aux_worker.stop(timeout=1.5)
+            except Exception:
+                pass
         total_frames = int(getattr(pose_worker, "total_frames", 0))
 
         if _prev_cv2_threads is not None:
@@ -832,7 +855,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 f"Multi-core session summary: pose_frames={total_frames}, preview_frames={preview_frames}, "
                 f"ipc_img_writes={image_worker.writes_completed}, ipc_img_dropped={image_worker.dropped_stale}, "
                 f"ipc_img_ema={image_worker.write_ms_ema:.2f}ms, cv2_threads={_active_cv2_threads}, "
-                f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}",
+                f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}, "
+                f"gpu_aux_jobs={gpu_aux_worker.jobs_completed if gpu_aux_worker else 0}, "
+                f"gpu_aux_hits={gpu_aux_worker.cache_hits if gpu_aux_worker else 0}, "
+                f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms",
             )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
             session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
@@ -847,6 +873,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
                 "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
                 "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
+                "gpu_aux_jobs": gpu_aux_worker.jobs_completed if gpu_aux_worker else 0,
+                "gpu_aux_hits": gpu_aux_worker.cache_hits if gpu_aux_worker else 0,
+                "gpu_aux_ema_ms": round(gpu_aux_worker.gpu_ms_ema, 2) if gpu_aux_worker else 0.0,
                 "gpu_preproc_ema_ms": gpu_snap.get("preproc_ms_ema", 0.0),
                 "infer_ema_ms": gpu_snap.get("infer_ms_ema", 0.0),
             })

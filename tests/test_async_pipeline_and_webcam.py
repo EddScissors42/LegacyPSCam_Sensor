@@ -83,9 +83,83 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
             self.assertEqual(i_magic, 0x31494D4A)
             self.assertEqual(i_seq % 2, 0)
             self.assertEqual(i_tracked, 1)
+
+            # Verify precomputed_bgra fast-path preserves binary seqlock parity
+            pre_bgra = np.full((480, 640, 4), 77, dtype=np.uint8)
+            bridge.write_image_only(
+                None,
+                mask,
+                tracked=True,
+                tracked_mask=1,
+                is_player_index_mask=True,
+                precomputed_bgra=pre_bgra,
+            )
+            bridge.image.mm.seek(0)
+            i_magic2, _, i_seq2, _, _, _, _ = struct.unpack(
+                img_hdr_fmt, bridge.image.mm.read(struct.calcsize(img_hdr_fmt))
+            )
+            self.assertEqual(i_magic2, 0x31494D4A)
+            self.assertEqual(i_seq2 % 2, 0)
+            self.assertGreater(i_seq2, i_seq)
         finally:
             bridge.write_empty()
             bridge.close()
+
+    def test_async_gpu_camera_worker_eco_cap_and_contention_guard(self):
+        from sensor.async_pipeline import AsyncGPUCameraWorker
+
+        mock_bgra = np.full((480, 640, 4), 50, dtype=np.uint8)
+        sim_ms = {"val": 1.8}
+
+        class _FakeGPUAccel:
+            class caps:
+                device_type = "iGPU"
+                aux_cap_hz = 30
+
+            aux_cache_hits = 0
+            aux_cache_misses = 0
+            aux_throttled_events = 0
+
+            def prepare_ipc_bgra_opencl(self, frame_bgr, target_w=640, target_h=480, mirror=True):
+                return mock_bgra, 100.0, sim_ms["val"]
+
+        fake_gpu = _FakeGPUAccel()
+        worker = AsyncGPUCameraWorker(fake_gpu, base_cap_hz=30, slow_threshold_ms=8.0)
+        worker.start()
+        try:
+            # Before any frame -> cache miss
+            self.assertIsNone(worker.consume_ready_bgra())
+            self.assertEqual(worker.cache_misses, 1)
+
+            frame = np.zeros((480, 640, 3), dtype=np.uint8)
+            self.assertTrue(worker.submit(1, frame))
+            # Immediate back-to-back submit must be rate-limited by 30 Hz Eco Cap
+            self.assertFalse(worker.submit(2, frame))
+
+            deadline = time.perf_counter() + 1.0
+            while worker.jobs_completed < 1 and time.perf_counter() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(worker.jobs_completed, 1)
+
+            got = worker.consume_ready_bgra()
+            self.assertIsNotNone(got)
+            self.assertEqual(got.shape, (480, 640, 4))
+            self.assertEqual(worker.cache_hits, 1)
+
+            # Induce 5 slow jobs (> 8.0 ms) to trigger Contention Guard (30 Hz -> 15 Hz)
+            sim_ms["val"] = 12.5
+            for i in range(5):
+                worker._last_submit_ts = 0.0
+                prev_jobs = worker.jobs_completed
+                self.assertTrue(worker.submit(10 + i, frame))
+                dl = time.perf_counter() + 1.0
+                while worker.jobs_completed <= prev_jobs and time.perf_counter() < dl:
+                    time.sleep(0.005)
+            self.assertEqual(worker.active_cap_hz, 15)
+            self.assertGreaterEqual(worker.throttled_events, 1)
+        finally:
+            worker.stop(timeout=1.5)
+        self.assertIsNone(worker._thread)
 
     def test_async_bridge_image_worker_latest_only_and_stop(self):
         from sensor.async_pipeline import AsyncBridgeImageWorker

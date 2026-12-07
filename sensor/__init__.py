@@ -124,6 +124,8 @@ _LAZY_SYMBOL_MAP = {
     "get_gpu_accelerator": (".gpu_accelerator", "get_gpu_accelerator"),
     "compute_optimal_opencv_threads": (".async_pipeline", "compute_optimal_opencv_threads"),
     "RenderPacket": (".async_pipeline", "RenderPacket"),
+    "GPUCameraPacket": (".async_pipeline", "GPUCameraPacket"),
+    "AsyncGPUCameraWorker": (".async_pipeline", "AsyncGPUCameraWorker"),
     "AsyncBridgeImageWorker": (".async_pipeline", "AsyncBridgeImageWorker"),
     "AsyncPoseWorker": (".async_pipeline", "AsyncPoseWorker"),
 }

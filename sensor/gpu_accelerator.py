@@ -63,8 +63,9 @@ class GPUCapabilities:
     bench_gpu_ms: float = 0.0
     bench_speedup: float = 0.0
     requested_enabled: bool = False
-    active_backend: str = "cpu_disabled"  # "opencl" | "cpu_fallback" | "cpu_disabled"
+    active_backend: str = "cpu_disabled"  # "opencl_aux" | "opencl" | "cpu_fallback" | "cpu_disabled"
     neural_backend: str = "mediapipe_cpu"  # "mediapipe_cpu" | "mediapipe_gpu" | future "onnx_directml"
+    aux_cap_hz: int = 30
     status_reason: str = "Disabled in settings"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -94,7 +95,9 @@ class GPUAccelerator:
     dynamic MediaPipe GPU delegate probing + future DirectML/ONNX neural backend hook).
     """
 
-    SPEEDUP_THRESHOLD = 1.02  # Require >=2% measured win over CPU before engaging OpenCL hot-path
+    SPEEDUP_THRESHOLD = 1.02  # Require >=2% measured win over CPU before engaging synchronous OpenCL hot-path
+    AUX_MAX_GPU_MS_IGPU = 8.0  # Safe asynchronous auxiliary budget for iGPUs (Intel Iris Xe / AMD Vega)
+    AUX_MAX_GPU_MS_DGPU = 10.0  # Safe asynchronous auxiliary budget for discrete GPUs
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -116,6 +119,12 @@ class GPUAccelerator:
         self.preproc_ms_ema: float = 0.0
         self.last_infer_ms: float = 0.0
         self.infer_ms_ema: float = 0.0
+        # 5th-Thread GPU Camera Assist telemetry
+        self.aux_jobs_completed: int = 0
+        self.aux_cache_hits: int = 0
+        self.aux_cache_misses: int = 0
+        self.aux_throttled_events: int = 0
+        self.aux_ms_ema: float = 0.0
         self._last_error: str = ""
 
     # ------------------------------------------------------------------
@@ -123,7 +132,13 @@ class GPUAccelerator:
     # ------------------------------------------------------------------
     @property
     def is_opencl_active(self) -> bool:
+        """True only when synchronous OpenCL hot-path beats CPU (dGPUs / forced)."""
         return self.caps.active_backend == "opencl"
+
+    @property
+    def is_opencl_aux_active(self) -> bool:
+        """True when the 5th-thread asynchronous GPU Camera Assist worker should run."""
+        return self.caps.active_backend in ("opencl_aux", "opencl")
 
     @property
     def active_backend(self) -> str:
@@ -320,20 +335,37 @@ class GPUAccelerator:
             if run_benchmark and not self.caps.bench_ran:
                 self.run_micro_benchmark()
 
+            is_igpu = (self.caps.device_type == "iGPU")
+            self.caps.aux_cap_hz = 30 if is_igpu else 60
+            max_aux_ms = self.AUX_MAX_GPU_MS_IGPU if is_igpu else self.AUX_MAX_GPU_MS_DGPU
+
             if force_opencl or (self.caps.bench_ran and self.caps.bench_speedup >= self.SPEEDUP_THRESHOLD):
                 try:
                     cv2.ocl.setUseOpenCL(True)
                     self.caps.active_backend = "opencl"
                     if self.caps.bench_ran:
                         self.caps.status_reason = (
-                            f"Active via OpenCL ({self.caps.bench_gpu_ms:.2f} ms vs "
+                            f"Active via OpenCL + 5th Thread ({self.caps.bench_gpu_ms:.2f} ms vs "
                             f"{self.caps.bench_cpu_ms:.2f} ms CPU, {self.caps.bench_speedup:.2f}x)"
                         )
                     else:
-                        self.caps.status_reason = "Active via OpenCL (forced)"
+                        self.caps.status_reason = "Active via OpenCL + 5th Thread (forced)"
                 except Exception as exc:
                     self.caps.active_backend = "cpu_fallback"
                     self.caps.status_reason = f"OpenCL activation error: {exc}"
+            elif self.caps.bench_ran and 0.0 < self.caps.bench_gpu_ms <= max_aux_ms:
+                # 5th-Thread Lightweight GPU Camera Assist (ideal for Intel Iris Xe / AMD Vega iGPUs):
+                # keeps Pose preprocessing on fast AVX2 CPU while offloading parallel camera BGRA prep to GPU.
+                try:
+                    cv2.ocl.setUseOpenCL(True)
+                    self.caps.active_backend = "opencl_aux"
+                    self.caps.status_reason = (
+                        f"Active 5th-Thread GPU Assist ({self.caps.device_type}, "
+                        f"{self.caps.aux_cap_hz} Hz Eco Cap, {self.caps.bench_gpu_ms:.2f} ms)"
+                    )
+                except Exception as exc:
+                    self.caps.active_backend = "cpu_fallback"
+                    self.caps.status_reason = f"OpenCL 5th-thread activation error: {exc}"
             else:
                 self._clear_gpu_caches()
                 try:
@@ -343,8 +375,7 @@ class GPUAccelerator:
                 self.caps.active_backend = "cpu_fallback"
                 if self.caps.bench_ran:
                     self.caps.status_reason = (
-                        f"CPU faster on this GPU ({self.caps.bench_cpu_ms:.2f} ms CPU vs "
-                        f"{self.caps.bench_gpu_ms:.2f} ms OpenCL, {self.caps.bench_speedup:.2f}x)"
+                        f"GPU exceeded safe aux budget ({self.caps.bench_gpu_ms:.2f} ms > {max_aux_ms:.1f} ms); using CPU"
                     )
                 else:
                     self.caps.status_reason = "OpenCL benchmark did not succeed; using CPU"
@@ -377,7 +408,41 @@ class GPUAccelerator:
             self.preproc_ms_ema = 0.0
             self.last_infer_ms = 0.0
             self.infer_ms_ema = 0.0
+            self.aux_jobs_completed = 0
+            self.aux_cache_hits = 0
+            self.aux_cache_misses = 0
+            self.aux_throttled_events = 0
+            self.aux_ms_ema = 0.0
             self._last_error = ""
+
+    def prepare_ipc_bgra_opencl(
+        self,
+        frame_bgr: np.ndarray,
+        target_w: int = 640,
+        target_h: int = 480,
+        mirror: bool = True,
+    ) -> Tuple[np.ndarray, float, float]:
+        """
+        5th-Thread GPU Camera Assist worker operation:
+        Performs a single fused OpenCL UMat pipeline (upload -> resize 640x480 -> flip -> BGR2BGRA -> download)
+        in parallel with CPU MediaPipe pose inference, offloading BGRA conversion off the CPU.
+        Returns (bgra_640x480_uint8, mean_luma, elapsed_ms).
+        """
+        t0 = time.perf_counter()
+        fh, fw = frame_bgr.shape[:2]
+        u_work = cv2.UMat(frame_bgr)
+        if fw != target_w or fh != target_h:
+            u_work = cv2.resize(u_work, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+        if mirror:
+            u_work = cv2.flip(u_work, 1)
+        u_bgra = cv2.cvtColor(u_work, cv2.COLOR_BGR2BGRA)
+        bgra_out = u_bgra.get()
+        # Ultra-cheap strided luminance probe on the already-downloaded buffer (<0.02 ms)
+        mean_luma = float(bgra_out[::16, ::16, :3].mean())
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.aux_jobs_completed += 1
+        self.aux_ms_ema = elapsed_ms if self.aux_ms_ema <= 0.0 else (0.90 * self.aux_ms_ema + 0.10 * elapsed_ms)
+        return bgra_out, mean_luma, elapsed_ms
 
     # ------------------------------------------------------------------
     # Hot-Path Vision Operations (Fused OpenCL UMat <-> Fast CPU)
@@ -516,6 +581,11 @@ class GPUAccelerator:
                     "preproc_ms_ema": round(self.preproc_ms_ema, 3),
                     "last_infer_ms": round(self.last_infer_ms, 3),
                     "infer_ms_ema": round(self.infer_ms_ema, 3),
+                    "aux_jobs_completed": self.aux_jobs_completed,
+                    "aux_cache_hits": self.aux_cache_hits,
+                    "aux_cache_misses": self.aux_cache_misses,
+                    "aux_throttled_events": self.aux_throttled_events,
+                    "aux_ms_ema": round(self.aux_ms_ema, 3),
                     "last_error": self._last_error,
                 }
             )
@@ -534,14 +604,20 @@ class GPUAccelerator:
                     )
                 return ("neutral", f"Detected: {dev_label} — Off")
 
+            if c.active_backend == "opencl_aux":
+                return (
+                    "ok",
+                    f"Active (5th Thread) • {dev_label} ({c.device_type} • {c.aux_cap_hz} Hz Eco Cap • {c.bench_gpu_ms:.1f} ms)",
+                )
+
             if c.active_backend == "opencl":
                 extra = f" ({c.bench_speedup:.2f}x vs CPU)" if c.bench_ran else ""
-                return ("ok", f"Active (OpenCL): {dev_label}{extra}")
+                return ("ok", f"Active (OpenCL + 5th Thread) • {dev_label}{extra}")
 
             if c.opencl_available and c.bench_ran:
                 return (
                     "warn",
-                    f"CPU Fallback — {dev_label} ({c.bench_cpu_ms:.1f}ms CPU vs {c.bench_gpu_ms:.1f}ms GPU)",
+                    f"CPU Fallback — {dev_label} ({c.bench_gpu_ms:.1f}ms GPU exceeded safe budget)",
                 )
             return ("warn", f"CPU Fallback — {c.status_reason}")
 

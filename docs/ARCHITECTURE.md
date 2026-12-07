@@ -32,7 +32,7 @@ LegacyPSCam_Sensor/
 │   ├── camera_win32.py         # Interop Win32 ctypes (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32 e UAC)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
 │   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
-│   ├── async_pipeline.py       # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, RenderPacket)
+│   ├── async_pipeline.py       # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker 5ª thread)
 │   ├── stereo_matcher.py       # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
 │   ├── pose_tracker.py         # Motor MediaPipe Pose (1P & 2P) e despacho por slot
 │   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
@@ -45,7 +45,7 @@ LegacyPSCam_Sensor/
 │   ├── pose_filters.py         # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother) + re-exports de calibration.py
 │   ├── person_lock.py          # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │   ├── gesture_detector.py     # Reconhecimento de gesto de braço levantado (ENTER em 1P e 2P)
-│   ├── gpu_accelerator.py      # Aceleração GPU Experimental (OpenCL UMat fundido, Auto-Benchmark Guard, probe MediaPipe GPU e hook GPUPoseBackend)
+│   ├── gpu_accelerator.py      # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard, probe MediaPipe GPU e hook GPUPoseBackend)
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
 │   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
