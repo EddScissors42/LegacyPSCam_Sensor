@@ -504,6 +504,260 @@ class PS4DriverInstaller:
         return True, "Administrative helper executed."
 
     @staticmethod
+    def _prepare_inf_with_catalog(src_inf: Path, dst_inf: Path, cat_name: str = "legacy_pscam_device.cat") -> None:
+        """
+        Copies `legacy_pscam_device.inf` into a temporary staging folder and injects
+        `CatalogFile = <cat_name>` under `[Version]` so `pnputil.exe` verifies the
+        locally signed security catalog without mutating the repository INF file.
+        """
+        text = src_inf.read_text(encoding="utf-8", errors="ignore")
+        lines = text.splitlines()
+        out_lines = []
+        injected = False
+        in_version = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                if in_version and not injected:
+                    out_lines.append(f"CatalogFile = {cat_name}")
+                    injected = True
+                in_version = (stripped.lower() == "[version]")
+            if in_version and stripped.lower().startswith("catalogfile"):
+                continue
+            out_lines.append(line)
+            if in_version and not injected and stripped.lower().startswith("provider"):
+                out_lines.append(f"CatalogFile = {cat_name}")
+                injected = True
+        if not injected:
+            out_lines.insert(1, f"CatalogFile = {cat_name}")
+        dst_inf.write_text("\r\n".join(out_lines) + "\r\n", encoding="utf-8")
+
+    @staticmethod
+    def _build_signed_install_ps1(
+        pkg_dir: Path,
+        inf_name: str,
+        cat_name: str,
+        progress_file: Path,
+        result_file: Path,
+    ) -> str:
+        """
+        Builds a self-contained elevated PowerShell 5.1 script that:
+          1. Creates a temporary local Code Signing certificate (same PKI approach as libwdi/Zadig),
+          2. Installs only its public certificate into LocalMachine\\Root & LocalMachine\\TrustedPublisher,
+          3. Generates a native Windows Catalog v2.0 (`New-FileCatalog`) for the WinUSB INF,
+          4. Signs the catalog with SHA-256 (`Set-AuthenticodeSignature`),
+          5. Immediately deletes the private key from LocalMachine\\My,
+          6. Installs the signed INF via `pnputil /add-driver ... /install` and triggers `/scan-devices`.
+        """
+        def _ps_escape(p: Path) -> str:
+            return str(p).replace("'", "''")
+
+        return f"""$ErrorActionPreference = 'Stop'
+$PkgDir = '{_ps_escape(pkg_dir)}'
+$InfPath = Join-Path $PkgDir '{inf_name}'
+$CatPath = Join-Path $PkgDir '{cat_name}'
+$ProgressFile = '{_ps_escape(progress_file)}'
+$ResultFile = '{_ps_escape(result_file)}'
+$CertThumb = $null
+
+function Write-Step([int]$Pct, [string]$Msg) {{
+    try {{
+        [System.IO.File]::WriteAllText($ProgressFile, "$Pct|$Msg", [System.Text.Encoding]::UTF8)
+    }} catch {{}}
+}}
+
+try {{
+    Write-Step 20 'Creating local WinUSB code-signing certificate...'
+    $cert = New-SelfSignedCertificate `
+        -Subject 'CN=Legacy PSCam Sensor Local Driver Signer' `
+        -Type CodeSigningCert `
+        -KeyAlgorithm RSA `
+        -KeyLength 2048 `
+        -HashAlgorithm SHA256 `
+        -CertStoreLocation 'Cert:\\LocalMachine\\My' `
+        -NotAfter (Get-Date).AddYears(5)
+    $CertThumb = $cert.Thumbprint
+
+    Write-Step 35 'Trusting local certificate (Root & TrustedPublisher)...'
+    $cerPath = Join-Path (Split-Path $PkgDir -Parent) 'local_driver_signer.cer'
+    Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+    Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null
+    Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\\LocalMachine\\TrustedPublisher' | Out-Null
+
+    Write-Step 52 'Generating Windows security catalog (legacy_pscam_device.cat)...'
+    New-FileCatalog -Path $PkgDir -CatalogFilePath $CatPath -CatalogVersion 2.0 | Out-Null
+
+    Write-Step 66 'Signing security catalog (SHA-256 Authenticode)...'
+    $sig = Set-AuthenticodeSignature -FilePath $CatPath -Certificate $cert -HashAlgorithm SHA256
+    if ($sig.Status -ne 'Valid') {{
+        throw "Catalog signature validation failed: $($sig.Status) ($($sig.StatusMessage))"
+    }}
+
+    Write-Step 74 'Removing temporary private signing key...'
+    if ($CertThumb) {{
+        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -Force -ErrorAction SilentlyContinue
+        $CertThumb = $null
+    }}
+
+    Write-Step 82 'Installing signed WinUSB driver via pnputil...'
+    $pnpExe = Join-Path $env:SystemRoot 'System32\\pnputil.exe'
+    $pnpOut = (& $pnpExe /add-driver "$InfPath" /install 2>&1 | Out-String).Trim()
+    $pnpCode = $LASTEXITCODE
+
+    if ($pnpCode -in @(0, 259, 3010)) {{
+        Write-Step 92 'Rescanning Windows USB devices (PnP)...'
+        & $pnpExe /scan-devices 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText($ResultFile, "OK|$pnpCode|$pnpOut", [System.Text.Encoding]::UTF8)
+        exit 0
+    }} else {{
+        [System.IO.File]::WriteAllText($ResultFile, "ERR|$pnpCode|$pnpOut", [System.Text.Encoding]::UTF8)
+        exit $pnpCode
+    }}
+}} catch {{
+    $errMsg = $_.Exception.Message
+    [System.IO.File]::WriteAllText($ResultFile, "EXC|1|$errMsg", [System.Text.Encoding]::UTF8)
+    exit 1
+}} finally {{
+    if ($CertThumb) {{
+        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -Force -ErrorAction SilentlyContinue
+    }}
+}}
+"""
+
+    @staticmethod
+    def _run_signed_catalog_install_elevated(
+        inf_path: Path,
+        progress_callback=None,
+        timeout_s: float = 60.0,
+    ) -> tuple[bool, str]:
+        """
+        Generates a locally signed `.cat` for `inf_path` and installs it via elevated
+        PowerShell + `pnputil.exe` in a single UAC prompt, bypassing unsigned-INF DSE blocks
+        using the same local-PKI mechanism as libwdi/Zadig.
+        """
+        if os.name != "nt":
+            return False, "WinUSB driver installation is only supported on Windows."
+
+        import shutil
+        import tempfile
+
+        def _emit(pct: int, step: str) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(max(0, min(100, int(pct))), str(step))
+                except Exception:
+                    pass
+
+        work_dir = Path(tempfile.mkdtemp(prefix="legacy_pscam_winusb_"))
+        try:
+            pkg_dir = work_dir / "pkg"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            inf_name = OWN_INF_FILENAME
+            cat_name = "legacy_pscam_device.cat"
+            staged_inf = pkg_dir / inf_name
+            PS4DriverInstaller._prepare_inf_with_catalog(inf_path, staged_inf, cat_name=cat_name)
+
+            progress_file = work_dir / "progress.txt"
+            result_file = work_dir / "result.txt"
+            ps1_path = work_dir / "install_winusb.ps1"
+            ps1_path.write_text(
+                PS4DriverInstaller._build_signed_install_ps1(
+                    pkg_dir=pkg_dir,
+                    inf_name=inf_name,
+                    cat_name=cat_name,
+                    progress_file=progress_file,
+                    result_file=result_file,
+                ),
+                encoding="utf-8",
+            )
+
+            sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+            ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+            ps_args = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps1_path}"'
+
+            class _SHELLEXECUTEINFOW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("fMask", wintypes.ULONG),
+                    ("hwnd", wintypes.HWND),
+                    ("lpVerb", wintypes.LPCWSTR),
+                    ("lpFile", wintypes.LPCWSTR),
+                    ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR),
+                    ("nShow", ctypes.c_int),
+                    ("hInstApp", wintypes.HINSTANCE),
+                    ("lpIDList", ctypes.c_void_p),
+                    ("lpClass", wintypes.LPCWSTR),
+                    ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD),
+                    ("hIcon", wintypes.HANDLE),
+                    ("hProcess", wintypes.HANDLE),
+                ]
+
+            shell32 = ctypes.windll.shell32
+            kernel32 = ctypes.windll.kernel32
+            shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
+            shell32.ShellExecuteExW.restype = wintypes.BOOL
+
+            sei = _SHELLEXECUTEINFOW()
+            sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
+            sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+            sei.lpVerb = "runas"
+            sei.lpFile = ps_exe
+            sei.lpParameters = ps_args
+            sei.nShow = 0  # SW_HIDE
+
+            _emit(15, "Requesting Windows Administrator approval (UAC)...")
+            ok = shell32.ShellExecuteExW(ctypes.byref(sei))
+            if not ok:
+                err = ctypes.get_last_error()
+                if err == 1223:
+                    return False, "Elevation cancelled by user (UAC declined)."
+                return False, f"Failed to launch elevated driver installer (Win32 error {err})."
+
+            last_progress_raw = ""
+            exit_code = 0
+            if sei.hProcess:
+                try:
+                    deadline = time.monotonic() + max(10.0, float(timeout_s))
+                    while True:
+                        if progress_file.is_file():
+                            try:
+                                raw = progress_file.read_text(encoding="utf-8", errors="ignore").strip()
+                                if raw and raw != last_progress_raw and "|" in raw:
+                                    last_progress_raw = raw
+                                    pct_s, step_s = raw.split("|", 1)
+                                    _emit(int(pct_s), step_s)
+                            except Exception:
+                                pass
+                        wait_rc = kernel32.WaitForSingleObject(sei.hProcess, 150)
+                        if wait_rc == 0:  # WAIT_OBJECT_0
+                            break
+                        if time.monotonic() >= deadline:
+                            return False, "Timed out waiting for signed WinUSB driver installation."
+                    ec = wintypes.DWORD(0)
+                    kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(ec))
+                    exit_code = int(ec.value)
+                finally:
+                    kernel32.CloseHandle(sei.hProcess)
+
+            # Parse structured result written by the elevated script
+            if result_file.is_file():
+                res_raw = result_file.read_text(encoding="utf-8", errors="ignore").strip()
+                parts = res_raw.split("|", 2)
+                if len(parts) == 3:
+                    tag, code_s, detail = parts
+                    if tag == "OK":
+                        return True, f"Signed WinUSB driver package installed successfully (code {code_s})."
+                    return False, detail or f"Signed WinUSB installer failed (code {code_s})."
+
+            if exit_code in (0, 259, 3010):
+                return True, f"Signed WinUSB driver package installed successfully (code {exit_code})."
+            return False, f"Signed WinUSB installer exited with code {exit_code}."
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    @staticmethod
     def _run_pnputil_elevated(args_str: str, timeout_s: float = 30.0) -> tuple[bool, str]:
         """Executes `pnputil.exe <args_str>` via a single UAC elevation prompt."""
         sys_root = os.environ.get("SystemRoot", r"C:\Windows")
@@ -561,8 +815,9 @@ class PS4DriverInstaller:
                 _emit(0, "Installation cancelled (UAC declined).")
                 return {"ok": False, "code": "cancelled", "message": msg_wdi, "helper_path": str(fallback)}
 
-        # Path B: Native `driver/legacy_pscam_device.inf` via elevated pnputil.exe
-        _emit(25, "Locating native WinUSB INF package...")
+        # Path B: Native `driver/legacy_pscam_device.inf` with locally signed Windows Catalog v2.0
+        # (New-FileCatalog + Set-AuthenticodeSignature + pnputil /add-driver /install, 1 single UAC prompt)
+        _emit(12, "Locating native WinUSB INF package...")
         inf_path = PS4DriverInstaller.get_inf_path()
         if not inf_path.is_file():
             _emit(0, "Driver INF package not found.")
@@ -573,23 +828,21 @@ class PS4DriverInstaller:
                 "helper_path": "",
             }
 
-        _emit(45, "Registering WinUSB INF via pnputil (waiting for UAC)...")
-        args = f'/add-driver "{inf_path}" /install'
-        ok, msg = PS4DriverInstaller._run_pnputil_elevated(args)
-        if ok:
-            _emit(75, "Rescanning Windows USB devices (PnP)...")
-            PS4DriverInstaller.trigger_device_rescan()
-        _emit(88, "Verifying WinUSB driver registration...")
+        ok, msg = PS4DriverInstaller._run_signed_catalog_install_elevated(
+            inf_path,
+            progress_callback=_emit,
+        )
+        _emit(94, "Verifying WinUSB driver registration...")
         PS4DriverInstaller.invalidate_cache()
         if ok or PS4DriverInstaller.is_driver_installed(use_cache=False):
-            _emit(95, "WinUSB driver package registered successfully.")
+            _emit(96, "WinUSB driver package registered successfully.")
             return {"ok": True, "code": "ok", "message": msg, "helper_path": ""}
 
         if "cancelled" in msg.lower():
             _emit(0, "Installation cancelled (UAC declined).")
             return {"ok": False, "code": "cancelled", "message": msg, "helper_path": ""}
 
-        _emit(50, "Windows Driver Signature Enforcement blocked unsigned INF.")
+        _emit(50, "Windows blocked driver package — Zadig fallback available.")
         return {
             "ok": False,
             "code": "dse_blocked",

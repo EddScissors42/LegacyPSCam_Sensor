@@ -409,7 +409,7 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
             ),
             mock.patch.object(
                 PS4DriverInstaller,
-                "_run_pnputil_elevated",
+                "_run_signed_catalog_install_elevated",
                 return_value=(False, "Elevation cancelled by user (UAC declined)."),
             ),
             mock.patch.object(PS4DriverInstaller, "is_driver_installed", return_value=False),
@@ -419,7 +419,7 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["code"], "cancelled")
 
-        # 3. Windows DSE blocks unsigned INF (exit code 0xE0000247)
+        # 3. Group Policy / DSE block falls back to dse_blocked
         with (
             mock.patch.object(
                 PS4DriverInstaller,
@@ -432,8 +432,8 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
             ),
             mock.patch.object(
                 PS4DriverInstaller,
-                "_run_pnputil_elevated",
-                return_value=(False, "PnPUtil returned exit code 259 (Windows Driver Signature Enforcement)."),
+                "_run_signed_catalog_install_elevated",
+                return_value=(False, "Signed WinUSB installer failed (code 259)."),
             ),
             mock.patch.object(PS4DriverInstaller, "is_driver_installed", return_value=False),
             mock.patch.object(PS4DriverInstaller, "get_fallback_installer_path", return_value=None),
@@ -441,6 +441,36 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
             res = PS4DriverInstaller.install_or_repair_driver_detailed()
             self.assertFalse(res["ok"])
             self.assertEqual(res["code"], "dse_blocked")
+
+    def test_signed_catalog_inf_preparation_and_ps1_script(self):
+        from sensor.ps4_backend.driver_installer import PS4DriverInstaller
+
+        inf_src = PS4DriverInstaller.get_inf_path()
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_dir = Path(tmp) / "pkg"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            dst_inf = pkg_dir / "legacy_pscam_device.inf"
+            PS4DriverInstaller._prepare_inf_with_catalog(inf_src, dst_inf)
+            staged = dst_inf.read_text(encoding="utf-8")
+            self.assertIn("CatalogFile = legacy_pscam_device.cat", staged)
+            self.assertIn("VID_05A9&PID_0580", staged)
+            # Original repo INF remains clean without missing CatalogFile
+            self.assertNotIn("CatalogFile", inf_src.read_text(encoding="utf-8"))
+
+            ps1 = PS4DriverInstaller._build_signed_install_ps1(
+                pkg_dir=pkg_dir,
+                inf_name="legacy_pscam_device.inf",
+                cat_name="legacy_pscam_device.cat",
+                progress_file=Path(tmp) / "progress.txt",
+                result_file=Path(tmp) / "result.txt",
+            )
+            self.assertIn("New-SelfSignedCertificate", ps1)
+            self.assertIn("New-FileCatalog", ps1)
+            self.assertIn("Set-AuthenticodeSignature", ps1)
+            self.assertIn("Cert:\\LocalMachine\\Root", ps1)
+            self.assertIn("Cert:\\LocalMachine\\TrustedPublisher", ps1)
+            self.assertIn("pnputil.exe", ps1)
+            self.assertIn("/scan-devices", ps1)
 
     def test_download_zadig_helper_rejects_corrupt_and_caches_valid(self):
         from sensor.ps4_backend.driver_installer import PS4DriverInstaller

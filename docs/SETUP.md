@@ -37,11 +37,11 @@ A PlayStation 4 Camera (modelos CUH-ZEY1 e **PlayStation 4 Camera Slim** CUH-ZEY
 1. Conecte a PS4 Camera em uma porta **USB 3.0** nativa do computador.
 2. Ao ser conectada fisicamente, a câmera inicia em seu modo de bootloader volátil (`USB\VID_05A9&PID_0580`).
 
-### Passo 2.2 — Associação Automática ao WinUSB (`legacy_pscam_device.inf` & Fallback Oficial libwdi/Zadig)
+### Passo 2.2 — Associação Automática ao WinUSB (`legacy_pscam_device.inf` Assinado Localmente & Fallback Zadig)
 1. Ao abrir o **Legacy PSCam Sensor**, o módulo `PS4DriverInstaller` verifica automaticamente se o driver de sistema `WinUSB.sys` da Microsoft já está associado às interfaces da câmera (`VID_05A9&PID_0580` e `VID_05A9&PID_058A/058B&MI_00`).
-2. Caso o driver WinUSB ainda não esteja instalado (ou esteja em erro), o balão de status da **PlayStation®Camera** exibe o botão dedicado **Install PlayStation Camera Driver** (ou **Repair**).
-3. Ao clicar, uma confirmação UAC registra `driver/legacy_pscam_device.inf` via `pnputil.exe` (ou `wdi-simple.exe`, se presente localmente em `tools/`) e dispara `pnputil /scan-devices` para associar imediatamente o hardware conectado.
-4. **Fallback Guiado com Zadig (libwdi v1.5.1):** Em PCs com *Windows Driver Signature Enforcement* bloqueando pacotes `.inf` sem catálogo assinado, a interface oferece o download em 1 clique do utilitário open-source oficial **Zadig 2.9** (salvo em `%APPDATA%\LegacyPSCam_Sensor\tools\zadig-2.9.exe` com validação de cabeçalho PE) e exibe instruções rápidas de 3 passos para vincular `WinUSB` à PS4 Camera.
+2. Caso o driver WinUSB ainda não esteja instalado (ou esteja em erro), o balão de status da **PlayStation®Camera** exibe o botão dedicado **Install PlayStation Camera Driver** (ou **Repair**) com barra de progresso em tempo real.
+3. Ao clicar, uma única confirmação UAC gera um certificado local de assinatura de código (o mesmo princípio PKI usado pelo `libwdi`/Zadig), cria e assina o catálogo de segurança `legacy_pscam_device.cat` (`New-FileCatalog` v2.0 + `Set-AuthenticodeSignature` SHA-256), remove imediatamente a chave privada temporária, registra o pacote via `pnputil.exe /add-driver /install` e dispara `pnputil /scan-devices`.
+4. **Fallback Guiado com Zadig (libwdi v1.5.1):** Em ambientes restritos por política corporativa (GPO) que bloqueiem certificados locais, a interface oferece o download em 1 clique do utilitário open-source oficial **Zadig 2.9** em `%APPDATA%\LegacyPSCam_Sensor\tools\zadig-2.9.exe`.
 5. Nas execuções seguintes, nenhuma elevação UAC é solicitada.
 
 ### Passo 2.3 — Gerenciamento Automático de Firmware OV580 (Online e Offline)
