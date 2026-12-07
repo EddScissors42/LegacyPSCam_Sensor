@@ -512,7 +512,7 @@ class PlayerSlotState:
         """Resets kinematic filters after dropout expiration while preserving long-term identity memory."""
         self.wrist_flow.reset()
         self.arm_ik.reset()
-        self.smoother.reset()
+        self.smoother.reset(preserve_reacquire=True)
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
         self.person_lock.reset(preserve_identity=True)

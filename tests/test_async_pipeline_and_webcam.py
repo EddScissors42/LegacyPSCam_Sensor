@@ -331,6 +331,58 @@ class TestWebcamCaptureResilience(unittest.TestCase):
             # After release, wait_for_new_frame never blocks
             self.assertFalse(cam.wait_for_new_frame(timeout=0.05))
 
+    def test_pose_tracker_30fps_adaptive_width_floor_and_thresholds(self):
+        from sensor.pose_tracker import PoseTracker
+
+        pt = PoseTracker.__new__(PoseTracker)
+        pt._adaptive_infer_enabled = True
+        pt.max_players = 1
+        pt._adaptive_tier_idx = 0
+        pt._infer_ms_ema = None
+        pt._slow_streak = 0
+        pt._fast_streak = 0
+        pt._target_fps = 30.0
+        pt._source_width = 640
+
+        # At 27 ms (well within 33.3ms 30 FPS budget), 30 FPS webcam must stay at 640px
+        for _ in range(30):
+            pt._update_adaptive_infer_width(27.0)
+        self.assertEqual(pt._adaptive_tier_idx, 0)
+
+        # Even under heavy load (38 ms), 640x480 webcam floors at tier 1 (480px), never 384/320px
+        for _ in range(60):
+            pt._update_adaptive_infer_width(38.0)
+        self.assertEqual(pt._adaptive_tier_idx, 1)
+
+    def test_adaptive_smoother_reacquire_soft_blend_suppresses_teleport(self):
+        from sensor.pose_filters import AdaptiveSmoother
+
+        sm = AdaptiveSmoother()
+        pose_a = [(0.0, 0.0, 2.0, 0.9)] * 20
+        pose_b = list(pose_a)
+        pose_b[11] = (0.60, 0.50, 2.0, 0.9)  # 78 cm hand teleport after tracking drop
+
+        out0 = sm.apply(pose_a, dt=1.0 / 30.0)
+        self.assertAlmostEqual(out0[11][0], 0.0, places=3)
+
+        # Soft reset (simulates tracking drop after coasting)
+        sm.reset(preserve_reacquire=True)
+        out_reacq = sm.apply(pose_b, dt=1.0 / 30.0)
+        # First re-acquired frame must blend smoothly (35% of jump = 0.21m), NOT teleport 0.60m!
+        self.assertLess(out_reacq[11][0], 0.30)
+        self.assertGreater(out_reacq[11][0], 0.15)
+
+        # Converges smoothly toward pose_b over ~120ms (6 frames)
+        cur = out_reacq
+        for _ in range(6):
+            cur = sm.apply(pose_b, dt=1.0 / 30.0)
+        self.assertGreater(cur[11][0], 0.45)
+
+        # Standard reset clears re-acquisition memory completely
+        sm.reset()
+        out_hard = sm.apply(pose_a, dt=1.0 / 30.0)
+        self.assertAlmostEqual(out_hard[11][0], 0.0, places=3)
+
     def test_msmf_no_first_frame_falls_back_to_dshow_and_stall_recovers(self):
         from sensor.camera_capture import LatestFrameCamera
 

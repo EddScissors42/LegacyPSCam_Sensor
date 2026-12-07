@@ -205,6 +205,8 @@ class PoseTracker:
         self._slow_streak = 0
         self._fast_streak = 0
         self._external_loop_timing = False
+        self._target_fps: float = float(self.cfg.get("_target_fps", 60.0))
+        self._source_width: int = int(self.cfg.get("_source_width", 0))
 
     def _apply_quality_settings(self, cfg: dict) -> bool:
         """
@@ -442,12 +444,23 @@ class PoseTracker:
             self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
 
         max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        # Account for ~6-7ms of OS/camera-copy/waitKey overhead while keeping inference >= 30 FPS
-        # (step down to 320px once active CPU latency exceeds 31.5ms so loaded laptops stay above 30 Hz).
-        _step_down_thresholds = (24.0, 24.5, 31.5)
-        # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
-        _step_up_thresholds = (0.0, 19.5, 20.5, 25.5)
-        _step_up_streaks = (0, 35, 30, 30)
+        target_fps = float(getattr(self, "_target_fps", 60.0))
+        source_width = int(getattr(self, "_source_width", 0))
+        if target_fps <= 35.0:
+            # 30 FPS camera mode (33.33ms budget): avoid pointless downscaling while holding 30 FPS,
+            # and keep 640x480 webcams at >= 480px so arms/shoulders never collapse at 320px.
+            _step_down_thresholds = (31.0, 33.5, 38.0)
+            _step_up_thresholds = (0.0, 25.0, 27.5, 31.0)
+            _step_up_streaks = (0, 25, 20, 20)
+            if 0 < source_width <= 640:
+                max_tier = min(max_tier, 1)
+        else:
+            # 60 FPS camera mode: protect >= 30 FPS against Legacy10/20's 33.33ms pacer
+            # (step down to 320px once active CPU latency exceeds 31.5ms so loaded laptops stay above 30 Hz).
+            _step_down_thresholds = (24.0, 24.5, 31.5)
+            # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
+            _step_up_thresholds = (0.0, 19.5, 20.5, 25.5)
+            _step_up_streaks = (0, 35, 30, 30)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
         step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]

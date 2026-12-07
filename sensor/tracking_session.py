@@ -452,6 +452,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     room_key = f"{mode}:{cam_idx}"
     session_cfg = dict(config)
     session_cfg["_room_key"] = room_key
+    session_cfg["_target_fps"] = target_fps
+    session_cfg["_source_width"] = w
 
     try:
         tracker = PoseTracker(

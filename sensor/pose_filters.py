@@ -335,8 +335,20 @@ class AdaptiveSmoother:
         # Depth-Layered Arm Crossover Coasting (Z-only layer separation during frontal wrist crossings)
         self._layer_back_side = None
         self._layer_age = 0.0
+        # Post-drop / gap soft-blend (~120 ms) preventing 1-frame teleport velocity spikes on re-acquisition
+        self._reacquire_from_joints = None
+        self._reacquire_saved_ts = None
+        self._reacquire_blend_rem = 0.0
+        self._reacquire_blend_total = 0.12
 
-    def reset(self):
+    def reset(self, preserve_reacquire: bool = False):
+        if preserve_reacquire and self.prev_joints is not None:
+            self._reacquire_from_joints = [tuple(j) for j in self.prev_joints]
+            self._reacquire_saved_ts = time.perf_counter()
+        else:
+            self._reacquire_from_joints = None
+            self._reacquire_saved_ts = None
+        self._reacquire_blend_rem = 0.0
         self.prev_joints = None
         self.prev_raw_joints = None
         self.prev_vel = None
@@ -1163,7 +1175,39 @@ class AdaptiveSmoother:
     ):
         now = time.perf_counter()
         if self.prev_joints is None or len(self.prev_joints) != len(joints):
-            self.prev_joints = [tuple(j) for j in joints]
+            init_joints = [tuple(j) for j in joints]
+            saved = self._reacquire_from_joints
+            saved_ts = self._reacquire_saved_ts
+            self._reacquire_from_joints = None
+            self._reacquire_saved_ts = None
+            if (
+                saved is not None
+                and saved_ts is not None
+                and len(saved) == len(init_joints)
+                and (now - saved_ts) <= 2.0
+            ):
+                max_jump = 0.0
+                for j_idx in EXTREMITY_JOINTS:
+                    if j_idx < len(init_joints):
+                        dj = math.sqrt(
+                            (init_joints[j_idx][0] - saved[j_idx][0]) ** 2
+                            + (init_joints[j_idx][1] - saved[j_idx][1]) ** 2
+                            + (init_joints[j_idx][2] - saved[j_idx][2]) ** 2
+                        )
+                        if dj > max_jump:
+                            max_jump = dj
+                if max_jump > 0.12:
+                    init_joints = [
+                        (
+                            saved[k][0] + 0.35 * (init_joints[k][0] - saved[k][0]),
+                            saved[k][1] + 0.35 * (init_joints[k][1] - saved[k][1]),
+                            saved[k][2] + 0.35 * (init_joints[k][2] - saved[k][2]),
+                            init_joints[k][3],
+                        )
+                        for k in range(len(init_joints))
+                    ]
+                    self._reacquire_blend_rem = self._reacquire_blend_total
+            self.prev_joints = init_joints
             self.prev_raw_joints = [tuple(j) for j in joints]
             self.prev_vel = [(0.0, 0.0, 0.0) for _ in joints]
             self.prev_raw_vel = [(0.0, 0.0, 0.0) for _ in joints]
@@ -1198,6 +1242,8 @@ class AdaptiveSmoother:
         if dt is None:
             if self.last_time is not None:
                 raw_dt = now - self.last_time
+                if raw_dt >= 0.15:
+                    self._reacquire_blend_rem = max(self._reacquire_blend_rem, 0.10)
                 # If called in a tight synthetic burst (< 2ms), treat as reference tick
                 dt_sec = self.REF_DT if raw_dt < 0.002 else min(0.10, max(0.004, raw_dt))
             else:
@@ -1829,6 +1875,31 @@ class AdaptiveSmoother:
                         )
                     if not is_out:
                         next_out_vel[j_idx] = (ivx, ivy, ivz)
+
+        # Apply short post-drop / post-gap soft-blend (~120 ms) to suppress 1-frame teleport velocity spikes
+        if self._reacquire_blend_rem > 0.0 and self.prev_joints is not None and len(self.prev_joints) == len(output_joints):
+            progress = min(1.0, max(0.35, 1.0 - (self._reacquire_blend_rem / max(0.02, self._reacquire_blend_total))))
+            blended_out = []
+            blended_sm = []
+            for k in range(len(output_joints)):
+                pj = self.prev_joints[k]
+                oj = output_joints[k]
+                sj = smoothed[k]
+                blended_out.append((
+                    pj[0] + progress * (oj[0] - pj[0]),
+                    pj[1] + progress * (oj[1] - pj[1]),
+                    pj[2] + progress * (oj[2] - pj[2]),
+                    oj[3],
+                ))
+                blended_sm.append((
+                    pj[0] + progress * (sj[0] - pj[0]),
+                    pj[1] + progress * (sj[1] - pj[1]),
+                    pj[2] + progress * (sj[2] - pj[2]),
+                    sj[3],
+                ))
+            output_joints = blended_out
+            smoothed = blended_sm
+            self._reacquire_blend_rem = max(0.0, self._reacquire_blend_rem - dt_sec)
 
         self.prev_joints = smoothed
         self.prev_raw_joints = [tuple(j) for j in joints]
