@@ -15,19 +15,30 @@ from urllib.request import Request, urlopen
 GITHUB_REPO = "EddScissors42/LegacyPSCam_Sensor"
 GITHUB_LATEST_RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/"
+ALLOWED_DOWNLOAD_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
+
+ASSET_ONEFILE_EXE = "LegacyPSCam.exe"
+ASSET_PORTABLE_ZIP = "LegacyPSCam-Portable-Windows.zip"
+ASSET_CHECKSUMS = "SHA256SUMS.txt"
 
 _VERSION_NUM_RE = re.compile(r"(\d+(?:\.\d+)*)")
 
 
 @dataclass(frozen=True)
 class UpdateInfo:
-    """Represents a verified stable GitHub release check result."""
+    """Represents a verified stable GitHub release check result (Stable/Latest only)."""
 
     available: bool
     latest_version: str
     tag_name: str
     release_url: str
     release_name: str = ""
+    release_notes: str = ""
+    exe_asset_url: str = ""
+    exe_asset_size: int = 0
+    portable_zip_url: str = ""
+    portable_zip_size: int = 0
+    checksums_url: str = ""
 
 
 def parse_version_tuple(raw_version: str) -> Tuple[int, ...]:
@@ -66,13 +77,22 @@ def is_allowed_release_url(url: str) -> bool:
     return url.strip().startswith(ALLOWED_RELEASE_URL_PREFIX)
 
 
+def is_allowed_download_url(url: str) -> bool:
+    """Validates that a release asset URL points strictly to the official project GitHub downloads over HTTPS."""
+    if not url or not isinstance(url, str):
+        return False
+    return url.strip().startswith(ALLOWED_DOWNLOAD_URL_PREFIX)
+
+
 def parse_latest_release_payload(
     payload: Any,
     current_version: str,
 ) -> Optional[UpdateInfo]:
     """
-    Parses a GitHub `/releases/latest` JSON object, rejecting drafts, pre-releases,
-    malformed tags, and untrusted URLs.
+    Parses a GitHub `/releases/latest` JSON object, strictly accepting ONLY stable releases
+    (rejecting drafts, pre-releases, malformed tags, and untrusted URLs).
+    Extracts verified download URLs for LegacyPSCam.exe, LegacyPSCam-Portable-Windows.zip,
+    and SHA256SUMS.txt when present.
     """
     if not isinstance(payload, dict):
         return None
@@ -82,12 +102,42 @@ def parse_latest_release_payload(
     tag_name = str(payload.get("tag_name") or "").strip()
     html_url = str(payload.get("html_url") or "").strip()
     release_name = str(payload.get("name") or tag_name).strip()
+    release_notes = str(payload.get("body") or "").strip()
     if not tag_name or not is_allowed_release_url(html_url):
         return None
 
     remote_tuple = parse_version_tuple(tag_name)
     if not remote_tuple:
         return None
+
+    exe_url = ""
+    exe_size = 0
+    zip_url = ""
+    zip_size = 0
+    checksums_url = ""
+
+    raw_assets = payload.get("assets")
+    if isinstance(raw_assets, list):
+        for asset in raw_assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "").strip()
+            dl_url = str(asset.get("browser_download_url") or "").strip()
+            try:
+                size_b = max(0, int(asset.get("size") or 0))
+            except Exception:
+                size_b = 0
+            if not name or not is_allowed_download_url(dl_url):
+                continue
+            name_low = name.lower()
+            if name_low == ASSET_ONEFILE_EXE.lower():
+                exe_url = dl_url
+                exe_size = size_b
+            elif name_low == ASSET_PORTABLE_ZIP.lower():
+                zip_url = dl_url
+                zip_size = size_b
+            elif name_low == ASSET_CHECKSUMS.lower():
+                checksums_url = dl_url
 
     latest_version = ".".join(str(p) for p in remote_tuple)
     available = is_newer_version(tag_name, current_version)
@@ -97,6 +147,12 @@ def parse_latest_release_payload(
         tag_name=tag_name if tag_name.lower().startswith("v") else f"v{latest_version}",
         release_url=html_url,
         release_name=release_name,
+        release_notes=release_notes,
+        exe_asset_url=exe_url,
+        exe_asset_size=exe_size,
+        portable_zip_url=zip_url,
+        portable_zip_size=zip_size,
+        checksums_url=checksums_url,
     )
 
 

@@ -56,11 +56,13 @@ LegacyPSCam_Sensor/
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
 │   ├── tracking_session.py     # Orquestrador da sessão 4-thread (preview OpenCV + hotkeys + ciclo de vida dos workers assíncronos)
 │   ├── tracking_overlay.py     # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
-│   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, stdlib pura)
+│   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, extração de assets & changelog)
+│   ├── auto_updater.py         # Motor de Auto-Update in-app (SHA-256 obrigatório, anti-Zip-Slip, swap atômico .bak + relançamento onefile/onedir)
 │   └── config_manager.py       # Gerenciamento de configurações e resolução de caminhos (%APPDATA% / logs / portable)
 ├── ui/                         # Pacote da Interface Gráfica
 │   ├── __init__.py             # Exporta LegacySensorGUI, UIPagesMixin, widgets reutilizáveis e launch_app
 │   ├── gui_qt.py               # Casca principal da janela em PySide6 / Qt 6 (sinais, layout base, pixmaps e ciclo de vida)
+│   ├── update_dialog.py        # Modal limpo de Auto-Update (notas da versão, barra de progresso MB/% e Download & Install)
 │   ├── pages/                  # Pacote declarativo das telas Qt 6 (UIPagesMixin + ExperimentalPage)
 │   │   ├── __init__.py         # Combina os 3 mixins de aba + exporta ExperimentalPage e helpers (_create_scroll_page, _create_reload_button)
 │   │   ├── video_page.py       # Página 0: Video Settings (PS4 Camera, Webcam, Phone Camera QR e Display Options)

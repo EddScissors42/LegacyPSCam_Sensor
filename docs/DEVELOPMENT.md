@@ -97,7 +97,7 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|

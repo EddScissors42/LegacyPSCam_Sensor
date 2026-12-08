@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### In-App Auto-Updater (Stable / Latest Only)
+- **Verified Auto-Update Engine (`sensor/auto_updater.py`, `sensor/update_checker.py`):** Extended `UpdateInfo` (strictly Stable/Latest via `/releases/latest`, rejecting drafts and pre-releases) with release notes and verified official download asset metadata (`LegacyPSCam.exe`, `LegacyPSCam-Portable-Windows.zip`, `SHA256SUMS.txt`). Added streaming SHA-256 verification, PE `MZ` header checks, Zip-Slip traversal protection, and atomic `.bak`-backed swap + auto-relaunch for both `--onefile` and `--onedir` portable builds (preserving `portable.txt`, `config.json`, `logs/`, and `Firmware/`), requesting UAC only for protected install folders.
+- **Update Dialog & Manual Check (`ui/update_dialog.py`, `ui/gui_qt.py`, `ui/credits_dialog.py`, `ui/controllers/app_controller.py`):** Added a clean Light/Dark-themed `UpdateDialog` with release notes, thin `6 px` live progress bar (step + MB + `%`), cancellation, and a **Check for Updates** button in Credits, covered by `tests/test_auto_updater.py`.
+
 ### PS4 Camera Native WinUSB Installer, 4-Thread Multi-Core Pipeline & Webcam Resilience
 - **PS4 Camera Native WinUSB Installation & UI (`driver/legacy_pscam_device.inf`, `sensor/ps4_backend/driver_installer.py`, `ui/pages/video_page.py`, `ui/mixins/camera_handlers.py`):**
   - Removed the broken missing `CatalogFile` reference from `driver/legacy_pscam_device.inf` (`DriverVer = 12/07/2026, 2.1.0.0`) and retired the dead `PSCam4Win-Setup.exe` fallback.

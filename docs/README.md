@@ -67,7 +67,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam)
+├── tests/                      # Modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -109,7 +109,8 @@ LegacyPSCam_Sensor/
 │   ├── tracking_overlay.py     # Skeleton, HUD, and silhouette renderer
 │   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDP1, JDP2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry
-│   ├── update_checker.py       # Asynchronous GitHub Releases update checker (stdlib only)
+│   ├── update_checker.py       # Asynchronous GitHub Stable/Latest release checker & asset metadata extractor (stdlib only)
+│   ├── auto_updater.py         # In-app auto-updater (SHA-256 verification, Zip-Slip guard, atomic onefile/onedir swap & relaunch)
 │   └── config_manager.py       # config.json persistence & AppData/Portable path resolution
 ├── ui/                         # User Interface package
 │   ├── controllers/            # Decoupled MVP controllers (App, Camera, Device, Session)

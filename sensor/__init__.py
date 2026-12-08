@@ -128,6 +128,11 @@ _LAZY_SYMBOL_MAP = {
     "AsyncGPUCameraWorker": (".async_pipeline", "AsyncGPUCameraWorker"),
     "AsyncBridgeImageWorker": (".async_pipeline", "AsyncBridgeImageWorker"),
     "AsyncPoseWorker": (".async_pipeline", "AsyncPoseWorker"),
+    "StagedUpdate": (".auto_updater", "StagedUpdate"),
+    "UpdateCancelledError": (".auto_updater", "UpdateCancelledError"),
+    "detect_install_mode": (".auto_updater", "detect_install_mode"),
+    "download_and_stage_update": (".auto_updater", "download_and_stage_update"),
+    "launch_update_helper": (".auto_updater", "launch_update_helper"),
 }
 
 _LAZY_SUBMODULES = {
@@ -150,6 +155,7 @@ _LAZY_SUBMODULES = {
     "telemetry_benchmark",
     "gpu_accelerator",
     "async_pipeline",
+    "auto_updater",
 }
 
 

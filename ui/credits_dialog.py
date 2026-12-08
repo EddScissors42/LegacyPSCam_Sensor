@@ -72,12 +72,14 @@ class CreditsInfoPage(QWidget):
         font_heading: str = "Segoe UI",
         font_body: str = "Segoe UI",
         on_back: Optional[Callable[[], None]] = None,
+        on_check_updates: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent)
         self.font_title = font_title
         self.font_heading = font_heading
         self.font_body = font_body
         self._on_back = on_back
+        self._on_check_updates = on_check_updates
         self.info = collect_runtime_info()
 
         self.setObjectName("creditsPage")
@@ -178,6 +180,19 @@ class CreditsInfoPage(QWidget):
             f"QPushButton {{ font-family: '{self.font_heading}'; background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"
         )
+        if hasattr(self, "btn_check_updates"):
+            self.btn_check_updates.setStyleSheet(
+                f"QPushButton {{ font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; "
+                f"background-color: {PALETTE['bg_sidebar_btn']}; color: {PALETTE['text_main']}; "
+                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 10px; padding: 4px 12px; }}"
+                f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"
+                f"QPushButton:disabled {{ color: {PALETTE['text_dim']}; }}"
+            )
+
+    def set_update_check_status(self, text: str, enabled: bool = True) -> None:
+        if hasattr(self, "btn_check_updates"):
+            self.btn_check_updates.setText(str(text))
+            self.btn_check_updates.setEnabled(bool(enabled))
 
     def _make_card(self, object_name: str = "creditsCard") -> Tuple[QFrame, QVBoxLayout]:
         card = QFrame(self)
@@ -230,9 +245,24 @@ class CreditsInfoPage(QWidget):
         hero_text.addWidget(self.lbl_sub)
         hero_row.addLayout(hero_text, 1)
 
+        badge_col = QVBoxLayout()
+        badge_col.setSpacing(6)
+        badge_col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+
         lbl_badge = QLabel(self.info["app_version"])
         lbl_badge.setObjectName("appBadge")
-        hero_row.addWidget(lbl_badge, 0, Qt.AlignmentFlag.AlignTop)
+        badge_col.addWidget(lbl_badge, 0, Qt.AlignmentFlag.AlignRight)
+
+        self.btn_check_updates = QPushButton("Check for Updates", col_widget)
+        self.btn_check_updates.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_check_updates.setFixedHeight(26)
+        if self._on_check_updates is not None:
+            self.btn_check_updates.clicked.connect(self._on_check_updates)
+        else:
+            self.btn_check_updates.setVisible(False)
+        badge_col.addWidget(self.btn_check_updates, 0, Qt.AlignmentFlag.AlignRight)
+
+        hero_row.addLayout(badge_col)
         col.addLayout(hero_row)
 
         # Card 1 — Unofficial Disclaimer (top, right above Credits)

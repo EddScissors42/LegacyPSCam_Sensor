@@ -266,6 +266,39 @@ class SensorAppController(QObject):
         ).start()
         return True
 
+    def check_for_updates_manual_async(self, callback, current_version: Optional[str] = None) -> bool:
+        """Manually queries GitHub Stable/Latest releases in a daemon thread and invokes `callback(info)`."""
+        if self._is_closing:
+            return False
+        cur_ver = str(current_version or __version__)
+
+        def _worker():
+            info = check_latest_release(cur_ver, timeout_s=6.0)
+            if not self._is_closing:
+                if info is not None and info.available:
+                    try:
+                        self.update_available.emit(info)
+                    except RuntimeError:
+                        pass
+                try:
+                    callback(info)
+                except Exception:
+                    pass
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name="GitHubManualUpdateCheckThread",
+        ).start()
+        return True
+
+    def apply_staged_update(self, staged_update) -> bool:
+        """Stops active sensors/emulators cleanly and launches the atomic Windows update helper."""
+        from sensor.auto_updater import launch_update_helper
+
+        self.cleanup()
+        return bool(launch_update_helper(staged_update))
+
     def open_release_url(self, url: str) -> bool:
         """Opens a validated official GitHub Release URL in the user's default browser."""
         if not is_allowed_release_url(url):

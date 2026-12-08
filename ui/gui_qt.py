@@ -248,6 +248,7 @@ class LegacySensorQtGUI(
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
     ps4_driver_progress_signal = Signal(int, str)
+    manual_update_check_signal = Signal(object)
 
     def __init__(
         self,
@@ -340,6 +341,7 @@ class LegacySensorQtGUI(
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
         self.phone_server_ready_signal.connect(self._on_phone_server_ready)
         self.ps4_driver_progress_signal.connect(self._on_ps4_driver_progress)
+        self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
@@ -600,6 +602,7 @@ class LegacySensorQtGUI(
             font_heading=self.font_heading,
             font_body=self.font_body,
             on_back=self._close_credits_page,
+            on_check_updates=self._on_manual_update_check,
         )
         self.root_stack.addWidget(self.credits_page)
 
@@ -991,6 +994,7 @@ class LegacySensorQtGUI(
         footer_layout.setSpacing(8)
 
         self._pending_update_url: str = ""
+        self._pending_update_info = None
         self.btn_update_available = QPushButton("", parent)
         self.btn_update_available.setProperty("class", "btn_update_pill")
         self.btn_update_available.setFixedHeight(22)
@@ -1012,18 +1016,66 @@ class LegacySensorQtGUI(
         """Reveals the compact GitHub update pill beside the version footer when a newer stable release exists."""
         if not info or not getattr(info, "available", False) or not getattr(info, "release_url", ""):
             return
+        self._pending_update_info = info
         self._pending_update_url = str(info.release_url)
         tag = str(getattr(info, "tag_name", "") or f"v{getattr(info, 'latest_version', '')}")
         self.btn_update_available.setText(f"Update {tag}")
         self.btn_update_available.setToolTip(
-            f"New version {tag} available on GitHub Releases — click to download"
+            f"New stable version {tag} available — click to download and install"
         )
         self.btn_update_available.setVisible(True)
 
     def _on_open_update_release(self):
-        """Opens the latest GitHub Release page in the default browser."""
+        """Opens the clean in-app UpdateDialog for the latest stable GitHub Release."""
+        if self._pending_update_info is not None:
+            from ui.update_dialog import UpdateDialog
+            dlg = UpdateDialog(
+                self._pending_update_info,
+                parent=self,
+                font_title=self.font_title,
+                font_heading=self.font_heading,
+                font_body=self.font_body,
+                on_open_github=self.controller.open_release_url,
+                on_ready_to_install=self._apply_staged_update_and_restart,
+            )
+            dlg.exec()
+            return
         if self._pending_update_url:
             self.controller.open_release_url(self._pending_update_url)
+
+    def _apply_staged_update_and_restart(self, staged_update) -> None:
+        """Applies a verified staged update and closes the window so the helper swaps & relaunches."""
+        ok = self.controller.apply_staged_update(staged_update)
+        if ok:
+            self._is_closing = True
+            self.close()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+
+    def _on_manual_update_check(self) -> None:
+        """Triggered from Credits -> Check for Updates."""
+        if hasattr(self, "credits_page"):
+            self.credits_page.set_update_check_status("Checking...", enabled=False)
+        self.controller.check_for_updates_manual_async(
+            callback=lambda info: self.manual_update_check_signal.emit(info)
+        )
+
+    @Slot(object)
+    def _on_manual_update_check_done(self, info) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        if info is not None and getattr(info, "available", False):
+            if hasattr(self, "credits_page"):
+                self.credits_page.set_update_check_status(f"Update {info.tag_name}", enabled=True)
+            self._on_update_available(info)
+            self._on_open_update_release()
+        elif info is not None:
+            if hasattr(self, "credits_page"):
+                self.credits_page.set_update_check_status("Up to date", enabled=True)
+        else:
+            if hasattr(self, "credits_page"):
+                self.credits_page.set_update_check_status("Check for Updates", enabled=True)
 
     # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE
