@@ -1536,7 +1536,8 @@ private:
         return (j >= 5 && j <= 7) || (j >= 9 && j <= 11) || (j >= 13 && j <= 19) || (j >= 21 && j <= 24);
     }
 
-    // Smooth 1-tick bridge keeping TrackingState_Tracked (never demoting bridged ticks to Inferred!)
+    // Smooth, monotonic multi-tick bridge keeping TrackingState_Tracked (never snapping backward
+    // on repeat ticks, preserving clean EnergyCursor trajectories & CurrentEnergyFactor in Durango).
     void resolveCoherentBody25(
         uint32_t seq, uint64_t prodTsMs, uint32_t trackedMask,
         const Body25Slot src[2], Body25Slot dst[2]
@@ -1557,18 +1558,19 @@ private:
                 for (int j = 0; j < 25; ++j) {
                     if (m_hasLastPose[p]) {
                         bool limb = isLimb25(j);
-                        float maxVxy = limb ? 6.5f : 2.5f;
-                        float maxVz  = limb ? 3.5f : 1.5f;
+                        float maxVxy = limb ? 8.0f : 2.8f;
+                        float maxVz  = limb ? 4.0f : 1.6f;
                         float vx = clampf((src[p].joints[j].x - m_lastRaw[p][j].x) * invDt, -maxVxy, maxVxy);
                         float vy = clampf((src[p].joints[j].y - m_lastRaw[p][j].y) * invDt, -maxVxy, maxVxy);
                         float vz = clampf((src[p].joints[j].z - m_lastRaw[p][j].z) * invDt, -maxVz,  maxVz);
-                        m_lastVel[p][j].x = 0.45f * m_lastVel[p][j].x + 0.55f * vx;
-                        m_lastVel[p][j].y = 0.45f * m_lastVel[p][j].y + 0.55f * vy;
-                        m_lastVel[p][j].z = 0.45f * m_lastVel[p][j].z + 0.55f * vz;
+                        m_lastVel[p][j].x = 0.40f * m_lastVel[p][j].x + 0.60f * vx;
+                        m_lastVel[p][j].y = 0.40f * m_lastVel[p][j].y + 0.60f * vy;
+                        m_lastVel[p][j].z = 0.40f * m_lastVel[p][j].z + 0.60f * vz;
                     } else {
                         m_lastVel[p][j] = {0.0f, 0.0f, 0.0f, 0.0f};
                     }
                     m_lastRaw[p][j] = src[p].joints[j];
+                    m_lastDelivered[p][j] = dst[p].joints[j];
                 }
                 m_hasLastPose[p] = true;
             }
@@ -1577,22 +1579,38 @@ private:
             m_hasPoseSeq = true;
             m_repeatTicks = 0;
         } else {
-            bool doBridge = (m_repeatTicks == 0);
+            int rep = m_repeatTicks;
             m_repeatTicks++;
             constexpr float kStepDt = 0.033333f;
             for (int p = 0; p < 2; ++p) {
                 if (!(trackedMask & (1u << p))) continue;
                 dst[p] = src[p];
-                if (doBridge && m_hasLastPose[p]) {
+                if (m_hasLastPose[p]) {
                     for (int j = 0; j < 25; ++j) {
-                        bool limb = isLimb25(j);
-                        float gXy = limb ? 0.58f : 0.40f;
-                        float gZ  = limb ? 0.35f : 0.25f;
-                        float cXy = limb ? 0.055f : 0.018f;
-                        float cZ  = limb ? 0.022f : 0.010f;
-                        dst[p].joints[j].x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
-                        dst[p].joints[j].y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
-                        dst[p].joints[j].z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                        // Start from last delivered position (NEVER snap backward to stale src[p]!)
+                        SharedJoint cur = m_lastDelivered[p][j];
+                        cur.conf = src[p].joints[j].conf;
+                        if (rep == 0) {
+                            bool limb = isLimb25(j);
+                            float gXy = limb ? 0.65f : 0.40f;
+                            float gZ  = limb ? 0.35f : 0.25f;
+                            float cXy = limb ? 0.085f : 0.020f;
+                            float cZ  = limb ? 0.025f : 0.010f;
+                            cur.x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
+                            cur.y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
+                            cur.z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                        } else if (rep == 1) {
+                            bool limb = isLimb25(j);
+                            float gXy = limb ? 0.28f : 0.15f;
+                            float gZ  = limb ? 0.15f : 0.10f;
+                            float cXy = limb ? 0.032f : 0.008f;
+                            float cZ  = limb ? 0.010f : 0.005f;
+                            cur.x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
+                            cur.y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
+                            cur.z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                        }
+                        dst[p].joints[j] = cur;
+                        m_lastDelivered[p][j] = cur;
                     }
                 }
             }
@@ -1653,6 +1671,7 @@ private:
     bool                   m_hasLastPose[2] = {false, false};
     SharedJoint            m_lastRaw[2][25] = {};
     SharedJoint            m_lastVel[2][25] = {};
+    SharedJoint            m_lastDelivered[2][25] = {};
 
     ShmChannel             m_shmBody25;
     ShmChannel             m_shmImgV2;
