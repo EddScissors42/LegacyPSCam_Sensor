@@ -339,6 +339,9 @@
   };
 
   let ws = null;
+  let wsGen = 0;
+  let reconnectTimer = null;
+  let keepaliveTimer = null;
   let sensorsRunning = false;
   let wakeLock = null;
   let pktCount = 0;
@@ -372,12 +375,32 @@
     }
   }
 
+  function scheduleReconnect(delayMs) {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWS();
+    }, delayMs || 1500);
+  }
+
   function connectWS() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const myGen = ++wsGen;
+    if (ws) {
+      try { ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
+      ws = null;
+    }
+
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = proto + "//" + window.location.host + "/ws?t=" + encodeURIComponent(token);
-    ws = new WebSocket(url);
+    const sock = new WebSocket(url);
+    ws = sock;
 
-    ws.onopen = async () => {
+    sock.onopen = async () => {
+      if (myGen !== wsGen) return;
       setStatus("Connected", "ok");
       let batt = 100, charging = false;
       try {
@@ -389,9 +412,17 @@
       } catch (_) {}
       const devLabel = isIOS ? "iPhone / iPad" : (isAndroid ? "Android Phone" : "Mobile Browser");
       wsSend({ t: "hello", device: devLabel, platform: platform, battery: batt, charging: charging });
+      if (!keepaliveTimer) {
+        keepaliveTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            wsSend({ t: "ping" });
+          }
+        }, 3000);
+      }
     };
 
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (myGen !== wsGen) return;
       try {
         const msg = JSON.parse(ev.data);
         if ((msg.cmd === "feedback" || msg.cmd === "welcome") && typeof msg.r === "number") {
@@ -407,11 +438,16 @@
       } catch (_) {}
     };
 
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (myGen !== wsGen) return;
+      ws = null;
       setStatus("Reconnecting...", "warn");
-      setTimeout(connectWS, 1200);
+      scheduleReconnect(1500);
     };
-    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    sock.onerror = () => {
+      if (myGen !== wsGen) return;
+      try { sock.close(); } catch (_) {}
+    };
   }
 
   function onDeviceMotion(ev) {

@@ -316,36 +316,76 @@ class PhoneControllerServer:
         self.send_command({"cmd": "session", "active": False})
 
     def _feedback_poll_loop(self) -> None:
-        """Polls Just Dance RGB Player Color & Gold Move rumble from PSMoveSharedMemory (~15 Hz)."""
+        """
+        Polls Just Dance RGB Player Color & Gold Move rumble from PSMoveSharedMemory (~20 Hz)
+        and keeps `Local\\LegacyPSMoveState` fresh during brief Wi-Fi hiccups or idle sensor
+        pauses (up to 2.5 s reconnect grace) so LegacyMove.dll never blinks/disconnects the controller.
+        """
         last_sent_rgb = (-1, -1, -1)
         last_sent_rumble = -1
         last_push_t = 0.0
         while self.running and self._psmove_streaming:
             try:
-                shm = self._psmove_shm
-                if shm is not None and self.is_client_connected and self.sync_feedback:
-                    fb = shm.read_feedback()
-                    rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
-                    rumble = int(fb.get("rumble", 0))
-                    if rgb == (0, 0, 0):
-                        rgb = (0, 67, 156)  # Default PlayStation Blue
-                    now = time.perf_counter()
-                    if rgb != last_sent_rgb or abs(rumble - last_sent_rumble) >= 20 or (now - last_push_t) >= 2.0:
-                        self._last_feedback_rgb = rgb
-                        self._last_feedback_rumble = rumble
-                        last_sent_rgb = rgb
-                        last_sent_rumble = rumble
-                        last_push_t = now
-                        self.send_command({
-                            "cmd": "feedback",
-                            "r": rgb[0],
-                            "g": rgb[1],
-                            "b": rgb[2],
-                            "rumble": rumble,
-                        })
+                now = time.perf_counter()
+                with self._lock:
+                    shm = self._psmove_shm
+                    connected = self.is_client_connected
+                    sensors_on = self.sensors_active
+                    last_pkt = self.last_packet_time
+                    filt_accel = self.latest_accel_g
+                    filt_gyro = self.latest_gyro_rad_s
+                    btns = dict(self.latest_buttons)
+                    trig = self.latest_trigger
+                    sens = self.sensitivity
+                    batt = self.battery_pct
+                    chg = self.is_charging
+                    sync_fb = self.sync_feedback
+
+                if shm is not None:
+                    # Keep PS Move ZCM2 alive during brief Wi-Fi jitter or idle Safari devicemotion pauses
+                    recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
+                    if connected or recently_active:
+                        if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
+                            acc_counts, gyro_counts = phone_imu_to_psmove_counts(
+                                filt_accel, filt_gyro, sensitivity=sens
+                            )
+                            btn_mask = buttons_dict_to_psmove_mask(
+                                btns, trigger_analog=trig, include_menu_face_buttons=True
+                            )
+                            batt_code = encode_psmove_battery(batt, is_charging=chg)
+                            shm.write_state(
+                                active=True,
+                                accel_counts=acc_counts,
+                                gyro_counts=gyro_counts,
+                                buttons_mask=btn_mask,
+                                trigger_analog=trig,
+                                battery_code=batt_code,
+                            )
+                    elif last_pkt > 0.0 and (now - last_pkt) > 2.5:
+                        shm.write_inactive()
+
+                    if connected and sync_fb:
+                        fb = shm.read_feedback()
+                        rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
+                        rumble = int(fb.get("rumble", 0))
+                        if rgb == (0, 0, 0):
+                            rgb = (0, 67, 156)  # Default PlayStation Blue
+                        if rgb != last_sent_rgb or abs(rumble - last_sent_rumble) >= 20 or (now - last_push_t) >= 2.0:
+                            self._last_feedback_rgb = rgb
+                            self._last_feedback_rumble = rumble
+                            last_sent_rgb = rgb
+                            last_sent_rumble = rumble
+                            last_push_t = now
+                            self.send_command({
+                                "cmd": "feedback",
+                                "r": rgb[0],
+                                "g": rgb[1],
+                                "b": rgb[2],
+                                "rumble": rumble,
+                            })
             except Exception:
                 pass
-            time.sleep(0.065)
+            time.sleep(0.05)
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -616,13 +656,12 @@ class PhoneControllerServer:
             return False
 
     def _serve_websocket(self, conn: socket.socket, client_ip: str) -> None:
-        conn.settimeout(15.0)
+        conn.settimeout(8.0)
         with self._lock:
             prev = self._client_sock
             self._client_sock = conn
             self.is_client_connected = True
             self.client_ip = client_ip
-            self.sensors_active = False
             self._lpf.reset()
             self._gyro_bias = [0.0, 0.0, 0.0]
             self._gyro_bias_samples.clear()
@@ -642,11 +681,22 @@ class PhoneControllerServer:
             "b": self._last_feedback_rgb[2],
         })
 
+        missed_pings = 0
         try:
             while self.running:
-                hdr = self._recv_exact(conn, 2)
+                try:
+                    hdr = self._recv_exact(conn, 2)
+                except socket.timeout:
+                    # Send WebSocket Ping keepalive instead of dropping idle connections
+                    missed_pings += 1
+                    if missed_pings > 2:
+                        break
+                    if not self._ws_send_frame(conn, 0x09, b"hb"):
+                        break
+                    continue
                 if hdr is None:
                     break
+                missed_pings = 0
                 b0, b1 = hdr[0], hdr[1]
                 opcode = b0 & 0x0F
                 masked = bool(b1 & 0x80)
@@ -696,17 +746,13 @@ class PhoneControllerServer:
                     self.is_client_connected = False
                     self.sensors_active = False
                     self.measured_hz = 0.0
-                    shm = self._psmove_shm
-                else:
-                    shm = None
-            if shm is not None and self._psmove_streaming:
-                try:
-                    shm.write_inactive()
-                except Exception:
-                    pass
+            # Note: _feedback_poll_loop preserves active PS Move state for 2.5 s reconnect grace
+            # before calling write_inactive(), preventing instant controller drop/reconnect blinks.
 
     def _process_client_message(self, msg: Dict[str, Any]) -> None:
         mtype = str(msg.get("t", "")).strip().lower()
+        if mtype == "ping":
+            return
         if mtype == "hello":
             with self._lock:
                 dev = str(msg.get("device") or "Smartphone")[:48]
