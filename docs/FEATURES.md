@@ -17,7 +17,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 | **Webcam USB / Integrada** | Captura assíncrona orientada a eventos (`wait_for_new_frame`), negociação explícita MSMF + MJPG com fallback automático para DirectShow, auto-recuperação de travamento USB (stall recovery) e pre-warming em standby. | Implementado |
 | **Phone Camera (Wi-Fi WebApp)** | Qualquer celular Android ou iOS como câmera 30/60 FPS via QR Code, TLS X.509v3 único por instalação, WSS e **Cool Mode** térmico para Android. | Implementado |
 | **DualShock 4 & Compatíveis (HID)** | Driver nativo USB/Bluetooth 500+ Hz para DS4 oficial, licenciados (Hori, Nacon, Razer, Astro, Scuf) e clones (ShanWan, DragonRise) com diagnóstico de IMU `0G`. | Implementado |
-| **Rastreamento 1P & 2P Duo** | MediaPipe Pose (`Lite` & `Full` embutidos offline) com memória anti-swap Re-ID, Pose NMS, silhueta indexada `JMI2` e cores distintas (P1 Azul / P2 Laranja Claro). | Implementado |
+| **Rastreamento 1P & 2P Duo** | MediaPipe Pose **Full AI** embutido offline (`pose_landmarker_full.task`) com memória anti-swap Re-ID, Pose NMS, silhueta indexada `JMI2` e cores distintas (P1 Azul / P2 Laranja Claro). | Implementado |
 | **Cinemática & Cirurgia de Braços** | One-Euro 3D desacoplado XY/Z, `HandAnchorFilter`, `SessionBodyCache` (A-Pose auto-lock), `WristOpticalFlowTracker` (`PyrLK`) e `ArmTwoBoneIKSolver`. | Implementado |
 | **Enquadramento Facial Durango Nativo** | Ancoragem nativa do rosto pelo UV exato da cabeça no esqueleto diretamente via `Legacy20.dll` / `Legacy20_x64.dll`. | Implementado |
 | **Person Lock-In & Gestos** | Coasting inercial 3D/2D, assinatura HSV anti-impostor, gate anti-objetos e gesto de braço levantado (`[ENTER]`) em 1P/2P. | Implementado |
@@ -67,7 +67,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ## 3. Motor de Rastreamento Corporal e Visão Computacional
 
-- **Modelos MediaPipe Offline:** Empacota localmente `models/pose_landmarker_lite.task` (perfis **Performance** e **Balanced**) e `models/pose_landmarker_full.task` (perfil **High**), com inferência sempre sobre o frame bruto não-espelhado e timestamps estritamente monotônicos (`capture_ts`).
+- **Modelo MediaPipe Offline (Full AI):** Empacota localmente `models/pose_landmarker_full.task` para todos os perfis (**Performance**, **Balanced**, **High** e **Custom**), com inferência sempre sobre o frame bruto não-espelhado e timestamps estritamente monotônicos (`capture_ts`).
 - **Cinemática de Alta Precisão (`sensor/pose_filters.py`, `sensor/calibration.py`, `sensor/body_cache.py`):**
   - `HandAnchorFilter` com centro de palma (`INDEX + PINKY`) e guardas contra estiramento/colapso do punho, além de roll real de palma e estimativa de `HandState` (`Open`/`Closed`/`Lasso`/`Unknown`) no canal Durango `JDB2`.
   - `AdaptiveSmoother` (One-Euro 3D contínuo em tempo com compensação de `dt`, damping desacoplado XY/Z, supressão de Z-flips monoculares de 1 frame, boost de ataque *jerk* em golpes secos, phase-lead adaptativo universal por `capture_ts` em 30/60 FPS, continuidade de giros 360°, âncora de oclusão no referencial dos ombros e separação de camadas em cruzamentos frontais).
@@ -83,7 +83,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ## 4. Interface Gráfica, Performance & Diagnóstico
 
-- **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`Tracking Model`, `Tracking Detail`, `Body Silhouette`, `Dancer Lock`), botão **Experimental** na barra lateral (tela em janela inteira com **Dark Mode** ao vivo persistido em `config.json`), página **Credits & Information** e tema festivo automático na inicialização entre `30/11` e `02/01`.
+- **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`Tracking Detail`, `Body Silhouette`, `Dancer Lock`), botão **Experimental** na barra lateral (tela em janela inteira com **Dark Mode** ao vivo persistido em `config.json`), página **Credits & Information** e tema festivo automático na inicialização entre `30/11` e `02/01`.
 - **Janela de Rastreamento & Atalhos (`sensor/tracking_overlay.py`, `sensor/tracking_session.py`):**
   - Silhueta sombreada com contorno neon, esqueleto estilo Kinect v2 (incluindo nó de pescoço e indicadores sutis de detecção de pulso, palma e dedos/estado da mão), anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
   - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial, `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.

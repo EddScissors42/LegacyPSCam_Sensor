@@ -77,16 +77,16 @@ from sensor.model_manager import ModelManager, MODEL_FILENAMES
 from sensor.gpu_accelerator import get_gpu_accelerator
 
 
-def _resolve_model_path(model_variant: str = "lite", auto_download: bool = True) -> Path:
+def _resolve_model_path(model_variant: str = "full", auto_download: bool = True) -> Path:
     """
-    Resolves a MediaPipe Pose Landmarker `.task` file using ModelManager:
-    checks `%APPDATA%\\LegacyPSCam_Sensor\\models`, bundled `_MEIPASS/models` (Lite),
-    and local `models/`, downloading Full AI on demand when needed.
+    Resolves the MediaPipe Pose Landmarker Full AI `.task` file using ModelManager:
+    checks `%APPDATA%\\LegacyPSCam_Sensor\\models`, bundled `_MEIPASS/models`,
+    and local `models/`, downloading Full AI on demand if missing.
     """
     return ModelManager.ensure_model(model_variant, auto_download=auto_download)
 
 
-DEFAULT_MODEL_PATH = ModelManager.locate_model("lite") or ModelManager.get_cached_model_path("lite")
+DEFAULT_MODEL_PATH = ModelManager.locate_model("full") or ModelManager.get_cached_model_path("full")
 
 
 class _RemappedLandmark:
@@ -143,13 +143,8 @@ class PoseTracker:
         max_players=None,
     ):
         self.cfg = dict(cfg) if cfg else {}
-        variant = str(model_variant or self.cfg.get("pose_model", "lite")).strip().lower()
-        if variant == "heavy":
-            variant = "full"
-        if variant not in MODEL_FILENAMES:
-            variant = "lite"
-        self.model_variant = variant
-        self.model_path = Path(model_path) if model_path else _resolve_model_path(variant)
+        self.model_variant = ModelManager.normalize_variant(model_variant or self.cfg.get("pose_model", "full"))
+        self.model_path = Path(model_path) if model_path else _resolve_model_path(self.model_variant)
         if not self.model_path.exists():
             raise FileNotFoundError(f"Modelo do MediaPipe não encontrado: {self.model_path}")
 

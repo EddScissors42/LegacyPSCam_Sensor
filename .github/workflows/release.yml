@@ -102,7 +102,6 @@ jobs:
           Invoke-ExeSmoke -ExePath "dist/LegacyPSCam/LegacyPSCam.exe" -Arg "--help"
           $requiredBundled = @(
             "dist/LegacyPSCam/_internal/models/pose_landmarker_full.task",
-            "dist/LegacyPSCam/_internal/models/pose_landmarker_lite.task",
             "dist/LegacyPSCam/_internal/tools/Legacy20.dll",
             "dist/LegacyPSCam/_internal/tools/Legacy20_x64.dll",
             "dist/LegacyPSCam/_internal/tools/LegacyMove.dll",

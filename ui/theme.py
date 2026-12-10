@@ -170,13 +170,13 @@ CALIB_PRESETS = {
         "tag": "LIGHTWEIGHT",
         "subtitle": "Fastest Speed • Lower CPU Load",
         "desc": "Best for older laptops or 2-player sessions. Keeps tracking smooth and lightweight.",
-        "pose_model": "lite",
+        "pose_model": "full",
         "infer_quality_mode": "low",
         "segmentation_mode": "fast",
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Fast Model • 320p • Fast Silhouette",
+        "specs": "Full AI • 320p • Fast Silhouette",
     },
     "balanced": {
         "id": "balanced",
@@ -191,7 +191,7 @@ CALIB_PRESETS = {
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Detailed Model • Auto Scale • Fast Silhouette",
+        "specs": "Full AI • Auto Scale • Fast Silhouette",
     },
     "high": {
         "id": "high",
@@ -206,7 +206,7 @@ CALIB_PRESETS = {
         "person_lock_enabled": True,
         "smoothing_alpha": 0.75,
         "detection_confidence": 0.50,
-        "specs": "Detailed Model • 640p • Accurate Cutout",
+        "specs": "Full AI • 640p • Accurate Cutout",
     },
     "custom": {
         "id": "custom",

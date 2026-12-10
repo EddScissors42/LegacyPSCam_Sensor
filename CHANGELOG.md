@@ -5,7 +5,15 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
-## v0.13.x (Current Development Line)
+## v0.14.0 (Next Major Development Line)
+
+### Full AI-Only Pose Engine (Lite AI Removed)
+- **Single Bundled Model (`sensor/model_manager.py`, `sensor/config_manager.py`, `sensor/pose_tracker.py`, `assets/__init__.py`):** Removed `models/pose_landmarker_lite.task` (~5.5 MB saved from builds) and standardized the entire tracking engine onto **MediaPipe Pose Landmarker Full AI (`pose_landmarker_full.task`)** across all presets (`Performance`, `Balanced`, `High`, `Custom`). Legacy configs specifying `pose_model: "lite"` automatically migrate to `"full"`.
+- **Tracking UI & Packaging (`ui/pages/tracking_page.py`, `ui/mixins/tracking_handlers.py`, `ui/theme.py`, `legacy_pscam_sensor.spec`, `.github/workflows/release.yml`):** Removed the **Tracking Model** (`Fast (Lite)` / `Detailed (Full)`) dropdown from **Fine-Tune Tracking**, promoted **Tracking Detail** to full width, updated 2-Player tip messaging, and updated PyInstaller & Release CI checks to bundle only `pose_landmarker_full.task`.
+
+---
+
+## v0.13.2
 
 ### 2-Player Duo Tracking Stability Improvements (Anti-Alternating Dropouts)
 - **2P Anti-Ping-Pong & Static Ghost Fix (`sensor/player_reid.py`, `sensor/player_slot.py`, `sensor/pose_tracker.py`):**

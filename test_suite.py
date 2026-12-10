@@ -520,24 +520,21 @@ def test_pose_tracker():
     import tempfile
     import threading as _th
 
-    lite_local = ModelManager.locate_model("lite")
     full_local = ModelManager.locate_model("full")
-    assert lite_local is not None and ModelManager.validate_model_file(lite_local, "lite", strict_hash=True), (
-        "Local pose_landmarker_lite.task must pass strict SHA-256 verification"
-    )
     assert full_local is not None and ModelManager.validate_model_file(full_local, "full", strict_hash=True), (
         "Local pose_landmarker_full.task must pass strict SHA-256 verification"
     )
+    assert ModelManager.normalize_variant("lite") == "full", "Legacy 'lite' variant must normalize to 'full'"
 
     with tempfile.TemporaryDirectory() as tmp_models_dir:
         tmp_mpath = Path(tmp_models_dir)
         # 1. Staging local model into isolated cache dir
-        staged = ModelManager.locate_model("lite", cache_dir=tmp_mpath, stage_to_cache=True)
+        staged = ModelManager.locate_model("full", cache_dir=tmp_mpath, stage_to_cache=True)
         assert staged is not None and staged.parent.resolve() == tmp_mpath.resolve()
-        assert ModelManager.is_model_ready("lite", cache_dir=tmp_mpath, include_bundled=False)
+        assert ModelManager.is_model_ready("full", cache_dir=tmp_mpath, include_bundled=False)
 
         # 2. Atomic loopback HTTP download test (valid payload + corrupt rejection)
-        real_lite_bytes = lite_local.read_bytes()
+        real_full_bytes = full_local.read_bytes()
 
         class _ModelHandler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -545,9 +542,9 @@ def test_pose_tracker():
                     body = b"NOT_A_VALID_TASK_FILE"
                 elif self.path == "/tampered":
                     # Valid ZIP header + size >= min_size_bytes, but tampered trailing byte (wrong SHA-256)
-                    body = real_lite_bytes[:-1] + bytes([real_lite_bytes[-1] ^ 0xFF])
+                    body = real_full_bytes[:-1] + bytes([real_full_bytes[-1] ^ 0xFF])
                 else:
-                    body = real_lite_bytes
+                    body = real_full_bytes
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -563,26 +560,26 @@ def test_pose_tracker():
         try:
             dl_dir = tmp_mpath / "dl_test"
             bad_res = ModelManager.download_model(
-                "lite", cache_dir=dl_dir, urls=(f"http://127.0.0.1:{port}/corrupt",)
+                "full", cache_dir=dl_dir, urls=(f"http://127.0.0.1:{port}/corrupt",)
             )
             assert bad_res is None, "Corrupt model payload must be rejected and discarded"
 
             # Phase 2 Regression: default strict_hash=True must reject tampered ZIP with mismatched SHA-256
             tampered_res = ModelManager.download_model(
-                "lite", cache_dir=dl_dir, urls=(f"http://127.0.0.1:{port}/tampered",)
+                "full", cache_dir=dl_dir, urls=(f"http://127.0.0.1:{port}/tampered",)
             )
             assert tampered_res is None, "Tampered model with wrong SHA-256 must be rejected by default!"
 
             prog_events = []
             ok_res = ModelManager.download_model(
-                "lite",
+                "full",
                 cache_dir=dl_dir,
-                urls=(f"http://127.0.0.1:{port}/lite",),
+                urls=(f"http://127.0.0.1:{port}/full",),
                 progress_cb=lambda done, tot: prog_events.append((done, tot)),
             )
             assert ok_res is not None and ok_res.is_file(), "Loopback model download must succeed atomically"
             assert not ok_res.with_suffix(".task.part").exists(), "Temp .part file must be cleaned up"
-            assert len(prog_events) >= 1 and prog_events[-1][0] == len(real_lite_bytes)
+            assert len(prog_events) >= 1 and prog_events[-1][0] == len(real_full_bytes)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -779,7 +776,7 @@ def test_project_structure():
     assert (BASE_DIR / "assets" / "icons" / "guide_ds4_grip.png").exists(), "Asset guide_ds4_grip.png must exist in assets/icons/"
     assert (BASE_DIR / "assets" / "webapp" / "mobile_webapp.html").exists(), "Asset mobile_webapp.html must exist in assets/webapp/"
     assert (BASE_DIR / "assets" / "webapp" / "expired_session.html").exists(), "Asset expired_session.html must exist in assets/webapp/"
-    assert (BASE_DIR / "models" / "pose_landmarker_lite.task").exists(), "models/pose_landmarker_lite.task must exist"
+    assert not (BASE_DIR / "models" / "pose_landmarker_lite.task").exists(), "models/pose_landmarker_lite.task must be removed (Full AI only)"
     assert (BASE_DIR / "models" / "pose_landmarker_full.task").exists(), "models/pose_landmarker_full.task must exist"
     assert not (BASE_DIR / "models" / "pose_landmarker_heavy.task").exists(), "models/pose_landmarker_heavy.task must be removed"
 
@@ -828,7 +825,7 @@ def test_project_structure():
     assert hasattr(ui, "PALETTE")
     assert hasattr(ui, "CALIB_PRESETS")
     assert set(ui.CALIB_PRESETS.keys()) == {"performance", "balanced", "high", "custom"}
-    assert ui.CALIB_PRESETS["performance"]["pose_model"] == "lite"
+    assert ui.CALIB_PRESETS["performance"]["pose_model"] == "full"
     assert ui.CALIB_PRESETS["performance"]["infer_quality_mode"] == "low"
     assert ui.CALIB_PRESETS["performance"]["segmentation_mode"] == "fast"
     assert ui.CALIB_PRESETS["balanced"]["pose_model"] == "full"
@@ -866,7 +863,8 @@ def test_project_structure():
         assert "high" in win.mode_pixmaps and not win.mode_pixmaps["high"][0].isNull(), "Mode icon high must not be null"
         assert "custom" in win.mode_pixmaps and not win.mode_pixmaps["custom"][0].isNull(), "Mode icon custom must not be null"
         assert "stable" not in win.calib_cards and set(win.calib_cards.keys()) == {"performance", "balanced", "high", "custom"}, "Performance, Balanced, High and Custom cards must exist"
-        assert hasattr(win, "cb_ai_model") and hasattr(win, "cb_infer_quality") and hasattr(win, "cb_silhouette_mode") and hasattr(win, "cb_player_lock"), "All 4 manual tracking option comboboxes must exist"
+        assert not hasattr(win, "cb_ai_model"), "cb_ai_model must be removed (Full AI only)"
+        assert hasattr(win, "cb_infer_quality") and hasattr(win, "cb_silhouette_mode") and hasattr(win, "cb_player_lock"), "All 3 manual tracking option comboboxes must exist"
         assert not win.pix_status_err.isNull(), "Status X icon pixmap must not be null"
         assert not win.pix_reload_act.isNull(), "Reload SVG icon pixmap must not be null"
         assert not win.btn_refresh.icon().isNull(), "Webcam reload button must use reload.svg icon"
@@ -992,11 +990,10 @@ def test_project_structure():
     assert assets.ICON_WEBCAM_PATH.exists()
     assert assets.ICON_DUALSHOCK4_PATH.exists()
     assert assets.MODEL_POSE_PATH.exists(), "Canonical pose model path must exist via assets.MODEL_POSE_PATH"
-    assert assets.MODEL_POSE_LITE_PATH.exists()
     assert assets.MODEL_POSE_FULL_PATH.exists()
 
     from sensor.pose_tracker import _resolve_model_path
-    assert _resolve_model_path("lite").name == "pose_landmarker_lite.task"
+    assert _resolve_model_path("lite").name == "pose_landmarker_full.task"  # Legacy fallback to full
     assert _resolve_model_path("full").name == "pose_landmarker_full.task"
     assert _resolve_model_path("heavy").name == "pose_landmarker_full.task"  # Legacy fallback to full
 

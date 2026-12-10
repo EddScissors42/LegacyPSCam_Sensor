@@ -293,10 +293,7 @@ class LegacySensorQtGUI(
         self._current_pscam_state = "DISCONNECTED"
         self.active_tab = "video"
         raw_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
-        saved_model = str(self.cfg.get("pose_model", "lite")).strip().lower()
-        if saved_model == "heavy":
-            saved_model = "full"
-            self.cfg["pose_model"] = "full"
+        self.cfg["pose_model"] = "full"
         # Clean migration from legacy presets ('stable'/'competitive' -> 'balanced')
         if raw_preset in ("stable", "competitive"):
             raw_preset = "balanced"
@@ -307,7 +304,7 @@ class LegacySensorQtGUI(
         self.current_calib_preset = raw_preset
         if self.current_calib_preset in ("performance", "balanced", "high"):
             p = CALIB_PRESETS[self.current_calib_preset]
-            self.cfg["pose_model"] = p.get("pose_model", "lite")
+            self.cfg["pose_model"] = "full"
             self.cfg["infer_quality_mode"] = p.get("infer_quality_mode", "auto")
             self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
             self.cfg["adaptive_infer_scale"] = (self.cfg["infer_quality_mode"] == "auto")

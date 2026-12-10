@@ -148,14 +148,14 @@ class TestControllersAndCLI(unittest.TestCase):
                     win._select_calib_preset("competitive")
                     self.assertEqual(win.cfg["tracking_preset"], "balanced")
 
-                    # Performance preset syncs all 4 manual controls to low-end PC settings
+                    # Performance preset syncs manual controls to low-end PC settings (Full AI only)
                     win._select_calib_preset("performance")
                     self.assertEqual(win.cfg["tracking_preset"], "performance")
-                    self.assertEqual(win.cfg["pose_model"], "lite")
+                    self.assertEqual(win.cfg["pose_model"], "full")
                     self.assertEqual(win.cfg["infer_quality_mode"], "low")
                     self.assertEqual(win.cfg["segmentation_mode"], "fast")
                     self.assertTrue(win.cfg["person_lock_enabled"])
-                    self.assertEqual(win.cb_ai_model.currentIndex(), 0)
+                    self.assertFalse(hasattr(win, "cb_ai_model"))
                     self.assertEqual(win.cb_infer_quality.currentIndex(), 0)
                     self.assertEqual(win.cb_silhouette_mode.currentIndex(), 0)
                     self.assertEqual(win.cb_player_lock.currentIndex(), 0)

@@ -62,10 +62,9 @@ block_cipher = None
 # Collect all required binaries, data and hidden imports for mediapipe
 mp_datas, mp_binaries, mp_hiddenimports = collect_all('mediapipe')
 
-# Bundle both Full AI (9.0 MB, default 1P) and Lite AI (5.5 MB, Performance/2P fallback) offline
+# Bundle Full AI (9.0 MB) offline
 added_datas = [
     (str(BASE_DIR / 'models' / 'pose_landmarker_full.task'), 'models'),
-    (str(BASE_DIR / 'models' / 'pose_landmarker_lite.task'), 'models'),
     (str(BASE_DIR / 'assets'), 'assets'),
     (str(BASE_DIR / 'tools' / 'Legacy20.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'Legacy20_x64.dll'), 'tools'),

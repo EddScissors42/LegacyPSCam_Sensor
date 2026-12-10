@@ -25,10 +25,8 @@ class UITrackingHandlersMixin:
         if getattr(self, "_is_closing", False):
             return
 
-        # Pre-fetch Full AI model into %APPDATA% cache if user already saved Balanced preset
-        active_model = str(self.cfg.get("pose_model", "lite")).strip().lower()
-        if active_model == "full":
-            self._ensure_pose_model_async("full")
+        # Ensure Full AI model is ready in local / %APPDATA% cache
+        self._ensure_pose_model_async("full")
 
         if "mediapipe" in sys.modules:
             return
@@ -41,10 +39,10 @@ class UITrackingHandlersMixin:
 
         threading.Thread(target=_warm_worker, daemon=True, name="MediaPipePrewarmThread").start()
 
-    def _ensure_pose_model_async(self, variant: str):
+    def _ensure_pose_model_async(self, variant: str = "full"):
         """
-        Ensures the requested AI model variant (`lite` or `full`) is available in the local or
-        persistent `%APPDATA%\\LegacyPSCam_Sensor\\models` cache without blocking the Qt UI thread
+        Ensures the Full AI model is available in the local or persistent
+        `%APPDATA%\\LegacyPSCam_Sensor\\models` cache without blocking the Qt UI thread
         (including SHA-256 verification).
         """
         if getattr(self, "_is_closing", False):
@@ -100,7 +98,7 @@ class UITrackingHandlersMixin:
             return
         if not hasattr(self, "model_dl_box") or not hasattr(self, "lbl_model_dl_status"):
             return
-        label = "High (Full AI)" if variant == "full" else "Lite AI"
+        label = "Full AI"
         if status == "downloading":
             self.model_dl_box.setStyleSheet(
                 f"QFrame#modelDownloadBox {{ background-color: {PALETTE['ps_blue_tint']}; border: 1px solid {PALETTE['ps_blue_border']}; border-radius: 8px; }}"
@@ -129,7 +127,7 @@ class UITrackingHandlersMixin:
                 f"QFrame#modelDownloadBox {{ background-color: {PALETTE['status_warn_bg']}; border: 1px solid {PALETTE['status_warn_border']}; border-radius: 8px; }}"
             )
             self.lbl_model_dl_status.setText(
-                f"Could not download {label} (offline). Lite AI will be used automatically until connected."
+                f"Could not download {label} model (offline). Please connect to the internet once to cache it."
             )
             self.model_dl_box.setVisible(True)
 
@@ -137,13 +135,7 @@ class UITrackingHandlersMixin:
     # QUALITY PRESETS, CUSTOM TRACKING OPTIONS & 1P/2P MODE
     # =========================================================================
     def _sync_tracking_option_combos(self):
-        """Synchronizes the 4 Custom Tracking Option comboboxes from `self.cfg` without triggering signals."""
-        if hasattr(self, "cb_ai_model"):
-            model = str(self.cfg.get("pose_model", "lite")).strip().lower()
-            self.cb_ai_model.blockSignals(True)
-            self.cb_ai_model.setCurrentIndex(1 if model == "full" else 0)
-            self.cb_ai_model.blockSignals(False)
-
+        """Synchronizes the Fine-Tune Tracking comboboxes from `self.cfg` without triggering signals."""
         if hasattr(self, "cb_infer_quality"):
             q = str(self.cfg.get("infer_quality_mode", "auto")).strip().lower()
             q_idx = 0 if q == "low" else (2 if q == "high" else 1)
@@ -177,7 +169,7 @@ class UITrackingHandlersMixin:
 
         if preset_id != "custom":
             p = CALIB_PRESETS[preset_id]
-            self.cfg["pose_model"] = p.get("pose_model", "lite")
+            self.cfg["pose_model"] = "full"
             self.cfg["infer_quality_mode"] = p.get("infer_quality_mode", "auto")
             self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
             lock_on = bool(p.get("person_lock_enabled", True))
@@ -205,13 +197,11 @@ class UITrackingHandlersMixin:
         self._update_calib_cards_ui()
         self._update_2p_warning_ui()
         self._save_settings()
-        if str(self.cfg.get("pose_model", "lite")).strip().lower() == "full":
-            self._ensure_pose_model_async("full")
+        self._ensure_pose_model_async("full")
 
     def _on_custom_tracking_option_changed(self, _idx: int = 0):
         """Applies any manual dropdown change and automatically switches the active preset to Custom."""
-        if hasattr(self, "cb_ai_model"):
-            self.cfg["pose_model"] = "full" if self.cb_ai_model.currentIndex() == 1 else "lite"
+        self.cfg["pose_model"] = "full"
 
         if hasattr(self, "cb_infer_quality"):
             q_map = {0: "low", 1: "auto", 2: "high"}
@@ -233,8 +223,7 @@ class UITrackingHandlersMixin:
         self._update_calib_cards_ui()
         self._update_2p_warning_ui()
         self._save_settings()
-        if str(self.cfg.get("pose_model", "lite")).strip().lower() == "full":
-            self._ensure_pose_model_async("full")
+        self._ensure_pose_model_async("full")
 
     def _on_players_mode_changed(self, idx: int):
         max_p = 2 if idx == 1 else 1
@@ -248,15 +237,14 @@ class UITrackingHandlersMixin:
         if hasattr(self, "two_player_warn_box"):
             self.two_player_warn_box.setVisible(is_2p)
         if hasattr(self, "lbl_2p_model_warning"):
-            cur_model = str(self.cfg.get("pose_model", "lite")).strip().lower()
-            if cur_model == "full":
+            cur_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
+            if cur_preset == "performance":
                 self.lbl_2p_model_warning.setText(
-                    "2-Player Mode Active with Full AI: Tracking 2 dancers with Full AI doubles CPU load and may reduce FPS. "
-                    "Switch to 'Performance' (Lite AI) above for optimal 2-player performance."
+                    "2-Player Mode Active: Performance preset is active to keep both dancers smooth and responsive."
                 )
             else:
                 self.lbl_2p_model_warning.setText(
-                    "2-Player Mode Active: Lite AI is active and recommended to sustain stable FPS when tracking two dancers simultaneously."
+                    "Tip for 2 Players: Tracking two dancers increases CPU load. Switch to 'Performance' above if your framerate drops."
                 )
 
     def _update_calib_cards_ui(self):

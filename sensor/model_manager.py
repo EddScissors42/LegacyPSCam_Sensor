@@ -1,11 +1,10 @@
 """
 Persistent AI Pose Model Manager for Legacy PSCam Sensor.
 
-Manages MediaPipe Pose Landmarker `.task` bundles with:
-- Offline-first resolution: bundled `_MEIPASS/models/` (Lite AI) and local `models/` folders.
-- Persistent AppData cache (`%APPDATA%\\LegacyPSCam_Sensor\\models\\`) so optional
-  heavier models (e.g. `pose_landmarker_full.task`, ~9 MB) are never re-extracted into
-  `%TEMP%\\_MEI` on every executable launch and are downloaded only once on demand.
+Manages the MediaPipe Pose Landmarker Full AI `.task` bundle with:
+- Offline-first resolution: bundled `_MEIPASS/models/` (Full AI) and local `models/` folders.
+- Persistent AppData cache (`%APPDATA%\\LegacyPSCam_Sensor\\models\\`) so `pose_landmarker_full.task`
+  (~9 MB) can also be cached and verified cleanly across launches.
 - Cryptographic SHA-256 & ZIP/TFLite structural validation + atomic `.part -> .task` writes.
 """
 from __future__ import annotations
@@ -24,16 +23,6 @@ from sensor.config_manager import get_models_dir
 
 
 MODEL_SPECS: Dict[str, Dict[str, object]] = {
-    "lite": {
-        "filename": "pose_landmarker_lite.task",
-        "size_bytes": 5_777_746,
-        "min_size_bytes": 2_000_000,
-        "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
-        "urls": (
-            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
-            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-        ),
-    },
     "full": {
         "filename": "pose_landmarker_full.task",
         "size_bytes": 9_398_198,
@@ -56,16 +45,14 @@ class ModelManager:
     """
 
     _LOCKS: Dict[str, threading.Lock] = {
-        "lite": threading.Lock(),
         "full": threading.Lock(),
     }
 
     @staticmethod
     def normalize_variant(model_variant: Optional[str]) -> str:
-        variant = str(model_variant or "lite").strip().lower()
-        if variant == "heavy":
-            variant = "full"
-        return variant if variant in MODEL_SPECS else "lite"
+        """Always normalizes to `'full'` (Full AI is the sole supported Pose Landmarker model)."""
+        _ = model_variant
+        return "full"
 
     @staticmethod
     def get_cache_dir(portable: Optional[bool] = None) -> Path:
@@ -73,7 +60,7 @@ class ModelManager:
         return get_models_dir(portable=portable)
 
     @staticmethod
-    def get_cached_model_path(model_variant: str = "lite", cache_dir: Optional[Path] = None) -> Path:
+    def get_cached_model_path(model_variant: str = "full", cache_dir: Optional[Path] = None) -> Path:
         variant = ModelManager.normalize_variant(model_variant)
         target_dir = Path(cache_dir) if cache_dir is not None else ModelManager.get_cache_dir()
         return target_dir / MODEL_FILENAMES[variant]
@@ -93,7 +80,7 @@ class ModelManager:
     _VALIDATION_CACHE_LOCK = threading.Lock()
 
     @staticmethod
-    def validate_model_file(path: Path, model_variant: str = "lite", strict_hash: bool = False) -> bool:
+    def validate_model_file(path: Path, model_variant: str = "full", strict_hash: bool = False) -> bool:
         """
         Validates that a `.task` bundle exists, meets the minimum expected byte size,
         contains a valid ZIP archive (`PK\\x03\\x04` + valid central directory),
@@ -140,14 +127,14 @@ class ModelManager:
 
     @staticmethod
     def get_candidate_paths(
-        model_variant: str = "lite",
+        model_variant: str = "full",
         cache_dir: Optional[Path] = None,
         include_bundled: bool = True,
     ) -> List[Path]:
         """
         Returns prioritized candidate paths for the requested model variant:
         1. Persistent AppData cache (`%APPDATA%\\LegacyPSCam_Sensor\\models\\<file>`)
-        2. PyInstaller frozen bundle (`<_MEIPASS>/models/<file>`) — Lite AI bundled offline
+        2. PyInstaller frozen bundle (`<_MEIPASS>/models/<file>`) — Full AI bundled offline
         3. Executable directory (`<exe_dir>/models/<file>`) — offline drop-in support
         4. Source repository (`<project_root>/models/<file>`, `sensor/models/`, `assets/models/`)
         """
@@ -188,7 +175,7 @@ class ModelManager:
 
     @staticmethod
     def locate_model(
-        model_variant: str = "lite",
+        model_variant: str = "full",
         cache_dir: Optional[Path] = None,
         include_bundled: bool = True,
         stage_to_cache: bool = False,
@@ -227,7 +214,7 @@ class ModelManager:
 
     @staticmethod
     def is_model_ready(
-        model_variant: str = "lite",
+        model_variant: str = "full",
         cache_dir: Optional[Path] = None,
         include_bundled: bool = True,
     ) -> bool:
@@ -321,16 +308,15 @@ class ModelManager:
     @classmethod
     def ensure_model(
         cls,
-        model_variant: str = "lite",
+        model_variant: str = "full",
         auto_download: bool = True,
         progress_cb: Optional[Callable[[int, int], None]] = None,
         cache_dir: Optional[Path] = None,
         include_bundled: bool = True,
     ) -> Path:
         """
-        Ensures the requested model is available on disk (checking AppData cache, bundled
+        Ensures the Full AI model is available on disk (checking AppData cache, bundled
         `_MEIPASS/models`, and local `models/` before optionally downloading to AppData).
-        Falls back gracefully to `lite` if `full` cannot be obtained offline.
         """
         variant = cls.normalize_variant(model_variant)
         found = cls.locate_model(variant, cache_dir=cache_dir, include_bundled=include_bundled)
@@ -343,14 +329,5 @@ class ModelManager:
             )
             if downloaded is not None:
                 return downloaded
-
-        if variant != "lite":
-            lite_fallback = cls.locate_model("lite", cache_dir=cache_dir, include_bundled=include_bundled)
-            if lite_fallback is not None:
-                print(
-                    f"[WARN] Model '{MODEL_FILENAMES[variant]}' unavailable (offline?); "
-                    f"falling back to '{lite_fallback.name}'."
-                )
-                return lite_fallback
 
         return cls.get_cached_model_path(variant, cache_dir=cache_dir)

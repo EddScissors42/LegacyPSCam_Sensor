@@ -436,17 +436,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     from sensor.pose_tracker import PoseTracker
     from sensor.tracking_overlay import TrackingOverlay
 
-    preset_model_map = {"performance": "lite", "balanced": "lite", "high": "full", "competitive": "lite"}
-    pose_model = str(config.get("pose_model", "")).strip().lower()
-    if pose_model == "heavy":
-        pose_model = "full"
-    if pose_model not in ("lite", "full"):
-        pose_model = preset_model_map.get(config.get("tracking_preset", "balanced"), "lite")
+    pose_model = "full"
 
-    if (target_fps >= 50 or max_players >= 2) and pose_model == "full":
+    if target_fps >= 50 and max_players >= 2:
         print(
             f"[PERF] Rastreamento ({max_players}P @ {target_fps} FPS) com modelo '{pose_model}'. "
-            f"Para maior estabilidade de FPS na CPU, recomenda-se o perfil 'Balanced' ou 'Performance' (Lite AI)."
+            f"Para maior estabilidade de FPS na CPU, recomenda-se o perfil 'Performance'."
         )
 
     room_key = f"{mode}:{cam_idx}"

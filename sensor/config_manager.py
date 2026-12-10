@@ -236,7 +236,7 @@ class ConfigManager:
     _VALID_ORIENTATIONS = frozenset({0, 90, 180, 270})
     _VALID_PS4_BACKENDS = frozenset({"native", "pscam4win"})
     _VALID_PS4_EYES = frozenset({"right", "left"})
-    _VALID_POSE_MODELS = frozenset({"lite", "full", "heavy"})
+    _VALID_POSE_MODELS = frozenset({"full"})
     _VALID_INFER_QUALITY = frozenset({"low", "auto", "high"})
     _VALID_SEG_MODES = frozenset({"fast", "accurate"})
     _VALID_DS4_HANDS = frozenset({"left", "right"})

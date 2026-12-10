@@ -126,8 +126,7 @@ LegacyPSCam_Sensor/
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
 │   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera WebApp
 ├── models/                     # Pre-trained neural network models (bundled offline)
-│   ├── pose_landmarker_lite.task  # Google MediaPipe Pose Lite model (Performance / Balanced presets)
-│   └── pose_landmarker_full.task  # Google MediaPipe Pose Full model (High preset)
+│   └── pose_landmarker_full.task  # Google MediaPipe Pose Full AI model (bundled offline)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs
     ├── build_dlls.py           # Unified ziglang C++ cross-compiler & PE export verifier (x86 + x64)
     ├── replay_kinematics.py    # Offline kinematic regression suite (30/60 FPS) & telemetry CSV replay CLI

@@ -1,8 +1,8 @@
 """
 Declarative Qt 6 Page 1 Builder: Tracking & Quality Presets.
 Constructs the 2x2 Quality Presets grid (Performance, Balanced, High, Custom),
-model download & 2P warning banners, 1P/2P selector, automatic height calibration callout,
-and the 2x2 Custom Tracking Options card (AI Model, Inference Quality, Silhouette Cutout, Player Lock).
+model download & 2P tip banners, 1P/2P selector, automatic height calibration callout,
+and the Fine-Tune Tracking card (Tracking Detail, Body Silhouette, Dancer Lock).
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -66,7 +66,7 @@ class UITrackingPageMixin:
         self.model_dl_box.setVisible(False)
         card_layout.addWidget(self.model_dl_box)
 
-        # 2-Player Lite AI Warning Banner (displayed right below model selection when 2 Players is active)
+        # 2-Player Performance Tip Banner (displayed when 2 Players is active)
         self.two_player_warn_box = QFrame(main_card)
         self.two_player_warn_box.setObjectName("twoPlayerWarnBox")
         tp_warn_layout = QHBoxLayout(self.two_player_warn_box)
@@ -208,33 +208,14 @@ class UITrackingPageMixin:
         cust_layout.addWidget(self.lbl_cust_head)
         cust_layout.addWidget(self.lbl_cust_sub)
 
-        # Row 1: Tracking Model + Video Detail
-        row_opt_1 = QHBoxLayout()
-        row_opt_1.setSpacing(10)
-
-        self.block_ai_model = SettingBlock(
-            "Tracking Model",
-            "Fast keeps older PCs smooth; Detailed captures subtler hand and arm moves.",
-            object_name="settingBlockAiModel",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            min_height=108,
-            parent=self.custom_tracking_card,
-        )
-        self.cb_ai_model = QComboBox(self.block_ai_model)
-        self.cb_ai_model.setFixedHeight(32)
-        self.cb_ai_model.addItems(["Fast (Lite)", "Detailed (Full)"])
-        self.cb_ai_model.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
-        self.block_ai_model.content_layout.addWidget(self.cb_ai_model)
-        row_opt_1.addWidget(self.block_ai_model, stretch=1)
-
+        # Row 1: Tracking Detail (Full Width)
         self.block_infer_quality = SettingBlock(
             "Tracking Detail",
             "Auto adjusts quality on the fly to keep your framerate smooth.",
             object_name="settingBlockInferQuality",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            min_height=96,
             parent=self.custom_tracking_card,
         )
         self.cb_infer_quality = QComboBox(self.block_infer_quality)
@@ -242,9 +223,7 @@ class UITrackingPageMixin:
         self.cb_infer_quality.addItems(["Low (Fastest)", "Auto (Recommended)", "High (Sharpest)"])
         self.cb_infer_quality.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
         self.block_infer_quality.content_layout.addWidget(self.cb_infer_quality)
-        row_opt_1.addWidget(self.block_infer_quality, stretch=1)
-
-        cust_layout.addLayout(row_opt_1)
+        cust_layout.addWidget(self.block_infer_quality)
 
         # Row 2: Body Silhouette + Dancer Lock
         row_opt_2 = QHBoxLayout()

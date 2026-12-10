@@ -174,11 +174,11 @@ class TestAuditRegressionFixes(unittest.TestCase):
         from sensor.model_manager import ModelManager, MODEL_SPECS
 
         with tempfile.TemporaryDirectory() as td:
-            bad_task = Path(td) / "pose_landmarker_lite.task"
-            min_sz = int(MODEL_SPECS["lite"]["min_size_bytes"])
+            bad_task = Path(td) / "pose_landmarker_full.task"
+            min_sz = int(MODEL_SPECS["full"]["min_size_bytes"])
             # Valid PK\x03\x04 prefix and >= min_size_bytes, but missing ZIP central directory
             bad_task.write_bytes(b"PK\x03\x04" + b"\x00" * (min_sz + 1024))
-            self.assertFalse(ModelManager.validate_model_file(bad_task, "lite", strict_hash=False))
+            self.assertFalse(ModelManager.validate_model_file(bad_task, "full", strict_hash=False))
 
     def test_telemetry_benchmark_parses_28_col_session_logger_csv(self):
         """P1: telemetry_benchmark.parse_telemetry_csv must read SessionLogger's 28-column CSV."""
