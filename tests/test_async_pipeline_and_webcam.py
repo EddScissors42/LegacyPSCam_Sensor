@@ -357,6 +357,26 @@ class TestWebcamCaptureResilience(unittest.TestCase):
             pt._update_adaptive_infer_width(38.0)
         self.assertEqual(pt._adaptive_tier_idx, 1)
 
+        # PlayStation 4 Camera @ 60 FPS (Full AI): stays at 640px at 26ms (~38 FPS) and
+        # floors at 384px (tier 2) under heavy load so ultra-wide hands never collapse to 320x200.
+        pt_ps4 = PoseTracker.__new__(PoseTracker)
+        pt_ps4.max_players = 1
+        pt_ps4.cfg = {"camera_mode": "pscam"}
+        pt_ps4._adaptive_infer_enabled = True
+        pt_ps4._adaptive_tier_idx = 0
+        pt_ps4._infer_ms_ema = None
+        pt_ps4._slow_streak = 0
+        pt_ps4._fast_streak = 0
+        pt_ps4._target_fps = 60.0
+        pt_ps4._source_width = 1280
+        for _ in range(25):
+            pt_ps4._update_adaptive_infer_width(26.0)
+        self.assertEqual(pt_ps4._adaptive_tier_idx, 0)
+        for _ in range(60):
+            pt_ps4._update_adaptive_infer_width(42.0)
+        self.assertEqual(pt_ps4._adaptive_tier_idx, 2)
+        self.assertEqual(pt_ps4._ADAPTIVE_WIDTH_TIERS[pt_ps4._adaptive_tier_idx], 384)
+
     def test_adaptive_smoother_reacquire_soft_blend_suppresses_teleport(self):
         from sensor.pose_filters import AdaptiveSmoother
 

@@ -450,12 +450,16 @@ class PoseTracker:
             if 0 < source_width <= 640:
                 max_tier = min(max_tier, 1)
         else:
-            # 60 FPS camera mode: protect >= 30 FPS against Legacy10/20's 33.33ms pacer
-            # (step down to 320px once active CPU latency exceeds 31.5ms so loaded laptops stay above 30 Hz).
-            _step_down_thresholds = (24.0, 24.5, 31.5)
+            # 60 FPS camera mode (Full AI): protect >= 30 FPS against Legacy20's 33.33ms pacer
+            # without prematurely downscaling from 640/480px at 35-42 FPS, and enforce a 384px
+            # floor on ultra-wide 85-deg PlayStation 4 Camera so hands/wrists never collapse at 320x200.
+            _step_down_thresholds = (28.5, 30.5, 35.0)
             # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
-            _step_up_thresholds = (0.0, 19.5, 20.5, 25.5)
-            _step_up_streaks = (0, 35, 30, 30)
+            _step_up_thresholds = (0.0, 23.0, 25.0, 29.0)
+            _step_up_streaks = (0, 30, 25, 20)
+            cam_mode = str((getattr(self, "cfg", None) or {}).get("camera_mode", "")).strip().lower()
+            if cam_mode == "pscam":
+                max_tier = min(max_tier, 2)
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
         step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]
