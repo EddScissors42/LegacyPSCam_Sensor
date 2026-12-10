@@ -967,9 +967,39 @@ class MultiPlayerAssociator:
                 else:
                     chosen_slot = 1
             else:
-                c0 = pair_cost(0, feat, crowded=self.was_crowded)
-                c1 = pair_cost(1, feat, crowded=self.was_crowded)
-                chosen_slot = 0 if c0 <= c1 else 1
+                # Both slots have memory: prevent an inactive/distant slot with similar clothing
+                # from stealing a surviving detection from an active nearby slot (stops 2P
+                # alternating dropouts when MediaPipe momentarily drops to 1 pose), while still
+                # allowing a visually distinct returning player (e.g. Orange vs Blue) to re-claim.
+                d0_pred = math.hypot(cx - p0.predict_position(dt=dt)[0], cy - p0.predict_position(dt=dt)[1])
+                d1_pred = math.hypot(cx - p1.predict_position(dt=dt)[0], cy - p1.predict_position(dt=dt)[1])
+                sim0 = p0.similarity_to(sig)
+                sim1 = p1.similarity_to(sig)
+                if (
+                    p0.active
+                    and not p1.active
+                    and d0_pred < 0.22
+                    and d1_pred > (d0_pred + 0.12)
+                    and (sim1 - sim0) < 0.18
+                ):
+                    chosen_slot = 0
+                elif (
+                    p1.active
+                    and not p0.active
+                    and d1_pred < 0.22
+                    and d0_pred > (d1_pred + 0.12)
+                    and (sim0 - sim1) < 0.18
+                ):
+                    chosen_slot = 1
+                else:
+                    c0 = pair_cost(0, feat, crowded=self.was_crowded)
+                    c1 = pair_cost(1, feat, crowded=self.was_crowded)
+                    if p0.active and p1.active:
+                        if d0_pred + 0.08 < d1_pred:
+                            c0 -= 0.18
+                        elif d1_pred + 0.08 < d0_pred:
+                            c1 -= 0.18
+                    chosen_slot = 0 if c0 <= c1 else 1
 
             # Check if the missing slot was just overlapping with this surviving detection
             # (e.g., P1 placed an arm across P2 and MediaPipe momentarily collapsed to 1 pose).
@@ -1123,8 +1153,8 @@ class StaticBackgroundRejector:
     STALE_TIMEOUT_S = 8.0
     MATCH_CENTER_TOL = 0.035
     MATCH_SIZE_TOL = 0.045
-    STATIC_MOTION_THRESH = 0.004
-    HUMAN_MOTION_THRESH = 0.015
+    STATIC_MOTION_THRESH = 0.0016
+    HUMAN_MOTION_THRESH = 0.009
     MIN_STATIC_HITS = 15
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None) -> None:
@@ -1259,6 +1289,8 @@ class StaticBackgroundRejector:
 
         kept: List[Tuple[float, Tuple[Any, Any, Any]]] = []
         suppressed = 0
+        min_protected = max(1, int(max_players))
+        primary_is_static = False
 
         for idx, cand in enumerate(candidates):
             score, (w_lm, n_lm, seg_obj) = cand
@@ -1275,11 +1307,21 @@ class StaticBackgroundRejector:
                 continue
 
             tr = self._update_track(cx, cy, bw, bh, pts, now_t, lock_duration_s)
+            if idx == 0:
+                primary_is_static = bool(tr.is_locked_static)
 
-            # 2. Automatic static ghost rejection ONLY for secondary/extra detections (never drops sole P1)
-            if idx >= 1 and tr.is_locked_static:
-                suppressed += 1
-                continue
+            # 2. Automatic static ghost rejection:
+            #    - Never drops sole P1 (idx == 0).
+            #    - Always drops extra detections beyond max_players (idx >= max_players) when static-locked.
+            #    - In 2P mode, only drops idx == 1 if it is sub-pixel frozen while P1 is actively moving
+            #      (prevents two standing dancers in a menu from alternatingly suppressing each other).
+            if tr.is_locked_static:
+                if idx >= min_protected:
+                    suppressed += 1
+                    continue
+                if idx >= 1 and not primary_is_static:
+                    suppressed += 1
+                    continue
 
             kept.append(cand)
 

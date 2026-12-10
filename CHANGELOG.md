@@ -7,6 +7,12 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
+### 2-Player Duo Tracking Stability Improvements (Anti-Alternating Dropouts)
+- **2P Anti-Ping-Pong & Static Ghost Fix (`sensor/player_reid.py`, `sensor/player_slot.py`, `sensor/pose_tracker.py`):**
+  - Fixed `StaticBackgroundRejector` in 2P mode so two dancers standing still in menus or between moves never alternately suppress each other when plausibility scores fluctuate (tightened `STATIC_MOTION_THRESH` to `0.0016` and `HUMAN_MOTION_THRESH` to `0.009`, and protected both P1 and P2 whenever `idx == 0` is also stationary while still suppressing frozen background TV ghosts when P1 is moving).
+  - Hardened `MultiPlayerAssociator` single-detection fallback (`Case 2`) so an inactive/dropped distant slot with similar clothing can never steal the surviving detection from an active nearby player.
+  - Extended non-crowded 2P inertial coasting to `450 ms` (damping `0.70`, keeping `650 ms` for crowded overlaps), raised 2P Performance-mode inference width floor from `384 px` to `480 px`, and tuned 2P MediaPipe detection/presence/tracking floors (`0.35 / 0.25 / 0.20`) so two side-by-side dancers stay locked simultaneously.
+
 ### DualShock 4 → PS Move (Legacy 2018 Full Face/Menu Buttons & UI Cleanup)
 - **Legacy 2018-Only Full Face & Menu Button Mapping (`sensor/psmove_shared_memory.py`, `sensor/ds4_controller.py`, `sensor/tracking_session.py`):** Enabled full PS Move ZCM2 face & menu button mapping (`Cross (X)/Move`, `Circle`, `Triangle`, `Square`, `Share (Select)`, `Options (Start)`, `PS`) automatically and exclusively when attached to **Just Dance Legacy 2018** (`Legacy.exe` / `JustDance.exe` / `Legacy_Offline.exe`, excluding `Legacy Lab`), while keeping menu/face buttons suppressed in **Legacy Lab** so physical DS4 inputs never double-fire.
 - **DualShock 4 UI Cleanup (`ui/pages/ds4_page.py`, `ui/mixins/ds4_handlers.py`):** Removed the **Dance Hand** (`Right Hand` / `Left Hand`) selector from the DualShock 4 settings page, leaving **Motion Sensitivity** as a full-width setting block.

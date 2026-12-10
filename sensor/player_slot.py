@@ -552,11 +552,14 @@ class PlayerSlotState:
         frame_w: int,
         frame_h: int,
         is_crowded: bool = False,
+        is_two_player: bool = False,
     ) -> Optional[PlayerFrame]:
         """
         Attempts inertial coasting during transient dropouts.
         During 2-player close overlap occlusions (`is_crowded=True`), extends coasting up to
         650 ms with stronger velocity damping (0.65) so a brief arm crossover never blinks a dancer out.
+        In 2-player non-crowded misses (`is_two_player=True`), bridges up to 450 ms (damping 0.70)
+        to cover MediaPipe multi-pose re-detection latency without alternating player dropouts.
         """
         if is_crowded:
             is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
@@ -565,6 +568,14 @@ class PlayerSlotState:
                 frame_h=frame_h,
                 max_ms_override=650.0,
                 damping_override=0.65,
+            )
+        elif is_two_player:
+            is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                dt=dt,
+                frame_w=frame_w,
+                frame_h=frame_h,
+                max_ms_override=450.0,
+                damping_override=0.70,
             )
         else:
             is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(

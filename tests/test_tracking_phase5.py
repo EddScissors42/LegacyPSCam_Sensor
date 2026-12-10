@@ -229,6 +229,51 @@ class TestStaticBackgroundRejector(unittest.TestCase):
         self.assertEqual(sup, 1)
         self.assertEqual(len(kept), 1)
 
+    def test_2p_two_standing_players_never_alternately_suppress_each_other(self):
+        """Regression: two standing players in 2P mode must never drop each other when scores fluctuate."""
+        from sensor.player_reid import StaticBackgroundRejector
+
+        rej = StaticBackgroundRejector({"static_ghost_filter_enabled": True, "static_ghost_lock_s": 1.5})
+        for k in range(45):
+            t = k * 0.10
+            p1_lm = _make_norm_lm(cx=0.32, cy=0.52, wrist_dx=0.0)
+            p2_lm = _make_norm_lm(cx=0.68, cy=0.52, wrist_dx=0.0)
+            # Alternate which dancer has the higher MediaPipe plausibility score
+            if k % 2 == 0:
+                cands = [(4.1, (None, p1_lm, None)), (4.0, (None, p2_lm, None))]
+            else:
+                cands = [(4.1, (None, p2_lm, None)), (4.0, (None, p1_lm, None))]
+            kept, sup = rej.filter_candidates(cands, now_ts=t, max_players=2)
+            self.assertEqual(sup, 0, f"Standing 2P dancer must not be suppressed on tick {k}")
+            self.assertEqual(len(kept), 2, f"Both standing 2P dancers must remain tracked on tick {k}")
+
+    def test_2p_single_detection_never_stolen_by_inactive_distant_slot(self):
+        """Regression: an inactive/dropped distant slot with similar clothing must not steal an active slot's detection."""
+        from sensor.player_reid import MultiPlayerAssociator
+        from sensor.player_slot import PlayerSlotState
+
+        slots = [PlayerSlotState(slot_index=0), PlayerSlotState(slot_index=1)]
+        assoc = MultiPlayerAssociator(max_players=2)
+        frame = np.full((240, 320, 3), 120, dtype=np.uint8)  # identical uniform clothing
+
+        p1_lm = _make_norm_lm(cx=0.28, cy=0.52)
+        p2_lm = _make_norm_lm(cx=0.74, cy=0.52)
+
+        # Enroll both players cleanly
+        for k in range(5):
+            asgn, _ = assoc.match(slots, [p1_lm, p2_lm], frame, dt=1.0 / 30.0, now=1.0 + k * 0.033)
+            self.assertEqual(asgn, {0: 0, 1: 1})
+
+        # P2 drops out and becomes inactive
+        slots[1].identity_profile.mark_missing()
+        self.assertTrue(slots[0].identity_profile.active)
+        self.assertFalse(slots[1].identity_profile.active)
+
+        # Single surviving detection near P1 must stay locked to Slot 0 (never ping-pong to Slot 1)
+        p1_shifted = _make_norm_lm(cx=0.30, cy=0.52)
+        asgn_single, _ = assoc.match(slots, [p1_shifted], frame, dt=1.0 / 30.0, now=1.5)
+        self.assertEqual(asgn_single, {0: 0})
+
 
 class TestFixedRoomMemory(unittest.TestCase):
     def test_config_sanitizes_room_calibration_and_exclusion_zones(self):

@@ -273,12 +273,12 @@ class PoseTracker:
 
     def _init_detector(self):
         if self.max_players >= 2:
-            # 2-Player mode: slightly more forgiving detection/presence/tracking thresholds so
-            # overlapping arms/shoulders during duo interactions don't drop a dancer instantaneously,
-            # while num_poses=3 (2 players + 1 spare for Pose NMS) trims ~25% worst-case CPU cost vs 4.
-            det_c = max(0.40, min(0.65, float(self.detection_confidence)))
-            pres_c = max(0.28, min(0.50, det_c * 0.72))
-            track_c = max(0.22, min(0.42, det_c * 0.58))
+            # 2-Player mode: more forgiving detection/presence/tracking thresholds so two
+            # side-by-side dancers standing further back (smaller in frame) or overlapping arms
+            # stay locked simultaneously without alternating dropouts; num_poses=3 (2 + 1 spare).
+            det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
+            pres_c = max(0.25, min(0.45, det_c * 0.72))
+            track_c = max(0.20, min(0.38, det_c * 0.58))
             detector_num_poses = 3
         else:
             # 1-Player mode: strict 0.50/0.50/0.50 detection/presence/tracking floor (matching
@@ -716,7 +716,7 @@ class PoseTracker:
         h, w = frame_bgr.shape[:2]
         if self.max_players >= 2:
             if getattr(self, "infer_quality_mode", "auto") == "low":
-                max_infer_w = min(384, int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P)))
+                max_infer_w = min(480, int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P)))
             else:
                 max_infer_w = int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P))
         elif self._adaptive_infer_enabled:
@@ -896,7 +896,11 @@ class PoseTracker:
                 and slot.person_lock.coasting.last_joints_3d is not None
             )
             pf_miss = slot.handle_missing(
-                dt=dt_infer, frame_w=w, frame_h=h, is_crowded=crowded_fallback
+                dt=dt_infer,
+                frame_w=w,
+                frame_h=h,
+                is_crowded=crowded_fallback,
+                is_two_player=(self.max_players >= 2),
             )
             players_out[s_idx] = pf_miss
             if was_tracked_1p and pf_miss is None:
@@ -976,7 +980,11 @@ class PoseTracker:
             else:
                 was_active = slot.identity_profile.active
                 pf_miss = slot.handle_missing(
-                    dt=dt_infer, frame_w=w, frame_h=h, is_crowded=is_crowded
+                    dt=dt_infer,
+                    frame_w=w,
+                    frame_h=h,
+                    is_crowded=is_crowded,
+                    is_two_player=True,
                 )
                 players_out[s_idx] = pf_miss
                 if pf_miss is not None and pf_miss.coasting and is_crowded:
