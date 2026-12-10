@@ -146,7 +146,7 @@ class CameraController(QObject):
     def is_camera_accessible(self, mode: Optional[str] = None) -> bool:
         """Returns True if the current mode has a valid, connected camera."""
         m = mode or self.cfg.get("camera_mode", "pscam")
-        if m == "ds4":
+        if m in ("ds4", "phone_ctrl"):
             return True
         elif m == "pscam":
             st = self.get_ps4_state().get("state", "DISCONNECTED")

@@ -367,6 +367,12 @@ class UITrackingHandlersMixin:
                     "• Keep the Phone Camera WebApp open on your smartphone browser.\n"
                     "• Ensure PC and smartphone are on the same Wi-Fi network and Windows Firewall allows the port."
                 )
+            elif mode == "phone_ctrl":
+                tips = (
+                    "• Scan the QR Code on your iPhone (Safari) or Android (Chrome) browser.\n"
+                    "• Tap 'Enable Motion Sensors' on the phone screen before starting.\n"
+                    "• Ensure PC and phone are on the same Wi-Fi network and Windows Firewall allows the port."
+                )
             elif mode == "webcam":
                 tips = (
                     "• Check if the webcam is properly connected to USB.\n"

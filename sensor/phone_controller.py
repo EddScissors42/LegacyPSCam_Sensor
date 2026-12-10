@@ -1,0 +1,860 @@
+"""
+Smartphone Motion Controller WebApp Server (PlayStation Move ZCM2 Bridge) for Legacy PSCam Sensor.
+
+Allows any iPhone (iOS Safari) or Android (Chrome) smartphone on the local Wi-Fi network
+to act as a wireless 6-axis motion controller for Just Dance PC (Legacy Lab & Legacy 2018)
+without installing any app or dealing with iOS 7-day sideloading renewals.
+
+Architecture:
+  1. Single-port auto-detecting HTTP/HTTPS + RFC 6455 WS/WSS server (reuses SelfSignedTLSManager
+     & QRCodeGenerator so iOS Safari's mandatory HTTPS DeviceMotionEvent.requestPermission() works).
+  2. Receives 60-100 Hz 6-axis IMU packets (`ax, ay, az` in G, `gx, gy, gz` in rad/s) and virtual
+     controller buttons (`r1/move, r2/trigger, cross, circle, triangle, square, options, share, ps`).
+  3. Applies resting gyro zero-bias calibration + 22 Hz anti-aliasing LPF and streams directly into
+     `Local\\LegacyPSMoveState` (PSMoveSharedMemory, PSM1 128B) for `LegacyMove.dll` / `LegacyMove_x64.dll`.
+  4. Pushes live Just Dance Player Color RGB & Gold Move vibration feedback back to the phone over WSS.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import math
+import secrets
+import socket
+import ssl
+import struct
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+from sensor.phone_camera import PhoneCameraServer, load_webapp_html
+from sensor.psmove_shared_memory import (
+    PSMOVE_ACCEL_COUNTS_PER_G,
+    PSMOVE_GYRO_COUNTS_PER_RAD_S,
+    PSMoveSharedMemory,
+    buttons_dict_to_psmove_mask,
+    encode_psmove_battery,
+)
+from sensor.qr_encoder import QRCodeGenerator
+from sensor.tls_manager import SelfSignedTLSManager
+
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+_FALLBACK_PHONE_CTRL_HTML = (
+    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+    "<title>Legacy PSCam Sensor — Phone Controller</title></head>"
+    "<body><h1>Legacy PSCam — Phone Controller</h1>"
+    "<button id='btnEnable'>Enable Motion Sensors</button>"
+    "</body></html>"
+)
+
+_FALLBACK_EXPIRED_HTML = (
+    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+    "<title>Legacy PSCam Sensor — Session Expired</title></head>"
+    "<body><h1>Pairing Session Expired</h1>"
+    "<p>Please scan the current QR Code on your PC to connect your phone controller.</p></body></html>"
+)
+
+
+def _clamp_i16(val: float) -> int:
+    iv = int(round(val))
+    if iv > 32767:
+        return 32767
+    if iv < -32767:
+        return -32767
+    return iv
+
+
+def phone_imu_to_psmove_counts(
+    accel_g: Tuple[float, float, float],
+    gyro_rad_s: Tuple[float, float, float],
+    sensitivity: float = 1.0,
+) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
+    """
+    Converts normalized upright-portrait smartphone IMU readings (G and rad/s) directly into
+    PlayStation Move ZCM2 16-bit sensor counts (4400 counts/G, 1015 counts/(rad/s)).
+
+    Expected normalized smartphone convention (enforced in phone_controller.html for both iOS & Android):
+      - +X: right across screen
+      - +Y: up along top edge of phone (resting upright gravity = +1.0 G)
+      - +Z: out of screen toward the dancer
+    """
+    sens = max(0.25, min(2.5, float(sensitivity)))
+    ax, ay, az = float(accel_g[0]), float(accel_g[1]), float(accel_g[2])
+    gx, gy, gz = float(gyro_rad_s[0]) * sens, float(gyro_rad_s[1]) * sens, float(gyro_rad_s[2]) * sens
+
+    # Apply sensitivity to dynamic linear acceleration while preserving 1G static gravity vector
+    g_norm = math.sqrt(ax * ax + ay * ay + az * az)
+    if g_norm > 0.15 and abs(sens - 1.0) > 1e-3:
+        # Scale excess above 1G gently so gravity orientation stays accurate while energetic swings pop
+        scale = 1.0 + (sens - 1.0) * 0.65
+        ax *= scale
+        ay *= scale
+        az *= scale
+
+    acc_counts = (
+        _clamp_i16(ax * PSMOVE_ACCEL_COUNTS_PER_G),
+        _clamp_i16(ay * PSMOVE_ACCEL_COUNTS_PER_G),
+        _clamp_i16(az * PSMOVE_ACCEL_COUNTS_PER_G),
+    )
+    gyro_counts = (
+        _clamp_i16(gx * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+        _clamp_i16(gy * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+        _clamp_i16(gz * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+    )
+    return acc_counts, gyro_counts
+
+
+class _PhoneIMULowPass:
+    """Lightweight 1st-order anti-aliasing low-pass filter (~22 Hz) for phone 6-axis IMU."""
+
+    def __init__(self, fc_accel: float = 22.0, fc_gyro: float = 24.0) -> None:
+        self.fc_accel = float(fc_accel)
+        self.fc_gyro = float(fc_gyro)
+        self.reset()
+
+    def reset(self) -> None:
+        self._ax = 0.0
+        self._ay = 1.0
+        self._az = 0.0
+        self._gx = 0.0
+        self._gy = 0.0
+        self._gz = 0.0
+        self._last_t: Optional[float] = None
+
+    def update(
+        self,
+        accel_g: Tuple[float, float, float],
+        gyro_rad_s: Tuple[float, float, float],
+        now_s: float,
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+        if self._last_t is None:
+            self._ax, self._ay, self._az = accel_g
+            self._gx, self._gy, self._gz = gyro_rad_s
+            self._last_t = now_s
+            return accel_g, gyro_rad_s
+        dt = max(0.002, min(0.10, now_s - self._last_t))
+        self._last_t = now_s
+
+        rc_a = 1.0 / (2.0 * math.pi * self.fc_accel)
+        alpha_a = dt / (rc_a + dt)
+        self._ax += alpha_a * (accel_g[0] - self._ax)
+        self._ay += alpha_a * (accel_g[1] - self._ay)
+        self._az += alpha_a * (accel_g[2] - self._az)
+
+        rc_g = 1.0 / (2.0 * math.pi * self.fc_gyro)
+        alpha_g = dt / (rc_g + dt)
+        self._gx += alpha_g * (gyro_rad_s[0] - self._gx)
+        self._gy += alpha_g * (gyro_rad_s[1] - self._gy)
+        self._gz += alpha_g * (gyro_rad_s[2] - self._gz)
+
+        return (self._ax, self._ay, self._az), (self._gx, self._gy, self._gz)
+
+
+class PhoneControllerServer:
+    """
+    Single-port auto-detecting HTTP/HTTPS & RFC 6455 WebSocket daemon server
+    that turns any iOS/Android smartphone into a PlayStation Move ZCM2 motion controller.
+    """
+
+    def __init__(self, port: int = 8444) -> None:
+        self.preferred_port = int(port)
+        self.actual_port = int(port)
+        self.selected_ip: Optional[str] = None
+        self._tls_san_ips: List[str] = []
+        self.running = False
+        self._server_sock: Optional[socket.socket] = None
+        self._accept_thread: Optional[threading.Thread] = None
+        self._feedback_thread: Optional[threading.Thread] = None
+        self._ssl_ctx: Optional[ssl.SSLContext] = None
+        self._lock = threading.RLock()
+        self._ws_send_lock = threading.Lock()
+        self._conn_sem = threading.Semaphore(8)
+
+        # Pairing & connection state
+        self.session_token: str = secrets.token_urlsafe(6)
+        self._client_sock: Optional[socket.socket] = None
+        self.is_client_connected: bool = False
+        self.sensors_active: bool = False
+        self.client_ip: str = ""
+        self.client_device_name: str = "Smartphone"
+        self.client_platform: str = "unknown"  # "ios", "android", "other"
+        self.battery_pct: int = 100
+        self.is_charging: bool = False
+
+        # Controller settings
+        self.sensitivity: float = 1.0
+        self.sync_feedback: bool = True
+
+        # Live IMU & button state
+        self.latest_accel_g: Tuple[float, float, float] = (0.0, 1.0, 0.0)
+        self.latest_gyro_rad_s: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.latest_buttons: Dict[str, bool] = {}
+        self.latest_trigger: int = 0
+        self.measured_hz: float = 0.0
+        self._hz_counter: int = 0
+        self._hz_last_time: float = time.perf_counter()
+        self.last_packet_time: float = 0.0
+        self.total_packets: int = 0
+
+        # Resting gyro zero-bias & anti-aliasing LPF
+        self._lpf = _PhoneIMULowPass()
+        self._gyro_bias: List[float] = [0.0, 0.0, 0.0]
+        self._gyro_bias_samples: List[Tuple[float, float, float]] = []
+        self._gyro_bias_locked: bool = False
+
+        # PlayStation Move ZCM2 Shared Memory bridge (active during controller session)
+        self._psmove_streaming: bool = False
+        self._psmove_shm: Optional[PSMoveSharedMemory] = None
+        self._last_feedback_rgb: Tuple[int, int, int] = (0, 67, 156)
+        self._last_feedback_rumble: int = 0
+
+    # --- LAN & Firewall helpers (reused from PhoneCameraServer) ---
+    @classmethod
+    def list_local_lan_ips(cls) -> List[Dict[str, Any]]:
+        return PhoneCameraServer.list_local_lan_ips()
+
+    @classmethod
+    def check_windows_firewall_rule(cls, port: int) -> Dict[str, Any]:
+        return PhoneCameraServer.check_windows_firewall_rule(port)
+
+    @classmethod
+    def add_windows_firewall_rule(cls, port: int) -> Tuple[bool, str]:
+        return PhoneCameraServer.add_windows_firewall_rule(port)
+
+    def set_preferred_ip(self, ip: Optional[str]) -> str:
+        cleaned = str(ip or "").strip()
+        with self._lock:
+            self.selected_ip = cleaned if cleaned else None
+        active_ip = self.get_active_ip()
+        if self.running and active_ip and active_ip not in self._tls_san_ips:
+            self._rebuild_ssl_context(active_ip)
+        return active_ip
+
+    def get_active_ip(self) -> str:
+        ranked = self.list_local_lan_ips()
+        available_ips = [item["ip"] for item in ranked]
+        with self._lock:
+            pref = self.selected_ip
+        if pref and pref in available_ips:
+            return pref
+        return available_ips[0] if available_ips else "127.0.0.1"
+
+    def _rebuild_ssl_context(self, primary_ip: str, extra_ips: Optional[List[str]] = None) -> None:
+        all_ips: List[str] = [primary_ip]
+        if extra_ips:
+            for ip in extra_ips:
+                if ip and ip not in all_ips:
+                    all_ips.append(ip)
+        try:
+            ctx = SelfSignedTLSManager.create_ssl_context(primary_ip, extra_ips=all_ips)
+            with self._lock:
+                self._ssl_ctx = ctx
+                self._tls_san_ips = list(all_ips)
+        except Exception as e:
+            print(f"[PHONE-CTRL] TLS initialization warning (falling back to HTTP): {e}")
+            with self._lock:
+                self._ssl_ctx = None
+                self._tls_san_ips = []
+
+    def get_url(self) -> str:
+        ip = self.get_active_ip()
+        scheme = "https" if self._ssl_ctx is not None else "http"
+        return f"{scheme}://{ip}:{self.actual_port}/?t={self.session_token}"
+
+    def generate_qr_matrix(self) -> List[List[bool]]:
+        return QRCodeGenerator.encode_matrix(self.get_url())
+
+    def regenerate_token(self) -> str:
+        with self._lock:
+            self.session_token = secrets.token_urlsafe(6)
+            sock = self._client_sock
+            self._client_sock = None
+            self.is_client_connected = False
+            self.sensors_active = False
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        return self.get_url()
+
+    # --- PlayStation Move ZCM2 Streaming Control ---
+    def start_psmove_streaming(self, shm: Optional[PSMoveSharedMemory] = None) -> bool:
+        """Starts writing incoming phone IMU + buttons into Local\\LegacyPSMoveState."""
+        with self._lock:
+            if shm is not None:
+                self._psmove_shm = shm
+            elif self._psmove_shm is None:
+                self._psmove_shm = PSMoveSharedMemory()
+            self._psmove_streaming = True
+            self._lpf.reset()
+            self._gyro_bias = [0.0, 0.0, 0.0]
+            self._gyro_bias_samples.clear()
+            self._gyro_bias_locked = False
+        if self._feedback_thread is None or not self._feedback_thread.is_alive():
+            self._feedback_thread = threading.Thread(
+                target=self._feedback_poll_loop, daemon=True, name="PhoneCtrlFeedbackThread"
+            )
+            self._feedback_thread.start()
+        self.send_command({"cmd": "session", "active": True})
+        return True
+
+    def stop_psmove_streaming(self) -> None:
+        """Stops streaming to Local\\LegacyPSMoveState and marks controller disconnected."""
+        with self._lock:
+            self._psmove_streaming = False
+            shm = self._psmove_shm
+        if shm is not None:
+            try:
+                shm.write_inactive()
+            except Exception:
+                pass
+        self.send_command({"cmd": "session", "active": False})
+
+    def _feedback_poll_loop(self) -> None:
+        """Polls Just Dance RGB Player Color & Gold Move rumble from PSMoveSharedMemory (~15 Hz)."""
+        last_sent_rgb = (-1, -1, -1)
+        last_sent_rumble = -1
+        last_push_t = 0.0
+        while self.running and self._psmove_streaming:
+            try:
+                shm = self._psmove_shm
+                if shm is not None and self.is_client_connected and self.sync_feedback:
+                    fb = shm.read_feedback()
+                    rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
+                    rumble = int(fb.get("rumble", 0))
+                    if rgb == (0, 0, 0):
+                        rgb = (0, 67, 156)  # Default PlayStation Blue
+                    now = time.perf_counter()
+                    if rgb != last_sent_rgb or abs(rumble - last_sent_rumble) >= 20 or (now - last_push_t) >= 2.0:
+                        self._last_feedback_rgb = rgb
+                        self._last_feedback_rumble = rumble
+                        last_sent_rgb = rgb
+                        last_sent_rumble = rumble
+                        last_push_t = now
+                        self.send_command({
+                            "cmd": "feedback",
+                            "r": rgb[0],
+                            "g": rgb[1],
+                            "b": rgb[2],
+                            "rumble": rumble,
+                        })
+            except Exception:
+                pass
+            time.sleep(0.065)
+
+    def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            now = time.perf_counter()
+            if self.last_packet_time > 0 and (now - self.last_packet_time) > 1.5:
+                hz = 0.0
+            else:
+                hz = self.measured_hz
+            return {
+                "running": self.running,
+                "connected": self.is_client_connected,
+                "sensors_active": self.sensors_active,
+                "streaming": self._psmove_streaming,
+                "client_ip": self.client_ip,
+                "device_name": self.client_device_name,
+                "platform": self.client_platform,
+                "hz": round(float(hz), 1),
+                "battery": self.battery_pct,
+                "is_charging": self.is_charging,
+                "url": self.get_url() if self.running else "",
+                "port": self.actual_port,
+                "tls": self._ssl_ctx is not None,
+                "rgb": self._last_feedback_rgb,
+                "rumble": self._last_feedback_rumble,
+                "total_packets": self.total_packets,
+            }
+
+    # --- Server Lifecycle ---
+    def start(self) -> bool:
+        if self.running:
+            return True
+        ranked = self.list_local_lan_ips()
+        primary_ip = self.get_active_ip()
+        extra_ips = [item["ip"] for item in ranked if item["ip"] != primary_ip]
+        self._rebuild_ssl_context(primary_ip, extra_ips=extra_ips)
+
+        ports_to_try = [self.preferred_port] if self.preferred_port > 0 else [0]
+        if self.preferred_port > 0:
+            ports_to_try.extend([self.preferred_port + 1, self.preferred_port + 2, 0])
+
+        srv = None
+        for p in ports_to_try:
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("0.0.0.0", p))
+                s.listen(6)
+                s.settimeout(0.5)
+                self.actual_port = s.getsockname()[1]
+                srv = s
+                break
+            except OSError:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+        if srv is None:
+            print("[PHONE-CTRL] Failed to bind TCP port.")
+            return False
+
+        self._server_sock = srv
+        self.running = True
+        self._accept_thread = threading.Thread(
+            target=self._accept_loop, daemon=True, name="PhoneCtrlAcceptThread"
+        )
+        self._accept_thread.start()
+        print(f"[PHONE-CTRL] Server listening on {self.get_url().split('?')[0]}?t=<redacted>")
+        return True
+
+    def stop(self) -> None:
+        self.running = False
+        self.stop_psmove_streaming()
+        with self._lock:
+            sock = self._client_sock
+            self._client_sock = None
+            self.is_client_connected = False
+            self.sensors_active = False
+            srv = self._server_sock
+            self._server_sock = None
+            shm = self._psmove_shm
+            self._psmove_shm = None
+        for s in (sock, srv):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        if shm is not None:
+            try:
+                shm.close()
+            except Exception:
+                pass
+        if self._accept_thread is not None and self._accept_thread.is_alive():
+            self._accept_thread.join(timeout=1.0)
+        self._accept_thread = None
+
+    def _accept_loop(self) -> None:
+        while self.running and self._server_sock is not None:
+            try:
+                client_sock, addr = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not self._conn_sem.acquire(blocking=False):
+                try:
+                    client_sock.close()
+                except Exception:
+                    pass
+                continue
+            t = threading.Thread(
+                target=self._handle_connection_wrapper,
+                args=(client_sock, addr),
+                daemon=True,
+                name="PhoneCtrlClientThread",
+            )
+            t.start()
+
+    def _handle_connection_wrapper(self, client_sock: socket.socket, addr: Tuple[str, int]) -> None:
+        try:
+            self._handle_connection(client_sock, addr)
+        finally:
+            self._conn_sem.release()
+
+    def _handle_connection(self, raw_sock: socket.socket, addr: Tuple[str, int]) -> None:
+        conn: socket.socket = raw_sock
+        try:
+            raw_sock.settimeout(4.0)
+            try:
+                raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+
+            # Peek first byte to auto-detect TLS ClientHello (0x16) vs plain HTTP
+            first = raw_sock.recv(1, socket.MSG_PEEK)
+            if not first:
+                return
+            if first[0] == 0x16 and self._ssl_ctx is not None:
+                conn = self._ssl_ctx.wrap_socket(raw_sock, server_side=True)
+                conn.settimeout(4.0)
+
+            req_data = b""
+            while b"\r\n\r\n" not in req_data and len(req_data) < 16384:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                req_data += chunk
+
+            header_end = req_data.find(b"\r\n\r\n")
+            if header_end < 0:
+                return
+            header_text = req_data[:header_end].decode("iso-8859-1", errors="replace")
+            lines = header_text.split("\r\n")
+            if not lines:
+                return
+            parts = lines[0].split(" ")
+            if len(parts) < 2:
+                return
+            raw_path = parts[1]
+            parsed = urlsplit(raw_path)
+            path = parsed.path or "/"
+            qs = parse_qs(parsed.query)
+            token = (qs.get("t") or [""])[0]
+
+            headers: Dict[str, str] = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            # WebSocket upgrade on /ws
+            if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
+                if token != self.session_token:
+                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                    return
+                ws_key = headers.get("sec-websocket-key", "")
+                if not ws_key:
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                    return
+                accept_val = base64.b64encode(
+                    hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()
+                ).decode("ascii")
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
+                )
+                conn.sendall(resp.encode("ascii"))
+                self._serve_websocket(conn, addr[0])
+                return
+
+            # Serve HTML WebApp on GET /
+            if path in ("/", "/index.html"):
+                if token != self.session_token:
+                    html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
+                    body = html.encode("utf-8")
+                    hdr = (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: text/html; charset=utf-8\r\n"
+                        f"Content-Length: {len(body)}\r\n"
+                        "Cache-Control: no-store\r\n"
+                        "Connection: close\r\n\r\n"
+                    )
+                    conn.sendall(hdr.encode("ascii") + body)
+                    return
+
+                html = load_webapp_html("phone_controller.html", _FALLBACK_PHONE_CTRL_HTML)
+                body = html.encode("utf-8")
+                hdr = (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    "Cache-Control: no-store\r\n"
+                    "Connection: close\r\n\r\n"
+                )
+                conn.sendall(hdr.encode("ascii") + body)
+                return
+
+            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    # --- RFC 6455 WebSocket Framing ---
+    @staticmethod
+    def _recv_exact(conn: socket.socket, n: int) -> Optional[bytes]:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _ws_send_frame(self, conn: socket.socket, opcode: int, payload: bytes) -> bool:
+        length = len(payload)
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        with self._ws_send_lock:
+            try:
+                conn.sendall(bytes(header) + payload)
+                return True
+            except Exception:
+                return False
+
+    def send_command(self, payload: Dict[str, Any]) -> bool:
+        with self._lock:
+            sock = self._client_sock
+        if sock is None:
+            return False
+        try:
+            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            return self._ws_send_frame(sock, 0x01, raw)
+        except Exception:
+            return False
+
+    def _serve_websocket(self, conn: socket.socket, client_ip: str) -> None:
+        conn.settimeout(15.0)
+        with self._lock:
+            prev = self._client_sock
+            self._client_sock = conn
+            self.is_client_connected = True
+            self.client_ip = client_ip
+            self.sensors_active = False
+            self._lpf.reset()
+            self._gyro_bias = [0.0, 0.0, 0.0]
+            self._gyro_bias_samples.clear()
+            self._gyro_bias_locked = False
+        if prev is not None and prev is not conn:
+            try:
+                prev.close()
+            except Exception:
+                pass
+
+        # Send initial session state & color immediately
+        self.send_command({
+            "cmd": "welcome",
+            "session_active": self._psmove_streaming,
+            "r": self._last_feedback_rgb[0],
+            "g": self._last_feedback_rgb[1],
+            "b": self._last_feedback_rgb[2],
+        })
+
+        try:
+            while self.running:
+                hdr = self._recv_exact(conn, 2)
+                if hdr is None:
+                    break
+                b0, b1 = hdr[0], hdr[1]
+                opcode = b0 & 0x0F
+                masked = bool(b1 & 0x80)
+                length = b1 & 0x7F
+                if length == 126:
+                    ext = self._recv_exact(conn, 2)
+                    if ext is None:
+                        break
+                    length = struct.unpack("!H", ext)[0]
+                elif length == 127:
+                    ext = self._recv_exact(conn, 8)
+                    if ext is None:
+                        break
+                    length = struct.unpack("!Q", ext)[0]
+                if length > 65536:
+                    break
+
+                mask_key = self._recv_exact(conn, 4) if masked else None
+                if masked and mask_key is None:
+                    break
+                payload = self._recv_exact(conn, length) if length > 0 else b""
+                if payload is None:
+                    break
+                if masked and mask_key is not None and length > 0:
+                    payload = bytes(payload[i] ^ mask_key[i & 3] for i in range(length))
+
+                if opcode == 0x08:  # Close
+                    break
+                if opcode == 0x09:  # Ping
+                    self._ws_send_frame(conn, 0x0A, payload)
+                    continue
+                if opcode == 0x0A:  # Pong
+                    continue
+                if opcode == 0x01:  # Text JSON
+                    try:
+                        msg = json.loads(payload.decode("utf-8", errors="ignore"))
+                        if isinstance(msg, dict):
+                            self._process_client_message(msg)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                if self._client_sock is conn:
+                    self._client_sock = None
+                    self.is_client_connected = False
+                    self.sensors_active = False
+                    self.measured_hz = 0.0
+                    shm = self._psmove_shm
+                else:
+                    shm = None
+            if shm is not None and self._psmove_streaming:
+                try:
+                    shm.write_inactive()
+                except Exception:
+                    pass
+
+    def _process_client_message(self, msg: Dict[str, Any]) -> None:
+        mtype = str(msg.get("t", "")).strip().lower()
+        if mtype == "hello":
+            with self._lock:
+                dev = str(msg.get("device") or "Smartphone")[:48]
+                plat = str(msg.get("platform") or "other").strip().lower()
+                if plat not in ("ios", "android"):
+                    plat = "other"
+                self.client_device_name = dev
+                self.client_platform = plat
+                if "battery" in msg:
+                    try:
+                        self.battery_pct = max(0, min(100, int(msg["battery"])))
+                    except Exception:
+                        pass
+                if "charging" in msg:
+                    self.is_charging = bool(msg["charging"])
+            return
+
+        if mtype == "imu":
+            now = time.perf_counter()
+            try:
+                ax = float(msg.get("ax", 0.0))
+                ay = float(msg.get("ay", 1.0))
+                az = float(msg.get("az", 0.0))
+                gx = float(msg.get("gx", 0.0))
+                gy = float(msg.get("gy", 0.0))
+                gz = float(msg.get("gz", 0.0))
+            except (TypeError, ValueError):
+                return
+
+            if not all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
+                return
+
+            # Resting gyroscope zero-bias calibration (auto-locks after 30 still samples)
+            if not self._gyro_bias_locked:
+                if abs(gx) < 0.25 and abs(gy) < 0.25 and abs(gz) < 0.25:
+                    self._gyro_bias_samples.append((gx, gy, gz))
+                    if len(self._gyro_bias_samples) >= 30:
+                        n_b = float(len(self._gyro_bias_samples))
+                        self._gyro_bias[0] = sum(s[0] for s in self._gyro_bias_samples) / n_b
+                        self._gyro_bias[1] = sum(s[1] for s in self._gyro_bias_samples) / n_b
+                        self._gyro_bias[2] = sum(s[2] for s in self._gyro_bias_samples) / n_b
+                        self._gyro_bias_locked = True
+                else:
+                    self._gyro_bias_samples.clear()
+
+            gx_c = gx - self._gyro_bias[0]
+            gy_c = gy - self._gyro_bias[1]
+            gz_c = gz - self._gyro_bias[2]
+
+            filt_accel, filt_gyro = self._lpf.update((ax, ay, az), (gx_c, gy_c, gz_c), now)
+
+            btns_raw = msg.get("b")
+            if isinstance(btns_raw, dict):
+                btns = {str(k): bool(v) for k, v in btns_raw.items()}
+            else:
+                btns = self.latest_buttons
+
+            trig = 255 if btns.get("r2") else 0
+
+            with self._lock:
+                self.sensors_active = True
+                self.latest_accel_g = filt_accel
+                self.latest_gyro_rad_s = filt_gyro
+                self.latest_buttons = dict(btns)
+                self.latest_trigger = trig
+                self.last_packet_time = now
+                self.total_packets += 1
+                self._hz_counter += 1
+                elapsed = now - self._hz_last_time
+                if elapsed >= 0.5:
+                    self.measured_hz = self._hz_counter / elapsed
+                    self._hz_counter = 0
+                    self._hz_last_time = now
+                streaming = self._psmove_streaming
+                shm = self._psmove_shm
+                sens = self.sensitivity
+                batt = self.battery_pct
+                chg = self.is_charging
+
+            if streaming and shm is not None:
+                acc_counts, gyro_counts = phone_imu_to_psmove_counts(
+                    filt_accel, filt_gyro, sensitivity=sens
+                )
+                # Phone Controller is virtual-only (never read natively by Legacy Lab's gamepad
+                # driver), so full face & menu buttons are safely enabled for both Legacy Lab & 2018!
+                btn_mask = buttons_dict_to_psmove_mask(
+                    btns, trigger_analog=trig, include_menu_face_buttons=True
+                )
+                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                shm.write_state(
+                    active=True,
+                    accel_counts=acc_counts,
+                    gyro_counts=gyro_counts,
+                    buttons_mask=btn_mask,
+                    trigger_analog=trig,
+                    battery_code=batt_code,
+                )
+            return
+
+        if mtype == "btn":
+            # Immediate 0-ms latency button edge update even between IMU ticks
+            btns_raw = msg.get("b")
+            if not isinstance(btns_raw, dict):
+                return
+            btns = {str(k): bool(v) for k, v in btns_raw.items()}
+            trig = 255 if btns.get("r2") else 0
+            with self._lock:
+                self.latest_buttons = dict(btns)
+                self.latest_trigger = trig
+                streaming = self._psmove_streaming
+                shm = self._psmove_shm
+                filt_accel = self.latest_accel_g
+                filt_gyro = self.latest_gyro_rad_s
+                sens = self.sensitivity
+                batt = self.battery_pct
+                chg = self.is_charging
+            if streaming and shm is not None:
+                acc_counts, gyro_counts = phone_imu_to_psmove_counts(
+                    filt_accel, filt_gyro, sensitivity=sens
+                )
+                btn_mask = buttons_dict_to_psmove_mask(
+                    btns, trigger_analog=trig, include_menu_face_buttons=True
+                )
+                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                shm.write_state(
+                    active=True,
+                    accel_counts=acc_counts,
+                    gyro_counts=gyro_counts,
+                    buttons_mask=btn_mask,
+                    trigger_analog=trig,
+                    battery_code=batt_code,
+                )
+
+
+_GLOBAL_PHONE_CTRL_SERVER: Optional[PhoneControllerServer] = None
+_GLOBAL_PHONE_CTRL_LOCK = threading.Lock()
+
+
+def get_phone_controller_server(port: int = 8444) -> PhoneControllerServer:
+    global _GLOBAL_PHONE_CTRL_SERVER
+    with _GLOBAL_PHONE_CTRL_LOCK:
+        if _GLOBAL_PHONE_CTRL_SERVER is None:
+            _GLOBAL_PHONE_CTRL_SERVER = PhoneControllerServer(port=port)
+        return _GLOBAL_PHONE_CTRL_SERVER
+
+
+__all__ = [
+    "PhoneControllerServer",
+    "get_phone_controller_server",
+    "phone_imu_to_psmove_counts",
+]

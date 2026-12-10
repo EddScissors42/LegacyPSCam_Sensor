@@ -15,12 +15,14 @@ from ui.pages.video_page import UIVideoPageMixin
 from ui.pages.tracking_page import UITrackingPageMixin
 from ui.pages.experimental_page import ExperimentalPage
 from ui.pages.ds4_page import UIDS4PageMixin
+from ui.pages.phone_ctrl_page import UIPhoneCtrlPageMixin
 
 
 class UIPagesMixin(
     UIVideoPageMixin,
     UITrackingPageMixin,
     UIDS4PageMixin,
+    UIPhoneCtrlPageMixin,
 ):
     """
     Unified page-builder mixin for LegacySensorQtGUI.
@@ -88,6 +90,8 @@ class UIPagesMixin(
             self._refresh_tracking_page_theme()
         if hasattr(self, "_refresh_ds4_page_theme"):
             self._refresh_ds4_page_theme()
+        if hasattr(self, "_refresh_phone_ctrl_page_theme"):
+            self._refresh_phone_ctrl_page_theme()
 
 
 __all__ = [
@@ -96,4 +100,5 @@ __all__ = [
     "UITrackingPageMixin",
     "ExperimentalPage",
     "UIDS4PageMixin",
+    "UIPhoneCtrlPageMixin",
 ]

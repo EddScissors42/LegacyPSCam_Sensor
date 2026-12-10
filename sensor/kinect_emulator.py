@@ -522,8 +522,8 @@ class KinectEmulatorDaemon:
             self._thread.start()
 
     def _is_ds4_mode(self) -> bool:
-        """Returns True when the user has selected DualShock 4 (PS Move ZCM2) mode."""
-        return str(self.cfg.get("camera_mode", "pscam")).strip().lower() == "ds4"
+        """Returns True when the user has selected a PlayStation Move (ZCM2) motion controller mode (DS4 or Phone Controller)."""
+        return str(self.cfg.get("camera_mode", "pscam")).strip().lower() in ("ds4", "phone_ctrl")
 
     def stop(self) -> None:
         """Stops the monitoring thread."""

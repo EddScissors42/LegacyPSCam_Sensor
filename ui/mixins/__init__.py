@@ -6,6 +6,7 @@ while keeping `LegacySensorQtGUI` (`ui/gui_qt.py`) lean and readable.
 from .device_readout import UIDeviceReadoutMixin
 from .camera_handlers import UICameraHandlersMixin
 from .phone_handlers import UIPhoneHandlersMixin
+from .phone_ctrl_handlers import UIPhoneCtrlHandlersMixin
 from .ds4_handlers import UIDS4HandlersMixin
 from .tracking_handlers import UITrackingHandlersMixin
 
@@ -13,6 +14,7 @@ __all__ = [
     "UIDeviceReadoutMixin",
     "UICameraHandlersMixin",
     "UIPhoneHandlersMixin",
+    "UIPhoneCtrlHandlersMixin",
     "UIDS4HandlersMixin",
     "UITrackingHandlersMixin",
 ]

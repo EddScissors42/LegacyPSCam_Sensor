@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Legacy PSCam — Phone Controller</title>
+<style>
+  :root {
+    --ps-blue: #0070D1;
+    --orb-r: 0;
+    --orb-g: 112;
+    --orb-b: 209;
+    --bg: #0D111A;
+    --card: #161C2B;
+    --border: #263147;
+    --text: #F2F5FA;
+    --muted: #93A0B8;
+  }
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    touch-action: none;
+  }
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    padding: max(14px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)) 16px;
+    gap: 12px;
+    background: radial-gradient(circle at 50% -10%, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.36), transparent 62%);
+    transition: background 0.25s ease;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .orb {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgb(var(--orb-r), var(--orb-g), var(--orb-b));
+    box-shadow: 0 0 18px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.9);
+    border: 2px solid rgba(255,255,255,0.65);
+    transition: background 0.2s, box-shadow 0.2s;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.07);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { color: #4ADE80; border-color: #1F5238; background: rgba(19,46,33,0.75); }
+  .pill.warn { color: #FBBF24; border-color: #59411A; background: rgba(51,38,17,0.75); }
+
+  /* Permission / Start Overlay */
+  .perm-card {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px 20px;
+    gap: 14px;
+  }
+  .perm-orb {
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    background: rgb(var(--orb-r), var(--orb-g), var(--orb-b));
+    box-shadow: 0 0 36px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.75);
+    border: 3px solid rgba(255,255,255,0.75);
+  }
+  .perm-title { font-size: 20px; font-weight: 700; margin: 0; }
+  .perm-sub { font-size: 13px; color: var(--muted); line-height: 1.45; margin: 0; max-width: 300px; }
+  .cta-btn {
+    width: 100%;
+    max-width: 280px;
+    padding: 15px 20px;
+    border-radius: 14px;
+    border: none;
+    background: linear-gradient(135deg, #0070D1, #00439C);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 112, 209, 0.35);
+  }
+  .cta-btn:active { transform: scale(0.98); }
+
+  /* Controller Pad */
+  .pad {
+    flex: 1;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+  }
+  .pad.active { display: flex; }
+
+  .dance-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dance-lock-btn {
+    padding: 7px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.06);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .primary-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    flex: 1.15;
+    min-height: 86px;
+  }
+  .move-btn, .trig-btn {
+    border-radius: 18px;
+    border: 1.5px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 16px;
+    font-weight: 700;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: transform 0.06s, background 0.08s, border-color 0.08s;
+  }
+  .move-btn small, .trig-btn small { font-size: 11px; font-weight: 500; color: var(--muted); }
+  .move-btn {
+    border-color: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.7);
+    background: linear-gradient(160deg, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.25), var(--card));
+  }
+  .btn-pressed {
+    transform: scale(0.96);
+    background: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55) !important;
+    border-color: #fff !important;
+  }
+
+  .face-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    flex: 1.25;
+  }
+  .face-btn {
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 22px;
+    font-weight: 700;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+  .face-btn small { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.4px; }
+  .sym-cross { color: #60A5FA; }
+  .sym-circle { color: #F87171; }
+  .sym-triangle { color: #34D399; }
+  .sym-square { color: #F472B6; }
+
+  .sys-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    height: 48px;
+  }
+  .sys-btn {
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }
+
+  /* Dance Lock Overlay (prevents accidental touches while holding firmly during a song) */
+  .lock-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 11, 18, 0.94);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    z-index: 99;
+    padding: 24px;
+    text-align: center;
+  }
+  .lock-overlay.active { display: flex; }
+  .lock-orb {
+    width: 116px;
+    height: 116px;
+    border-radius: 50%;
+    background: rgb(var(--orb-r), var(--orb-g), var(--orb-b));
+    box-shadow: 0 0 60px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.85);
+    border: 4px solid rgba(255,255,255,0.75);
+  }
+  .unlock-btn {
+    padding: 14px 28px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.08);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <div class="brand">
+      <div class="orb" id="orbDot"></div>
+      <div class="brand-title">Phone Controller</div>
+    </div>
+    <div class="pill warn" id="statusPill">Connecting...</div>
+  </div>
+
+  <div class="perm-card" id="permCard">
+    <div class="perm-orb"></div>
+    <h1 class="perm-title">Ready to Dance</h1>
+    <p class="perm-sub" id="permDesc">
+      Hold your phone upright in your right hand with the screen facing you. Tap below to activate motion sensors.
+    </p>
+    <button class="cta-btn" id="btnEnable">Enable Motion Sensors</button>
+    <div class="perm-sub" id="permHint" style="font-size: 11px;">Works directly in Safari &amp; Chrome — no app install required.</div>
+  </div>
+
+  <div class="pad" id="controllerPad">
+    <div class="dance-banner">
+      <span id="imuStats">6-Axis Motion Active • 0 Hz</span>
+      <button class="dance-lock-btn" id="btnDanceLock">Dance Lock</button>
+    </div>
+
+    <div class="primary-row">
+      <button class="move-btn" data-btn="r1">MOVE<small>Confirm / Pair</small></button>
+      <button class="trig-btn" data-btn="r2">TRIGGER<small>R2 / Action</small></button>
+    </div>
+
+    <div class="face-grid">
+      <button class="face-btn" data-btn="triangle"><span class="sym-triangle">&#9651;</span><small>TRIANGLE</small></button>
+      <button class="face-btn" data-btn="circle"><span class="sym-circle">&#9711;</span><small>BACK</small></button>
+      <button class="face-btn" data-btn="square"><span class="sym-square">&#9633;</span><small>SQUARE</small></button>
+      <button class="face-btn" data-btn="cross"><span class="sym-cross">&#10005;</span><small>SELECT</small></button>
+    </div>
+
+    <div class="sys-row">
+      <button class="sys-btn" data-btn="share">SHARE / SELECT</button>
+      <button class="sys-btn" data-btn="ps">PS MENU</button>
+      <button class="sys-btn" data-btn="options">START / OPTIONS</button>
+    </div>
+  </div>
+</div>
+
+<div class="lock-overlay" id="lockOverlay">
+  <div class="lock-orb"></div>
+  <div style="font-size:18px;font-weight:700;">Dance Lock Active</div>
+  <div style="font-size:13px;color:var(--muted);max-width:260px;">Buttons are locked so you can grip your phone firmly while dancing.</div>
+  <div style="font-size:12px;color:#4ADE80;" id="lockHz">Streaming Motion...</div>
+  <button class="unlock-btn" id="btnUnlock">Tap to Unlock Buttons</button>
+</div>
+
+<script>
+(function() {
+  const qs = new URLSearchParams(window.location.search);
+  const token = qs.get("t") || "";
+  const ua = navigator.userAgent || "";
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const platform = isIOS ? "ios" : (isAndroid ? "android" : "other");
+
+  const statusPill = document.getElementById("statusPill");
+  const permCard = document.getElementById("permCard");
+  const controllerPad = document.getElementById("controllerPad");
+  const btnEnable = document.getElementById("btnEnable");
+  const permHint = document.getElementById("permHint");
+  const imuStats = document.getElementById("imuStats");
+  const lockHz = document.getElementById("lockHz");
+  const lockOverlay = document.getElementById("lockOverlay");
+  const btnDanceLock = document.getElementById("btnDanceLock");
+  const btnUnlock = document.getElementById("btnUnlock");
+
+  const buttons = {
+    r1: false, r2: false, cross: false, circle: false,
+    triangle: false, square: false, share: false, options: false, ps: false
+  };
+
+  let ws = null;
+  let sensorsRunning = false;
+  let wakeLock = null;
+  let pktCount = 0;
+  let lastHzT = performance.now();
+  let lastSendT = 0;
+  let lastVibeT = 0;
+
+  function setOrbColor(r, g, b) {
+    document.documentElement.style.setProperty("--orb-r", String(r));
+    document.documentElement.style.setProperty("--orb-g", String(g));
+    document.documentElement.style.setProperty("--orb-b", String(b));
+  }
+
+  function setStatus(text, cls) {
+    statusPill.textContent = text;
+    statusPill.className = "pill " + (cls || "");
+  }
+
+  async function requestWakeLock() {
+    try {
+      if ("wakeLock" in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  function wsSend(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(obj));
+    }
+  }
+
+  function connectWS() {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = proto + "//" + window.location.host + "/ws?t=" + encodeURIComponent(token);
+    ws = new WebSocket(url);
+
+    ws.onopen = async () => {
+      setStatus("Connected", "ok");
+      let batt = 100, charging = false;
+      try {
+        if (navigator.getBattery) {
+          const b = await navigator.getBattery();
+          batt = Math.round((b.level || 1) * 100);
+          charging = Boolean(b.charging);
+        }
+      } catch (_) {}
+      const devLabel = isIOS ? "iPhone / iPad" : (isAndroid ? "Android Phone" : "Mobile Browser");
+      wsSend({ t: "hello", device: devLabel, platform: platform, battery: batt, charging: charging });
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if ((msg.cmd === "feedback" || msg.cmd === "welcome") && typeof msg.r === "number") {
+          setOrbColor(msg.r, msg.g, msg.b);
+        }
+        if (msg.cmd === "feedback" && msg.rumble >= 45 && navigator.vibrate) {
+          const now = performance.now();
+          if (now - lastVibeT > 220) {
+            lastVibeT = now;
+            navigator.vibrate(Math.min(180, Math.round(msg.rumble * 0.6)));
+          }
+        }
+      } catch (_) {}
+    };
+
+    ws.onclose = () => {
+      setStatus("Reconnecting...", "warn");
+      setTimeout(connectWS, 1200);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+  }
+
+  function onDeviceMotion(ev) {
+    const now = performance.now();
+    if (now - lastSendT < 10) return; // Cap at ~100 Hz max
+    lastSendT = now;
+
+    const acc = ev.accelerationIncludingGravity || ev.acceleration;
+    const rot = ev.rotationRate;
+    if (!acc) return;
+
+    // Normalize m/s^2 -> G; iOS Safari reports inverted accelerationIncludingGravity signs vs Android Chrome
+    const gInv = 1.0 / 9.80665;
+    const sign = isIOS ? -1.0 : 1.0;
+    const ax = (acc.x || 0) * gInv * sign;
+    const ay = (acc.y || 0) * gInv * sign;
+    const az = (acc.z || 0) * gInv * sign;
+
+    // Convert deg/s -> rad/s (beta=pitch X, gamma=yaw Y, alpha=roll Z)
+    const d2r = Math.PI / 180.0;
+    const gx = (rot && rot.beta ? rot.beta : 0) * d2r;
+    const gy = (rot && rot.gamma ? rot.gamma : 0) * d2r;
+    const gz = (rot && rot.alpha ? rot.alpha : 0) * d2r;
+
+    wsSend({
+      t: "imu",
+      ax: +ax.toFixed(4),
+      ay: +ay.toFixed(4),
+      az: +az.toFixed(4),
+      gx: +gx.toFixed(4),
+      gy: +gy.toFixed(4),
+      gz: +gz.toFixed(4),
+      b: buttons
+    });
+
+    pktCount++;
+    if (now - lastHzT >= 600) {
+      const hz = Math.round((pktCount * 1000) / (now - lastHzT));
+      pktCount = 0;
+      lastHzT = now;
+      const txt = "6-Axis Motion Active • " + hz + " Hz";
+      imuStats.textContent = txt;
+      lockHz.textContent = txt;
+    }
+  }
+
+  async function enableSensors() {
+    if (sensorsRunning) return;
+    try {
+      if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+        const res = await DeviceMotionEvent.requestPermission();
+        if (res !== "granted") {
+          permHint.textContent = "Motion permission was denied. Please reload and tap Allow.";
+          return;
+        }
+      }
+      window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
+      sensorsRunning = true;
+      permCard.style.display = "none";
+      controllerPad.classList.add("active");
+      requestWakeLock();
+    } catch (err) {
+      permHint.textContent = "Could not start motion sensors: " + (err && err.message ? err.message : err);
+    }
+  }
+
+  btnEnable.addEventListener("click", enableSensors);
+  btnDanceLock.addEventListener("click", () => lockOverlay.classList.add("active"));
+  btnUnlock.addEventListener("click", () => lockOverlay.classList.remove("active"));
+
+  // Multi-touch virtual controller buttons
+  document.querySelectorAll("[data-btn]").forEach((el) => {
+    const key = el.getAttribute("data-btn");
+    const press = (ev) => {
+      ev.preventDefault();
+      if (!buttons[key]) {
+        buttons[key] = true;
+        el.classList.add("btn-pressed");
+        wsSend({ t: "btn", b: buttons });
+      }
+    };
+    const release = (ev) => {
+      ev.preventDefault();
+      if (buttons[key]) {
+        buttons[key] = false;
+        el.classList.remove("btn-pressed");
+        wsSend({ t: "btn", b: buttons });
+      }
+    };
+    el.addEventListener("pointerdown", press);
+    el.addEventListener("pointerup", release);
+    el.addEventListener("pointercancel", release);
+    el.addEventListener("pointerleave", release);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && sensorsRunning) {
+      requestWakeLock();
+    }
+  });
+
+  connectWS();
+})();
+</script>
+</body>
+</html>

@@ -510,7 +510,7 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
         self.assertFalse(hasattr(win, "chk_face"))
         self.assertTrue(hasattr(win, "btn_experimental"))
         self.assertEqual(win.root_stack.indexOf(win.experimental_page), 2)
-        self.assertEqual(win.stacked_view.count(), 3)
+        self.assertEqual(win.stacked_view.count(), 4)
 
         win._open_experimental_page()
         app.processEvents()

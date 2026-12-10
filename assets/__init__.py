@@ -17,6 +17,7 @@ FONTS_DIR = ASSETS_DIR / "fonts"
 WEBAPP_DIR = ASSETS_DIR / "webapp"
 
 WEBAPP_MOBILE_HTML_PATH = WEBAPP_DIR / "mobile_webapp.html"
+WEBAPP_PHONE_CONTROLLER_HTML_PATH = WEBAPP_DIR / "phone_controller.html"
 WEBAPP_EXPIRED_HTML_PATH = WEBAPP_DIR / "expired_session.html"
 
 ICON_APP_ICO_PATH = ICONS_DIR / "app_icon.ico" if (ICONS_DIR / "app_icon.ico").exists() else None
@@ -52,6 +53,7 @@ __all__ = [
     "FONTS_DIR",
     "WEBAPP_DIR",
     "WEBAPP_MOBILE_HTML_PATH",
+    "WEBAPP_PHONE_CONTROLLER_HTML_PATH",
     "WEBAPP_EXPIRED_HTML_PATH",
     "ICON_APP_ICO_PATH",
     "SPLASH_IMAGE_PATH",

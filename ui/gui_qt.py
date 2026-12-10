@@ -60,6 +60,7 @@ from ui.mixins import (
     UIDeviceReadoutMixin,
     UICameraHandlersMixin,
     UIPhoneHandlersMixin,
+    UIPhoneCtrlHandlersMixin,
     UIDS4HandlersMixin,
     UITrackingHandlersMixin,
 )
@@ -237,6 +238,7 @@ class LegacySensorQtGUI(
     UIDeviceReadoutMixin,
     UICameraHandlersMixin,
     UIPhoneHandlersMixin,
+    UIPhoneCtrlHandlersMixin,
     UIDS4HandlersMixin,
     UITrackingHandlersMixin,
 ):
@@ -345,7 +347,7 @@ class LegacySensorQtGUI(
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
         self._set_mode(initial_mode, animate=False, persist=False)
-        if initial_mode == "ds4":
+        if initial_mode in ("ds4", "phone_ctrl"):
             self._update_pscam_status()
         self._update_start_button_state()
 
@@ -579,10 +581,11 @@ class LegacySensorQtGUI(
         self.stacked_view = SlidingStackedWidget(self.content_widget)
         content_layout.addWidget(self.stacked_view, stretch=1)
 
-        # Build Page 0 (Video), Page 1 (Tracking) & Page 2 (DualShock 4)
+        # Build Page 0 (Video), Page 1 (Tracking), Page 2 (DualShock 4) & Page 3 (Phone Controller)
         self._build_video_view()
         self._build_calib_view()
         self._build_ds4_view()
+        self._build_phone_ctrl_view()
 
         action_layout, footer_layout = self._build_bottom_action_bar(self.content_widget)
         content_layout.addLayout(action_layout)
@@ -670,6 +673,7 @@ class LegacySensorQtGUI(
             ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
             ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
             ("card_phone_cam", "Phone Camera", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
+            ("card_phone_ctrl", "Phone Controller", "iPhone or Android Motion", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
         ]
         for attr, title, sub, pix_a, pix_i, mode_key in nav_specs:
             card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
@@ -1089,6 +1093,12 @@ class LegacySensorQtGUI(
             self.timer_periodic.stop()
         if hasattr(self, "timer_device_readout") and self.timer_device_readout is not None:
             self.timer_device_readout.stop()
+        try:
+            from sensor.phone_controller import _GLOBAL_PHONE_CTRL_SERVER
+            if _GLOBAL_PHONE_CTRL_SERVER is not None and _GLOBAL_PHONE_CTRL_SERVER.running:
+                _GLOBAL_PHONE_CTRL_SERVER.stop()
+        except Exception:
+            pass
         self.controller.cleanup()
         event.accept()
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 DEFAULT_CONFIG = {
-    "camera_mode": "pscam",  # "pscam", "webcam", "phone_cam", or "ds4"
+    "camera_mode": "pscam",  # "pscam", "webcam", "phone_cam", "phone_ctrl", or "ds4"
     "camera_index": 0,
     "camera_orientation": 0,
     "ps4_camera_backend": "native",  # "native" (WinUSB direct) or "pscam4win" (legacy fallback)
@@ -23,6 +23,9 @@ DEFAULT_CONFIG = {
     "phone_cam_port": 8443,
     "phone_cam_lens": "user",
     "phone_cam_processing_mode": "pc_video",
+    "phone_ctrl_port": 8444,
+    "phone_ctrl_sensitivity": 1.0,
+    "phone_ctrl_sync_feedback": True,
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
     "pose_model": "full",
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
@@ -232,7 +235,7 @@ def get_config_path(portable: Optional[bool] = None) -> Path:
 
 
 class ConfigManager:
-    _VALID_CAMERA_MODES = frozenset({"pscam", "webcam", "phone_cam", "ds4"})
+    _VALID_CAMERA_MODES = frozenset({"pscam", "webcam", "phone_cam", "phone_ctrl", "ds4"})
     _VALID_ORIENTATIONS = frozenset({0, 90, 180, 270})
     _VALID_PS4_BACKENDS = frozenset({"native", "pscam4win"})
     _VALID_PS4_EYES = frozenset({"right", "left"})
@@ -316,6 +319,7 @@ class ConfigManager:
         _int_range("camera_index", 0, 64)
         _int_range("camera_orientation", 0, 270, allowed_set=cls._VALID_ORIENTATIONS)
         _int_range("phone_cam_port", 0, 65535)
+        _int_range("phone_ctrl_port", 0, 65535)
         _int_range("max_players", 1, 2)
         _int_range("infer_max_w_2p", 256, 1280)
         _int_range("inertial_coasting_max_ms", 0, 2000)
@@ -323,6 +327,7 @@ class ConfigManager:
         _float_range("smoothing_alpha", 0.05, 1.0)
         _float_range("detection_confidence", 0.10, 0.99)
         _float_range("ds4_sensitivity", 0.25, 3.0)
+        _float_range("phone_ctrl_sensitivity", 0.25, 3.0)
         _float_range("depth_gain", 0.10, 2.50)
         _float_range("arm_raise_hold_seconds", 0.5, 10.0)
 

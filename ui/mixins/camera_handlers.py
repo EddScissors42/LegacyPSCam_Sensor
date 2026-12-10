@@ -40,6 +40,13 @@ class UICameraHandlersMixin:
                 return False
         elif m == "pscam":
             return (getattr(self, "_current_pscam_state", "DISCONNECTED") == "READY")
+        elif m == "phone_ctrl":
+            try:
+                srv = self._get_phone_ctrl_server()
+                st = srv.get_status()
+                return bool(st.get("connected", False) and st.get("sensors_active", False))
+            except Exception:
+                return False
         elif m == "phone_cam":
             try:
                 st = self.controller.devices.get_phone_cam_status()
@@ -91,6 +98,18 @@ class UICameraHandlersMixin:
             else:
                 self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
                 self.btn_start.setToolTip("DualShock 4 not connected. Connect via USB cable or pair via Bluetooth.")
+        elif mode == "phone_ctrl":
+            if hasattr(self, "btn_bottom_disconnect_phone"):
+                self.btn_bottom_disconnect_phone.setVisible(False)
+            self.btn_start.setText("START PHONE CONTROLLER")
+            self.btn_start.setEnabled(ready)
+            self.btn_start.setVisible(True)
+            if ready:
+                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.btn_start.setToolTip("Start wireless motion play with connected Phone Controller")
+            else:
+                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
+                self.btn_start.setToolTip("Scan the QR code and tap 'Enable Motion Sensors' on your phone to start.")
         elif mode == "pscam":
             if hasattr(self, "btn_bottom_disconnect_phone"):
                 self.btn_bottom_disconnect_phone.setVisible(False)
@@ -150,7 +169,7 @@ class UICameraHandlersMixin:
             self.btn_tab_calib.setEnabled(False)
             self.btn_tab_calib.setCursor(Qt.CursorShape.ForbiddenCursor)
             if self.active_tab == "calib":
-                fallback = "controller" if self.cfg.get("camera_mode") == "ds4" else "video"
+                fallback = "controller" if self.cfg.get("camera_mode") in ("ds4", "phone_ctrl") else "video"
                 self._switch_tab(fallback)
             else:
                 self.btn_tab_calib.setStyleSheet(self._disabled_tab_css())
@@ -222,21 +241,26 @@ class UICameraHandlersMixin:
                 self.btn_tab_controller.setStyleSheet(inact_css)
                 self.btn_tab_controller.setIcon(QIcon(self.pix_ctrl_inact))
 
-    def _switch_tab(self, tab_id: str):
+    def _switch_tab(self, tab_id: str, animate: bool = True):
         if tab_id == "calib" and not self.is_camera_accessible():
             return
-        if self.active_tab == tab_id:
+        target_idx = 0
+        if tab_id == "calib":
+            target_idx = 1
+        elif tab_id == "controller":
+            target_idx = 3 if self.cfg.get("camera_mode") == "phone_ctrl" else 2
+
+        if self.active_tab == tab_id and self.stacked_view.currentIndex() == target_idx:
             return
         self.active_tab = tab_id
         self._apply_tab_styles(tab_id)
 
+        if animate:
+            self.stacked_view.slide_to_index(target_idx)
+        else:
+            self.stacked_view.setCurrentIndex(target_idx)
         if tab_id == "video":
-            self.stacked_view.slide_to_index(0)
             self._update_video_view_visibility()
-        elif tab_id == "calib":
-            self.stacked_view.slide_to_index(1)
-        elif tab_id == "controller":
-            self.stacked_view.slide_to_index(2)
 
     def _set_mode(self, mode: str, animate: bool = True, persist: bool = True):
         self.cfg["camera_mode"] = mode
@@ -248,7 +272,7 @@ class UICameraHandlersMixin:
                 self.btn_tab_calib.setVisible(False)
             if hasattr(self, "btn_tab_controller"):
                 self.btn_tab_controller.setVisible(True)
-            self._switch_tab("controller")
+            self._switch_tab("controller", animate=animate)
             if hasattr(self, "btn_start"):
                 self.btn_start.setText("START CONTROLLER (DS4)")
             self._cancel_camera_warmup(sync=False)
@@ -259,6 +283,19 @@ class UICameraHandlersMixin:
                 except (RuntimeError, Exception):
                     pass
             self.controller.devices.connect_ds4_async(callback=_connect_done)
+        elif mode == "phone_ctrl":
+            if hasattr(self, "btn_tab_video"):
+                self.btn_tab_video.setVisible(False)
+            if hasattr(self, "btn_tab_calib"):
+                self.btn_tab_calib.setVisible(False)
+            if hasattr(self, "btn_tab_controller"):
+                self.btn_tab_controller.setVisible(True)
+            self._switch_tab("controller", animate=animate)
+            if hasattr(self, "btn_start"):
+                self.btn_start.setText("START PHONE CONTROLLER")
+            self._cancel_camera_warmup(sync=False)
+            self._start_phone_ctrl_server_async()
+            self._update_phone_ctrl_status()
         else:
             if hasattr(self, "btn_tab_controller"):
                 self.btn_tab_controller.setVisible(False)
@@ -293,6 +330,8 @@ class UICameraHandlersMixin:
         self.card_webcam.set_active(mode == "webcam")
         if hasattr(self, "card_phone_cam"):
             self.card_phone_cam.set_active(mode == "phone_cam")
+        if hasattr(self, "card_phone_ctrl"):
+            self.card_phone_ctrl.set_active(mode == "phone_ctrl")
         if hasattr(self, "card_ds4"):
             self.card_ds4.set_active(mode == "ds4")
 
@@ -425,7 +464,7 @@ class UICameraHandlersMixin:
             self._update_video_view_visibility()
             return
 
-        if mode in ("phone_cam", "ds4"):
+        if mode in ("phone_cam", "phone_ctrl", "ds4"):
             self._update_video_view_visibility()
             return
 

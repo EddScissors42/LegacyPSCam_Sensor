@@ -126,6 +126,30 @@ class SensorAppController(QObject):
                 self.cfg["camera_index"] = 0
             return True, "", ""
 
+        if m == "phone_ctrl":
+            from sensor.phone_controller import get_phone_controller_server
+            port = int(self.cfg.get("phone_ctrl_port", 8444))
+            srv = get_phone_controller_server(port=port)
+            if not srv.running:
+                srv.start()
+            st = srv.get_status()
+            if not st.get("connected", False):
+                return (
+                    False,
+                    "Phone Controller Not Connected",
+                    "No smartphone is currently connected to the Phone Controller WebApp!\n\n"
+                    "• Scan the QR Code on screen with your iPhone (Safari) or Android (Chrome).\n"
+                    "• Ensure your phone is on the same Wi-Fi network as this PC.",
+                )
+            if not st.get("sensors_active", False):
+                return (
+                    False,
+                    "Motion Sensors Not Enabled",
+                    "Your phone is paired, but motion sensors are not streaming yet!\n\n"
+                    "• Tap 'Enable Motion Sensors' on your phone screen (required on iPhone Safari) and try again.",
+                )
+            return True, "", ""
+
         if m == "phone_cam":
             srv = self.devices.ensure_phone_cam_server_started()
             if not srv.is_client_connected:

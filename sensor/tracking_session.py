@@ -284,6 +284,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     mode = config.get("camera_mode", "pscam")
     if mode == "ds4":
         return run_ds4_tracking_session(config, on_close_callback=on_close_callback, stop_event=stop_event)
+    if mode == "phone_ctrl":
+        return run_phone_controller_session(config, on_close_callback=on_close_callback, stop_event=stop_event)
 
     cam_idx = config.get("camera_index", 0)
     if cam_idx < 0 and mode != "phone_cam":
@@ -1140,6 +1142,166 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
             local_emulator.stop()
         _safe_destroy_window(window_name)
         print("[INFO] DualShock 4 tracking session ended.")
+        if on_close_callback:
+            on_close_callback()
+
+    return True
+
+
+def run_phone_controller_session(config, on_close_callback=None, stop_event=None):
+    """
+    Dedicated motion controller session for iPhone (Safari) / Android (Chrome) Phone Controller.
+    Streams 6-axis smartphone IMU + virtual buttons over HTTPS/WSS directly into Just Dance PC
+    via the native PlayStation Move (ZCM2) HID emulator (`LegacyMove.dll` / `LegacyMove_x64.dll`),
+    syncing live Player Color RGB & vibration feedback back to the phone screen.
+    """
+    from sensor.kinect_emulator import get_kinect_emulator
+    from sensor.phone_controller import get_phone_controller_server
+    from sensor.psmove_shared_memory import get_psmove_bridge
+    from sensor.session_logger import get_session_logger
+    from sensor.tracking_overlay import TrackingOverlay
+
+    port = int(config.get("phone_ctrl_port", 8444))
+    sens = float(config.get("phone_ctrl_sensitivity", 1.0))
+    sync_fb = bool(config.get("phone_ctrl_sync_feedback", True))
+
+    srv = get_phone_controller_server(port=port)
+    srv.sensitivity = sens
+    srv.sync_feedback = sync_fb
+    if not srv.running:
+        srv.start()
+
+    local_emulator = get_kinect_emulator(config)
+    started_emulator_locally = not bool(getattr(local_emulator, "_running", False))
+    local_emulator.enabled = True
+    local_emulator.start()
+
+    psmove_bridge = get_psmove_bridge()
+    srv.start_psmove_streaming(shm=psmove_bridge)
+
+    set_high_resolution_timer(True)
+    set_realtime_process_qos(True)
+
+    overlay = TrackingOverlay(show_hud=True)
+    window_name = "Legacy PSCam Sensor — Phone Controller (PS Move)"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+    cv2.resizeWindow(window_name, 720, 480)
+    apply_window_icon(window_name)
+
+    canvas_w, canvas_h = 640, 480
+    dark_bg = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
+    for y in range(canvas_h):
+        r_val = int(14 + (y / canvas_h) * 8)
+        g_val = int(18 + (y / canvas_h) * 10)
+        b_val = int(26 + (y / canvas_h) * 14)
+        dark_bg[y, :] = (b_val, g_val, r_val)
+
+    session_logger = get_session_logger()
+    t_start = time.time()
+    samples_count = 0
+
+    try:
+        st0 = srv.get_status()
+        summary = f"Phone Controller ({st0.get('device_name', 'Smartphone')}, {st0.get('platform', 'mobile')}), PS Move ZCM2, Sens: {sens}x"
+        session_logger.map_active_controller(
+            controller_type="phone_ctrl",
+            name=f"Phone Controller ({st0.get('device_name', 'Smartphone')})",
+            details=summary,
+        )
+        session_logger.start_telemetry_tracking(
+            source="phone_ctrl",
+            song_name="DanceSession",
+            coach_id=0,
+            config_summary=summary,
+        )
+    except Exception:
+        pass
+
+    print("\n==========================================")
+    print("  STARTING PHONE CONTROLLER -> PS MOVE (ZCM2) SESSION")
+    print(f"  Sensitivity: {sens:.2f}x | Color/Rumble Sync: {sync_fb}")
+    print("==========================================\n")
+
+    try:
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+
+            st = srv.get_status()
+            ax, ay, az = srv.latest_accel_g
+            tot_g = math.sqrt(ax * ax + ay * ay + az * az)
+
+            emu_st = local_emulator.get_status()
+            if emu_st.get("psmove_hooked"):
+                game_lbl = emu_st.get("game_name") or "Just Dance"
+                psmove_status = f"Linked ({game_lbl})"
+                psmove_connected = True
+            elif emu_st.get("connected"):
+                psmove_status = "Game Hooked"
+                psmove_connected = False
+            else:
+                psmove_status = "Waiting for Game..."
+                psmove_connected = False
+
+            samples_count += 1
+            try:
+                session_logger.record_telemetry_sample(
+                    ts_ms=int(time.time() * 1000),
+                    source="phone_ctrl",
+                    song_name=None,
+                    coach_id=0,
+                    is_tracked=bool(st["connected"] and st["sensors_active"]),
+                    ax=ax,
+                    ay=ay,
+                    az=az,
+                    speed_mps=0.0,
+                    cam_fps=float(st["hz"]),
+                    game_feedback="",
+                )
+            except Exception:
+                pass
+
+            canvas = dark_bg.copy()
+            r_c, g_c, b_c = st.get("rgb", (0, 112, 209))
+            cv2.circle(canvas, (320, 175), 54, (b_c, g_c, r_c), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (320, 175), 56, (235, 240, 248), 2, cv2.LINE_AA)
+
+            conn_txt = (
+                f"{st['device_name']} ({st['hz']:.0f} Hz)"
+                if st["connected"] and st["sensors_active"]
+                else ("Phone Connected — Tap 'Enable Motion Sensors'" if st["connected"] else "Waiting for Phone (Scan QR Code)")
+            )
+            cv2.putText(canvas, "PHONE CONTROLLER (PS MOVE)", (155, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (240, 244, 250), 2, cv2.LINE_AA)
+            cv2.putText(canvas, conn_txt, (max(24, 320 - len(conn_txt) * 5), 275), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (140, 225, 165) if st["sensors_active"] else (110, 190, 255), 1, cv2.LINE_AA)
+            cv2.putText(canvas, f"Game Link: {psmove_status}  |  IMU: {tot_g:.2f} G", (120, 320), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (200, 212, 228), 1, cv2.LINE_AA)
+            cv2.putText(canvas, "Press [Q] or [ESC] to stop controller session", (150, 440), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (140, 154, 175), 1, cv2.LINE_AA)
+
+            cv2.imshow(window_name, canvas)
+            key = cv2.waitKey(16) & 0xFF
+            if key in (ord("q"), ord("Q"), 27):
+                break
+            if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    except Exception as e:
+        print(f"[ERROR] Exception in Phone Controller loop: {e}")
+    finally:
+        srv.stop_psmove_streaming()
+        psmove_bridge.write_inactive()
+        set_realtime_process_qos(False)
+        set_high_resolution_timer(False)
+        try:
+            dur = round(time.time() - t_start, 2)
+            session_logger.stop_telemetry_tracking({
+                "duration_s": dur,
+                "samples_count": samples_count,
+                "avg_hz": round(samples_count / max(1.0, dur), 1),
+            })
+        except Exception:
+            pass
+        if local_emulator is not None and started_emulator_locally:
+            local_emulator.stop()
+        _safe_destroy_window(window_name)
+        print("[INFO] Phone Controller session ended.")
         if on_close_callback:
             on_close_callback()
 
