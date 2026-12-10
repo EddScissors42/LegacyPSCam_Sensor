@@ -94,15 +94,18 @@ def buttons_dict_to_psmove_mask(
     buttons: Optional[Dict[str, bool]],
     trigger_analog: int = 0,
     include_menu_face_buttons: bool = False,
+    include_cross_and_select: bool = False,
 ) -> int:
     """
     Maps DualShock 4 buttons to PlayStation Move ZCM2 button bitmask.
-    By default (`include_menu_face_buttons=False`), emits only Move-specific motion
-    buttons so menu face buttons (Square/Circle/Cross/Triangle/Options/Share) are NOT
-    double-fired alongside the physical DualShock 4 in Legacy Lab (e.g., Square opening
-    and immediately closing the Friends drawer):
+    By default (`include_menu_face_buttons=False`, `include_cross_and_select=False`), emits only
+    Move-specific motion buttons so menu face buttons (Square/Circle/Cross/Triangle/Options/Share)
+    are NOT double-fired alongside the physical DualShock 4 in Legacy Lab:
       - R1                           -> Move (center button: pair/confirm PS Move)
       - R2 (or analog trigger >= 80) -> Trigger (T)
+    When `include_cross_and_select=True` (enabled automatically for Legacy 2018 / Legacy.exe):
+      - Cross (X)                    -> PS Move Cross
+      - Share                        -> PS Move Select
     When `include_menu_face_buttons=True`, maps all face/system buttons 1:1 as well.
     """
     b = buttons or {}
@@ -111,6 +114,11 @@ def buttons_dict_to_psmove_mask(
         mask |= PSMOVE_BTN_MOVE
     if b.get("r2") or int(trigger_analog) >= 80:
         mask |= PSMOVE_BTN_TRIGGER
+    if include_cross_and_select:
+        if b.get("cross"):
+            mask |= PSMOVE_BTN_CROSS
+        if b.get("share"):
+            mask |= PSMOVE_BTN_SELECT
     if include_menu_face_buttons:
         if b.get("share"):
             mask |= PSMOVE_BTN_SELECT

@@ -1026,6 +1026,9 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
             tot_g = math.sqrt(ax * ax + ay * ay + az * az)
 
             emu_st = local_emulator.get_status()
+            attached_game_name = str(emu_st.get("game_name") or "").strip().lower()
+            is_legacy_2018 = bool(attached_game_name) and ("lab" not in attached_game_name)
+            ds4.set_psmove_legacy2018_buttons(is_legacy_2018)
             if st.psmove_game_connected:
                 game_lbl = emu_st.get("game_name") or "Just Dance"
                 psmove_status = f"Linked ({game_lbl})"
@@ -1123,6 +1126,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     except Exception as e:
         print(f"[ERROR] Exception in DualShock 4 tracking loop: {e}")
     finally:
+        ds4.set_psmove_legacy2018_buttons(False)
         ds4.set_psmove_streaming(False)
         psmove_bridge.write_inactive()
         set_realtime_process_qos(False)

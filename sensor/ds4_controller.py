@@ -545,6 +545,7 @@ class DS4Controller:
         self.permissive_mode: bool = True
         self.sync_lightbar: bool = True
         self.psmove_grip: str = "vertical"
+        self.psmove_legacy2018_buttons: bool = False
         self._psmove_streaming: bool = False
 
         # State snapshot
@@ -565,6 +566,10 @@ class DS4Controller:
     @property
     def psmove_streaming(self) -> bool:
         return self._psmove_streaming
+
+    def set_psmove_legacy2018_buttons(self, enabled: bool) -> None:
+        """Enables Cross (X) and Select (Share) PS Move ZCM2 buttons exclusively for Legacy 2018."""
+        self.psmove_legacy2018_buttons = bool(enabled)
 
     def set_psmove_streaming(self, enabled: bool) -> None:
         """Enables or disables live DualShock 4 -> PlayStation Move ZCM2 shared memory streaming."""
@@ -1401,7 +1406,11 @@ class DS4Controller:
                     (gx_rad, gy_rad, gz_rad),
                     now,
                 )
-                btn_mask = buttons_dict_to_psmove_mask(curr_buttons, trigger_analog=trigger_val)
+                btn_mask = buttons_dict_to_psmove_mask(
+                    curr_buttons,
+                    trigger_analog=trigger_val,
+                    include_cross_and_select=self.psmove_legacy2018_buttons,
+                )
                 batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
                 # Publish at 200 Hz (2x oversampled vs LegacyMove's 100 Hz pacer) OR immediately
                 # on any button/trigger/battery edge for 0 ms input latency and lower seqlock contention.
