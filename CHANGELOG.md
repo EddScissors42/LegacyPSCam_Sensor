@@ -7,8 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## v0.13.x (Current Development Line)
 
-### DualShock 4 → PS Move (Legacy 2018 Cross & Select Support)
-- **Legacy 2018-Only `Cross (X)` & `Share (Select)` Mapping (`sensor/psmove_shared_memory.py`, `sensor/ds4_controller.py`, `sensor/tracking_session.py`):** Enabled `PSMOVE_BTN_CROSS` (`X`) and `PSMOVE_BTN_SELECT` (`Share`) in emulated PS Move ZCM2 reports automatically and exclusively when attached to **Just Dance Legacy 2018** (`Legacy.exe` / `JustDance.exe` / `Legacy_Offline.exe`, excluding `Legacy Lab`), while keeping menu/face buttons suppressed in **Legacy Lab** so physical DS4 inputs never double-fire.
+### DualShock 4 → PS Move (Legacy 2018 Full Face/Menu Buttons & UI Cleanup)
+- **Legacy 2018-Only Full Face & Menu Button Mapping (`sensor/psmove_shared_memory.py`, `sensor/ds4_controller.py`, `sensor/tracking_session.py`):** Enabled full PS Move ZCM2 face & menu button mapping (`Cross (X)/Move`, `Circle`, `Triangle`, `Square`, `Share (Select)`, `Options (Start)`, `PS`) automatically and exclusively when attached to **Just Dance Legacy 2018** (`Legacy.exe` / `JustDance.exe` / `Legacy_Offline.exe`, excluding `Legacy Lab`), while keeping menu/face buttons suppressed in **Legacy Lab** so physical DS4 inputs never double-fire.
+- **DualShock 4 UI Cleanup (`ui/pages/ds4_page.py`, `ui/mixins/ds4_handlers.py`):** Removed the **Dance Hand** (`Right Hand` / `Left Hand`) selector from the DualShock 4 settings page, leaving **Motion Sensitivity** as a full-width setting block.
 
 ### In-App Auto-Updater (Stable / Latest Only)
 - **Verified Auto-Update Engine (`sensor/auto_updater.py`, `sensor/update_checker.py`):** Extended `UpdateInfo` (strictly Stable/Latest via `/releases/latest`, rejecting drafts and pre-releases) with release notes and verified official download asset metadata (`LegacyPSCam.exe`, `LegacyPSCam-Portable-Windows.zip`, `SHA256SUMS.txt`). Added streaming SHA-256 verification, PE `MZ` header checks, Zip-Slip traversal protection, and atomic `.bak`-backed swap + auto-relaunch for both `--onefile` and `--onedir` portable builds (preserving `portable.txt`, `config.json`, `logs/`, and `Firmware/`), requesting UAC only for protected install folders.

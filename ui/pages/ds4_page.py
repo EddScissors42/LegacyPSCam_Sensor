@@ -200,38 +200,14 @@ class UIDS4PageMixin:
 
         ds4_info_layout.addWidget(block_ds4_dev)
 
-        # Block 2: Side-by-side Blocks for Tracked Hand & Sensitivity
-        row_settings = QHBoxLayout()
-        row_settings.setSpacing(10)
-
-        block_hand = SettingBlock(
-            "Dance Hand",
-            "Which hand holds the controller",
-            object_name="settingBlockDs4Hand",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            min_height=108,
-            parent=self.ds4_info_frame,
-        )
-        hand_layout = block_hand.content_layout
-
-        self.cb_ds4_hand = QComboBox(block_hand)
-        self.cb_ds4_hand.setFixedHeight(32)
-        self.cb_ds4_hand.addItem("Right Hand (Recommended)")
-        self.cb_ds4_hand.addItem("Left Hand")
-        current_hand = self.cfg.get("ds4_hand", "right").lower()
-        self.cb_ds4_hand.setCurrentIndex(0 if current_hand == "right" else 1)
-        self.cb_ds4_hand.currentIndexChanged.connect(self._on_ds4_hand_changed)
-        hand_layout.addWidget(self.cb_ds4_hand)
-        row_settings.addWidget(block_hand, stretch=1)
-
+        # Block 2: Motion Sensitivity
         block_sens = SettingBlock(
             "Motion Sensitivity",
             "How strongly your moves register",
             object_name="settingBlockDs4Sens",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            min_height=96,
             parent=self.ds4_info_frame,
         )
         sens_layout = block_sens.content_layout
@@ -250,9 +226,8 @@ class UIDS4PageMixin:
             self.cb_ds4_sens.setCurrentIndex(0)
         self.cb_ds4_sens.currentIndexChanged.connect(self._on_ds4_sens_changed)
         sens_layout.addWidget(self.cb_ds4_sens)
-        row_settings.addWidget(block_sens, stretch=1)
 
-        ds4_info_layout.addLayout(row_settings)
+        ds4_info_layout.addWidget(block_sens)
 
         # Block 3: Quick Action Buttons (Rumble, Reconnect)
         actions_row = QHBoxLayout()

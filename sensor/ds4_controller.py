@@ -1409,7 +1409,7 @@ class DS4Controller:
                 btn_mask = buttons_dict_to_psmove_mask(
                     curr_buttons,
                     trigger_analog=trigger_val,
-                    include_cross_and_select=self.psmove_legacy2018_buttons,
+                    include_menu_face_buttons=self.psmove_legacy2018_buttons,
                 )
                 batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
                 # Publish at 200 Hz (2x oversampled vs LegacyMove's 100 Hz pacer) OR immediately

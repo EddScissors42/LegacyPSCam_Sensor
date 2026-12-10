@@ -61,7 +61,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ### 2.4 DualShock 4 & Controles Compatíveis (`sensor/ds4_controller.py`)
 - Driver HID nativo (USB e Bluetooth, reports `0x01` e `0x11` com CRC-32) compatível com Sony DS4, controles licenciados (Hori, Nacon, Razer, Astro, Scuf) e réplicas/clones (ShanWan, DragonRise).
-- Pegada vertical ergonômica ("joinha") alinhada via rotação própria 3D `(move_x, move_y, move_z) = (+ds4_x, -ds4_z, +ds4_y)`, auto-calibração de zero-bias do giroscópio em repouso, travamento de escala IMU, alerta visual imediato de sensor IMU congelado (`0G`) e suporte automático exclusivo no **Legacy 2018** aos botões `X (Cross)` e `Share (Select)` no relatório PS Move ZCM2 (mantendo-os suprimidos no **Legacy Lab** para evitar duplo disparo com o controle físico).
+- Pegada vertical ergonômica ("joinha") alinhada via rotação própria 3D `(move_x, move_y, move_z) = (+ds4_x, -ds4_z, +ds4_y)`, auto-calibração de zero-bias do giroscópio em repouso, travamento de escala IMU, alerta visual imediato de sensor IMU congelado (`0G`) e suporte automático exclusivo no **Legacy 2018** aos botões completos de face e menu (`X`, `○`, `△`, `□`, `Share`, `Options`, `PS`) no relatório PS Move ZCM2 (mantendo-os suprimidos no **Legacy Lab** para evitar duplo disparo com o controle físico).
 
 ---
 

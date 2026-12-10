@@ -251,9 +251,12 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
         pose_worker.start()
         try:
             deadline = time.perf_counter() + 2.0
-            while pose_worker.total_frames < 3 and time.perf_counter() < deadline:
+            pkt = None
+            while time.perf_counter() < deadline:
+                pkt = pose_worker.get_latest_packet(-1)
+                if pkt is not None and pkt.seq >= 3:
+                    break
                 time.sleep(0.01)
-            pkt = pose_worker.get_latest_packet(-1)
             self.assertIsNotNone(pkt)
             self.assertEqual(pkt.seq, 3)
             self.assertIsNone(pose_worker.get_latest_packet(pkt.seq))

@@ -1,6 +1,6 @@
 """
 DualShock 4 & Logs Handlers Mixin for Legacy PSCam Sensor Qt 6 GUI.
-Encapsulates DualShock 4 rumble test, reconnect, permissive discovery, hand/sensitivity
+Encapsulates DualShock 4 rumble test, reconnect, permissive discovery, sensitivity
 settings, PlayStation Move Light Bar sync, and opening the diagnostic logs folder.
 """
 from __future__ import annotations
@@ -90,10 +90,6 @@ class UIDS4HandlersMixin:
         val = (state == Qt.CheckState.Checked.value or state == 2)
         self.controller.devices.set_ds4_permissive(val)
         self._update_ds4_ui_readout()
-
-    def _on_ds4_hand_changed(self, idx: int):
-        hand = "right" if idx == 0 else "left"
-        self.controller.devices.set_ds4_hand(hand)
 
     def _on_ds4_sens_changed(self, idx: int):
         sens_map = {0: 1.0, 1: 1.25, 2: 0.85}

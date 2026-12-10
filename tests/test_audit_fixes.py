@@ -1303,12 +1303,13 @@ class TestAuditRegressionFixes(unittest.TestCase):
             self.assertEqual(benches[0]["map_name"], "Rasputin_Gold")
             self.assertTrue(benches[0]["is_ready"])
 
-    def test_ds4_psmove_legacy2018_cross_and_select_only(self):
-        """Legacy 2018 PS Move mode maps DS4 Cross (X) and Share (Select) without double-firing in Legacy Lab."""
+    def test_ds4_psmove_legacy2018_full_face_and_menu_buttons(self):
+        """Legacy 2018 PS Move mode maps all DS4 face/menu buttons without double-firing in Legacy Lab."""
         from sensor.psmove_shared_memory import (
             PSMOVE_BTN_CIRCLE,
             PSMOVE_BTN_CROSS,
             PSMOVE_BTN_MOVE,
+            PSMOVE_BTN_PS,
             PSMOVE_BTN_SELECT,
             PSMOVE_BTN_SQUARE,
             PSMOVE_BTN_START,
@@ -1320,30 +1321,37 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
         sample = {
             "cross": True,
-            "share": True,
-            "square": True,
             "circle": True,
             "triangle": True,
+            "square": True,
+            "share": True,
             "options": True,
+            "ps": True,
             "r1": False,
             "r2": False,
         }
         # Default (Legacy Lab): face/menu buttons stay suppressed to prevent double-firing
         self.assertEqual(buttons_dict_to_psmove_mask(sample), 0)
-        self.assertEqual(buttons_dict_to_psmove_mask(sample, include_cross_and_select=False), 0)
+        self.assertEqual(buttons_dict_to_psmove_mask(sample, include_menu_face_buttons=False), 0)
 
-        # Legacy 2018 mode: strictly Cross (X) and Select (Share) are forwarded
-        mask_2018 = buttons_dict_to_psmove_mask(sample, include_cross_and_select=True)
-        self.assertEqual(mask_2018, PSMOVE_BTN_CROSS | PSMOVE_BTN_SELECT)
-        self.assertEqual(mask_2018 & (PSMOVE_BTN_MOVE | PSMOVE_BTN_TRIGGER | PSMOVE_BTN_SQUARE | PSMOVE_BTN_CIRCLE | PSMOVE_BTN_TRIANGLE | PSMOVE_BTN_START), 0)
-
-        # R1/R2 still combine cleanly with Cross+Share in Legacy 2018 mode
-        sample_with_r = dict(sample, r1=True, r2=True)
-        mask_all = buttons_dict_to_psmove_mask(sample_with_r, include_cross_and_select=True)
-        self.assertEqual(
-            mask_all,
-            PSMOVE_BTN_CROSS | PSMOVE_BTN_SELECT | PSMOVE_BTN_MOVE | PSMOVE_BTN_TRIGGER,
+        # Legacy 2018 mode: all face/menu buttons (Cross/Move, Circle, Triangle, Square, Share, Options, PS) are forwarded
+        mask_2018 = buttons_dict_to_psmove_mask(sample, include_menu_face_buttons=True)
+        expected_2018 = (
+            PSMOVE_BTN_CROSS
+            | PSMOVE_BTN_MOVE
+            | PSMOVE_BTN_CIRCLE
+            | PSMOVE_BTN_TRIANGLE
+            | PSMOVE_BTN_SQUARE
+            | PSMOVE_BTN_SELECT
+            | PSMOVE_BTN_START
+            | PSMOVE_BTN_PS
         )
+        self.assertEqual(mask_2018, expected_2018)
+
+        # R1/R2 still combine cleanly in Legacy 2018 mode
+        sample_with_r = dict(sample, r1=True, r2=True)
+        mask_all = buttons_dict_to_psmove_mask(sample_with_r, include_menu_face_buttons=True)
+        self.assertEqual(mask_all, expected_2018 | PSMOVE_BTN_TRIGGER)
 
         # DS4Controller toggle defaults to False and updates cleanly
         ctrl = DS4Controller()
