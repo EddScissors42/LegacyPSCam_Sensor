@@ -62,14 +62,14 @@ O **Legacy PSCam Sensor** conecta-se ao Just Dance PC automaticamente através d
    - **Just Dance Legacy Lab / Legacy Lab Offline (64-bit):** `Legacy Lab.exe` ou `LegacyLab_Offline.exe`
 3. O daemon `KinectEmulatorDaemon` detecta a instância do jogo aberta e injeta na memória RAM:
    - **Sensor Corporal (Kinect v2 / Durango):** `tools/Legacy20.dll` (32-bit para `Legacy.exe`) ou `tools/Legacy20_x64.dll` (64-bit para `Legacy Lab.exe` / `LegacyLab_Offline.exe`), mantendo qualquer DLL original no disco 100% intacta.
-   - **Controle de Movimento (PlayStation Move ZCM2):** `tools/LegacyMove.dll` (32-bit) ou `tools/LegacyMove_x64.dll` (64-bit), permanecendo 100% invisível ao jogo quando você joga pela câmera e ativando instantaneamente um PS Move nativo ao iniciar o modo **DualShock 4**.
+   - **Controle de Movimento (PlayStation Move ZCM2):** `tools/LegacyMove.dll` (32-bit) ou `tools/LegacyMove_x64.dll` (64-bit), permanecendo 100% invisível ao jogo quando você joga pela câmera e ativando instantaneamente um PS Move nativo ao iniciar o modo **DualShock 4** ou **Phone Controller**.
 
 ---
 
 ## 4. Executando a Aplicação
 
 Escolha o formato que preferir na página de Releases:
-- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil com Splash Screen instantâneo (`"Hold on... and warm up!"`) e modelos de IA **Lite** e **Full** embutidos offline.
+- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil com Splash Screen instantâneo (`"Hold on... and warm up!"`) e o modelo de IA **Full AI** (`pose_landmarker_full.task`) embutido offline.
 - **Pasta Portátil Rápida (`LegacyPSCam-Portable-Windows.zip` — `--onedir`):** Extraia uma única vez em qualquer pasta e abra `LegacyPSCam.exe` em menos de 1 segundo (sem re-extração em `%TEMP%`).
 
 Você também pode executar diretamente via Python com `python main.py`:
@@ -77,8 +77,8 @@ Você também pode executar diretamente via Python com `python main.py`:
 LegacyPSCam.exe
 ```
 
-- Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue) sem janela de console/terminal.
-- Permite alternar na barra lateral entre **PlayStation®Camera**, **Standard Webcam**, **DualShock 4** e **Phone Camera (Wi-Fi WebApp)**.
+- Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue, com Dark Mode ao vivo em *Experimental*) sem janela de console/terminal.
+- Permite alternar na barra lateral entre **PlayStation®Camera**, **Standard Webcam**, **DualShock 4**, **Phone Camera (Wi-Fi WebApp)** e **Phone Controller (iOS / Android Motion)**.
 - Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), modo de jogadores (**1 Player** ou **2 Players [Experimental]**) e preset de qualidade (**Performance**, **Balanced [RECOMMENDED]**, **High** ou **Custom**).
 - Clique em **`START TRACKING`** para iniciar a captura.
 
@@ -89,9 +89,10 @@ Você também pode iniciar via terminal passando parâmetros específicos:
 # Verificar versão instalada
 python main.py --version
 
-# Iniciar GUI forçando o modo PS4 Camera ou uma webcam específica
+# Iniciar GUI forçando o modo PS4 Camera, uma webcam específica ou Phone Controller
 python main.py --mode pscam
 python main.py --mode webcam --camera 0
+python main.py --mode phone_ctrl
 
 # Iniciar diretamente em modo portátil (armazena config.json e logs/ na pasta do app)
 python main.py --portable --start --mode pscam
@@ -99,19 +100,16 @@ python main.py --portable --start --mode pscam
 
 ---
 
-## 5. Permissões de Usuário e Inicialização do Driver (Sem Modo Administrador)
+## 5. Pareamento do Phone Controller (iOS / Android Motion → PS Move ZCM2)
 
-Por padrão, o executável do driver PSCam4Win (`PSCam4WinTray.exe`) possui uma flag interna em seu manifesto exigindo privilégios de Administrador. Se o **Legacy PSCam Sensor** for aberto como usuário padrão (sem "Executar como Administrador"), o Windows anteriormente retornava o erro `[WinError 740] A operação solicitada requer elevação`.
+Para transformar qualquer smartphone **iPhone (Safari)** ou **Android (Chrome)** em um controle de movimento 6-eixos sem instalar aplicativo:
 
-### Soluções e Workarounds Nativos:
-1. **Camada de Compatibilidade Automática (`RunAsInvoker` — Padrão do Sensor):**
-   - O código do Legacy PSCam injeta automaticamente `__COMPAT_LAYER = 'RunAsInvoker'` ao disparar o driver. O Windows ignora a exigência de elevação do manifesto e inicializa o PSCam4Win com as credenciais do seu usuário normal, **sem necessidade de rodar o Legacy PSCam como administrador e sem janelas do UAC**.
-2. **Fallback com ShellExecute (`runas`):**
-   - Se o sistema bloquear a injeção de compatibilidade por diretiva, o sensor recorre à API `ShellExecuteW("runas")`, que solicita a confirmação do UAC **exclusivamente para o driver**, mantendo o Legacy PSCam sem privilégios elevados.
-3. **Workaround Silencioso (Agendador de Tarefas do Windows):**
-   - Para inicialização 100% silenciosa com privilégios elevados permanentes, você pode criar uma tarefa no Agendador do Windows com o nome `PSCam4Win` marcada com *"Executar com privilégios mais altos"*. Qualquer processo pode acioná-la via `schtasks /run /tn "PSCam4Win"`.
-4. **Iniciar com o Windows (Recomendado):**
-   - Configure o PSCam4Win para iniciar junto com o Windows (na pasta `shell:startup` ou Registro de inicialização). Dessa forma, o driver já estará pronto na bandeja do sistema sempre que você abrir o Legacy PSCam Sensor.
+1. Conecte o celular na **mesma rede Wi-Fi local** do PC (desative dados móveis e VPNs).
+2. Na barra lateral do **Legacy PSCam Sensor**, selecione **Phone Controller**.
+3. Caso necessário, selecione o adaptador Wi-Fi/Ethernet correto no seletor de IP e clique em **`Allow Firewall`** (cria a regra de entrada TCP na porta `8444` sob `"Legacy PSCam Sensor (Phone Controller)"`).
+4. Escaneie o QR Code com o celular, aceite o certificado HTTPS local e toque em **`Enable Motion Sensors`** (necessário no iOS Safari para liberar acelerômetro e giroscópio).
+5. Clique em **`START PHONE CONTROLLER`** no PC e selecione **Motion Controller / PlayStation Move** no Just Dance PC!
+   - A página web exibe botões virtuais do PS Move, **Dance Lock** (bloqueio de toques acidentais durante a música), cor ao vivo da esfera do jogador e vibração háptica no Android.
 
 ---
 

@@ -27,26 +27,27 @@ All non-essential overhead has been removed while perfecting the core components
 | Silhouette & Neon Contour | Real-time anatomical segmentation mask rendering player shadow and feeding Just Dance PC. | Implemented |
 | Image & Depth Bridge (JMI1 & JMI2) | `Local\LegacyWebcamKinectImage` buffer (1.3 MB) streaming BGRA frame and player mask to the game. | Implemented |
 | PlayStation 4 Camera Native WinUSB Backend | Direct user-space WinUSB driver (`sensor/ps4_backend/`), integrated 1-click **Install / Repair PlayStation Camera Driver** UI flow (`pnputil` + `wdi-simple` + on-demand official Zadig/libwdi helper), automatic OV580 firmware upload, 1280x800 @ 60 FPS isochronous capture, and eye selection. | Implemented |
-| Multi-Core Async Pipeline (4 Threads) | Decoupled `LatestFrameCamera` → `AsyncPoseWorker` → `AsyncBridgeImageWorker` + Main OpenCV preview (`sensor/async_pipeline.py`), lock-isolated `KinectBridge` (`write_pose_only` <0.1 ms vs `write_image_only` 1.3 MB), adaptive OpenCV thread scaling, and event-driven webcam capture with MSMF→DSHOW fallback & USB stall recovery. | Implemented |
+| Multi-Core Async Pipeline (4 Threads) | Decoupled `LatestFrameCamera` → `AsyncPoseWorker` → `AsyncBridgeImageWorker` + Main OpenCV preview (`skalitz/engine/async_pipeline.py`), lock-isolated `KinectBridge` (`write_pose_only` <0.1 ms vs `write_image_only` 1.3 MB), adaptive OpenCV thread scaling, and event-driven webcam capture with MSMF→DSHOW fallback & USB stall recovery. | Implemented |
 | Real-time Hotplug Detection | Instant PnP Win32 connection/disconnection polling (< 3ms) without freezing the UI. | Implemented |
 | Hand Anchor & Palm Center Filter | Palm-center (`INDEX + PINKY`) synthesis, forearm vector extrapolation, and anatomical stretch/fold guards preventing distorted hand vectors during rapid routines. | Implemented |
 | Dynamic Anti-Jitter EMA (Decoupled XY/Z) | Velocity-dependent `dt`-compensated smoothing with decoupled XY/Z damping, calm stationary extremities, instant swing response, and single-frame glitch suppression. | Implemented |
 | Multi-Tier Auto-Height & Vertical Bounce Tracking | Automatic height calibration with progressive upright scale refinement, independent per-leg synthesis, and `CameraSpaceYTracker` for squats, bounces, and jumps. | Implemented |
 | Modern Device Status Cards | Visual connection badges (supersampled error 'X', warning, and success checks) with diagnostic status and integrated action buttons matching the console-inspired sidebar style. | Implemented |
 | 6-Player Coach Selection Support | Expanded lateral tracking range allowing selection of all dancer slots (Slots 1 to 6). | Implemented |
-| 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`sensor/player_slot.py`). | Implemented |
+| 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 1680B + `JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
 | Dark Mode & Relocated Experimental Page | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Experimental view launched from the sidebar. | Implemented |
 | GPU Camera Assist (5th Thread — Experimental) | Lightweight asynchronous OpenCL background thread (`AsyncGPUCameraWorker`) running in parallel with CPU pose tracking to prepare `640x480 BGRA` IPC frames with iGPU Eco Cap (`30 Hz` iGPU / `60 Hz` dGPU), Contention Guard (`15 Hz` backoff), DirectML-ready `GPUPoseBackend` protocol, and `[GPU-AUX]` telemetry. | Experimental |
 | Camera Orientation Control | Real-time 0°, 90°, 180°, and 270° rotation block supporting inverted or sideways camera mounts. | Implemented |
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
-| PlayStation Move Emulator (Native ZCM2 for DS4) | Emulates a native PlayStation Move (`VID 0x054C / PID 0x0C5E`) in game memory (`LegacyMove.dll` / `LegacyMove_x64.dll`) driven by the DualShock 4 6-axis IMU (vertical thumbs-up grip) with live sphere RGB Light Bar & rumble sync. | Implemented |
+| PlayStation Move Emulator (Native ZCM2 for DS4 & Phone Controller) | Emulates a native PlayStation Move (`VID 0x054C / PID 0x0C5E`) in game memory (`LegacyMove.dll` / `LegacyMove_x64.dll`) driven by either a DualShock 4 or a Phone Controller (6-axis IMU) with live sphere RGB & rumble sync. | Implemented |
 | DualShock 4 & Clones (Level A) | Native Bluetooth/USB HID driver supporting official DS4, licensed pads (Hori, Nacon, Razer, Astro, Scuf) and clone chips (ShanWan, DragonRise) with automatic IMU frozen (0G) diagnostic and resting gyro zero-bias calibration. | Implemented |
 | Emulate Kinect v2 & PS Move (Zero-File-Replacement) | Emulates Kinect v2 / Durango (`Legacy20.dll` x86 / `Legacy20_x64.dll` x64) and PlayStation Move (`LegacyMove*.dll`) directly in 32-bit and 64-bit game memory via process detection; keeps all game files on disk intact. | Implemented |
 | High-Resolution Windows Timer (1ms) | Python timer synchronization ensuring QPC 30.000 Hz pacing in `Legacy20*.dll` delivers rock-solid 30 FPS. | Implemented |
 | Person Lock-In Subsystem | Modular tracking lock combining 3D/2D inertial coasting, HSV torso color identity signature, and ROI attenuation. | Implemented |
 | High-Speed Stereo Luminance | Direct monochrome extraction and zero-cost rectification achieving rock-solid 60 FPS on PS4 Camera. | Implemented |
 | Phone Camera via Wi-Fi WebApp | Use any iOS or Android phone as camera via QR code & local HTTPS without app installation. Sidebar card located below DualShock 4 with crisp `device_phone.svg` vector rendering. | Implemented |
+| Phone Controller via Wi-Fi WebApp | Use any iOS (Safari) or Android (Chrome) smartphone as a 6-axis motion controller via QR code & local HTTPS/WSS (`sensor/phone_controller.py`) feeding the native PlayStation Move ZCM2 emulator. | Implemented |
 
 ---
 
@@ -67,7 +68,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (see version.py)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # Modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater)
+├── tests/                      # 14 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -88,7 +89,9 @@ LegacyPSCam_Sensor/
 │   │   ├── player_slot.py      # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
 │   │   ├── async_pipeline.py   # Multi-core 4/5-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # Experimental GPU Camera Assist (OpenCL UMat, Eco Cap, Contention Guard & GPUPoseBackend hook)
-│   ├── kinematics/             # Metric calibration, arm surgery, body proportions & kinematic filters
+│   ├── kinematics/             # Metric calibration, arm surgery, arm guards, body proportions & kinematic filters
+│   │   ├── landmarks.py        # Canonical MediaPipe 33-landmark indices, KINECT_CONNECTIONS & avg/lerp helpers
+│   │   ├── arm_guards.py       # Torso frame, 360° spin continuity, entanglement, rear-occlusion & spike guards mixin
 │   │   ├── pose_filters.py     # HandAnchorFilter & dt-compensated AdaptiveSmoother
 │   │   ├── calibration.py      # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker & SlotSnap
 │   │   ├── arm_surgery.py      # Post-detection arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)
@@ -128,16 +131,16 @@ LegacyPSCam_Sensor/
 ├── ui/                         # User Interface package
 │   ├── controllers/            # Decoupled MVP controllers (App, Camera, Device, Session)
 │   ├── gui_qt.py               # Lean PlayStation-themed Qt 6 window shell (signals, layout shell, pixmaps, lifecycle)
-│   ├── pages/                  # Declarative Qt 6 page builders package (video, tracking, experimental, ds4)
+│   ├── pages/                  # Declarative Qt 6 page builders package (video, tracking, ds4, phone_ctrl, experimental)
 │   ├── styles.py               # Centralized QSS stylesheet builder
-│   ├── mixins/                 # Modular Qt 6 event/readout mixins (device_readout, camera, phone, ds4, tracking)
+│   ├── mixins/                 # 6 modular Qt 6 event/readout mixins (device_readout, camera, phone, phone_ctrl, ds4, tracking)
 │   ├── widgets.py              # Reusable Qt 6 widgets (SlidingStackedWidget, DeviceNavCard, CalibPresetCard, SettingBlock)
 │   ├── theme.py                # Palette, fonts, and calibration presets
 │   └── icons.py                # Supersampled icons, SVGs, and status badges
 ├── assets/                     # Visual assets and media
 │   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
-│   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera WebApp
+│   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera & Phone Controller WebApps (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
 ├── models/                     # Pre-trained neural network models (bundled offline)
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full AI model (bundled offline)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs
@@ -161,4 +164,4 @@ LegacyPSCam_Sensor/
 2. Automatic In-Memory Kinect Emulation:
    The built-in in-memory Kinect emulator starts automatically on boot and streams poses/silhouettes via the Shared Memory IPC Bridge (zero game file replacement).
 3. Select Device & Start Tracking:
-   Choose PlayStation 4 Camera (built-in Stereo Vision active by default), Standard Webcam, Phone Camera (QR Code), or DualShock 4, click **START TRACKING**, and launch Just Dance PC.
+   Choose PlayStation 4 Camera (built-in Stereo Vision active by default), Standard Webcam, Phone Camera (QR Code), DualShock 4, or Phone Controller (QR Code), click **START TRACKING**, and launch Just Dance PC.

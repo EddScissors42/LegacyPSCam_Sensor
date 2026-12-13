@@ -24,17 +24,18 @@ O projeto segue estritamente as convenções padrão do ecossistema Python (PEP 
 O projeto adota uma convenção estrita de versionamento semântico pragmático centralizada em `version.py`:
 
 ```python
-__version__ = "0.12.1"
+__version__ = "0.14.0"
 STAGE = "Alpha"
 VERSION_STRING = f"v{__version__} ({STAGE})"
-WINDOW_TITLE = f"Legacy PSCam Sensor {VERSION_STRING}"
+APP_NAME = "Legacy PSCam Sensor"
+WINDOW_TITLE = f"{APP_NAME} {VERSION_STRING}"
 ```
 
 ### Regras de Versionamento e Release:
-1. **Mudanças Pequenas (Bugfixes, ajustes de UI, novos assets/ícones):** Altere estritamente o **terceiro dígito** (`0.12.0` ➔ `0.12.1`).
-2. **Grandes Mudanças / Refatorações Significativas:** Altere o **segundo dígito** (`0.12.x` ➔ `0.13.0`).
+1. **Mudanças Pequenas (Bugfixes, ajustes de UI, novos assets/ícones):** Altere estritamente o **terceiro dígito** (`0.14.0` ➔ `0.14.1`).
+2. **Grandes Mudanças / Refatorações Significativas:** Altere o **segundo dígito** (`0.14.x` ➔ `0.15.0`).
 3. **Altera-se apenas ao preparar release:** Alterações em `version.py` e criação de tags `vX.Y.Z` são feitas somente ao preparar uma release explícita.
-4. **Título da Janela e Rodapé:** O título da janela principal (Qt 6) exibe o número da versão acompanhado do estágio (ex.: `"Legacy PSCam Sensor v0.12.1 (Alpha)"`).
+4. **Título da Janela e Rodapé:** O título da janela principal (Qt 6) exibe o número da versão acompanhado do estágio (ex.: `"Legacy PSCam Sensor v0.14.0 (Alpha)"`).
 
 ---
 
@@ -73,10 +74,12 @@ if target_fps >= 50 and not is_pscam:
 O arquivo mapeado `Local\LegacyWebcamKinectPose` deve ter exatamente **344 bytes** e o protocolo seqlock deve alternar entre ímpar durante escrita e par ao finalizar.
 
 ### 5. Desacoplamento Estrito entre UI e Backend (Padrão MVP / Controllers)
-Toda lógica de hardware (câmeras, DirectShow, WinUSB), rede (servidores HTTPS/WSS Phone Camera), dispositivos (DualShock 4 HID e ponte IPC PlayStation Move) e ciclo de vida de sessões de tracking DEVE residir exclusivamente nos controladores em `ui/controllers/` (`CameraController`, `DeviceController`, `SessionController`, unificados por `SensorAppController`). A classe `LegacySensorQtGUI` em `ui/gui_qt.py` deve atuar puramente como camada View de apresentação visual, delegando operações para `self.controller` e reagindo a sinais Qt thread-safe.
+Toda lógica de hardware (câmeras, DirectShow, WinUSB), rede (servidores HTTPS/WSS Phone Camera e Phone Controller), dispositivos (DualShock 4 HID e ponte IPC PlayStation Move) e ciclo de vida de sessões de tracking DEVE residir exclusivamente nos controladores em `ui/controllers/` (`CameraController`, `DeviceController`, `SessionController`, unificados por `SensorAppController`). A classe `LegacySensorQtGUI` em `ui/gui_qt.py` deve atuar puramente como camada View de apresentação visual, delegando operações para `self.controller` e reagindo a sinais Qt thread-safe.
 
-### 6. Templates Estáticos WebApp, Rastreabilidade de Exceções e Dependências Limitadas
-- **Templates HTML5 Externos:** Os templates HTML/CSS/JS do Phone Camera WebApp residem em `assets/webapp/` (`mobile_webapp.html` e `expired_session.html`) e são carregados dinamicamente por `load_webapp_html()` em `sensor/phone_camera.py`, evitando strings HTML/JS gigantes hardcoded no código Python.
+### 6. Templates Estáticos WebApp, Rastreabilidade de Exceções, Lint Ruff e Dependências Limitadas
+- **Templates HTML5 Externos:** Os templates HTML/CSS/JS dos WebApps residem em `assets/webapp/` (`mobile_webapp.html`, `phone_controller.html` e `expired_session.html`) e são carregados dinamicamente por `sensor/phone_camera.py` e `sensor/phone_controller.py`, evitando strings HTML/JS gigantes hardcoded no código Python.
+- **Análise Estática (`pyproject.toml` / Ruff):** O projeto impõe `select = ["E9", "F", "B"]` (erros de sintaxe, Pyflakes e flake8-bugbear) com **0 erros** em `main.py`, `version.py`, `test_suite.py`, `sensor/`, `ui/`, `skalitz/`, `pose_backends/` e `tests/`.
+- **Isolamento do Skalitz Tracking Engine (`tests/test_skalitz_isolation.py`):** O pacote `skalitz/` não pode importar `mediapipe`, `PySide6`, `ui`, `sensor` ou `ctypes.windll`. Todo acesso ao MediaPipe fica confinado em `pose_backends/mediapipe/`.
 - **Logging Estruturado com Throttling:** Em loops de alta frequência (30/60 FPS, captura de câmera, decodificação JPEG/FrameBus e sessões WebSocket), evite `except Exception: pass` silencioso; utilize `get_session_logger().log_throttled(key, level, category, message)` para registrar falhas em `session.log` sem inundar o disco.
 - **Limites de Versão no `requirements.txt`:** Todas as dependências externas possuem limites inferiores e superiores (`>=X.Y.Z,<MAJOR`) para prevenir quebras por atualizações major incompatíveis.
 - **Blindagem Anti-Falso-Positivo (Emulador Kinect & PyInstaller):** O patch da IAT em `sensor/kinect_emulator.py` deve usar exclusivamente `PAGE_READWRITE` (`0x04`) e permissões mínimas `PROCESS_INJECT_ACCESS` (nunca `PAGE_EXECUTE_READWRITE` ou `PROCESS_ALL_ACCESS`), e o `legacy_pscam_sensor.spec` deve embutir metadados PE oficiais via `VSVersionInfo`.
@@ -97,29 +100,29 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os 14 módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`, `test_priority3_contracts.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|
-| `test_project_structure` | `sensor/`, `ui/`, `assets/` | Integridade da estrutura modular, interface Qt 6 (`LegacySensorQtGUI`, `UIPagesMixin`), `launch_app`, assets e instanciação offscreen Qt6. |
+| `test_project_structure` | `skalitz/`, `pose_backends/`, `sensor/`, `ui/`, `assets/` | Integridade da estrutura modular, interface Qt 6 (`LegacySensorQtGUI`, `UIPagesMixin`), `launch_app`, assets e instanciação offscreen Qt6. |
 | `test_config` | `sensor/config_manager.py` | Leitura, escrita, persistência e parsing de presets de resolução/FPS. |
 | `test_shared_memory` | `sensor/kinect_shared_memory.py` | Tamanho exato de 344 bytes (`JDP1`), 664 bytes (`JDP2`) e 1.680 bytes (`JDB2`), paridade seqlock, máscara `JMI1`/`JMI2`, isolamento por `tagname` customizado e verificação PE32/PE32+ + export exato `GetDefaultKinectSensor` de `Legacy20.dll` e `Legacy20_x64.dll`. |
-| `test_hand_anchor` | `sensor/pose_filters.py` | Extrapolação correta do antebraço em 3D/2D e guarda anatômica contra estiramento excessivo e dobramento invertido do punho. |
-| `test_adaptive_smoother` | `sensor/pose_filters.py` | Filtro One-Euro 3D contínuo em tempo com derivada filtrada desacoplada XY/Z, raio de histerese suave em repouso (`15 mm XY / 20 mm Z`), guarda dedicado contra Z-flips monoculares de 1 frame (`2,35 m/s`), anti-whiplash, limitador físico de aceleração de saída para `Legacy Lab` (`CurrentEnergyFactor`), supressão >60% de jitter alternado `±2.5 cm` a 22 FPS, rampa lenta contínua `0.30 m/s` sem inversões/pulsações, resposta instantânea em golpes rápidos, proteção contra saltos >35 cm, One-Euro 1D no `CameraSpaceXTracker` e invariância exata de constante de tempo em 30/60/120 FPS. |
-| `test_calibrator` | `sensor/pose_filters.py` | Validação de eixos do Kinect nos 3 tiers, refinamento progressivo de escala ereta, ausência de *Z-popping* estéreo por membro, `apply_slot_snap` $C^0$-contínuo e `CameraSpaceYTracker` (agachamentos/saltos). |
-| `test_pose_tracker` | `sensor/pose_tracker.py` & `body_mask.py` | Rajada de frames com intervalo < 1ms sem disparar exceção de timestamp, máscara anatômica 320x240 e cache `%APPDATA%` de modelos. |
-| `test_overlay` | `sensor/tracking_overlay.py` | Renderização do HUD, silhueta ROI e esqueleto sem falhas numpy. |
+| `test_hand_anchor` | `skalitz/kinematics/pose_filters.py` | Extrapolação correta do antebraço em 3D/2D e guarda anatômica contra estiramento excessivo e dobramento invertido do punho. |
+| `test_adaptive_smoother` | `skalitz/kinematics/pose_filters.py` & `arm_guards.py` | Filtro One-Euro 3D contínuo em tempo com derivada filtrada desacoplada XY/Z, raio de histerese suave em repouso (`15 mm XY / 20 mm Z`), guarda dedicado contra Z-flips monoculares de 1 frame (`2,35 m/s`), anti-whiplash, limitador físico de aceleração de saída para `Legacy Lab` (`CurrentEnergyFactor`), supressão >60% de jitter alternado `±2.5 cm` a 22 FPS, rampa lenta contínua `0.30 m/s` sem inversões/pulsações, resposta instantânea em golpes rápidos, proteção contra saltos >35 cm, One-Euro 1D no `CameraSpaceXTracker` e invariância exata de constante de tempo em 30/60/120 FPS. |
+| `test_calibrator` | `skalitz/kinematics/calibration.py` | Validação de eixos do Kinect nos 3 tiers, refinamento progressivo de escala ereta, ausência de *Z-popping* estéreo por membro, `apply_slot_snap` $C^0$-contínuo e `CameraSpaceYTracker` (agachamentos/saltos). |
+| `test_pose_tracker` | `skalitz/engine/tracker.py`, `pose_backends/mediapipe/` & `skalitz/vision/body_mask.py` | Rajada de frames com intervalo < 1ms sem disparar exceção de timestamp, máscara anatômica 320x240 e cache `%APPDATA%` de modelos. |
+| `test_overlay` | `skalitz/overlay.py` | Renderização do HUD, silhueta ROI e esqueleto sem falhas numpy. |
 | `test_camera_manager` | `sensor/camera_manager.py`, `camera_win32.py`, `framebus_reader.py` & `camera_capture.py` | Snapshot PnP ultrarrápido (< 3ms via `cfgmgr32.dll`), máquina de estados da PS4 Camera, enumeração OpenCV/SetupAPI, leitor `FrameBusReader`, detecção rápida de quadro preto e auto-crop de stereo Side-by-Side. |
 | `test_telemetry_and_adaptive_benchmark` | `sensor/telemetry_benchmark.py` & `sensor/psmove_shared_memory.py` | Correlação cruzada de telemetria CSV, contrato binário `Local\LegacyPSMoveState` (`PSM1` 128B), rotação 3D da pegada vertical ("joinha"), relatório ZCM2 de 49 bytes, bitmask de botões anti-duplo-clique (`R1 = Move`, `R2 = Trigger` sem duplicar botões faciais de menu no DS4 físico), retorno RGB/rumble e integridade binária PE32/PE32+ de `LegacyMove.dll` / `LegacyMove_x64.dll`. |
 | `test_ps4_native_backend` | `sensor/ps4_backend/` | Verificação de pacote INF, validação SHA-1/SHA-256 do firmware OV580, depacketizer UVC, demultiplexação independente dos dois sensores (Olho Direito e Esquerdo) e captura ao vivo em hardware físico a 60 FPS. |
-| `test_stereo_vision_engine` | `sensor/stereo_matcher.py` | Calibração de fábrica rígida ($B=85.2\text{ mm}$), sinal correto de `stereoRectify`, triangulação sub-pixel `PyrLK` (curta ~1m em 1280x800 e longa >3.2m no olho direito) + auto-calibração vertical epipolar, máscara de profundidade densa (320x240) e integração com `SkeletonCalibrator`. |
+| `test_stereo_vision_engine` | `skalitz/vision/stereo_matcher.py` | Calibração de fábrica rígida ($B=85.2\text{ mm}$), sinal correto de `stereoRectify`, triangulação sub-pixel `PyrLK` (curta ~1m em 1280x800 e longa >3.2m no olho direito) + auto-calibração vertical epipolar, máscara de profundidade densa (320x240) e integração com `SkeletonCalibrator`. |
 | `test_ds4_controller` | `sensor/ds4_controller.py` | Identificação de VID/PID oficiais e clones (ShanWan, DragonRise), filtro permissivo, pontuação de interface HID, CRC-32 de Output Report `0x11`, gatilho analógico `R2`, streaming PS Move (`set_psmove_streaming`), sincronia Light Bar/rumble, travamento de escala IMU em repouso e trava permanente de offset IMU contra queda livre 0G no Report `0x11` (coberto também em `tests/test_tracking_math.py`). |
 | `test_kinect_emulator` | `sensor/kinect_emulator.py` & `tools/Legacy20*.dll` | Ciclo de vida do daemon em segundo plano para Just Dance Legacy 2018 (32-bit) e Legacy Lab / Legacy Lab Offline (64-bit), match exato de executável (anti-substring), validação PE32/PE32+, integridade binária de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`, pipeline COM Durango ao vivo + pacer QPC 30.000 Hz, chave `psmove_hooked` e roteamento de callbacks de status. |
 | `test_session_logger` | `sensor/session_logger.py` | Rotação/limpeza automática de sessão anterior, diagnóstico de sistema (SO, CPU, RAM), mapeamento de controles, streaming CSV assíncrono com escaping `csv.writer`, drenagem sem perda de linhas e restauração de exception hooks. |
-| `test_person_lock_subsystem` | `sensor/person_lock.py`, `player_reid.py`, `player_slot.py` & `pose_filters.py` | Predição inercial em micro-quedas (coasting 3D/2D + translação de máscara + LERP de reentrada), trava de identidade por histograma HSV do tronco e continuidade espacial, gate multi-camada anti-objetos na aquisição em sala vazia (cabeça/escala + segmentação neural do tronco + confirmação temporal de 4 frames), estabilidade de `Head.z` no `SkeletonCalibrator` e chaves modulares de bypass. |
-| `test_arm_raise_gesture` | `sensor/gesture_detector.py` | Máquina de estados do gesto de braço levantado (`[ENTER]`), progresso percentual, disparo e cooldown. |
+| `test_person_lock_subsystem` | `skalitz/vision/person_lock.py`, `player_reid.py`, `skalitz/engine/player_slot.py` & `skalitz/kinematics/pose_filters.py` | Predição inercial em micro-quedas (coasting 3D/2D + translação de máscara + LERP de reentrada), trava de identidade por histograma HSV do tronco e continuidade espacial, gate multi-camada anti-objetos na aquisição em sala vazia (cabeça/escala + segmentação neural do tronco + confirmação temporal de 4 frames), estabilidade de `Head.z` no `SkeletonCalibrator` e chaves modulares de bypass. |
+| `test_arm_raise_gesture` | `skalitz/vision/gesture_detector.py` & `sensor/gesture_win32.py` | Máquina de estados do gesto de braço levantado (`[ENTER]`), progresso percentual, disparo e cooldown. |
 | `test_phone_camera_webapp` | `sensor/phone_camera.py` & `tls_manager.py` | Gerador QR Code ISO/IEC 18004 puro em Python, chave RSA-2048 única por instalação + certificado TLS X.509v3 (`TLSv1.2+`, 365 dias), ranking inteligente de interfaces LAN, diagnóstico de Windows Firewall, autenticação de token, fragmentação WebSocket RFC 6455, resiliência a JSON malformado, streaming JPEG, Cool Mode térmico Android e Standby Frio. |
-| `test_multi_player_tracking` | `sensor/player_slot.py`, `player_reid.py` & `pose_tracker.py` | Rastreamento de 2 jogadores (2P Duo), contrato binário `JDP2` (664B) e `JMI2` (máscara indexada 1 e 2), singleton `get_kinect_bridge()`, memória de identidade anti-swap em valsas/cruzamentos, gesto `[ENTER]` de P2, cores P1 Azul / P2 Laranja Claro e controles 2P na UI Qt 6. |
+| `test_multi_player_tracking` | `skalitz/engine/player_slot.py`, `skalitz/vision/player_reid.py` & `skalitz/engine/tracker.py` | Rastreamento de 2 jogadores (2P Duo), contrato binário `JDP2` (664B) e `JMI2` (máscara indexada 1 e 2), singleton `get_kinect_bridge()`, memória de identidade anti-swap em valsas/cruzamentos, gesto `[ENTER]` de P2, cores P1 Azul / P2 Laranja Claro e controles 2P na UI Qt 6. |
 
 ### Adicionando Novos Testes
 Para testes unitários focados em módulos específicos, adicione casos `unittest.TestCase` em `tests/test_<modulo>.py` (versionado automaticamente via `!tests/test_*.py` no `.gitignore` e executado tanto pelo `test_suite.py` quanto pelo CI). Para novos subsistemas ponta a ponta, adicione também uma função `test_<funcionalidade>()` em `test_suite.py`.

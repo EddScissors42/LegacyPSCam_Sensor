@@ -10,7 +10,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 | Funcionalidade | Descrição Resumida | Status |
 |---|---|---|
 | **Emulação Unificada Kinect v2 (`Legacy20`)** | Proxy COM nativo open-source `tools/Legacy20.dll` (x86) e `tools/Legacy20_x64.dll` (x64) com 25 articulações Durango + quatérnios para **Legacy 2018 Offline** e **Legacy Lab / Offline**, sem substituir arquivos no disco. | Implementado |
-| **Emulador PlayStation Move (ZCM2)** | Proxy HID in-memory `tools/LegacyMove.dll` (x86) e `tools/LegacyMove_x64.dll` (x64) alimentado pela IMU 6-eixos do DualShock 4 com sincronia de Light Bar RGB e vibração. | Implementado |
+| **Emulador PlayStation Move (ZCM2)** | Proxy HID in-memory `tools/LegacyMove.dll` (x86) e `tools/LegacyMove_x64.dll` (x64) alimentado pela IMU 6-eixos do DualShock 4 ou do Phone Controller com sincronia de cor RGB e vibração. | Implementado |
 | **PlayStation 4 Camera (WinUSB Nativo)** | Backend próprio em espaço de usuário (`sensor/ps4_backend/`) com botão dedicado **Install / Repair PlayStation Camera Driver** na UI (`pnputil` + `wdi-simple` + fallback oficial Zadig/libwdi sob demanda), upload automático de firmware OV580, captura dual-eye a 1280×800 @ 60 FPS e Fast-Shutter ISP. | Implementado |
 | **Pipeline Assíncrono Multi-Core (4 Threads)** | Desacoplamento paralelo em 4 threads (`LatestFrameCamera` → `AsyncPoseWorker` → `AsyncBridgeImageWorker` + `cv2.imshow` na thread principal) com locks isolados (`write_pose_only` < 0,1 ms vs `write_image_only` 1,3 MB) e escala adaptativa de threads OpenCV por núcleo da CPU. | Implementado |
 | **Visão Estéreo (PS4 Camera)** | Triangulação métrica sub-pixel (`PyrLK`), profundidade contínua nos braços, auto-pitch estéreo, Depth-Gated Silhouette em worker assíncrono (SGBM 10 Hz sem picos no loop 60 FPS) e resgate dual-eye de braços ocluídos. | Implementado |
@@ -38,7 +38,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ### 1.2 Emulação Nativa PlayStation Move ZCM2 (`tools/legacymove_src/`)
 - **Proxy HID In-Process (`LegacyMove.dll` / `LegacyMove_x64.dll`):** Intercepta chamadas `SETUPAPI.dll`, `HID.DLL` e `KERNEL32.dll` no processo do jogo com passthrough transparente para dispositivos HID reais.
-- **Invisibilidade em Modo Câmera:** Só é injetada quando `camera_mode == "ds4"`, garantindo que nunca apareça um sensor Kinect fantasma no modo DS4 nem um PS Move fantasma no modo câmera.
+- **Invisibilidade em Modo Câmera:** Só é injetada quando `camera_mode in ("ds4", "phone_ctrl")`, garantindo que nunca apareça um sensor Kinect fantasma nos modos de controle nem um PS Move fantasma no modo câmera.
 - **Feedback Bidirecional (`Local\LegacyPSMoveState`, `PSM1` 128B):** Envia IMU 6-eixos + botões 1:1 em relatórios ZCM2 de 49 bytes a 100 Hz e devolve a cor RGB da esfera e intensidade de vibração (ex.: *Gold Moves*) para a Light Bar e motores hápticos do DualShock 4.
 
 ---
@@ -48,7 +48,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ### 2.1 PlayStation 4 Camera (CUH-ZEY1 / CUH-ZEY2 — OV580 + Dual OV9713)
 - **Backend Nativo WinUSB (`sensor/ps4_backend/`):** Captura isócrona direta em espaço de usuário a **1280×800 @ 60 FPS** (Olho Direito principal + Olho Esquerdo auxiliar estéreo), com botão integrado **Install / Repair PlayStation Camera Driver** no balão de status da interface (`driver/legacy_pscam_device.inf` via `pnputil.exe` + `/scan-devices`, suporte local a `wdi-simple.exe` e download/abertura guiada do Zadig/libwdi oficial sob demanda caso o Windows Driver Signature Enforcement bloqueie INF sem catálogo), além de upload automático/offline do firmware OV580 verificado por SHA-1 e SHA-256.
 - **Fast-Shutter Dance ISP:** Configura `CT_AE_PRIORITY_CONTROL = 0` (prioridade de framerate constante), AWB e Anti-Flicker 60 Hz para eliminar *motion blur* das mãos em ambientes pouco iluminados.
-- **Visão Estéreo Integrada (`sensor/stereo_matcher.py`):** Ativa por padrão na PS4 Camera, combinando triangulação sub-pixel `PyrLK` (tronco + braços com fallback adaptativo de patch `13×13 → 19×19`), auto-pitch métrico, memória de bias Estéreo→Mono, resgate dual-eye de braços ocluídos e recorte de fundo confirmado via SGBM 10 Hz (`Depth-Gated Silhouette`).
+- **Visão Estéreo Integrada (`skalitz/vision/stereo_matcher.py`):** Ativa por padrão na PS4 Camera, combinando triangulação sub-pixel `PyrLK` (tronco + braços com fallback adaptativo de patch `13×13 → 19×19`), auto-pitch métrico, memória de bias Estéreo→Mono, resgate dual-eye de braços ocluídos e recorte de fundo confirmado via SGBM 10 Hz (`Depth-Gated Silhouette`).
 - **Fallback PSCam4Win:** Mantém suporte opcional ao leitor `FrameBusReader` (`Global\PSCam4Win{slot}.FrameBus`) para usuários que prefiram o driver legado.
 
 ### 2.2 Webcams USB e Integradas
@@ -69,26 +69,26 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ## 3. Motor de Rastreamento Corporal e Visão Computacional
 
 - **Modelo MediaPipe Offline (Full AI):** Empacota localmente `models/pose_landmarker_full.task` para todos os perfis (**Performance**, **Balanced**, **High** e **Custom**), com inferência sempre sobre o frame bruto não-espelhado e timestamps estritamente monotônicos (`capture_ts`).
-- **Cinemática de Alta Precisão (`sensor/pose_filters.py`, `sensor/calibration.py`, `sensor/body_cache.py`):**
+- **Cinemática de Alta Precisão (`skalitz/kinematics/pose_filters.py`, `arm_guards.py`, `landmarks.py`, `calibration.py`, `body_cache.py`):**
   - `HandAnchorFilter` com centro de palma (`INDEX + PINKY`) e guardas contra estiramento/colapso do punho, além de roll real de palma e estimativa de `HandState` (`Open`/`Closed`/`Lasso`/`Unknown`) no canal Durango `JDB2`.
   - `AdaptiveSmoother` (One-Euro 3D contínuo em tempo com compensação de `dt`, damping desacoplado XY/Z, supressão de Z-flips monoculares de 1 frame, boost de ataque *jerk* em golpes secos, phase-lead adaptativo universal por `capture_ts` em 30/60 FPS, continuidade de giros 360°, âncora de oclusão no referencial dos ombros e separação de camadas em cruzamentos frontais).
   - `SkeletonCalibrator` multi-tier (`full_body`, `flexible_torso`, `upper_body`) com `CameraSpaceXTracker`, `CameraSpaceYTracker` (Floor-Plane Lock para saltos e agachamentos), `apply_slot_snap` contínuo e **memória de sala fixa** (auto-save de `camera_pitch_deg` e `floor_y_norm` por câmera com re-adaptação automática caso a câmera mude de lugar).
   - `SessionBodyCache` efêmero por sessão com A-Pose auto-lock, Soft Rigid-Limb Solver e assinatura HSV pele/camiseta continuamente revalidada.
-- **Cirurgia de Braços Pós-MediaPipe (`sensor/arm_surgery.py`):**
+- **Cirurgia de Braços Pós-MediaPipe (`skalitz/kinematics/arm_surgery.py`):**
   - `WristOpticalFlowTracker`: fluxo óptico `PyrLK` com validação forward-backward desfazendo trocas `Left ↔ Right` e sustentando pulsos sob *motion blur*.
   - `ArmTwoBoneIKSolver`: reconstrução analítica 3D do cotovelo pela Lei dos Cossenos quando a confiança cai ou o plano articular falha.
-- **2 Players Duo & Anti-Fantasmas (`sensor/player_slot.py`, `sensor/player_reid.py`):** Rastreamento simultâneo de 2 dançarinos com `num_poses=3`, piso de `480 px` no modo Performance, Pose NMS anti-duplicatas, `StaticBackgroundRejector` com proteção mútua de 2P em repouso (supressão de reflexos/TV/pôsteres congelados e zonas de exclusão configuráveis sem jamais derrubar P1 solo ou alternar quedas entre P1 e P2), associação por memória de aparência/trajetória anti-swap e anti-roubo de slot ativo, coasting 2P estendido (`450 ms` padrão / `650 ms` em aglomeração), isolamento de silhueta anti-engolimento e canais `JDP2`/`JDB2`/`JMI2`.
-- **Person Lock-In & Gestos (`sensor/person_lock.py`, `sensor/gesture_detector.py`):** Coasting inercial, gate multi-camada anti-objetos em sala vazia, auto-calibração de brilho/contraste por ROI do corpo em contraluz e gesto de braço levantado (`[ENTER]`) independente para P1/P2.
+- **2 Players Duo & Anti-Fantasmas (`skalitz/engine/player_slot.py`, `skalitz/vision/player_reid.py`):** Rastreamento simultâneo de 2 dançarinos com `num_poses=3`, piso de `480 px` no modo Performance, Pose NMS anti-duplicatas, `StaticBackgroundRejector` com proteção mútua de 2P em repouso (supressão de reflexos/TV/pôsteres congelados e zonas de exclusão configuráveis sem jamais derrubar P1 solo ou alternar quedas entre P1 e P2), associação por memória de aparência/trajetória anti-swap e anti-roubo de slot ativo, coasting 2P estendido (`450 ms` padrão / `650 ms` em aglomeração), isolamento de silhueta anti-engolimento e canais `JDP2`/`JDB2`/`JMI2`.
+- **Person Lock-In & Gestos (`skalitz/vision/person_lock.py`, `skalitz/vision/gesture_detector.py`, `sensor/gesture_win32.py`):** Coasting inercial, gate multi-camada anti-objetos em sala vazia, auto-calibração de brilho/contraste por ROI do corpo em contraluz e gesto de braço levantado (`[ENTER]`) independente para P1/P2.
 
 ---
 
 ## 4. Interface Gráfica, Performance & Diagnóstico
 
 - **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral de dispositivos, grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**) e controles manuais (`Tracking Detail`, `Body Silhouette`, `Dancer Lock`), botão **Experimental** na barra lateral (tela em janela inteira com **Dark Mode** ao vivo persistido em `config.json`), página **Credits & Information** e tema festivo automático na inicialização entre `30/11` e `02/01`.
-- **Janela de Rastreamento & Atalhos (`sensor/tracking_overlay.py`, `sensor/tracking_session.py`):**
+- **Janela de Rastreamento & Atalhos (`skalitz/overlay.py`, `sensor/tracking_session.py`):**
   - Silhueta sombreada com contorno neon, esqueleto estilo Kinect v2 (incluindo nó de pescoço e indicadores sutis de detecção de pulso, palma e dedos/estado da mão), anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
   - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial, `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.
-- **Desempenho Multi-Core em Gameplay (`sensor/async_pipeline.py`):** Pipeline assíncrono em 4 threads (`LatestFrameCamera`, `AsyncPoseWorker`, `AsyncBridgeImageWorker` de profundidade 1 e thread principal de preview/teclado OpenCV), locks separados no `KinectBridge` (`write_pose_only` < 0,1 ms sem aguardar BGRA 1,3 MB), escalonamento adaptativo de `cv2.setNumThreads()` conforme o número de núcleos da CPU, timer de alta resolução `1 ms` no Windows, proteção contra EcoQoS do Windows 11 (`HIGH_PRIORITY_CLASS` + `ProcessPowerThrottling` desativado) e pausa automática do overlay OpenCV quando minimizado.
+- **Desempenho Multi-Core em Gameplay (`skalitz/engine/async_pipeline.py`):** Pipeline assíncrono em 4 threads (`LatestFrameCamera`, `AsyncPoseWorker`, `AsyncBridgeImageWorker` de profundidade 1 e thread principal de preview/teclado OpenCV), locks separados no `KinectBridge` (`write_pose_only` < 0,1 ms sem aguardar BGRA 1,3 MB), escalonamento adaptativo de `cv2.setNumThreads()` conforme o número de núcleos da CPU, timer de alta resolução `1 ms` no Windows, proteção contra EcoQoS do Windows 11 (`HIGH_PRIORITY_CLASS` + `ProcessPowerThrottling` desativado) e pausa automática do overlay OpenCV quando minimizado.
 - **Armazenamento & Diagnóstico Local:** Preferências e logs centralizados em `%APPDATA%\LegacyPSCam_Sensor\` (ou modo portátil via `portable.txt` / `--portable`), com rotação automática (`session.log` / `session_previous.log`) e telemetria CSV assíncrona local.
 
 ---

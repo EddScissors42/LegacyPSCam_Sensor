@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/)
-├── tests/                      # Suíte modular unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, ...)
+├── tests/                      # 14 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, priority1_fixes, priority2_fixes, priority3_contracts, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── THIRD_PARTY_NOTICES.md      # Avisos de direitos autorais, licenças e separação de IP do firmware
 ├── driver/
@@ -27,7 +27,9 @@ LegacyPSCam_Sensor/
 │   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e máscara indexada
 │   │   ├── async_pipeline.py   # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
-│   ├── kinematics/             # Cinemática, calibração métrica e filtros anti-jitter
+│   ├── kinematics/             # Cinemática, calibração métrica, guardas de braço e filtros anti-jitter
+│   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
+│   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
 │   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker e SlotSnap
 │   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
@@ -77,18 +79,20 @@ LegacyPSCam_Sensor/
 │   ├── __init__.py             # Exporta LegacySensorGUI, UIPagesMixin, widgets reutilizáveis e launch_app
 │   ├── gui_qt.py               # Casca principal da janela em PySide6 / Qt 6 (sinais, layout base, pixmaps e ciclo de vida)
 │   ├── update_dialog.py        # Modal limpo de Auto-Update (notas da versão, barra de progresso MB/% e Download & Install)
-│   ├── pages/                  # Pacote declarativo das telas Qt 6 (UIPagesMixin + ExperimentalPage)
-│   │   ├── __init__.py         # Combina os 3 mixins de aba + exporta ExperimentalPage e helpers (_create_scroll_page, _create_reload_button)
+│   ├── pages/                  # Pacote declarativo das 5 telas Qt 6 (UIPagesMixin + ExperimentalPage)
+│   │   ├── __init__.py         # Combina os 4 mixins de aba + exporta ExperimentalPage e helpers (_create_scroll_page, _create_reload_button)
 │   │   ├── video_page.py       # Página 0: Video Settings (PS4 Camera, Webcam, Phone Camera QR e Display Options)
-│   │   ├── tracking_page.py    # Página 1: Quality Presets (Performance/Balanced/High/Custom), 1P/2P e 4 opções manuais de Tracking
+│   │   ├── tracking_page.py    # Página 1: Quality Presets (Performance/Balanced/High/Custom), 1P/2P e controles manuais de Tracking
 │   │   ├── ds4_page.py         # Página 2: DualShock 4 Controller Settings (com cartão PlayStation Move Emulator ZCM2)
+│   │   ├── phone_ctrl_page.py  # Página 3: Phone Controller Settings (QR Code HTTPS/WSS, sensibilidade, feedback e acelerômetro 3D)
 │   │   └── experimental_page.py# Tela em janela inteira (root_stack índice 2): Experimental Features (Dark Mode & GPU Acceleration)
 │   ├── styles.py               # Construtor centralizado da folha de estilos QSS (Light & Dark Mode)
-│   ├── mixins/                 # Mixins modulares de apresentação e handlers de eventos da janela Qt 6
-│   │   ├── __init__.py         # Exports unificados dos 5 mixins da interface
-│   │   ├── device_readout.py   # UIDeviceReadoutMixin (readouts ao vivo de DS4, PS Move Emulator e Phone Camera)
+│   ├── mixins/                 # 6 mixins modulares de apresentação e handlers de eventos da janela Qt 6
+│   │   ├── __init__.py         # Exports unificados dos 6 mixins da interface
+│   │   ├── device_readout.py   # UIDeviceReadoutMixin (readouts ao vivo de DS4, PS Move Emulator, Phone Camera e Phone Controller)
 │   │   ├── camera_handlers.py  # UICameraHandlersMixin (modos, abas, PS4 Camera state, Webcam e presets)
 │   │   ├── phone_handlers.py   # UIPhoneHandlersMixin (Phone Camera QR, IP LAN, Firewall e desconexão)
+│   │   ├── phone_ctrl_handlers.py # UIPhoneCtrlHandlersMixin (Phone Controller QR, IP LAN, Firewall, sensibilidade e status via DeviceController)
 │   │   ├── ds4_handlers.py     # UIDS4HandlersMixin (DualShock 4, sincronia Light Bar/Rumble PS Move e Logs)
 │   │   └── tracking_handlers.py   # UITrackingHandlersMixin (calibração, 2P, download de modelos AI e Start/Stop)
 │   ├── widgets.py              # Componentes Qt 6 reutilizáveis (SlidingStackedWidget, DeviceNavCard, CalibPresetCard, SettingBlock)
@@ -98,12 +102,12 @@ LegacyPSCam_Sensor/
 │       ├── __init__.py         # Exports unificados da camada de controle
 │       ├── app_controller.py   # SensorAppController (fachada central QObject que coordena a aplicação)
 │       ├── camera_controller.py# CameraController (descoberta PnP, warm-up assíncrono, standby throttling)
-│       ├── device_controller.py# DeviceController (Phone Camera HTTPS/WSS, DS4 HID/Bluetooth e readout PS Move ZCM2)
+│       ├── device_controller.py# DeviceController (Phone Camera HTTPS/WSS, Phone Controller HTTPS/WSS, DS4 HID/Bluetooth e readout PS Move ZCM2)
 │       └── session_controller.py# SessionController (orquestrador do loop de rastreamento, Kinect/PS Move daemon e IPC)
 ├── assets/                     # Recursos visuais e mídias
 │   ├── icons/                  # Ícones SVG/PNG, app_icon.ico e splash.png ("Hold on... and warm up!")
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
-│   └── webapp/                 # Templates HTML5/CSS/JS estáticos do Phone Camera WebApp (mobile_webapp.html, expired_session.html)
+│   └── webapp/                 # Templates HTML5/CSS/JS estáticos dos WebApps (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
 ├── models/
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full AI (embutido offline para todos os perfis)
 └── tools/
@@ -195,7 +199,7 @@ flowchart TD
 - **Relações:** Instancia `ConfigManager` e aciona `ui.launch_app(cli_overrides=...)` ou `tracking_session.py`.
 
 ### 2. `gui_qt.py`, `ui/mixins/` e `ui/pages/` — Interface do Usuário (Painel de Controle PlayStation em Qt 6)
-- **Responsabilidade:** Interface visual moderna desenvolvida em **PySide6 (Qt 6)**, dividida entre a casca principal da janela (`gui_qt.py`), os 5 mixins de eventos e readouts (`ui/mixins/`), o pacote declarativo das páginas (`ui/pages/`: `video_page.py`, `tracking_page.py` e `ds4_page.py` expostos via `UIPagesMixin`, mais `experimental_page.py` em janela inteira no `root_stack` junto com `credits_dialog.py`) e os componentes reutilizáveis (`widgets.py`, incluindo `SettingBlock`). Conta com animações fluidas de transição (`SlidingStackedWidget`), layout dividido com barra lateral estilizada de seleção de dispositivo (PlayStation 4 Camera, Webcam Padrão, DualShock 4 e Phone Camera), abas superiores centralizadas ("Video Settings", "Tracking", "Controller Settings"), paleta PlayStation com **Light Mode e Dark Mode ao vivo** (incluindo barra de título nativa escura via DWM no Windows 10/11), cards com bordas sutis e ícones vetoriais anti-aliased. Permite selecionar entre os 4 Quality Presets de rastreamento (**Performance**, **Balanced [RECOMMENDED]**, **High** e **Custom** ativado automaticamente ao alterar qualquer controle manual de `Tracking Detail`, `Body Silhouette` ou `Dancer Lock`), conta com calibração automática, cartão **Just Dance Motion Link (PlayStation Move ZCM2)** integrado dentro de `ds4_info_frame` (exibido somente quando um DualShock 4 está conectado, com amostra RGB da esfera ao vivo e toggle de sincronia da Light Bar/Rumble), botão **Experimental** na barra lateral acima de `Open Logs Folder` (abrindo a página em janela inteira com o toggle de **Dark Mode**) e página **Credits & Information** acessível pelo botão `i`.
+- **Responsabilidade:** Interface visual moderna desenvolvida em **PySide6 (Qt 6)**, dividida entre a casca principal da janela (`gui_qt.py`), os 6 mixins de eventos e readouts (`ui/mixins/`), o pacote declarativo das 5 páginas (`ui/pages/`: `video_page.py`, `tracking_page.py`, `ds4_page.py` e `phone_ctrl_page.py` expostos via `UIPagesMixin`, mais `experimental_page.py` em janela inteira no `root_stack` junto com `credits_dialog.py`) e os componentes reutilizáveis (`widgets.py`, incluindo `SettingBlock`). Conta com animações fluidas de transição (`SlidingStackedWidget`), layout dividido com barra lateral estilizada de seleção dos 5 dispositivos (PlayStation 4 Camera, Webcam Padrão, DualShock 4, Phone Camera e Phone Controller), abas superiores centralizadas ("Video Settings", "Tracking", "Controller Settings"), paleta PlayStation com **Light Mode e Dark Mode ao vivo** (incluindo barra de título nativa escura via DWM no Windows 10/11), cards com bordas sutis e ícones vetoriais anti-aliased. Permite selecionar entre os 4 Quality Presets de rastreamento (**Performance**, **Balanced [RECOMMENDED]**, **High** e **Custom** ativado automaticamente ao alterar qualquer controle manual de `Tracking Detail`, `Body Silhouette` ou `Dancer Lock`), conta com calibração automática, cartão **Just Dance Motion Link (PlayStation Move ZCM2)** integrado para DualShock 4 e Phone Controller, botão **Experimental** na barra lateral acima de `Open Logs Folder` (abrindo a página em janela inteira com **Dark Mode** e **GPU Acceleration**) e página **Credits & Information** acessível pelo botão `i`.
 - **Ciclo de Vida do Driver e Hotplug Reativo:** Monitora a cada 1.0 segundo o hardware PnP e o ciclo de vida da PS4 Camera (`NOT_INSTALLED`, `DISCONNECTED`, `DRIVER_STOPPED`, `BOOTLOADER_UPLOADING`, `WAITING_VCAM`, `READY`).
 - **Threading Não-Bloqueante:** Tanto a enumeração de câmeras do OpenCV quanto o desligamento de câmeras pré-aquecidas em standby (`CameraController.cancel_warmup(sync=False)` com thread `CameraPrewarmCloser` serializada) e a sessão de rastreamento executam em threads assíncronas dedicadas, mantendo a janela do Qt 6 totalmente fluida a 60 FPS e sem congelamentos ao trocar de modo (ex.: `Webcam → DualShock 4` ou `Phone Camera`).
 
@@ -216,7 +220,7 @@ flowchart TD
 - **`HandAnchorFilter` + Centro de Palma (`INDEX + PINKY`):** Sintetiza `HandLeft`/`HandRight` no ponto médio ponderado por confiança entre `INDEX` e `PINKY` (alinhado ao centro da palma do Kinect v1) e aplica proteção anatômica contra distensão (>16 cm), colapso (<4 cm) ou dobramento invertido do punho, extrapolando ao longo do vetor `cotovelo -> pulso` quando a confiança dos dedos cai.
 - **`AdaptiveSmoother` Independente de FPS com Desacoplamento XY/Z (`dt`-Compensated Continuous EMA 3D & 2D):** Filtro EMA compensado continuamente por `dt` (`eff_alpha = 1 - (1 - alpha_ref) ** (dt / REF_DT)`) com *deadzone* de velocidade (`VEL_DEADZONE = 0.010m`), suavização independente para XY e Z (piso de repouso mais firme em Z para suprimir ruído monocular sem atrasar golpes frontais), extremidades estáveis em poses paradas (sem amplificação de tremedeira em repouso, escalando até `0.96` em golpes rápidos) e proteção escalonada por `dt` contra saltos espúrios de 1 frame (>35 cm).
 - **`SkeletonCalibrator` Multi-Tier com Refinamento Progressivo & Estéreo Coerente de Tronco:** Opera em 3 níveis adaptativos (`full_body`, `flexible_torso`, `upper_body`) com refinamento progressivo suave da escala nos primeiros ~30 frames eretos em corpo inteiro. Quando a Visão Estéreo da PS4 Camera está ativa, triangula exclusivamente os **8 joints de tronco** (`0, 1, 2, 3, 4, 8, 12, 16`, ~4× menor custo de CPU) para ancorar a distância métrica de sala (`stereo_baseline_z`), preservando a profundidade relativa dos membros 100% coerente com o esqueleto 3D do MediaPipe (eliminando *Z-popping* frame a frame em punhos/mãos/cotovelos).
-- **Cache Efêmero Corporal por Sessão (`SessionBodyCache` em `sensor/body_cache.py`):** Aprende passivamente em RAM (< 0,2 ms/frame) os comprimentos reais dos ossos do dançarino (`upper_arm`, `forearm`, `thigh`, `calf`, `torso`, `shoulder_width`) e o contexto da sala (`room_baseline_z`, `floor_y_norm`) a partir de frames limpos de alta confiança (`>= 0.72`). Aplica um **Restritor Cinemático Suave de Ossos (Soft Rigid-Limb Solver)** entre `SkeletonCalibrator.transform()` e `AdaptiveSmoother.apply()` que restaura braços/pernas encolhidos ou esticados ao longo do raio observado preservando os ângulos articulares, e alimenta a síntese de pernas ocluídas com as proporções reais do jogador. O cache sobrevive a perdas temporárias na mesma sessão (`reset_transient()`) e é apagado automaticamente ao recalibrar (`[C]`) ou iniciar uma nova sessão.
+- **Cache Efêmero Corporal por Sessão (`SessionBodyCache` em `skalitz/kinematics/body_cache.py`):** Aprende passivamente em RAM (< 0,2 ms/frame) os comprimentos reais dos ossos do dançarino (`upper_arm`, `forearm`, `thigh`, `calf`, `torso`, `shoulder_width`) e o contexto da sala (`room_baseline_z`, `floor_y_norm`) a partir de frames limpos de alta confiança (`>= 0.72`). Aplica um **Restritor Cinemático Suave de Ossos (Soft Rigid-Limb Solver)** entre `SkeletonCalibrator.transform()` e `AdaptiveSmoother.apply()` que restaura braços/pernas encolhidos ou esticados ao longo do raio observado preservando os ângulos articulares, e alimenta a síntese de pernas ocluídas com as proporções reais do jogador. O cache sobrevive a perdas temporárias na mesma sessão (`reset_transient()`) e é apagado automaticamente ao recalibrar (`[C]`) ou iniciar uma nova sessão.
 - **Ancoragem Métrica de Altura do Quadril & Rastreamento Vertical de Agachamento/Salto (`CameraSpaceYTracker`):** Mantém a convenção nativa do Kinect v1 (`hip_height_m: 1.0`) enquanto rastreia dinamicamente deslocamentos verticais de agachamentos, *bounces* e saltos (`[-0.42m, +0.30m]`) relativos a uma linha de base ereta de adaptação lenta normalizada pelo tronco, preservando `dy = 0` em enquadramentos de mesa.
 - **Rastreador de Espaço de Câmera (`CameraSpaceXTracker` & `apply_slot_snap` Contínuo):** Mapeia o deslocamento horizontal do jogador na sala (com suavização compensada por `dt`) para a faixa lateral do palco de $\pm 1.4\text{m}$ e aplica `apply_slot_snap` com curva linear por partes $C^0$-contínua na zona morta (eliminando saltos discretos ao cruzar $\pm 6\text{cm}$).
 - **Ordem Ótima do Pipeline:** O esqueleto anatômico é suavizado pelo `AdaptiveSmoother` *antes* da translação lateral de sala e do encaixe de slots. Isso assegura que o filtro EMA não restrinja nem atrase a seleção dinâmica de dançarinos.
@@ -283,7 +287,7 @@ flowchart TD
   1. **Detecção Leve via Toolhelp32:** Varredura em tempo real (< 0.5 ms) identificando processos 32-bit (`Legacy.exe`, `JustDance.exe`) e 64-bit (`Legacy Lab.exe`, `LegacyLab_Offline.exe`), rejeitando launchers (`legacylab-launcher.exe`).
   2. **Injeção Seletiva por Modo (Zero Injeção Dupla):**
      - **Modos de Câmera (`pscam`, `webcam`, `phone_cam`):** Injeta exclusivamente `tools/Legacy20.dll` (32 bits — Legacy 2018) ou `tools/Legacy20_x64.dll` (64 bits — Legacy Lab / Offline), ambas compiladas a partir de `tools/legacy20_src/` (proxy COM nativo Kinect v2 / Durango com 25 joints, pool double-buffered e leitura única de `JMI2` por tick), aplicando patch atômico na IAT e Delay-Import IAT de `Kinect20.dll` (`GetDefaultKinectSensor`).
-     - **Modo DualShock 4 (`ds4`):** Injeta exclusivamente `tools/LegacyMove.dll` (32 bits) ou `tools/LegacyMove_x64.dll` (64 bits) para emulação nativa de PlayStation Move ZCM2 (`Local\LegacyPSMoveState`), mantendo o Kinect totalmente fora do processo para evitar conflito de sensores.
+     - **Modos de Controle de Movimento (`ds4`, `phone_ctrl`):** Injeta exclusivamente `tools/LegacyMove.dll` (32 bits) ou `tools/LegacyMove_x64.dll` (64 bits) para emulação nativa de PlayStation Move ZCM2 (`Local\LegacyPSMoveState`), mantendo o Kinect totalmente fora do processo para evitar conflito de sensores.
      - Se o usuário trocar de modo com o jogo já aberto, o daemon anexa a DLL correspondente sob demanda.
   3. **Hardening & Diagnóstico:** Staging seguro em `%APPDATA%\LegacyPSCam_Sensor\tools\`, `PAGE_READWRITE`, diagnóstico explícito de `ERROR_ACCESS_DENIED (5)` e exposição de `kinect_hooked` e `psmove_hooked` em `get_status()`.
 
@@ -309,7 +313,7 @@ flowchart TD
 - **Responsabilidade:** Isola completamente a camada visual (`gui_qt.py`) da lógica de baixo nível, hardware, sockets e threads IPC:
   1. **`app_controller.py` (`SensorAppController`):** Fachada central (`QObject`) que atua como ponto único de coordenação entre os subcontroladores e a interface gráfica. Expõe sinais Qt thread-safe (`cameras_refreshed`, `pscam_state_changed`, `tracking_finished`), validação unificada pré-rastreamento (`validate_pre_tracking`) e limpeza determinística (`cleanup`).
   2. **`camera_controller.py` (`CameraController`):** Gerencia a descoberta de hardware PnP em tempo real, monitoramento da máquina de estados da PS4 Camera, thread pool de warm-up em standby com throttling adaptativo, compatibilidade de presets e transição atômica de câmera.
-  3. **`device_controller.py` (`DeviceController`):** Orquestra o ciclo de vida do servidor Phone Camera (HTTPS/WSS e geração PIL de QR Code), DualShock 4 (descoberta HID/Bluetooth, rumble, verificação de IMU congelada, leitura contínua de acelerômetro e preferência de sincronia da Light Bar) e readout em tempo real da emulação PlayStation Move (`get_psmove_readout`). Opera inteiramente sob demanda via PEP 562.
+  3. **`device_controller.py` (`DeviceController`):** Orquestra o ciclo de vida dos servidores **Phone Camera** e **Phone Controller** (HTTPS/WSS, seleção de IP LAN, regras de Firewall, geração PIL de QR Code e desconexão), DualShock 4 (descoberta HID/Bluetooth, rumble, verificação de IMU congelada, leitura contínua de acelerômetro e preferência de sincronia da Light Bar) e readout em tempo real da emulação PlayStation Move (`get_psmove_readout`). Opera inteiramente sob demanda via PEP 562.
   4. **`session_controller.py` (`SessionController`):** Gerencia a thread de execução do rastreamento corporal/controle em background (`tracking_session.py`), a instância do emulador em memória (`KinectEmulatorDaemon`) e o fechamento seguro dos canais de memória compartilhada Windows (`KinectBridge` e `close_psmove_bridge`).
 
 ---

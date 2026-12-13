@@ -180,7 +180,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
 - **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_k2 = Y_k1 - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p com enquadramento facial ancorado no UV da cabeça, pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
 - **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** Exclusivamente `tools/Legacy20.dll` (mesma base C++ unificada de `tools/legacy20_src/` compilada em PE32 x86, injetada via IAT e Delay-Import IAT de `Kinect20.dll`).
-- **Modo DualShock 4:** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
+- **Modos de Controle (`ds4` e `phone_ctrl`):** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
 
 ### 2.1 Sincronização de Timer de Alta Resolução (1 ms) no Python
 - O agendador padrão do Windows possui resolução de tick de 15,625 ms, o que pode degradar sleeps de 33 ms (~30 FPS) para 3 ticks (46,875 ms = **21,33 FPS**).
@@ -193,18 +193,19 @@ O projeto opera através dos canais da Ponte de Memória Compartilhada do Window
 O arquivo `main.py` aceita os seguintes parâmetros de execução:
 
 ```powershell
-python main.py [--version] [--portable] [--start] [--mode {pscam,webcam,phone_cam,ds4}] [--camera <int>]
+python main.py [--version] [--portable] [--start] [--mode {pscam,webcam,phone_cam,ds4,phone_ctrl}] [--camera <int>]
 ```
 
 ### Argumentos:
 - `--version`: Exibe o nome e a versão atual do aplicativo e encerra.
 - `--portable`: Ativa o modo portátil, armazenando `config.json` e `logs/` ao lado do executável/script em vez de `%APPDATA%\LegacyPSCam_Sensor\`.
 - `--start`: Pula a exibição da interface gráfica Qt 6 e inicia o rastreamento imediatamente com a última configuração salva.
-- `--mode {pscam,webcam,phone_cam,ds4}`: Força o modo de entrada (aplicado tanto no modo `--start` quanto ao abrir a GUI):
+- `--mode {pscam,webcam,phone_cam,ds4,phone_ctrl}`: Força o modo de entrada (aplicado tanto no modo `--start` quanto ao abrir a GUI):
   - `pscam`: Seleciona as otimizações para a PlayStation 4 Camera (60 FPS, YUY2/NV12, Stereo Vision padrão).
-  - `webcam`: Seleciona as otimizações para webcams convencionais (30/60 FPS DirectShow).
+  - `webcam`: Seleciona as otimizações para webcams convencionais (30/60 FPS DirectShow/MSMF).
   - `phone_cam`: Seleciona o modo Smartphone Camera via Wi-Fi WebApp (QR Code + TLS/WSS).
   - `ds4`: Inicia o modo de controle sem fio/USB DualShock 4 emulando um PlayStation Move nativo (ZCM2 via `Local\LegacyPSMoveState`).
+  - `phone_ctrl`: Inicia o modo **Phone Controller** (iOS/Android Wi-Fi IMU via HTTPS/WSS → PlayStation Move nativo ZCM2 via `Local\LegacyPSMoveState`, regra de firewall dedicada `"Legacy PSCam Sensor (Phone Controller)"`).
 - `--camera <int>`: Define o índice numérico do dispositivo de vídeo a ser aberto pelo OpenCV (`0`, `1`, etc.), aplicado tanto no modo `--start` quanto na GUI.
 
 ---
@@ -242,19 +243,18 @@ Para desenvolvedores que importam os módulos internamente:
 - `PS4DriverInstaller`:
   - `has_driver_store_package_fast(use_cache: bool = True) -> bool`: Consulta em ~1.0ms (e ~0.001ms em cache) o `DriverStore\FileRepository` via Win32 `FindFirstFileW` (busca prefixada B-tree no NTFS) sem invocar `pnputil.exe`.
   - `invalidate_cache() -> None`: Invalida o cache em memória do DriverStore e de pacotes `oemXX.inf` publicados.
-  - `verify_driver_status() -> dict`: Verifica sem elevação UAC se `legacy_pscam_device.inf` está instalado e associado ao `WinUSB.sys` (incluindo disponibilidade do instalador de fallback assinado `fallback_installer_present`).
-  - `get_fallback_installer_path() -> Optional[Path]`: Localiza o instalador assinado de fallback `tools/PSCam4Win-Setup.exe`.
-  - `install_or_repair_driver(force_reinstall: bool = False, allow_fallback_installer: bool = True) -> Tuple[bool, str]`: Solicita elevação pontual via `pnputil.exe` apenas quando necessário e aciona automaticamente o instalador de fallback caso a política de assinatura digital do Windows rejeite um catálogo INF não assinado.
+  - `verify_driver_status() -> dict`: Verifica sem elevação UAC se `legacy_pscam_device.inf` está instalado e associado ao `WinUSB.sys`.
+  - `install_or_repair_driver(force_reinstall: bool = False) -> Tuple[bool, str]`: Assina localmente o catálogo INF via PKI temporária + `pnputil.exe /add-driver /install` + `/scan-devices` (com fallback opcional para `wdi-simple.exe` / download verificado por SHA-256 do Zadig 2.9 oficial em `%APPDATA%\LegacyPSCam_Sensor\tools\`).
 
-### `sensor.gesture_detector` — Reconhecimento de Gestos Corporais
+### `skalitz.vision.gesture_detector` & `sensor.gesture_win32` — Reconhecimento de Gestos Corporais
 - `check_arm_raised(px_joints) -> bool`: Avalia os 20 joints 2D do jogador (`px_joints`), retornando `True` caso o pulso e a mão esquerda ou direita estejam confortavelmente elevados acima do nível da cabeça ou ombros.
-- `dispatch_enter_keystroke() -> None`: Dispara de forma assíncrona (thread desacoplada) o evento físico de teclado `VK_RETURN` (`0x0D`, scan code `0x1C`) para o processo do Just Dance PC via `ctypes.windll.user32.keybd_event`.
+- `dispatch_enter_keystroke() -> None` (`sensor/gesture_win32.py`): Dispara de forma assíncrona o evento físico de teclado `VK_RETURN` (`0x0D`, scan code `0x1C`) para o processo do Just Dance PC via Win32 `SendInput`.
 - `ArmRaiseGestureDetector(enabled=True, hold_seconds=2.0, cooldown_seconds=2.5, dispatch_keystroke=True)`:
-  - `update(px_joints, is_tracked, now=None) -> dict` / `update_multi(players_px_joints, is_tracked=True, now=None) -> dict`: Gerencia a máquina de estados do gesto em 1P e 2P (reiniciando o temporizador ao alternar de jogador ativo entre P1 e P2), retorna schema consistente incluindo `"hand_pos"`, aciona `Enter` ao completar `hold_seconds` e aplica cooldown.
+  - `update(px_joints, is_tracked, now=None) -> dict` / `update_multi(players_px_joints, is_tracked=True, now=None) -> dict`: Gerencia a máquina de estados pura do gesto em 1P e 2P (com callbacks Win32 injetáveis), retorna schema consistente incluindo `"hand_pos"`, aciona `Enter` ao completar `hold_seconds` e aplica cooldown.
 
-### `pose_tracker.PoseTracker`
-- `PoseTracker(model_path=None, detection_confidence=0.5, smoothing_alpha=0.55, target_height_m=1.75, cfg=None, model_variant=None)`: Construtor do motor de IA (`model_variant` aceita `"lite"` ou `"full"`, com fallback automático de `"heavy"` legado para `"full"`).
-- `PoseTracker.process_frame(frame: np.ndarray, mirror: bool = False) -> Tuple[bool, List[Tuple], List[Tuple], Optional[np.ndarray]]`: Processa o quadro bruto, executa Hand Anchor, suavização EMA, calibração de esqueleto e gera a máscara de segmentação anatômica. Retorna `(sucesso, kinect_joints, pixel_joints, body_mask)`.
+### `skalitz.engine.tracker.SkalitzTracker` (alias `PoseTracker`) & `pose_backends.mediapipe`
+- `PoseTracker(model_path=None, detection_confidence=0.5, smoothing_alpha=0.55, target_height_m=1.75, cfg=None, model_variant="full", pose_backend=None)`: Construtor do motor de rastreamento **Skalitz** operando com o modelo **Full AI** (`models/pose_landmarker_full.task`, embutido offline; variantes legadas são normalizadas para `"full"`).
+- `PoseTracker.process_frame(frame: np.ndarray, mirror: bool = False) -> Tuple[bool, List[Tuple], List[Tuple], Optional[np.ndarray]]`: Processa o quadro bruto, executa Hand Anchor, suavização `AdaptiveSmoother`, calibração de esqueleto e gera a máscara de segmentação anatômica. Retorna `(sucesso, kinect_joints, pixel_joints, body_mask)`.
 - `PoseTracker.build_body_mask(norm_landmarks, width, height) -> np.ndarray`: Gera a máscara binária 2D do corpo do jogador a partir dos landmarks.
 - `PoseTracker.reset_filters()`: Limpa o estado interno dos filtros de suavização após perda de rastreamento.
 
@@ -318,7 +318,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 ## 6. Resumo de Argumentos CLI (`main.py`)
 
 ```powershell
-python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,phone_cam,ds4}] [--camera CAMERA]
+python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,phone_cam,ds4,phone_ctrl}] [--camera CAMERA]
 ```
 
 | Argumento | Opções | Padrão | Descrição |
@@ -326,7 +326,7 @@ python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,pho
 | `--version` | Flag booleana | `False` | Imprime a versão atual do aplicativo e encerra. |
 | `--portable` | Flag booleana | `False` | Armazena `config.json` e `logs/` ao lado do executável em vez de `%APPDATA%`. |
 | `--start` | Flag booleana | `False` | Inicia a sessão de rastreamento diretamente sem abrir a interface gráfica. |
-| `--mode` | `pscam`, `webcam`, `phone_cam`, `ds4` | Configurado em `config.json` | Força o modo de sensor/controle (aplicado em `--start` e na GUI). |
+| `--mode` | `pscam`, `webcam`, `phone_cam`, `ds4`, `phone_ctrl` | Configurado em `config.json` | Força o modo de sensor/controle (aplicado em `--start` e na GUI). |
 | `--camera` | Inteiro (`0`, `1`, ...) | Configurado em `config.json` | Força o índice da câmera de captura no OpenCV (aplicado em `--start` e na GUI). |
 
 ---
@@ -335,10 +335,10 @@ python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,pho
 
 O pacote `ui` expõe uma interface modular baseada exclusivamente em **PySide6 (Qt 6)**:
 
-- `ui.launch_app() -> int`: Inicializador principal da interface gráfica Qt 6 (`PySide6`).
+- `ui.launch_app(cli_overrides=None) -> int`: Inicializador principal da interface gráfica Qt 6 (`PySide6`).
 - `ui.LegacySensorQtGUI`: Janela principal baseada em PySide6 / Qt 6, com detecção de hotplug por sinais Qt e balão contextual de estado de hardware.
 - `ui.LegacySensorGUI`: Alias padrão para `LegacySensorQtGUI`.
-- `ui.pages`: Exporta `UIPagesMixin` com os construtores declarativos das 4 páginas (`_build_video_view`, `_build_calib_view`, `_build_exp_view`, `_build_ds4_view`).
+- `ui.pages`: Exporta `UIPagesMixin` com os construtores declarativos das abas (`_build_video_view`, `_build_calib_view`, `_build_ds4_view`, `_build_phone_ctrl_view`) e `ExperimentalPage` (tela em janela inteira no `root_stack`).
 - `ui.widgets`: Exporta `pil_to_qpixmap`, `SlidingStackedWidget`, `DeviceNavCard`, `CalibPresetCard` e `SettingBlock`.
 - `ui.HAS_QT -> bool`: Booleano que indica se o PySide6 está instalado e operacional.
 
@@ -437,9 +437,9 @@ O módulo `sensor.psmove_shared_memory` e as bibliotecas proxy in-process `tools
 
 ---
 
-## 10. Motor de Visão Estéreo (`sensor.stereo_matcher`)
+## 10. Motor de Visão Estéreo (`skalitz.vision.stereo_matcher`)
 
-O pacote `sensor.stereo_matcher` implementa o pipeline óptico de visão estéreo para a PlayStation 4 Camera (sensores dual OV9713 e ponte OV580):
+O pacote `skalitz.vision.stereo_matcher` implementa o pipeline óptico de visão estéreo para a PlayStation 4 Camera (sensores dual OV9713 e ponte OV580):
 
 ### 10.1 Constantes Ópticas
 - `PS4_STEREO_BASELINE_M = 0.0852`: Distância física entre centros ópticos (85.2 mm).
@@ -469,7 +469,7 @@ O módulo `sensor.kinect_emulator` emula os sensores **Kinect v2 / Durango** (`t
   - `start() -> None` / `stop() -> None`: Inicia e encerra a thread daemon de monitoramento de processos (`KinectEmulatorDaemon`).
   - `get_status() -> Dict[str, Any]`: Retorna o estado atual (`enabled`, `running`, `connected`, `game_name`, `pid`, `mode` `"iat_hook_32"` / `"iat_hook_64"` / `"psmove_hook_32"` / `"psmove_hook_64"`, `kinect_hooked`, `psmove_hooked`).
   - `register_status_callback(cb: Callable[[bool, str, int], None]) -> None`: Registra callback acionado ao conectar ou desconectar do processo do jogo.
-  - `_hook_psmove_only(pid, exe_name, is_64bit) -> bool`: Quando `camera_mode == "ds4"`, injeta exclusivamente `LegacyMove.dll` (32-bit) ou `LegacyMove_x64.dll` (64-bit) sem carregar `Legacy20*.dll` nem expor um Kinect fantasma ao jogo.
+  - `_hook_psmove_only(pid, exe_name, is_64bit) -> bool`: Quando `camera_mode in ("ds4", "phone_ctrl")`, injeta exclusivamente `LegacyMove.dll` (32-bit) ou `LegacyMove_x64.dll` (64-bit) sem carregar `Legacy20*.dll` nem expor um Kinect fantasma ao jogo.
   - `_hook_running_game(pid, exe_name)` / `_hook_running_game_64(pid, exe_name)`: Nos modos de câmera, injeta exclusivamente `Legacy20.dll` (x86) ou `Legacy20_x64.dll` (x64) e aplica o patch na IAT padrão e Delay-Import IAT de `Kinect20.dll` (`GetDefaultKinectSensor`).
   - `_scan_for_game_process() -> Optional[Dict[str, Any]]`: Varre processos ativos em $<0.5\text{ ms}$ via snapshot de kernel `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)`.
   - `_log_diag_once(pid, reason_key, message)`: Registra diagnósticos de injeção sem spam (incluindo detecção de `ERROR_ACCESS_DENIED (5)` quando o jogo roda como Administrador).
@@ -521,9 +521,9 @@ O arquivo CSV de telemetria possui cabeçalho de 28 colunas (`TELEMETRY_CSV_HEAD
 
 ---
 
-## 13. Subsistema Modular Person Lock-In (`sensor.person_lock`)
+## 13. Subsistema Modular Person Lock-In (`skalitz.vision.person_lock`)
 
-O módulo `sensor.person_lock` fornece persistência cinemática e travamento de identidade do dançarino a 60 FPS, com chaves modulares individuais para ativação/desativação em tempo real:
+O módulo `skalitz.vision.person_lock` fornece persistência cinemática e travamento de identidade do dançarino a 60 FPS, com chaves modulares individuais para ativação/desativação em tempo real:
 
 ### 13.1 Classes Principais
 - `InertialCoastingFilter(cfg=None)`:
