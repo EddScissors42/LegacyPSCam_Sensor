@@ -486,7 +486,7 @@ class SkalitzTracker:
             return None
         return (x0, y0, x1, y1)
 
-    def _apply_low_light_gamma(self, img_rgb: np.ndarray) -> np.ndarray:
+    def _apply_low_light_gamma(self, img_rgb: np.ndarray, lut_already_applied: bool = False) -> np.ndarray:
         """
         Ultra-lightweight (< 0.15 ms) adaptive low-light & anti-backlight tonal LUT applied
         strictly to the downscaled MediaPipe inference buffer (never touches the user preview):
@@ -498,7 +498,7 @@ class SkalitzTracker:
           - Zero-cost no-op (`lut is None`) in well-lit, balanced rooms.
         """
         ctr = getattr(self, "_luma_check_counter", 0)
-        if ctr % 15 == 0:
+        if ctr % 15 == 0 and not lut_already_applied:
             ih, iw = img_rgb.shape[:2]
             global_luma = float(img_rgb[::16, ::16, 1].mean())
             body_roi = self._get_active_body_luma_roi(ih, iw)
@@ -543,9 +543,10 @@ class SkalitzTracker:
                 else:
                     self._low_light_lut = None
         self._luma_check_counter = ctr + 1
-        lut = getattr(self, "_low_light_lut", None)
-        if lut is not None:
-            cv2.LUT(img_rgb, lut, dst=img_rgb)
+        if not lut_already_applied:
+            lut = getattr(self, "_low_light_lut", None)
+            if lut is not None:
+                cv2.LUT(img_rgb, lut, dst=img_rgb)
         return img_rgb
 
     def _compute_dynamic_body_roi(self) -> Optional[Tuple[float, float, float, float]]:
@@ -690,16 +691,20 @@ class SkalitzTracker:
 
         sh, sw = src_bgr.shape[:2]
         gpu_acc = get_gpu_accelerator()
+        is_luma_probe_frame = (getattr(self, "_luma_check_counter", 0) % 15 == 0)
+        fused_lut = None if is_luma_probe_frame else getattr(self, "_low_light_lut", None)
         if sw > max_infer_w:
             infer_w = max_infer_w
             infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
+            need_bgr = (roi_box is None)
             self._infer_bgr, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
                 src_bgr,
                 infer_w,
                 infer_h,
-                gamma_lut=None,
-                dst_bgr=self._infer_bgr,
+                gamma_lut=fused_lut,
+                dst_bgr=self._infer_bgr if need_bgr else None,
                 dst_rgb=self._infer_rgb,
+                need_bgr=need_bgr,
             )
             sample_bgr = frame_bgr if roi_box is not None else self._infer_bgr
         else:
@@ -707,13 +712,14 @@ class SkalitzTracker:
                 src_bgr,
                 sw,
                 sh,
-                gamma_lut=None,
+                gamma_lut=fused_lut,
                 dst_bgr=None,
                 dst_rgb=self._infer_rgb,
+                need_bgr=False,
             )
             sample_bgr = frame_bgr
 
-        self._apply_low_light_gamma(self._infer_rgb)
+        self._apply_low_light_gamma(self._infer_rgb, lut_already_applied=(fused_lut is not None))
 
         # Peripheral ROI attenuation is ONLY applied in 1-Player full-frame mode (crop already removes walls)
         if self.max_players == 1 and roi_box is None:
@@ -876,6 +882,8 @@ class SkalitzTracker:
         w: int,
         h: int,
         primary_eye: str,
+        rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+        defer_mask: bool = False,
     ) -> List[Optional[PlayerFrame]]:
         """Associates detections to persistent P1/P2 slots with Long-Term Identity Memory."""
         players_out: List[Optional[PlayerFrame]] = [None] * self.max_players
@@ -925,6 +933,8 @@ class SkalitzTracker:
                     is_crowded=is_crowded,
                     infer_ms_ema=self._infer_ms_ema,
                     pipeline_latency_ms=self._pipeline_latency_ms_ema,
+                    rectified_stereo=rectified_stereo,
+                    defer_mask=defer_mask,
                 )
             else:
                 was_active = slot.identity_profile.active
@@ -955,12 +965,19 @@ class SkalitzTracker:
         return players_out
 
     def process_frame_multi(
-        self, frame_bgr, frame_left=None, primary_eye: str = "right", capture_ts: Optional[float] = None
+        self,
+        frame_bgr,
+        frame_left=None,
+        primary_eye: str = "right",
+        capture_ts: Optional[float] = None,
+        on_pose_ready: Optional[Any] = None,
     ) -> MultiPoseFrame:
         """
         Processes a BGR camera frame (or stereo pair) for 1 or 2 simultaneous players.
         Returns a MultiPoseFrame containing per-slot PlayerFrames, tracked_mask bitmask (bit 0 = P1, bit 1 = P2),
         and a combined 320x240 player_index_mask (0=bg, 1=P1, 2=P2).
+        When `on_pose_ready(players_out, tracked_mask)` is provided, it is invoked immediately
+        after 3D kinematics/body25 finish and BEFORE 320x240 silhouette mask construction.
         """
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
@@ -986,6 +1003,26 @@ class SkalitzTracker:
         valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
             result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_empty_room
         )
+
+        # Rectify stereo pair ONCE per frame (shared across 1P/2P slots instead of rectifying per slot)
+        rectified_stereo = None
+        if (
+            valid_dets
+            and self.stereo_mode != STEREO_MODE_DISABLED
+            and frame_left is not None
+            and self.stereo_engine is not None
+        ):
+            try:
+                mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+                is_left_pri = str(primary_eye or "right").strip().lower() == "left"
+                if is_left_pri:
+                    rectified_stereo = self.stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                else:
+                    rectified_stereo = self.stereo_engine.calibrator.rectify(frame_left, mono_pri)
+            except Exception:
+                rectified_stereo = None
+
+        defer_mask = on_pose_ready is not None
 
         if not valid_dets:
             self._roi_miss_streak += 1
@@ -1021,6 +1058,8 @@ class SkalitzTracker:
                 primary_eye=primary_eye,
                 infer_ms_ema=self._infer_ms_ema,
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
+                rectified_stereo=rectified_stereo,
+                defer_mask=defer_mask,
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:
@@ -1035,6 +1074,8 @@ class SkalitzTracker:
             players_out = self._dispatch_two_players(
                 active_slots, valid_dets, raw_pose_count, frame_bgr, frame_left,
                 sample_bgr, dt_infer, now_perf, w, h, primary_eye,
+                rectified_stereo=rectified_stereo,
+                defer_mask=defer_mask,
             )
 
         tracked_mask = sum(
@@ -1047,6 +1088,17 @@ class SkalitzTracker:
             for pf in players_out
             if pf is not None and pf.tracked and pf.kinect_joints is not None
         )
+
+        # Pose-First IPC hook: publish skeleton BEFORE building 320x240 masks (-1.5 to -4 ms latency)
+        if on_pose_ready is not None:
+            try:
+                on_pose_ready(players_out, tracked_mask)
+            except Exception:
+                pass
+            for s_idx, slot in enumerate(active_slots):
+                if s_idx < len(players_out) and players_out[s_idx] is not None:
+                    slot.finalize_deferred_mask(players_out[s_idx])
+
         index_mask = compose_player_index_mask(
             players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
         )

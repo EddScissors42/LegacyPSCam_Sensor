@@ -5,6 +5,7 @@ and lazy dense depth map generation (StereoSGBM at 160x100 / 320x200)
 for the PlayStation 4 Camera (dual OmniVision OV9713 sensors + OV580 ISP bridge).
 """
 import math
+import time
 import threading
 from typing import Dict, Optional, Tuple
 import cv2
@@ -215,6 +216,9 @@ class StereoDepthEngine:
         self._lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.03)
         # Cadenced confirmed-background depth mask cache (10 Hz async worker -> < 0.1 ms on 60 FPS main loop)
         self._bg_mask_cache: Optional[np.ndarray] = None
+        self._bg_depth_cache: Optional[np.ndarray] = None
+        self._bg_depth_align_right: Optional[bool] = None
+        self._bg_derived_masks: Dict[Tuple[int, int, int, int, bool], np.ndarray] = {}
         self._bg_mask_tick: int = 0
         self._bg_mask_ref_z: Optional[float] = None
         self._bg_lock = threading.Lock()
@@ -225,6 +229,8 @@ class StereoDepthEngine:
         self._bg_pending_job: Optional[tuple] = None
         self._bg_worker_thread: Optional[threading.Thread] = None
         self._bg_worker_completed: int = 0
+        # Clean un-occluded arm patch memory for dual-eye occluded arm rescue
+        self._arm_patch_cache: Dict[int, Tuple[np.ndarray, float]] = {}
 
     def _get_sgbm(self):
         if self._sgbm is None:
@@ -259,10 +265,14 @@ class StereoDepthEngine:
         return self._sgbm_fast
 
     def reset_calibration(self) -> None:
-        """Resets the learned vertical epipolar offset and depth mask cache."""
+        """Resets the learned vertical epipolar offset, arm template cache, and depth mask cache."""
         self.vertical_offset_px = 0.0
+        self._arm_patch_cache.clear()
         with self._bg_lock:
             self._bg_mask_cache = None
+            self._bg_depth_cache = None
+            self._bg_depth_align_right = None
+            self._bg_derived_masks.clear()
             self._bg_mask_tick = 0
             self._bg_mask_ref_z = None
             self._bg_pending_job = None
@@ -302,20 +312,17 @@ class StereoDepthEngine:
             if job is None:
                 continue
             try:
-                mono_l, mono_r, pz, fx_small, target_w, target_h, margin_m, align_to_right = job
-                bg_mask = self._compute_bg_mask_from_small(
+                mono_l, mono_r, fx_small, align_to_right = job
+                depth_map = self._compute_depth_map_from_small(
                     mono_l,
                     mono_r,
-                    pz=pz,
                     fx_small=fx_small,
-                    target_w=target_w,
-                    target_h=target_h,
-                    margin_m=margin_m,
                     align_to_right=align_to_right,
                 )
                 with self._bg_lock:
-                    self._bg_mask_cache = bg_mask
-                    self._bg_mask_ref_z = pz
+                    self._bg_depth_cache = depth_map
+                    self._bg_depth_align_right = bool(align_to_right)
+                    self._bg_derived_masks.clear()
                     self._bg_worker_completed += 1
             except Exception:
                 pass
@@ -530,6 +537,15 @@ class StereoDepthEngine:
             y_m = -((float(v_p_f) - cy) * z_m) / fy
 
             results[j_id] = (x_m, y_m, z_m, float(conf) * float(max_val))
+            # Cache clean, high-confidence arm patch before any occlusion occurs
+            if (
+                is_arm_joint
+                and conf >= 0.72
+                and max_val >= 0.62
+                and patch.shape == (p_sz * 2 + 1, p_sz * 2 + 1)
+                and float(patch.std()) >= 10.0
+            ):
+                self._arm_patch_cache[j_id] = (patch.copy(), time.perf_counter())
 
         # Update dynamic epipolar vertical alignment offset (auto-calibrates lens tilt)
         if vertical_residuals:
@@ -538,6 +554,22 @@ class StereoDepthEngine:
             self.vertical_offset_px = 0.85 * self.vertical_offset_px + 0.15 * clamped_dy
 
         return results
+
+    @staticmethod
+    def _warp_disp_left_to_right(disp: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
+        """
+        Z-buffered Left->Right disparity warp (<0.05 ms at 160x100).
+        Uses `np.maximum.at` so larger disparities (closer foreground dancer pixels) ALWAYS
+        win over smaller disparities (farther background clutter) at overlapping x_r pixels.
+        """
+        h, w = disp.shape[:2]
+        disp_r = np.zeros((h, w), dtype=np.float32)
+        y_idx, x_l_idx = np.where(valid_mask)
+        if len(y_idx) > 0:
+            d_vals = disp[y_idx, x_l_idx]
+            x_r_idx = np.clip(x_l_idx - np.rint(d_vals).astype(np.int32), 0, w - 1)
+            np.maximum.at(disp_r, (y_idx, x_r_idx), d_vals)
+        return disp_r
 
     def compute_dense_depth_mask(
         self,
@@ -570,23 +602,21 @@ class StereoDepthEngine:
         fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
 
         # Depth formula: Z = (fx * B) / disparity
-        # Safe vectorized depth calculation avoiding division by zero
         valid_disp = disp > 1.5
-        depth_m = np.zeros_like(disp)
-        depth_m[valid_disp] = (fx_small * self.baseline_m) / disp[valid_disp]
+        if align_to_right:
+            disp_eff = self._warp_disp_left_to_right(disp, valid_disp)
+            valid_eff = disp_eff > 1.5
+        else:
+            disp_eff = disp
+            valid_eff = valid_disp
+
+        depth_m = np.zeros_like(disp_eff)
+        depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
 
         # Depth-Gated Player Mask
-        player_zone = valid_disp & (depth_m >= min_z_m) & (depth_m <= max_z_m)
-
-        if align_to_right:
-            mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
-            y_idx, x_l_idx = np.where(player_zone)
-            if len(y_idx) > 0:
-                x_r_idx = np.clip(x_l_idx - disp[player_zone].astype(int), 0, inter_w - 1)
-                mask[y_idx, x_r_idx] = 255
-        else:
-            mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
-            mask[player_zone] = 255
+        player_zone = valid_eff & (depth_m >= min_z_m) & (depth_m <= max_z_m)
+        mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
+        mask[player_zone] = 255
 
         # Morphological filtering to eliminate speckle noise and fill hollows
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._morph_kernel)
@@ -611,7 +641,8 @@ class StereoDepthEngine:
         """
         Computes regions positively confirmed to be outside the dancer's depth envelope (Z > max_z_m or Z < min_z_m).
         Returns a binary mask where 255 = confirmed background/clutter, 0 = dancer zone or ambiguous untextured fabric.
-        When align_to_right=True, projects coordinates into Right-Eye frame to match MediaPipe landmarks.
+        When align_to_right=True, projects coordinates into Right-Eye frame using Z-buffered disparity warping
+        so closer foreground dancer pixels can never be overwritten by farther background clutter.
         """
         inter_w, inter_h = 320, 200
         small_l = cv2.resize(rect_left, (inter_w, inter_h), interpolation=cv2.INTER_LINEAR)
@@ -626,20 +657,19 @@ class StereoDepthEngine:
         fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
 
         valid_disp = disp > 1.5
-        depth_m = np.zeros_like(disp)
-        depth_m[valid_disp] = (fx_small * self.baseline_m) / disp[valid_disp]
+        if align_to_right:
+            disp_eff = self._warp_disp_left_to_right(disp, valid_disp)
+            valid_eff = disp_eff > 1.5
+        else:
+            disp_eff = disp
+            valid_eff = valid_disp
+
+        depth_m = np.zeros_like(disp_eff)
+        depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
 
         # Background = valid stereo match that is definitely farther than max_z_m (or right on the lens < min_z_m)
-        is_bg = valid_disp & ((depth_m > max_z_m) | (depth_m < min_z_m))
-
-        if align_to_right:
-            bg_mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
-            y_idx, x_l_idx = np.where(is_bg)
-            if len(y_idx) > 0:
-                x_r_idx = np.clip(x_l_idx - disp[is_bg].astype(int), 0, inter_w - 1)
-                bg_mask[y_idx, x_r_idx] = 255
-        else:
-            bg_mask = is_bg.astype(np.uint8) * 255
+        is_bg = valid_eff & ((depth_m > max_z_m) | (depth_m < min_z_m))
+        bg_mask = is_bg.astype(np.uint8) * 255
 
         # Morphological opening to eliminate isolated 1-pixel false matches, then dilation
         bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel_3x3)
@@ -648,6 +678,46 @@ class StereoDepthEngine:
         if (inter_w, inter_h) != (target_w, target_h):
             bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_NEAREST)
 
+        return bg_mask
+
+    def _compute_depth_map_from_small(
+        self,
+        mono_l: np.ndarray,
+        mono_r: np.ndarray,
+        fx_small: float,
+        align_to_right: bool,
+    ) -> np.ndarray:
+        """Computes a shared 160x100 metric depth map (meters, 0.0 = invalid) with Z-buffered alignment."""
+        disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
+        disp = disp16.astype(np.float32) / 16.0
+        valid_disp = disp > 1.0
+        if align_to_right:
+            disp_eff = self._warp_disp_left_to_right(disp, valid_disp)
+            valid_eff = disp_eff > 1.0
+        else:
+            disp_eff = disp
+            valid_eff = valid_disp
+        depth_m = np.zeros_like(disp_eff)
+        depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
+        return depth_m
+
+    def _threshold_depth_map_to_bg_mask(
+        self,
+        depth_m: np.ndarray,
+        pz: float,
+        target_w: int,
+        target_h: int,
+        margin_m: float,
+    ) -> np.ndarray:
+        inter_h, inter_w = depth_m.shape[:2]
+        min_z = max(0.55, pz - margin_m)
+        max_z = min(4.20, pz + margin_m)
+        is_bg = (depth_m > 0.0) & ((depth_m > max_z) | (depth_m < min_z))
+        bg_mask = is_bg.astype(np.uint8) * 255
+        bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        if (inter_w, inter_h) != (target_w, target_h):
+            bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+            bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
         return bg_mask
 
     def _compute_bg_mask_from_small(
@@ -661,32 +731,12 @@ class StereoDepthEngine:
         margin_m: float,
         align_to_right: bool,
     ) -> np.ndarray:
-        inter_h, inter_w = mono_l.shape[:2]
-        min_z = max(0.55, pz - margin_m)
-        max_z = min(4.20, pz + margin_m)
-
-        disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
-        disp = disp16.astype(np.float32) / 16.0
-        valid_disp = disp > 1.0
-        depth_m = np.zeros_like(disp)
-        depth_m[valid_disp] = (fx_small * self.baseline_m) / disp[valid_disp]
-
-        is_bg = valid_disp & ((depth_m > max_z) | (depth_m < min_z))
-        if align_to_right:
-            bg_mask = np.zeros((inter_h, inter_w), dtype=np.uint8)
-            y_idx, x_l_idx = np.where(is_bg)
-            if len(y_idx) > 0:
-                x_r_idx = np.clip(x_l_idx - disp[is_bg].astype(int), 0, inter_w - 1)
-                bg_mask[y_idx, x_r_idx] = 255
-        else:
-            bg_mask = is_bg.astype(np.uint8) * 255
-
-        # Clean isolated SGBM noise speckles and smooth edges before upscaling (prevents blocky cutouts)
-        bg_mask = cv2.morphologyEx(bg_mask, cv2.MORPH_OPEN, self._morph_kernel)
-        if (inter_w, inter_h) != (target_w, target_h):
-            bg_mask = cv2.resize(bg_mask, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-            bg_mask = np.where(bg_mask >= 128, np.uint8(255), np.uint8(0))
-        return bg_mask
+        depth_m = self._compute_depth_map_from_small(
+            mono_l, mono_r, fx_small=fx_small, align_to_right=align_to_right
+        )
+        return self._threshold_depth_map_to_bg_mask(
+            depth_m, pz=pz, target_w=target_w, target_h=target_h, margin_m=margin_m
+        )
 
     def compute_confirmed_background_mask_cached(
         self,
@@ -702,24 +752,23 @@ class StereoDepthEngine:
     ) -> Optional[np.ndarray]:
         """
         Cadenced Depth-Gated Background Mask for PlayStation 4 Camera (10 Hz @ 60 FPS).
-        Uses a lightweight 160x100 StereoSGBM pass every `cadence` frames (or when player_z shifts > 0.25m).
-        After cold-start initialization, subsequent SGBM refreshes run on a dedicated daemon worker thread
-        (latest-only 1-slot queue on 16 KB downsampled mono views), keeping the 60 FPS main loop < 0.1 ms.
+        Caches the raw 160x100 Z-buffered SGBM metric depth map on a dedicated daemon thread so
+        multiple players at different depths (e.g., P1 @ 2.0m, P2 @ 2.8m) share ONE SGBM pass
+        while each thresholds independently against their own `player_z_m ± margin_m` (<0.04 ms).
         """
         pz = float(max(0.85, min(3.80, player_z_m)))
         step = max(1, int(cadence))
+        align_flag = bool(align_to_right)
         with self._bg_lock:
-            cached = self._bg_mask_cache
-            ref_z = self._bg_mask_ref_z
+            depth_cache = self._bg_depth_cache
+            depth_align = self._bg_depth_align_right
             tick = self._bg_mask_tick
             self._bg_mask_tick = tick + 1
 
-        z_shifted = ref_z is None or abs(pz - ref_z) > 0.25
         need_refresh = (
-            cached is None
-            or cached.shape[:2] != (target_h, target_w)
+            depth_cache is None
+            or depth_align != align_flag
             or (tick % step == 0)
-            or z_shifted
         )
         if need_refresh:
             inter_w, inter_h = 160, 100
@@ -731,39 +780,39 @@ class StereoDepthEngine:
 
             # Run synchronously on cold first frame (or when async_mode=False) so caller gets immediate mask;
             # all subsequent steady-state refreshes execute off the 60 FPS hot thread.
-            if (not async_mode) or (cached is None) or (cached.shape[:2] != (target_h, target_w)):
-                bg_mask = self._compute_bg_mask_from_small(
-                    mono_l,
-                    mono_r,
-                    pz=pz,
-                    fx_small=fx_small,
-                    target_w=target_w,
-                    target_h=target_h,
-                    margin_m=margin_m,
-                    align_to_right=align_to_right,
+            if (not async_mode) or (depth_cache is None) or (depth_align != align_flag):
+                depth_cache = self._compute_depth_map_from_small(
+                    mono_l, mono_r, fx_small=fx_small, align_to_right=align_flag
                 )
                 with self._bg_lock:
-                    self._bg_mask_cache = bg_mask
-                    self._bg_mask_ref_z = pz
-                return bg_mask
+                    self._bg_depth_cache = depth_cache
+                    self._bg_depth_align_right = align_flag
+                    self._bg_derived_masks.clear()
+            else:
+                self._ensure_bg_worker()
+                with self._bg_lock:
+                    self._bg_pending_job = (mono_l, mono_r, fx_small, align_flag)
+                    self._bg_done_event.clear()
+                self._bg_event.set()
 
-            self._ensure_bg_worker()
-            with self._bg_lock:
-                self._bg_pending_job = (
-                    mono_l,
-                    mono_r,
-                    pz,
-                    fx_small,
-                    target_w,
-                    target_h,
-                    margin_m,
-                    align_to_right,
-                )
-                self._bg_done_event.clear()
-            self._bg_event.set()
-            return cached
+        if depth_cache is None:
+            return None
 
-        return cached
+        # Derive per-player mask cleanly from shared raw depth map (cached per 5cm Z bucket)
+        mask_key = (int(round(pz * 20.0)), int(target_w), int(target_h), int(round(margin_m * 100.0)), align_flag)
+        with self._bg_lock:
+            derived = self._bg_derived_masks.get(mask_key)
+        if derived is not None:
+            return derived
+
+        bg_mask = self._threshold_depth_map_to_bg_mask(
+            depth_cache, pz=pz, target_w=target_w, target_h=target_h, margin_m=margin_m
+        )
+        with self._bg_lock:
+            self._bg_derived_masks[mask_key] = bg_mask
+            self._bg_mask_cache = bg_mask
+            self._bg_mask_ref_z = pz
+        return bg_mask
 
     def rescue_occluded_arm_depth(
         self,
@@ -814,12 +863,15 @@ class StereoDepthEngine:
         v_off_int = int(round(self.vertical_offset_px))
         rescued: Dict[int, Tuple[float, float, float, float]] = {}
 
+        now_perf = time.perf_counter()
+        expected_patch_shape = (p_sz * 2 + 1, p_sz * 2 + 1)
+
         for j_id in (5, 6, 9, 10):
             if j_id not in joints_2d:
                 continue
             u_p_f, v_p_f, conf = joints_2d[j_id]
-            # Only rescue joints whose primary-eye visibility is degraded (0.20..0.52) and missing strong stereo
-            if not (0.20 <= conf < 0.52):
+            # Rescue joints whose primary-eye visibility is degraded (0.12..0.52) and missing strong stereo
+            if not (0.12 <= conf < 0.52):
                 continue
             if j_id in existing_depths and existing_depths[j_id][3] >= 0.72:
                 continue
@@ -829,9 +881,21 @@ class StereoDepthEngine:
             if u_p < p_sz or u_p >= w - p_sz or v_p < p_sz or v_p >= h - p_sz:
                 continue
 
-            patch = mono_pri[v_p - p_sz : v_p + p_sz + 1, u_p - p_sz : u_p + p_sz + 1]
-            if float(patch.std()) < 8.5:
-                continue
+            # Prefer the last clean, un-occluded arm template from cache (avoids matching torso pixels
+            # when the arm is already occluded behind the torso in the primary eye)
+            using_cached_template = False
+            cached_entry = self._arm_patch_cache.get(j_id)
+            if (
+                cached_entry is not None
+                and (now_perf - cached_entry[1]) <= 0.65
+                and cached_entry[0].shape == expected_patch_shape
+            ):
+                patch = cached_entry[0]
+                using_cached_template = True
+            else:
+                patch = mono_pri[v_p - p_sz : v_p + p_sz + 1, u_p - p_sz : u_p + p_sz + 1]
+                if float(patch.std()) < 8.5:
+                    continue
 
             if is_left_primary:
                 u_s_start = max(0, u_p - disp_max - p_sz)
@@ -854,6 +918,18 @@ class StereoDepthEngine:
                 continue
 
             mx, my = max_loc[0], max_loc[1]
+            # When falling back to the degraded primary-eye patch, require a distinct peak
+            # so uniform/repetitive torso fabric cannot trigger a false stereo lock
+            if not using_cached_template and corr.shape[1] >= 9:
+                corr_supp = corr.copy()
+                sx0 = max(0, mx - 3)
+                sx1 = min(corr.shape[1], mx + 4)
+                sy0 = max(0, my - 3)
+                sy1 = min(corr.shape[0], my + 4)
+                corr_supp[sy0:sy1, sx0:sx1] = -1.0
+                second_max = float(corr_supp.max())
+                if (float(max_val) - second_max) < 0.05:
+                    continue
             sub_dx = 0.0
             if 0 < mx < (corr.shape[1] - 1):
                 c_l, c_m, c_r = float(corr[my, mx - 1]), float(corr[my, mx]), float(corr[my, mx + 1])

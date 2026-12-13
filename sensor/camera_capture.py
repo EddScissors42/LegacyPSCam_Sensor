@@ -70,9 +70,12 @@ class LatestFrameCamera:
         self._new_frame_event = threading.Event()
 
         self.latest_frame = None
+        self.latest_secondary_mono = None
+        self.last_read_secondary_mono = None
         self.latest_ret = False
         self.latest_capture_ts = None
         self.last_read_capture_ts = None
+        self.latest_hardware_pts = 0
         self.frame_seq = 0
         self.last_consumed_seq = 0
         self.actual_w = target_w
@@ -327,6 +330,9 @@ class LatestFrameCamera:
         while self.running:
             ret = False
             frame = None
+            secondary_mono = None
+            hw_cap_perf = None
+            hw_pts = 0
 
             # 0. Smartphone WebApp Camera Backend
             if self.is_phone_cam and self.phone_cam_server is not None:
@@ -338,15 +344,27 @@ class LatestFrameCamera:
                     time.sleep(0.002)
                     continue
 
-            # 1. Native WinUSB PS4 Camera Backend (Primary Path)
+            # 1. Native WinUSB PS4 Camera Backend (Primary Path — Atomic Stereo Pair + Event Wakeup)
             elif self.ps4_backend is not None:
-                ps_frame = self.ps4_backend.read_frame(only_new=True)
-                if ps_frame is not None and not self._is_black_frame(ps_frame):
-                    frame = ps_frame
-                    ret = True
+                if hasattr(self.ps4_backend, "read_synced_pair"):
+                    pair = self.ps4_backend.read_synced_pair(only_new=True)
+                    if pair is not None and not self._is_black_frame(pair[0]):
+                        frame, secondary_mono, hw_pts, _, hw_cap_perf = pair
+                        ret = True
+                    else:
+                        if hasattr(self.ps4_backend, "wait_for_new_frame"):
+                            self.ps4_backend.wait_for_new_frame(timeout=0.015)
+                        else:
+                            time.sleep(0.0015)
+                        continue
                 else:
-                    time.sleep(0.0015)
-                    continue
+                    ps_frame = self.ps4_backend.read_frame(only_new=True)
+                    if ps_frame is not None and not self._is_black_frame(ps_frame):
+                        frame = ps_frame
+                        ret = True
+                    else:
+                        time.sleep(0.0015)
+                        continue
 
             # 2. Legacy FrameBus IPC reader fallback
             elif self.is_pscam and self.fb_reader is not None:
@@ -421,16 +439,20 @@ class LatestFrameCamera:
                 else:
                     frame = frame[:, w // 2 :]
 
-            # Apply camera orientation rotation if configured
+            # Apply camera orientation rotation if configured (synchronized across both stereo eyes)
             frame = self._apply_orientation(frame)
-            cap_ts = time.perf_counter()
+            if secondary_mono is not None:
+                secondary_mono = self._apply_orientation(secondary_mono)
+            cap_ts = float(hw_cap_perf) if (hw_cap_perf is not None and hw_cap_perf > 0.0) else time.perf_counter()
             self._consecutive_read_failures = 0
             self._last_good_frame_ts = cap_ts
 
             with self.lock:
                 self.latest_frame = frame
+                self.latest_secondary_mono = secondary_mono
                 self.latest_ret = True
                 self.latest_capture_ts = cap_ts
+                self.latest_hardware_pts = int(hw_pts)
                 self.frame_seq += 1
                 self.actual_w = frame.shape[1]
                 self.actual_h = frame.shape[0]
@@ -473,8 +495,29 @@ class LatestFrameCamera:
                     return False, None, self.measured_fps
                 self.last_consumed_seq = self.frame_seq
                 self.last_read_capture_ts = self.latest_capture_ts
+                self.last_read_secondary_mono = self.latest_secondary_mono
                 return self.latest_ret, self.latest_frame, self.measured_fps
             return False, None, 0.0
+
+    def read_synced(self, only_new=False):
+        """
+        Atomically returns (ret, primary_frame, secondary_mono, measured_fps) from the
+        exact same hardware capture sequence, eliminating stereo eye temporal skew.
+        """
+        with self.lock:
+            if self.latest_frame is not None:
+                if only_new and self.frame_seq == self.last_consumed_seq:
+                    return False, None, None, self.measured_fps
+                self.last_consumed_seq = self.frame_seq
+                self.last_read_capture_ts = self.latest_capture_ts
+                self.last_read_secondary_mono = self.latest_secondary_mono
+                return (
+                    self.latest_ret,
+                    self.latest_frame,
+                    self.latest_secondary_mono,
+                    self.measured_fps,
+                )
+            return False, None, None, 0.0
 
     def _apply_orientation(self, frame):
         lock = getattr(self, "lock", None)
@@ -498,6 +541,9 @@ class LatestFrameCamera:
         Returns the synchronized Left Eye 8-bit single-channel luminance frame (H, W)
         when running on Native PS4CameraBackend without redundant YUY2->BGR conversion (<0.08 ms).
         """
+        with self.lock:
+            if self.ps4_eye == EYE_RIGHT and self.last_read_secondary_mono is not None:
+                return self.last_read_secondary_mono
         if self.ps4_backend is not None:
             left_mono = self.ps4_backend.read_left_mono()
             return self._apply_orientation(left_mono)
@@ -508,6 +554,9 @@ class LatestFrameCamera:
         Returns the synchronized Right Eye 8-bit single-channel luminance frame (H, W)
         when running on Native PS4CameraBackend without redundant YUY2->BGR conversion (<0.08 ms).
         """
+        with self.lock:
+            if self.ps4_eye == EYE_LEFT and self.last_read_secondary_mono is not None:
+                return self.last_read_secondary_mono
         if self.ps4_backend is not None and hasattr(self.ps4_backend, "read_right_mono"):
             right_mono = self.ps4_backend.read_right_mono()
             return self._apply_orientation(right_mono)

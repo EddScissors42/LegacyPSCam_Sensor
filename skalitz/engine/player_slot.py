@@ -484,6 +484,8 @@ class PlayerSlotState:
         # Load-aware stereo triangulation cadence state (15 Hz under CPU load > 26 ms)
         self._stereo_tick: int = 0
         self._cached_stereo_bg_mask: Optional[np.ndarray] = None
+        # Deferred mask build inputs when pose-first IPC publishing is active
+        self._deferred_mask_args: Optional[tuple] = None
 
     @property
     def is_currently_tracked(self) -> bool:
@@ -510,6 +512,7 @@ class PlayerSlotState:
         self._last_leg_offsets.clear()
         self._stereo_tick = 0
         self._cached_stereo_bg_mask = None
+        self._deferred_mask_args = None
         if reset_identity:
             self.identity_profile.reset()
 
@@ -528,6 +531,7 @@ class PlayerSlotState:
         self._last_leg_offsets.clear()
         self._stereo_tick = 0
         self._cached_stereo_bg_mask = None
+        self._deferred_mask_args = None
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -588,11 +592,21 @@ class PlayerSlotState:
             )
         if is_coasting and c_3d and c_2d:
             cz = float(c_3d[0][2]) if len(c_3d) > 0 else 2.0
+            cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
+            cal_dg = float(self.cfg.get("depth_gain", 0.78))
+            coasting_body25 = build_durango_body25(
+                c_3d,
+                world_lm=None,
+                norm_lm=self.last_norm_landmarks,
+                scale=cal_scale,
+                depth_gain=cal_dg,
+            )
             return PlayerFrame(
                 slot_index=self.slot_index,
                 tracked=True,
                 coasting=True,
                 kinect_joints=c_3d,
+                body25=coasting_body25,
                 pixel_joints=c_2d,
                 body_mask=c_mask,
                 norm_landmarks=self.last_norm_landmarks,
@@ -624,6 +638,8 @@ class PlayerSlotState:
         is_crowded: bool = False,
         infer_ms_ema: Optional[float] = None,
         pipeline_latency_ms: Optional[float] = None,
+        rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+        defer_mask: bool = False,
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
@@ -873,12 +889,15 @@ class PlayerSlotState:
                 # Express 30 Hz wrist-only stereo triangulation (~0.10 ms, zero-copy on identity rectify):
                 # keeps frontal jab/punch Z metric even while full torso + SGBM are cadenced at 15 Hz.
                 try:
-                    mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
-                    is_left_pri = str(primary_eye or "right").strip().lower() == "left"
-                    if is_left_pri:
-                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                    if rectified_stereo is not None:
+                        rect_left_frame, rect_right_frame = rectified_stereo
                     else:
-                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
+                        mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+                        is_left_pri = str(primary_eye or "right").strip().lower() == "left"
+                        if is_left_pri:
+                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                        else:
+                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
                     joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
                     joints_2d_wrists = {
                         j_id: joints_2d_all[j_id]
@@ -893,12 +912,15 @@ class PlayerSlotState:
                     stereo_depths = None
             else:
                 try:
-                    mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
                     is_left_pri = str(primary_eye or "right").strip().lower() == "left"
-                    if is_left_pri:
-                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                    if rectified_stereo is not None:
+                        rect_left_frame, rect_right_frame = rectified_stereo
                     else:
-                        rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
+                        mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+                        if is_left_pri:
+                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
+                        else:
+                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
                     joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
                     joints_2d_torso = {
                         j_id: joints_2d_all[j_id]
@@ -1147,18 +1169,32 @@ class PlayerSlotState:
         pixel_joints = self.hand_filter.apply_pixel(pixel_joints)
         pixel_joints = self.smoother.apply_pixel(pixel_joints, frame_w=w, frame_h=h, dt=dt_infer)
 
-        # 6. Build 320x240 player silhouette mask (Exact Neural Cutout + PS4 Stereo Depth-Gate when available)
+        # 6. Build 320x240 player silhouette mask (or defer until after pose-first IPC publish)
         mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
-        body_mask = self._build_exact_player_mask(
-            seg_mask_obj=seg_mask_obj,
-            norm_lm=norm_lm,
-            mw=mw,
-            mh=mh,
-            build_body_mask_fn=build_body_mask_fn,
-            other_norm_lm=other_norm_lm,
-            is_crowded=is_crowded,
-            stereo_bg_mask=stereo_bg_mask,
-        )
+        if defer_mask:
+            self._deferred_mask_args = (
+                seg_mask_obj,
+                norm_lm,
+                mw,
+                mh,
+                build_body_mask_fn,
+                other_norm_lm,
+                is_crowded,
+                stereo_bg_mask,
+            )
+            body_mask = None
+        else:
+            self._deferred_mask_args = None
+            body_mask = self._build_exact_player_mask(
+                seg_mask_obj=seg_mask_obj,
+                norm_lm=norm_lm,
+                mw=mw,
+                mh=mh,
+                build_body_mask_fn=build_body_mask_fn,
+                other_norm_lm=other_norm_lm,
+                is_crowded=is_crowded,
+                stereo_bg_mask=stereo_bg_mask,
+            )
 
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
             snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_infer
@@ -1204,6 +1240,31 @@ class PlayerSlotState:
             is_calibrated=self.calibrator.is_calibrated,
             center_z=cz,
         )
+
+    def finalize_deferred_mask(self, pf: Optional[PlayerFrame]) -> Optional[PlayerFrame]:
+        """
+        Completes the 320x240 silhouette mask after pose-first IPC publishing so mask
+        morphology/connected-components never delay skeleton delivery to the game.
+        """
+        args = self._deferred_mask_args
+        self._deferred_mask_args = None
+        if pf is None or args is None:
+            return pf
+        seg_mask_obj, norm_lm, mw, mh, build_body_mask_fn, other_norm_lm, is_crowded, stereo_bg_mask = args
+        body_mask = self._build_exact_player_mask(
+            seg_mask_obj=seg_mask_obj,
+            norm_lm=norm_lm,
+            mw=mw,
+            mh=mh,
+            build_body_mask_fn=build_body_mask_fn,
+            other_norm_lm=other_norm_lm,
+            is_crowded=is_crowded,
+            stereo_bg_mask=stereo_bg_mask,
+        )
+        pf.body_mask = body_mask
+        if body_mask is not None:
+            self.person_lock.coasting.last_mask = body_mask.copy()
+        return pf
 
     _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))

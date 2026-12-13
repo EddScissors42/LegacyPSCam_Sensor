@@ -121,6 +121,7 @@ class PS4CameraBackend:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
+        self._new_frame_event = threading.Event()
 
         # Dual-sensor synchronized frame latch (triple-buffered raw ring + lazy demux/BGR conversion:
         # the 60 Hz USB thread never wastes CPU converting overwritten frames that MediaPipe skips)
@@ -222,6 +223,7 @@ class PS4CameraBackend:
         closed underneath an active kernel URB.
         """
         self.running = False
+        self._new_frame_event.set()
         th = self.thread
         if th and th.is_alive():
             h_file = getattr(self.usb_dev, "h_file", None)
@@ -305,6 +307,70 @@ class PS4CameraBackend:
                 self._bgr_eye = active_eye
             self._last_consumed_seq = self._frame_seq
             return selected_bgr
+
+    def wait_for_new_frame(self, timeout: float = 0.015) -> bool:
+        """
+        Event-driven wakeup for LatestFrameCamera: returns immediately if an unconsumed
+        hardware frame is already latched, otherwise blocks on `_new_frame_event`.
+        """
+        with self.lock:
+            if not self.running:
+                return False
+            if self._frame_seq > 0 and self._frame_seq != self._last_consumed_seq:
+                return True
+            self._new_frame_event.clear()
+        return bool(self._new_frame_event.wait(timeout=max(0.001, float(timeout))))
+
+    def read_synced_pair(
+        self, only_new: bool = False
+    ) -> Optional[tuple[np.ndarray, Optional[np.ndarray], int, int, float]]:
+        """
+        Atomically returns (primary_bgr, secondary_mono, hardware_pts, seq, capture_perf)
+        extracted from the EXACT same demuxed dual-sensor hardware frame (`_demuxed_seq`).
+        Eliminates 1-frame (16.6 ms @ 60 FPS) stereo eye temporal desynchronization.
+        """
+        with self.lock:
+            if self._frame_seq == 0:
+                return None
+            if only_new and self._frame_seq == self._last_consumed_seq:
+                return None
+
+        if not self._ensure_demuxed():
+            return None
+
+        with self.lock:
+            dseq = self._demuxed_seq
+            active_eye = self.eye
+            left_yuy2 = self._left_yuy2
+            right_yuy2 = self._right_yuy2
+            if left_yuy2 is None or right_yuy2 is None:
+                return None
+            pts = self._hardware_pts
+            cap_perf = self._last_frame_perf
+            if active_eye == EYE_LEFT:
+                secondary_mono = np.ascontiguousarray(right_yuy2[:, :, 0])
+            elif active_eye == EYE_RIGHT:
+                secondary_mono = np.ascontiguousarray(left_yuy2[:, :, 0])
+            else:
+                secondary_mono = None
+            cached_bgr = (
+                self._selected_bgr
+                if (self._bgr_seq == dseq and self._bgr_eye == active_eye and self._selected_bgr is not None)
+                else None
+            )
+            if cached_bgr is not None:
+                self._last_consumed_seq = self._frame_seq
+                return cached_bgr, secondary_mono, pts, dseq, cap_perf
+
+        selected_bgr = self._compose_selected_bgr_unlocked(left_yuy2, right_yuy2, active_eye)
+
+        with self.lock:
+            if dseq >= self._bgr_seq or self._bgr_eye != active_eye:
+                self._selected_bgr = selected_bgr
+                self._bgr_seq = dseq
+                self._bgr_eye = active_eye
+            self._last_consumed_seq = self._frame_seq
+            return selected_bgr, secondary_mono, pts, dseq, cap_perf
 
     def read_left_mono(self) -> Optional[np.ndarray]:
         """
@@ -447,6 +513,7 @@ class PS4CameraBackend:
             self._timestamp_ms = max(now_ms, self._timestamp_ms + 1)
             self._last_frame_perf = now_perf
             self._frame_seq += 1
+            self._new_frame_event.set()
 
             self._fps_counter += 1
             elapsed = now_perf - self._fps_t0

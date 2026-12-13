@@ -455,10 +455,12 @@ class GPUAccelerator:
         gamma_lut: Optional[np.ndarray] = None,
         dst_bgr: Optional[np.ndarray] = None,
         dst_rgb: Optional[np.ndarray] = None,
+        need_bgr: bool = True,
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         """
-        Executes resize + optional low-light gamma LUT + BGR->RGB conversion.
+        Executes resize + BGR->RGB conversion + optional low-light gamma LUT (strictly on RGB).
         Uses fused OpenCL UMat when active, falling back seamlessly to CPU on error.
+        When `need_bgr=False`, skips the secondary GPU->CPU `u_work.get()` readback (halving PCIe traffic).
         Returns (bgr_out, rgb_out, elapsed_ms).
         """
         t0 = time.perf_counter()
@@ -470,14 +472,17 @@ class GPUAccelerator:
                 u_work = cv2.UMat(frame_bgr)
                 if needs_resize:
                     u_work = cv2.resize(u_work, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                u_rgb = cv2.cvtColor(u_work, cv2.COLOR_BGR2RGB)
                 if gamma_lut is not None:
                     lut_id = id(gamma_lut)
                     if self._lut_umat_cache[0] != lut_id or self._lut_umat_cache[1] is None:
                         self._lut_umat_cache = (lut_id, cv2.UMat(gamma_lut))
-                    u_work = cv2.LUT(u_work, self._lut_umat_cache[1])
-                u_rgb = cv2.cvtColor(u_work, cv2.COLOR_BGR2RGB)
+                    u_rgb = cv2.LUT(u_rgb, self._lut_umat_cache[1])
                 rgb_out = u_rgb.get()
-                bgr_out = u_work.get() if dst_bgr is None else u_work.get()
+                if need_bgr and needs_resize:
+                    bgr_out = u_work.get()
+                else:
+                    bgr_out = frame_bgr
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 self._record_preproc(elapsed_ms, used_gpu=True)
                 return bgr_out, rgb_out, elapsed_ms
@@ -502,15 +507,11 @@ class GPUAccelerator:
         else:
             bgr_out = frame_bgr
 
-        if gamma_lut is not None:
-            if bgr_out is frame_bgr:
-                bgr_out = cv2.LUT(bgr_out, gamma_lut)
-            else:
-                cv2.LUT(bgr_out, gamma_lut, dst=bgr_out)
-
         if dst_rgb is None or dst_rgb.shape != (target_h, target_w, 3):
             dst_rgb = np.empty((target_h, target_w, 3), dtype=np.uint8)
         cv2.cvtColor(bgr_out, cv2.COLOR_BGR2RGB, dst=dst_rgb)
+        if gamma_lut is not None:
+            cv2.LUT(dst_rgb, gamma_lut, dst=dst_rgb)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self._record_preproc(elapsed_ms, used_gpu=False)
         return bgr_out, dst_rgb, elapsed_ms

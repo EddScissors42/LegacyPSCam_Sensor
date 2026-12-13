@@ -175,6 +175,12 @@ class AsyncGPUCameraWorker:
             self._gpu_accel.aux_cache_misses += 1
         return None
 
+    def has_ready_bgra(self, max_age_s: float = 0.085) -> bool:
+        """Fast non-consuming check whether a fresh GPU-prepared BGRA packet is ready."""
+        with self._out_lock:
+            pkt = self._latest_pkt
+        return pkt is not None and (time.perf_counter() - pkt.timestamp) <= max_age_s
+
     def _loop(self) -> None:
         while True:
             with self._cond:
@@ -303,9 +309,10 @@ class AsyncBridgeImageWorker:
         skip_bgra: bool = False,
     ) -> None:
         """Publishes the latest frame/mask pair for async IPC writing (overwrites stale unconsumed slot)."""
-        # Detach frame copy only when BGRA will actually be written so pose worker can safely reuse buffers
+        # Detach frame copy only when BGRA will actually be converted on CPU (skip copy if GPU aux already has fresh BGRA)
+        gpu_has_bgra = bool(self._gpu_aux_worker is not None and self._gpu_aux_worker.has_ready_bgra())
         frame_payload = None
-        if frame_bgr is not None and not skip_bgra:
+        if frame_bgr is not None and not skip_bgra and not gpu_has_bgra:
             frame_payload = frame_bgr.copy()
         mask_payload = player_index_mask.copy() if player_index_mask is not None else None
 
@@ -511,7 +518,11 @@ class AsyncPoseWorker:
                     except Exception:
                         pass
 
-                ret, frame, cam_fps = self._camera.read(only_new=True)
+                frame_secondary = None
+                if hasattr(self._camera, "read_synced"):
+                    ret, frame, frame_secondary, cam_fps = self._camera.read_synced(only_new=True)
+                else:
+                    ret, frame, cam_fps = self._camera.read(only_new=True)
                 if not ret or frame is None:
                     if hasattr(self._camera, "wait_for_new_frame"):
                         self._camera.wait_for_new_frame(timeout=0.012)
@@ -525,8 +536,7 @@ class AsyncPoseWorker:
                 if self._gpu_aux_worker is not None:
                     self._gpu_aux_worker.submit(self.total_frames + 1, frame)
 
-                frame_secondary = None
-                if getattr(self._tracker, "stereo_mode", "disabled") != "disabled":
+                if frame_secondary is None and getattr(self._tracker, "stereo_mode", "disabled") != "disabled":
                     if self._ps4_eye == "left":
                         if hasattr(self._camera, "read_right_mono"):
                             frame_secondary = self._camera.read_right_mono()
@@ -545,10 +555,64 @@ class AsyncPoseWorker:
                                 frame_secondary = st_data.get("left_bgr")
 
                 # 1. MediaPipe + Stereo + Kinematics on pristine RAW un-mirrored frame
+                # Pose-First IPC callback publishes skeleton (<0.1 ms) BEFORE mask building & preview resize/flip!
+                fh, fw = frame.shape[:2]
                 capture_ts = getattr(self._camera, "last_read_capture_ts", None)
-                multi_res = self._tracker.process_frame_multi(
-                    frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
-                )
+                pose_published_early = False
+
+                def _on_pose_ready(players_out, t_mask: int) -> None:
+                    nonlocal pose_published_early
+                    if not (use_split_ipc and self._image_worker is not None):
+                        return
+                    any_t = t_mask > 0
+                    if any_t:
+                        p3d = [
+                            pf.kinect_joints if (pf is not None and pf.tracked) else None
+                            for pf in players_out
+                        ]
+                        pb25 = [
+                            pf.body25 if (pf is not None and pf.tracked) else None
+                            for pf in players_out
+                        ]
+                        h_uv = None
+                        p0 = players_out[0] if players_out else None
+                        if (
+                            p0 is not None
+                            and p0.tracked
+                            and p0.pixel_joints
+                            and len(p0.pixel_joints) > 3
+                            and fw > 0
+                            and fh > 0
+                        ):
+                            hx_raw, hy_raw, h_conf = p0.pixel_joints[3]
+                            if h_conf > 0.05:
+                                h_uv = (
+                                    max(0.0, min(1.0, float(fw - 1 - hx_raw) / float(fw))),
+                                    max(0.0, min(1.0, float(hy_raw) / float(fh))),
+                                )
+                        self._bridge.write_pose_only(
+                            p3d,
+                            tracked_mask=t_mask,
+                            players_body25=pb25,
+                            head_uv=h_uv,
+                        )
+                    else:
+                        self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                    pose_published_early = True
+
+                try:
+                    multi_res = self._tracker.process_frame_multi(
+                        frame,
+                        frame_left=frame_secondary,
+                        primary_eye=self._ps4_eye,
+                        capture_ts=capture_ts,
+                        on_pose_ready=_on_pose_ready if (use_split_ipc and self._image_worker is not None) else None,
+                    )
+                except TypeError:
+                    # Backwards compatibility with mock/custom trackers in tests without `on_pose_ready`
+                    multi_res = self._tracker.process_frame_multi(
+                        frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
+                    )
                 is_tracked = bool(multi_res.any_tracked)
                 primary_p = multi_res.primary_player
                 kinect_joints = primary_p.kinect_joints if primary_p else None
@@ -669,12 +733,13 @@ class AsyncPoseWorker:
 
                 if is_tracked and multi_res.tracked_mask > 0:
                     if use_split_ipc and self._image_worker is not None:
-                        self._bridge.write_pose_only(
-                            players_3d,
-                            tracked_mask=multi_res.tracked_mask,
-                            players_body25=players_body25,
-                            head_uv=head_uv,
-                        )
+                        if not pose_published_early:
+                            self._bridge.write_pose_only(
+                                players_3d,
+                                tracked_mask=multi_res.tracked_mask,
+                                players_body25=players_body25,
+                                head_uv=head_uv,
+                            )
                         self._image_worker.submit(
                             display_frame,
                             display_mask,
@@ -694,7 +759,8 @@ class AsyncPoseWorker:
                         )
                 else:
                     if use_split_ipc and self._image_worker is not None:
-                        self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                        if not pose_published_early:
+                            self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
                         self._image_worker.submit(
                             display_frame,
                             None,
