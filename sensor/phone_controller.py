@@ -1,18 +1,22 @@
 """
-Smartphone Motion Controller WebApp Server (PlayStation Move ZCM2 Bridge) for Legacy PSCam Sensor.
+Smartphone Motion Controller WebApp Server (PlayStation Move ZCM2 Bridge, 1P-4P) for Legacy PSCam Sensor.
 
-Allows any iPhone (iOS Safari) or Android (Chrome) smartphone on the local Wi-Fi network
-to act as a wireless 6-axis motion controller for Just Dance PC (Legacy Lab & Legacy 2018)
-without installing any app or dealing with iOS 7-day sideloading renewals.
+Allows up to 4 iPhones (iOS Safari) or Android (Chrome) smartphones on the local Wi-Fi network
+to act as independent wireless 6-axis PlayStation Move ZCM2 controllers for Just Dance PC
+(Legacy Lab & Legacy 2018) without installing any app or iOS sideloading.
 
 Architecture:
-  1. Single-port auto-detecting HTTP/HTTPS + RFC 6455 WS/WSS server (reuses SelfSignedTLSManager
-     & QRCodeGenerator so iOS Safari's mandatory HTTPS DeviceMotionEvent.requestPermission() works).
-  2. Receives 60-100 Hz 6-axis IMU packets (`ax, ay, az` in G, `gx, gy, gz` in rad/s) and virtual
-     controller buttons (`r1/move, r2/trigger, cross, circle, triangle, square, options, share, ps`).
-  3. Applies resting gyro zero-bias calibration + 22 Hz anti-aliasing LPF and streams directly into
-     `Local\\LegacyPSMoveState` (PSMoveSharedMemory, PSM1 128B) for `LegacyMove.dll` / `LegacyMove_x64.dll`.
-  4. Pushes live Just Dance Player Color RGB & Gold Move vibration feedback back to the phone over WSS.
+  1. Single-port auto-detecting HTTP/HTTPS & RFC 6455 WebSocket daemon server (:8444) supporting
+     up to 4 simultaneous player slots (P1..P4).
+  2. Slot allocation automatically fills the next empty slot for new phones while keeping a
+     disconnected slot exclusively reserved by persistent client ID (`cid`) so locking the phone
+     screen or briefly leaving the browser reconnects back to the exact same player slot until
+     explicitly removed from the desktop UI.
+  3. Each slot streams independently into its dedicated 128-byte seqlock shared memory channel
+     (`Local\\LegacyPSMoveState`, `_1`, `_2`, `_3`) consumed by `LegacyMove.dll` / `LegacyMove_x64.dll`.
+  4. Translates touchpad swipes into calibrated 3D synthetic `Hold T + Flick` impulses and action
+     buttons into native PS Move bits (zero Win32 keyboard injection), with per-slot BPM LED
+     Auto Dance Lock and normalized player color feedback.
 """
 from __future__ import annotations
 
@@ -41,9 +45,11 @@ from sensor.psmove_shared_memory import (
     PSMOVE_BTN_TRIANGLE,
     PSMOVE_BTN_TRIGGER,
     PSMOVE_GYRO_COUNTS_PER_RAD_S,
+    PSMOVE_MAX_SLOTS,
     PSMoveSharedMemory,
     buttons_dict_to_psmove_mask,
     encode_psmove_battery,
+    get_psmove_slot_bridge,
 )
 from sensor.qr_encoder import QRCodeGenerator
 from sensor.tls_manager import SelfSignedTLSManager
@@ -70,6 +76,13 @@ _NATIVE_ACTION_BUTTON_MASKS: Dict[str, int] = {
 }
 _VALID_NAV_ACTIONS = _FLICK_DIRECTIONS | frozenset(_NATIVE_ACTION_BUTTON_MASKS.keys())
 
+DEFAULT_SLOT_RGBS: Tuple[Tuple[int, int, int], ...] = (
+    (0, 112, 209),   # P1 — PlayStation Blue
+    (249, 115, 22),  # P2 — Vivid Orange
+    (22, 163, 74),   # P3 — Emerald Green
+    (168, 85, 247),  # P4 — Violet
+)
+
 # Empirically calibrated 1-step synthetic PS Move ZCM2 Hold-T + Flick parameters
 # Uses high-precision timing so Windows' 15.6 ms sleep quantum never stretches latency.
 _FLICK_PRE_HOLD_S = 0.010
@@ -78,6 +91,21 @@ _FLICK_ANGLE_RAD = 0.48
 _FLICK_POST_IDLE_S = 0.020
 _ACTION_TAP_HOLD_S = 0.090
 _ACTION_TAP_IDLE_S = 0.020
+
+_FALLBACK_PHONE_CTRL_HTML = (
+    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+    "<title>Legacy PSCam Sensor — Phone Controller</title></head>"
+    "<body><h1>Legacy PSCam — Phone Controller</h1>"
+    "<p>Phone Controller WebApp template missing.</p>"
+    "</body></html>"
+)
+
+_FALLBACK_EXPIRED_HTML = (
+    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+    "<title>Legacy PSCam Sensor — Session Expired</title></head>"
+    "<body><h1>Pairing Session Expired</h1>"
+    "<p>Please scan the current QR Code on your PC to connect your phone controller.</p></body></html>"
+)
 
 
 def _precise_wait(seconds: float) -> None:
@@ -91,21 +119,6 @@ def _precise_wait(seconds: float) -> None:
             time.sleep(0.001)
         else:
             time.sleep(0)
-
-_FALLBACK_PHONE_CTRL_HTML = (
-    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
-    "<title>Legacy PSCam Sensor — Phone Controller</title></head>"
-    "<body><h1>Legacy PSCam — Phone Controller</h1>"
-    "<button id='btnEnable'>Enable Motion Sensors</button>"
-    "</body></html>"
-)
-
-_FALLBACK_EXPIRED_HTML = (
-    "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
-    "<title>Legacy PSCam Sensor — Session Expired</title></head>"
-    "<body><h1>Pairing Session Expired</h1>"
-    "<p>Please scan the current QR Code on your PC to connect your phone controller.</p></body></html>"
-)
 
 
 def _clamp_i16(val: float) -> int:
@@ -126,16 +139,6 @@ def phone_imu_to_psmove_counts(
     """
     Converts normalized upright-portrait smartphone IMU readings (G and rad/s) directly into
     PlayStation Move ZCM2 16-bit sensor counts (4400 counts/G, 1015 counts/(rad/s)).
-
-    Expected normalized smartphone convention (enforced in phone_controller.html for both iOS & Android):
-      - +X: right across screen
-      - +Y: up along top edge of phone (resting upright gravity = +1.0 G)
-      - +Z: out of screen toward the dancer
-
-    When `tilt_pitch_rad` is non-zero (latched on Hold-T menu navigation when the user tilts
-    the phone face-up to read the screen), applies an exact proper 3D rotation (-tilt_pitch_rad
-    around +X, det = +1) so the user's comfortable holding angle aligns with the upright
-    PS Move ZCM2 reference (+Y = +1.0 G) while preserving all subsequent left/right/up/down flicks.
     """
     sens = max(0.25, min(2.5, float(sensitivity)))
     ax, ay, az = float(accel_g[0]), float(accel_g[1]), float(accel_g[2])
@@ -147,10 +150,8 @@ def phone_imu_to_psmove_counts(
         ay, az = (ay * c + az * s), (-ay * s + az * c)
         gy, gz = (gy * c + gz * s), (-gy * s + gz * c)
 
-    # Apply sensitivity to dynamic linear acceleration while preserving 1G static gravity vector
     g_norm = math.sqrt(ax * ax + ay * ay + az * az)
     if g_norm > 0.15 and abs(sens - 1.0) > 1e-3:
-        # Scale excess above 1G gently so gravity orientation stays accurate while energetic swings pop
         scale = 1.0 + (sens - 1.0) * 0.65
         ax *= scale
         ay *= scale
@@ -178,12 +179,6 @@ def compute_synthetic_flick_frame(
     """
     Computes a physically consistent 3D (accel_g, gyro_rad_s) sample for a pure PS Move ZCM2
     synthetic `Hold T + Flick` menu navigation impulse at normalized progress `u` in [0, 1].
-
-    Empirically verified axes for Just Dance PC (Legacy Lab & Legacy 2018):
-      - up    : +gx pitch (ay = cos(theta), az = -sin(theta))
-      - down  : -gx pitch (ay = cos(theta), az = +sin(theta))
-      - left  : +gz roll  (ax = +sin(theta), ay = cos(theta))
-      - right : -gz roll  (ax = -sin(theta), ay = cos(theta))
     """
     u = max(0.0, min(1.0, float(progress)))
     dur = max(0.01, float(dur_s))
@@ -225,24 +220,19 @@ def normalize_player_rgb(
 
 class _SongBeatDetector:
     """
-    Detects active song playback in Just Dance PC purely from the PS Move sphere RGB feedback
-    channel (`Local\\LegacyPSMoveState`).
-
-    Observed hardware/game contract in Legacy Lab:
-      - Menu / Pause / Results: static dim player color (~25% brightness, e.g. `(63, 45, 0)`).
-      - Active song playback: rhythmic BPM LED flashing alternating between ~100% brightness
-        (e.g. `(255, 180, 0)` for ~120 ms) and ~10% brightness (`(25, 18, 0)`) on every beat.
-      - Song pause/exit: returns immediately to static ~25% menu brightness.
+    Detects active song playback in Just Dance PC purely from a slot's PS Move sphere RGB
+    feedback channel (`Local\\LegacyPSMoveState[_N]`).
     """
 
     DEFAULT_PLAYER_RGB: Tuple[int, int, int] = (0, 112, 209)
 
-    def __init__(self) -> None:
+    def __init__(self, default_rgb: Optional[Tuple[int, int, int]] = None) -> None:
+        self._default_rgb: Tuple[int, int, int] = default_rgb or self.DEFAULT_PLAYER_RGB
         self.reset()
 
     def reset(self) -> None:
         self.in_song: bool = False
-        self.player_rgb: Tuple[int, int, int] = self.DEFAULT_PLAYER_RGB
+        self.player_rgb: Tuple[int, int, int] = self._default_rgb
         self._last_lum: int = -1
         self._min_since_peak: int = 255
         self._last_change_t: float = 0.0
@@ -358,11 +348,106 @@ class _PhoneIMULowPass:
         return (self._ax, self._ay, self._az), (self._gx, self._gy, self._gz)
 
 
+class PhoneControllerSlot:
+    """Isolated per-player state for one of the 4 virtual PS Move ZCM2 phone controller slots."""
+
+    def __init__(self, slot_idx: int) -> None:
+        self.slot_idx: int = int(slot_idx)
+        self.default_rgb: Tuple[int, int, int] = DEFAULT_SLOT_RGBS[self.slot_idx % len(DEFAULT_SLOT_RGBS)]
+        self.ws_send_lock = threading.Lock()
+
+        # Ownership & connection reservation
+        self.reserved: bool = False
+        self.client_id: str = ""
+        self.client_sock: Optional[socket.socket] = None
+        self.is_client_connected: bool = False
+        self.sensors_active: bool = False
+        self.client_ip: str = ""
+        self.client_device_name: str = "Smartphone"
+        self.client_platform: str = "unknown"
+        self.battery_pct: Optional[int] = None
+        self.is_charging: bool = False
+
+        # Live IMU & buttons
+        self.latest_accel_g: Tuple[float, float, float] = (0.0, 1.0, 0.0)
+        self.latest_gyro_rad_s: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.latest_buttons: Dict[str, bool] = {}
+        self.latest_trigger: int = 0
+        self.measured_hz: float = 0.0
+        self._hz_counter: int = 0
+        self._hz_last_time: float = time.perf_counter()
+        self.last_packet_time: float = 0.0
+        self.total_packets: int = 0
+        self._last_nav_key_ts: float = 0.0
+
+        # Per-slot signal processing
+        self._lpf = _PhoneIMULowPass()
+        self._gyro_bias: List[float] = [0.0, 0.0, 0.0]
+        self._gyro_bias_samples: List[Tuple[float, float, float]] = []
+        self._gyro_bias_locked: bool = False
+
+        # Per-slot PS Move IPC & BPM Auto Dance Lock
+        self._psmove_shm: Optional[PSMoveSharedMemory] = None
+        self._owns_shm: bool = False
+        self._beat_detector = _SongBeatDetector(default_rgb=self.default_rgb)
+        self.in_song: bool = False
+        self._last_feedback_rgb: Tuple[int, int, int] = self.default_rgb
+        self._last_feedback_rumble: int = 0
+        self._last_sent_rgb: Tuple[int, int, int] = (-1, -1, -1)
+        self._last_sent_rumble: int = -1
+        self._last_sent_in_song: Optional[bool] = None
+        self._last_push_t: float = 0.0
+
+        # Per-slot synthetic PS Move macro runner
+        self._macro_queue: Deque[str] = deque(maxlen=6)
+        self._macro_event = threading.Event()
+        self._macro_thread: Optional[threading.Thread] = None
+        self._macro_active: bool = False
+
+    def reset_filters(self) -> None:
+        self._lpf.reset()
+        self._gyro_bias = [0.0, 0.0, 0.0]
+        self._gyro_bias_samples.clear()
+        self._gyro_bias_locked = False
+
+    def reset_feedback_sync(self) -> None:
+        self._last_sent_rgb = (-1, -1, -1)
+        self._last_sent_rumble = -1
+        self._last_sent_in_song = None
+        self._last_push_t = 0.0
+
+    def clear_reservation(self) -> None:
+        self.reserved = False
+        self.client_id = ""
+        self.is_client_connected = False
+        self.sensors_active = False
+        self.client_ip = ""
+        self.client_device_name = "Smartphone"
+        self.client_platform = "unknown"
+        self.battery_pct = None
+        self.is_charging = False
+        self.measured_hz = 0.0
+        self.last_packet_time = 0.0
+        self.total_packets = 0
+        self.latest_buttons.clear()
+        self.latest_trigger = 0
+        self.in_song = False
+        self._beat_detector.reset()
+        self._last_feedback_rgb = self.default_rgb
+        self._last_feedback_rumble = 0
+        self._macro_queue.clear()
+        self._macro_active = False
+        self.reset_filters()
+        self.reset_feedback_sync()
+
+
 class PhoneControllerServer:
     """
-    Single-port auto-detecting HTTP/HTTPS & RFC 6455 WebSocket daemon server
-    that turns any iOS/Android smartphone into a PlayStation Move ZCM2 motion controller.
+    Single-port auto-detecting HTTP/HTTPS & RFC 6455 WebSocket daemon server (:8444)
+    supporting up to 4 simultaneous smartphones as independent PlayStation Move ZCM2 controllers.
     """
+
+    MAX_SLOTS: int = PSMOVE_MAX_SLOTS
 
     def __init__(self, port: int = 8444) -> None:
         self.preferred_port = int(port)
@@ -373,57 +458,113 @@ class PhoneControllerServer:
         self._server_sock: Optional[socket.socket] = None
         self._accept_thread: Optional[threading.Thread] = None
         self._feedback_thread: Optional[threading.Thread] = None
-        self._macro_thread: Optional[threading.Thread] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.RLock()
-        self._ws_send_lock = threading.Lock()
-        self._conn_sem = threading.Semaphore(8)
+        self._conn_sem = threading.Semaphore(16)
         self._auth_fail_log: Dict[str, List[float]] = {}
-        self._macro_queue: Deque[str] = deque(maxlen=6)
-        self._macro_event = threading.Event()
-        self._macro_active: bool = False
 
-        # Pairing & connection state
+        # Pairing session token (shared across all 4 slots)
         self.session_token: str = secrets.token_urlsafe(12)
-        self._client_sock: Optional[socket.socket] = None
-        self.is_client_connected: bool = False
-        self.sensors_active: bool = False
-        self.client_ip: str = ""
-        self.client_device_name: str = "Smartphone"
-        self.client_platform: str = "unknown"  # "ios", "android", "other"
-        self.battery_pct: Optional[int] = None
-        self.is_charging: bool = False
 
-        # Controller settings
+        # Global controller settings
         self.sensitivity: float = 1.0
         self.sync_feedback: bool = True
         self.dark_mode: bool = False
-        self._last_nav_key_ts: float = 0.0
-
-        # Live IMU & button state
-        self.latest_accel_g: Tuple[float, float, float] = (0.0, 1.0, 0.0)
-        self.latest_gyro_rad_s: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-        self.latest_buttons: Dict[str, bool] = {}
-        self.latest_trigger: int = 0
-        self.measured_hz: float = 0.0
-        self._hz_counter: int = 0
-        self._hz_last_time: float = time.perf_counter()
-        self.last_packet_time: float = 0.0
-        self.total_packets: int = 0
-
-        # Resting gyro zero-bias & anti-aliasing LPF
-        self._lpf = _PhoneIMULowPass()
-        self._gyro_bias: List[float] = [0.0, 0.0, 0.0]
-        self._gyro_bias_samples: List[Tuple[float, float, float]] = []
-        self._gyro_bias_locked: bool = False
-
-        # PlayStation Move ZCM2 Shared Memory bridge (active during controller session)
         self._psmove_streaming: bool = False
-        self._psmove_shm: Optional[PSMoveSharedMemory] = None
-        self._beat_detector = _SongBeatDetector()
-        self.in_song: bool = False
-        self._last_feedback_rgb: Tuple[int, int, int] = _SongBeatDetector.DEFAULT_PLAYER_RGB
-        self._last_feedback_rumble: int = 0
+
+        # 4 independent player slots (0..3 -> P1..P4)
+        self.slots: List[PhoneControllerSlot] = [PhoneControllerSlot(i) for i in range(self.MAX_SLOTS)]
+
+    # --- Backward-compatible Slot 0 convenience properties ---
+    @property
+    def is_client_connected(self) -> bool:
+        with self._lock:
+            return any(s.is_client_connected for s in self.slots)
+
+    @is_client_connected.setter
+    def is_client_connected(self, val: bool) -> None:
+        with self._lock:
+            self.slots[0].is_client_connected = bool(val)
+            if val:
+                self.slots[0].reserved = True
+
+    @property
+    def sensors_active(self) -> bool:
+        with self._lock:
+            return any(s.sensors_active for s in self.slots)
+
+    @sensors_active.setter
+    def sensors_active(self, val: bool) -> None:
+        with self._lock:
+            self.slots[0].sensors_active = bool(val)
+
+    @property
+    def connected_count(self) -> int:
+        with self._lock:
+            return sum(1 for s in self.slots if s.is_client_connected)
+
+    @property
+    def reserved_count(self) -> int:
+        with self._lock:
+            return sum(1 for s in self.slots if s.reserved)
+
+    @property
+    def in_song(self) -> bool:
+        with self._lock:
+            return any(s.in_song for s in self.slots)
+
+    @in_song.setter
+    def in_song(self, val: bool) -> None:
+        with self._lock:
+            self.slots[0].in_song = bool(val)
+
+    @property
+    def _last_feedback_rgb(self) -> Tuple[int, int, int]:
+        return self.slots[0]._last_feedback_rgb
+
+    @_last_feedback_rgb.setter
+    def _last_feedback_rgb(self, val: Tuple[int, int, int]) -> None:
+        self.slots[0]._last_feedback_rgb = val
+
+    @property
+    def _psmove_shm(self) -> Optional[PSMoveSharedMemory]:
+        return self.slots[0]._psmove_shm
+
+    @_psmove_shm.setter
+    def _psmove_shm(self, val: Optional[PSMoveSharedMemory]) -> None:
+        self.slots[0]._psmove_shm = val
+
+    @property
+    def _macro_event(self) -> threading.Event:
+        return self.slots[0]._macro_event
+
+    @property
+    def _macro_thread(self) -> Optional[threading.Thread]:
+        return self.slots[0]._macro_thread
+
+    @_macro_thread.setter
+    def _macro_thread(self, val: Optional[threading.Thread]) -> None:
+        self.slots[0]._macro_thread = val
+
+    @property
+    def _last_nav_key_ts(self) -> float:
+        return self.slots[0]._last_nav_key_ts
+
+    @_last_nav_key_ts.setter
+    def _last_nav_key_ts(self, val: float) -> None:
+        self.slots[0]._last_nav_key_ts = float(val)
+
+    @property
+    def latest_buttons(self) -> Dict[str, bool]:
+        return self.slots[0].latest_buttons
+
+    @property
+    def latest_accel_g(self) -> Tuple[float, float, float]:
+        return self.slots[0].latest_accel_g
+
+    @property
+    def latest_gyro_rad_s(self) -> Tuple[float, float, float]:
+        return self.slots[0].latest_gyro_rad_s
 
     # --- LAN & Firewall helpers (reused from PhoneCameraServer) ---
     @classmethod
@@ -456,7 +597,7 @@ class PhoneControllerServer:
         return active_ip
 
     def set_dark_mode(self, enabled: bool) -> None:
-        """Synchronizes PC Light/Dark theme to the connected Phone Controller WebApp."""
+        """Synchronizes PC Light/Dark theme to all connected Phone Controller WebApps."""
         val = bool(enabled)
         with self._lock:
             self.dark_mode = val
@@ -500,103 +641,152 @@ class PhoneControllerServer:
     def generate_qr_matrix(self) -> List[List[bool]]:
         return QRCodeGenerator.encode_matrix(self.get_url())
 
-    def regenerate_token(self) -> str:
+    def remove_slot(self, slot_idx: int) -> bool:
+        """
+        Explicitly removes a player from `slot_idx` (0..3), closing its WebSocket with 4401,
+        releasing its exclusive reconnect reservation, and deactivating its virtual PS Move slot.
+        """
+        if slot_idx < 0 or slot_idx >= self.MAX_SLOTS:
+            return False
+        slot = self.slots[slot_idx]
         with self._lock:
-            self.session_token = secrets.token_urlsafe(12)
-            sock = self._client_sock
-            self._client_sock = None
-            self.is_client_connected = False
-            self.sensors_active = False
+            sock = slot.client_sock
+            slot.client_sock = None
+            shm = slot._psmove_shm
+            slot.clear_reservation()
+        slot._macro_event.set()
         if sock is not None:
             try:
-                # Notify client with custom close code 4401 so browser stops reconnecting
-                self._ws_send_frame(sock, 0x08, struct.pack("!H", 4401) + b"Session expired")
+                self._ws_send_frame(slot, sock, 0x08, struct.pack("!H", 4401) + b"Removed from player slot")
             except Exception:
                 pass
             try:
                 sock.close()
             except Exception:
                 pass
+        if shm is not None:
+            try:
+                shm.write_inactive()
+            except Exception:
+                pass
+        return True
+
+    def regenerate_token(self) -> str:
+        """Rotates pairing token and removes all connected/reserved player slots."""
+        with self._lock:
+            self.session_token = secrets.token_urlsafe(12)
+        for i in range(self.MAX_SLOTS):
+            self.remove_slot(i)
         return self.get_url()
 
-    # --- PlayStation Move ZCM2 Streaming Control ---
-    def start_psmove_streaming(self, shm: Optional[PSMoveSharedMemory] = None) -> bool:
-        """Starts writing incoming phone IMU + buttons into Local\\LegacyPSMoveState."""
+    # --- PlayStation Move ZCM2 Streaming Control (4 Independent Slots) ---
+    def start_psmove_streaming(
+        self,
+        shm: Optional[PSMoveSharedMemory] = None,
+        shm_map: Optional[Dict[int, PSMoveSharedMemory]] = None,
+    ) -> bool:
+        """Starts streaming all active phone slots into Local\\LegacyPSMoveState[_1.._3]."""
         with self._lock:
             if shm is not None:
-                self._psmove_shm = shm
-            elif self._psmove_shm is None:
-                self._psmove_shm = PSMoveSharedMemory()
+                self.slots[0]._psmove_shm = shm
+                self.slots[0]._owns_shm = False
+            elif shm_map is not None:
+                for idx, s in enumerate(self.slots):
+                    if idx in shm_map:
+                        s._psmove_shm = shm_map[idx]
+                        s._owns_shm = False
+            else:
+                for idx, s in enumerate(self.slots):
+                    if s._psmove_shm is None or s._psmove_shm.shm is None:
+                        s._psmove_shm = get_psmove_slot_bridge(idx)
+                        s._owns_shm = False
+
             self._psmove_streaming = True
-            self._lpf.reset()
-            self._gyro_bias = [0.0, 0.0, 0.0]
-            self._gyro_bias_samples.clear()
-            self._gyro_bias_locked = False
-            self._beat_detector.reset()
-            self.in_song = False
-            self._macro_queue.clear()
-            self._macro_active = False
+            for s in self.slots:
+                s.reset_filters()
+                s._beat_detector.reset()
+                s.in_song = False
+                s._macro_queue.clear()
+                s._macro_active = False
+                s.reset_feedback_sync()
+
         if self._feedback_thread is None or not self._feedback_thread.is_alive():
             self._feedback_thread = threading.Thread(
                 target=self._feedback_poll_loop, daemon=True, name="PhoneCtrlFeedbackThread"
             )
             self._feedback_thread.start()
-        if self._macro_thread is None or not self._macro_thread.is_alive():
-            self._macro_thread = threading.Thread(
-                target=self._macro_worker_loop, daemon=True, name="PhoneCtrlMacroThread"
-            )
-            self._macro_thread.start()
+
+        for s in self.slots:
+            if s._macro_thread is None or not s._macro_thread.is_alive():
+                s._macro_thread = threading.Thread(
+                    target=self._macro_worker_loop,
+                    args=(s.slot_idx,),
+                    daemon=True,
+                    name=f"PhoneCtrlMacroP{s.slot_idx + 1}",
+                )
+                s._macro_thread.start()
+
         self.send_command({"cmd": "session", "active": True, "in_song": False})
         return True
 
     def stop_psmove_streaming(self) -> None:
-        """Stops streaming to Local\\LegacyPSMoveState and marks controller disconnected."""
+        """Stops streaming on all 4 slots and marks all virtual PS Move channels inactive."""
+        shms: List[PSMoveSharedMemory] = []
         with self._lock:
             self._psmove_streaming = False
-            self.in_song = False
-            self._macro_queue.clear()
-            self._macro_active = False
-            shm = self._psmove_shm
-        self._macro_event.set()
-        if shm is not None:
+            for s in self.slots:
+                s.in_song = False
+                s._macro_queue.clear()
+                s._macro_active = False
+                s._macro_event.set()
+                if s._psmove_shm is not None:
+                    shms.append(s._psmove_shm)
+        for shm in shms:
             try:
                 shm.write_inactive()
             except Exception:
                 pass
         self.send_command({"cmd": "session", "active": False, "in_song": False})
 
-    def _enqueue_psmove_action(self, action: str) -> bool:
-        """Queues a pure native PS Move ZCM2 flick or button macro (zero keyboard injection)."""
+    def _enqueue_psmove_action(self, action: str, slot_idx: int = 0) -> bool:
+        """Queues a pure native PS Move ZCM2 flick or button macro for one specific player slot."""
         act = str(action or "").strip().lower()
-        if act not in _VALID_NAV_ACTIONS:
+        if act not in _VALID_NAV_ACTIONS or slot_idx < 0 or slot_idx >= self.MAX_SLOTS:
             return False
+        slot = self.slots[slot_idx]
         with self._lock:
-            if not self._psmove_streaming or self._psmove_shm is None:
+            if not self._psmove_streaming or slot._psmove_shm is None:
                 return False
-            self._macro_queue.append(act)
-            if self._macro_thread is None or not self._macro_thread.is_alive():
-                self._macro_thread = threading.Thread(
-                    target=self._macro_worker_loop, daemon=True, name="PhoneCtrlMacroThread"
+            slot._macro_queue.append(act)
+            if slot._macro_thread is None or not slot._macro_thread.is_alive():
+                slot._macro_thread = threading.Thread(
+                    target=self._macro_worker_loop,
+                    args=(slot_idx,),
+                    daemon=True,
+                    name=f"PhoneCtrlMacroP{slot_idx + 1}",
                 )
-                self._macro_thread.start()
-        self._macro_event.set()
+                slot._macro_thread.start()
+        slot._macro_event.set()
         return True
 
-    def _execute_psmove_action(self, action: str) -> None:
-        """Executes one native PS Move synthetic Hold-T+Flick or button tap directly into SHM."""
+    def _execute_psmove_action(self, action: str, slot_idx: int = 0) -> None:
+        """Executes one native PS Move synthetic Hold-T+Flick or button tap into slot_idx's SHM."""
+        if slot_idx < 0 or slot_idx >= self.MAX_SLOTS:
+            return
+        slot = self.slots[slot_idx]
         with self._lock:
-            shm = self._psmove_shm
+            shm = slot._psmove_shm
             streaming = self._psmove_streaming
             batt_code = encode_psmove_battery(
-                self.battery_pct if self.battery_pct is not None else 100,
-                is_charging=self.is_charging,
+                slot.battery_pct if slot.battery_pct is not None else 100,
+                is_charging=slot.is_charging,
             )
             sens = self.sensitivity
         if not streaming or shm is None:
             return
 
         with self._lock:
-            self._macro_active = True
+            slot._macro_active = True
         try:
             if action in _FLICK_DIRECTIONS:
                 # Phase 1: Press T still in upright neutral pose (10 ms = 1 HID report to latch reference)
@@ -652,10 +842,10 @@ class PhoneControllerServer:
                 t_end = time.perf_counter() + _ACTION_TAP_HOLD_S
                 while self._psmove_streaming and time.perf_counter() < t_end:
                     with self._lock:
-                        filt_accel = self.latest_accel_g
-                        filt_gyro = self.latest_gyro_rad_s
-                        base_btns = dict(self.latest_buttons)
-                        trig = self.latest_trigger
+                        filt_accel = slot.latest_accel_g
+                        filt_gyro = slot.latest_gyro_rad_s
+                        base_btns = dict(slot.latest_buttons)
+                        trig = slot.latest_trigger
                     acc_c, gyro_c = phone_imu_to_psmove_counts(filt_accel, filt_gyro, sensitivity=sens)
                     base_mask = buttons_dict_to_psmove_mask(
                         base_btns, trigger_analog=trig, include_menu_face_buttons=True
@@ -673,10 +863,10 @@ class PhoneControllerServer:
                 t_end = time.perf_counter() + _ACTION_TAP_IDLE_S
                 while self._psmove_streaming and time.perf_counter() < t_end:
                     with self._lock:
-                        filt_accel = self.latest_accel_g
-                        filt_gyro = self.latest_gyro_rad_s
-                        base_btns = dict(self.latest_buttons)
-                        trig = self.latest_trigger
+                        filt_accel = slot.latest_accel_g
+                        filt_gyro = slot.latest_gyro_rad_s
+                        base_btns = dict(slot.latest_buttons)
+                        trig = slot.latest_trigger
                     acc_c, gyro_c = phone_imu_to_psmove_counts(filt_accel, filt_gyro, sensitivity=sens)
                     base_mask = buttons_dict_to_psmove_mask(
                         base_btns, trigger_analog=trig, include_menu_face_buttons=True
@@ -692,55 +882,55 @@ class PhoneControllerServer:
                     _precise_wait(0.006)
         finally:
             with self._lock:
-                self._macro_active = False
+                slot._macro_active = False
 
-    def _macro_worker_loop(self) -> None:
-        """Executes queued native PS Move flicks and button taps sequentially without IMU races."""
+    def _macro_worker_loop(self, slot_idx: int) -> None:
+        """Executes queued native PS Move flicks and button taps for one player slot sequentially."""
+        slot = self.slots[slot_idx]
         while self._psmove_streaming:
             act: Optional[str] = None
             with self._lock:
-                if self._macro_queue:
-                    act = self._macro_queue.popleft()
+                if slot._macro_queue:
+                    act = slot._macro_queue.popleft()
                 else:
-                    self._macro_event.clear()
+                    slot._macro_event.clear()
             if act is None:
-                self._macro_event.wait(timeout=0.25)
+                slot._macro_event.wait(timeout=0.25)
                 continue
             try:
-                self._execute_psmove_action(act)
+                self._execute_psmove_action(act, slot_idx=slot_idx)
             except Exception:
                 pass
 
     def _feedback_poll_loop(self) -> None:
         """
-        Polls Just Dance RGB Player Color, BPM song-beat state, & Gold Move rumble from
-        PSMoveSharedMemory (~50 Hz) and keeps `Local\\LegacyPSMoveState` fresh during brief
-        Wi-Fi hiccups or idle sensor pauses (up to 2.5 s reconnect grace).
+        Polls Just Dance RGB Player Color, BPM song-beat Auto Dance Lock state, & Gold Move rumble
+        for all 4 independent PS Move slots (~60 Hz) and keeps active slots alive during brief
+        Wi-Fi hiccups (2.5 s reconnect grace).
         """
-        last_sent_rgb = (-1, -1, -1)
-        last_sent_rumble = -1
-        last_sent_in_song: Optional[bool] = None
-        last_push_t = 0.0
         while self.running and self._psmove_streaming:
             try:
                 now = time.perf_counter()
-                with self._lock:
-                    shm = self._psmove_shm
-                    connected = self.is_client_connected
-                    sensors_on = self.sensors_active
-                    last_pkt = self.last_packet_time
-                    filt_accel = self.latest_accel_g
-                    filt_gyro = self.latest_gyro_rad_s
-                    btns = dict(self.latest_buttons)
-                    trig = self.latest_trigger
-                    sens = self.sensitivity
-                    batt = self.battery_pct
-                    chg = self.is_charging
-                    sync_fb = self.sync_feedback
-                    macro_busy = self._macro_active
+                sens = self.sensitivity
+                sync_fb = self.sync_feedback
 
-                if shm is not None:
-                    # Keep PS Move ZCM2 alive during brief Wi-Fi jitter or idle Safari devicemotion pauses
+                for slot in self.slots:
+                    with self._lock:
+                        shm = slot._psmove_shm
+                        connected = slot.is_client_connected
+                        sensors_on = slot.sensors_active
+                        last_pkt = slot.last_packet_time
+                        filt_accel = slot.latest_accel_g
+                        filt_gyro = slot.latest_gyro_rad_s
+                        btns = dict(slot.latest_buttons)
+                        trig = slot.latest_trigger
+                        batt = slot.battery_pct
+                        chg = slot.is_charging
+                        macro_busy = slot._macro_active
+
+                    if shm is None:
+                        continue
+
                     recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
                     if not macro_busy:
                         if connected or recently_active:
@@ -751,7 +941,9 @@ class PhoneControllerServer:
                                 btn_mask = buttons_dict_to_psmove_mask(
                                     btns, trigger_analog=trig, include_menu_face_buttons=True
                                 )
-                                batt_code = encode_psmove_battery(batt if batt is not None else 100, is_charging=chg)
+                                batt_code = encode_psmove_battery(
+                                    batt if batt is not None else 100, is_charging=chg
+                                )
                                 shm.write_state(
                                     active=True,
                                     accel_counts=acc_counts,
@@ -775,77 +967,121 @@ class PhoneControllerServer:
                         )
                     rumble = int(fb.get("rumble", 0))
                     if fb.get("game_connected", False):
-                        in_song, beat_hit, player_rgb = self._beat_detector.update(raw_rgb, now)
+                        in_song, beat_hit, player_rgb = slot._beat_detector.update(raw_rgb, now)
                     else:
-                        if self._beat_detector.in_song:
-                            self._beat_detector.reset()
+                        if slot._beat_detector.in_song:
+                            slot._beat_detector.reset()
                         in_song = False
                         beat_hit = False
-                        player_rgb = self._beat_detector.player_rgb
+                        player_rgb = slot._beat_detector.player_rgb
+
                     with self._lock:
-                        self.in_song = in_song
-                        self._last_feedback_rgb = player_rgb
-                        self._last_feedback_rumble = rumble
+                        slot.in_song = in_song
+                        slot._last_feedback_rgb = player_rgb
+                        slot._last_feedback_rumble = rumble
 
                     if connected:
-                        if last_sent_in_song is None or in_song != last_sent_in_song:
-                            last_sent_in_song = in_song
-                            self.send_command({"cmd": "song_state", "in_song": bool(in_song)})
+                        if slot._last_sent_in_song is None or in_song != slot._last_sent_in_song:
+                            slot._last_sent_in_song = in_song
+                            self.send_command({"cmd": "song_state", "in_song": bool(in_song)}, slot_idx=slot.slot_idx)
 
                         if sync_fb and (
-                            player_rgb != last_sent_rgb
+                            player_rgb != slot._last_sent_rgb
                             or beat_hit
-                            or abs(rumble - last_sent_rumble) >= 20
-                            or (now - last_push_t) >= 2.0
+                            or abs(rumble - slot._last_sent_rumble) >= 20
+                            or (now - slot._last_push_t) >= 2.0
                         ):
-                            last_sent_rgb = player_rgb
-                            last_sent_rumble = rumble
-                            last_push_t = now
-                            self.send_command({
-                                "cmd": "feedback",
-                                "r": player_rgb[0],
-                                "g": player_rgb[1],
-                                "b": player_rgb[2],
-                                "rumble": rumble,
-                                "beat": bool(beat_hit),
-                            })
+                            slot._last_sent_rgb = player_rgb
+                            slot._last_sent_rumble = rumble
+                            slot._last_push_t = now
+                            self.send_command(
+                                {
+                                    "cmd": "feedback",
+                                    "r": player_rgb[0],
+                                    "g": player_rgb[1],
+                                    "b": player_rgb[2],
+                                    "rumble": rumble,
+                                    "beat": bool(beat_hit),
+                                },
+                                slot_idx=slot.slot_idx,
+                            )
             except Exception:
                 pass
             time.sleep(0.012)
 
+    def _slot_status_locked(self, slot: PhoneControllerSlot, now: float) -> Dict[str, Any]:
+        if slot.last_packet_time > 0 and (now - slot.last_packet_time) > 1.5:
+            hz = 0.0
+        else:
+            hz = slot.measured_hz
+        recently_active = (slot.last_packet_time > 0.0) and ((now - slot.last_packet_time) <= 2.5)
+        ax, ay, az = slot.latest_accel_g
+        tot_g = math.sqrt(ax * ax + ay * ay + az * az)
+        active_btns = [k for k, v in slot.latest_buttons.items() if v]
+        return {
+            "slot_idx": slot.slot_idx,
+            "slot": slot.slot_idx + 1,
+            "reserved": slot.reserved,
+            "connected": slot.is_client_connected,
+            "reconnecting": bool(slot.reserved and not slot.is_client_connected),
+            "sensors_active": slot.sensors_active,
+            "recently_active": recently_active,
+            "streaming": bool(self._psmove_streaming and (slot.is_client_connected or recently_active)),
+            "client_ip": slot.client_ip,
+            "device_name": slot.client_device_name,
+            "platform": slot.client_platform,
+            "hz": round(float(hz), 1),
+            "battery": slot.battery_pct,
+            "is_charging": slot.is_charging,
+            "accel_g": (round(ax, 3), round(ay, 3), round(az, 3)),
+            "total_g": round(tot_g, 2),
+            "buttons": active_btns,
+            "rgb": slot._last_feedback_rgb,
+            "rumble": slot._last_feedback_rumble,
+            "in_song": slot.in_song,
+            "total_packets": slot.total_packets,
+        }
+
+    def get_slots_status(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            now = time.perf_counter()
+            return [self._slot_status_locked(s, now) for s in self.slots]
+
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
             now = time.perf_counter()
-            if self.last_packet_time > 0 and (now - self.last_packet_time) > 1.5:
-                hz = 0.0
-            else:
-                hz = self.measured_hz
-            recently_active = (self.last_packet_time > 0.0) and ((now - self.last_packet_time) <= 2.5)
-            ax, ay, az = self.latest_accel_g
-            tot_g = math.sqrt(ax * ax + ay * ay + az * az)
-            active_btns = [k for k, v in self.latest_buttons.items() if v]
+            slots_st = [self._slot_status_locked(s, now) for s in self.slots]
+            connected_cnt = sum(1 for st in slots_st if st["connected"])
+            reserved_cnt = sum(1 for st in slots_st if st["reserved"])
+            primary = next((st for st in slots_st if st["connected"]), None)
+            if primary is None:
+                primary = next((st for st in slots_st if st["reserved"]), slots_st[0])
             return {
                 "running": self.running,
-                "connected": self.is_client_connected,
-                "sensors_active": self.sensors_active,
-                "recently_active": recently_active,
+                "connected": connected_cnt > 0,
+                "connected_count": connected_cnt,
+                "reserved_count": reserved_cnt,
+                "max_slots": self.MAX_SLOTS,
+                "slots": slots_st,
+                "sensors_active": any(st["sensors_active"] for st in slots_st),
+                "recently_active": any(st["recently_active"] for st in slots_st),
                 "streaming": self._psmove_streaming,
-                "client_ip": self.client_ip,
-                "device_name": self.client_device_name,
-                "platform": self.client_platform,
-                "hz": round(float(hz), 1),
-                "battery": self.battery_pct,
-                "is_charging": self.is_charging,
-                "accel_g": (round(ax, 3), round(ay, 3), round(az, 3)),
-                "total_g": round(tot_g, 2),
-                "buttons": active_btns,
+                "client_ip": primary["client_ip"],
+                "device_name": primary["device_name"],
+                "platform": primary["platform"],
+                "hz": primary["hz"],
+                "battery": primary["battery"],
+                "is_charging": primary["is_charging"],
+                "accel_g": primary["accel_g"],
+                "total_g": primary["total_g"],
+                "buttons": primary["buttons"],
                 "url": self.get_url() if self.running else "",
                 "port": self.actual_port,
                 "tls": self._ssl_ctx is not None,
-                "rgb": self._last_feedback_rgb,
-                "rumble": self._last_feedback_rumble,
-                "in_song": self.in_song,
-                "total_packets": self.total_packets,
+                "rgb": primary["rgb"],
+                "rumble": primary["rumble"],
+                "in_song": any(st["in_song"] for st in slots_st),
+                "total_packets": sum(st["total_packets"] for st in slots_st),
             }
 
     # --- Server Lifecycle ---
@@ -873,7 +1109,7 @@ class PhoneControllerServer:
                 else:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("0.0.0.0", p))
-                s.listen(6)
+                s.listen(16)
                 s.settimeout(0.5)
                 self.actual_port = s.getsockname()[1]
                 srv = s
@@ -904,26 +1140,34 @@ class PhoneControllerServer:
         if fb_thread is not None and fb_thread.is_alive():
             fb_thread.join(timeout=1.5)
         self._feedback_thread = None
-        macro_thread = self._macro_thread
-        if macro_thread is not None and macro_thread.is_alive():
-            macro_thread.join(timeout=1.0)
-        self._macro_thread = None
+
+        for s in self.slots:
+            mt = s._macro_thread
+            if mt is not None and mt.is_alive():
+                mt.join(timeout=1.0)
+            s._macro_thread = None
+
+        socks_to_close: List[socket.socket] = []
+        shms_to_close: List[PSMoveSharedMemory] = []
         with self._lock:
-            sock = self._client_sock
-            self._client_sock = None
-            self.is_client_connected = False
-            self.sensors_active = False
-            srv = self._server_sock
-            self._server_sock = None
-            shm = self._psmove_shm
-            self._psmove_shm = None
-        for s in (sock, srv):
-            if s is not None:
-                try:
-                    s.close()
-                except Exception:
-                    pass
-        if shm is not None:
+            for s in self.slots:
+                if s.client_sock is not None:
+                    socks_to_close.append(s.client_sock)
+                    s.client_sock = None
+                if s._psmove_shm is not None and s._owns_shm:
+                    shms_to_close.append(s._psmove_shm)
+                s._psmove_shm = None
+                s.clear_reservation()
+            if self._server_sock is not None:
+                socks_to_close.append(self._server_sock)
+                self._server_sock = None
+
+        for sock in socks_to_close:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        for shm in shms_to_close:
             try:
                 shm.close()
             except Exception:
@@ -976,7 +1220,6 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
-            # Peek first byte to auto-detect TLS ClientHello (0x16) vs plain HTTP
             first = raw_sock.recv(1, socket.MSG_PEEK)
             if not first:
                 return
@@ -1021,8 +1264,8 @@ class PhoneControllerServer:
             path = parsed.path or "/"
             qs = parse_qs(parsed.query)
             token = (qs.get("t") or [""])[0]
+            client_id = str((qs.get("cid") or [""])[0]).strip()[:64]
 
-            # Never serve LAN clients over plaintext HTTP/WS (protects bearer token & enables iOS sensors)
             if not is_tls and addr[0] not in ("127.0.0.1", "::1"):
                 if ssl_ctx is not None:
                     local_ip = self.get_active_ip()
@@ -1079,7 +1322,6 @@ class PhoneControllerServer:
                 "X-Frame-Options: DENY\r\n"
             )
 
-            # WebSocket upgrade on /ws
             if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
                 if not token_valid:
                     conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
@@ -1098,10 +1340,9 @@ class PhoneControllerServer:
                     f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
                 )
                 conn.sendall(resp.encode("ascii"))
-                self._serve_websocket(conn, addr[0], initial_buf=leftover)
+                self._serve_websocket(conn, addr[0], client_id=client_id, initial_buf=leftover)
                 return
 
-            # Serve HTML WebApp on GET /
             if path in ("/", "/index.html"):
                 if not token_valid:
                     html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
@@ -1139,16 +1380,7 @@ class PhoneControllerServer:
 
     # --- RFC 6455 WebSocket Framing ---
     @staticmethod
-    def _recv_exact(conn: socket.socket, n: int) -> Optional[bytes]:
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = conn.recv(n - len(buf))
-            if not chunk:
-                return None
-            buf.extend(chunk)
-        return bytes(buf)
-
-    def _ws_send_frame(self, conn: socket.socket, opcode: int, payload: bytes) -> bool:
+    def _build_ws_frame(opcode: int, payload: bytes) -> bytes:
         length = len(payload)
         header = bytearray([0x80 | (opcode & 0x0F)])
         if length < 126:
@@ -1159,25 +1391,97 @@ class PhoneControllerServer:
         else:
             header.append(127)
             header.extend(struct.pack("!Q", length))
-        with self._ws_send_lock:
+        return bytes(header) + payload
+
+    def _ws_send_frame(self, slot: Optional[PhoneControllerSlot], conn: socket.socket, opcode: int, payload: bytes) -> bool:
+        frame = self._build_ws_frame(opcode, payload)
+        lock = slot.ws_send_lock if slot is not None else self._lock
+        with lock:
             try:
-                conn.sendall(bytes(header) + payload)
+                conn.sendall(frame)
                 return True
             except Exception:
                 return False
 
-    def send_command(self, payload: Dict[str, Any]) -> bool:
-        with self._lock:
-            sock = self._client_sock
-        if sock is None:
-            return False
+    def send_command(self, payload: Dict[str, Any], slot_idx: Optional[int] = None) -> bool:
         try:
             raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            return self._ws_send_frame(sock, 0x01, raw)
         except Exception:
             return False
 
-    def _serve_websocket(self, conn: socket.socket, client_ip: str, initial_buf: bytes = b"") -> None:
+        targets: List[Tuple[PhoneControllerSlot, socket.socket]] = []
+        with self._lock:
+            if slot_idx is not None:
+                if 0 <= slot_idx < self.MAX_SLOTS:
+                    s = self.slots[slot_idx]
+                    if s.client_sock is not None:
+                        targets.append((s, s.client_sock))
+            else:
+                for s in self.slots:
+                    if s.client_sock is not None:
+                        targets.append((s, s.client_sock))
+        if not targets:
+            return False
+        any_ok = False
+        for s, sock in targets:
+            if self._ws_send_frame(s, sock, 0x01, raw):
+                any_ok = True
+        return any_ok
+
+    def _allocate_or_reclaim_slot(
+        self,
+        conn: socket.socket,
+        client_ip: str,
+        client_id: str,
+    ) -> Tuple[Optional[PhoneControllerSlot], Optional[socket.socket]]:
+        """
+        Slot allocation policy:
+          1. If `client_id` matches an already reserved slot, reclaim that exact slot exclusively
+             (handles phone screen lock / temporary browser switch seamlessly).
+          2. Else if `client_id` is empty, reclaim any disconnected reserved slot with the same IP.
+          3. Otherwise assign the next empty (unreserved) slot in order (P1 -> P2 -> P3 -> P4).
+          4. Return `(None, None)` if all 4 slots are occupied/reserved.
+        """
+        cid = str(client_id or "").strip()
+        with self._lock:
+            chosen: Optional[PhoneControllerSlot] = None
+            if cid:
+                for s in self.slots:
+                    if s.reserved and s.client_id == cid:
+                        chosen = s
+                        break
+            else:
+                for s in self.slots:
+                    if s.reserved and not s.is_client_connected and s.client_ip == client_ip:
+                        chosen = s
+                        break
+
+            if chosen is None:
+                for s in self.slots:
+                    if not s.reserved:
+                        chosen = s
+                        break
+
+            if chosen is None:
+                return None, None
+
+            prev_sock = chosen.client_sock
+            chosen.reserved = True
+            chosen.client_id = cid or f"ip:{client_ip}"
+            chosen.client_sock = conn
+            chosen.is_client_connected = True
+            chosen.client_ip = client_ip
+            chosen.reset_filters()
+            chosen.reset_feedback_sync()
+            return chosen, prev_sock
+
+    def _serve_websocket(
+        self,
+        conn: socket.socket,
+        client_ip: str,
+        client_id: str = "",
+        initial_buf: bytes = b"",
+    ) -> None:
         conn.settimeout(8.0)
         read_buf = bytearray(initial_buf)
 
@@ -1191,31 +1495,34 @@ class PhoneControllerServer:
             del read_buf[:n]
             return out
 
-        with self._lock:
-            prev = self._client_sock
-            self._client_sock = conn
-            self.is_client_connected = True
-            self.client_ip = client_ip
-            self._lpf.reset()
-            self._gyro_bias = [0.0, 0.0, 0.0]
-            self._gyro_bias_samples.clear()
-            self._gyro_bias_locked = False
-        if prev is not None and prev is not conn:
+        slot, prev_sock = self._allocate_or_reclaim_slot(conn, client_ip, client_id)
+        if slot is None:
             try:
-                prev.close()
+                self._ws_send_frame(None, conn, 0x08, struct.pack("!H", 4409) + b"All 4 player slots are full")
+            except Exception:
+                pass
+            return
+
+        if prev_sock is not None and prev_sock is not conn:
+            try:
+                prev_sock.close()
             except Exception:
                 pass
 
-        # Send initial session state, song lock state, theme & player color immediately
-        self.send_command({
-            "cmd": "welcome",
-            "session_active": self._psmove_streaming,
-            "in_song": bool(self.in_song),
-            "dark_mode": bool(self.dark_mode),
-            "r": self._last_feedback_rgb[0],
-            "g": self._last_feedback_rgb[1],
-            "b": self._last_feedback_rgb[2],
-        })
+        # Send initial slot assignment, session state, lock state, theme & player color immediately
+        self.send_command(
+            {
+                "cmd": "welcome",
+                "slot": slot.slot_idx + 1,
+                "session_active": self._psmove_streaming,
+                "in_song": bool(slot.in_song),
+                "dark_mode": bool(self.dark_mode),
+                "r": slot._last_feedback_rgb[0],
+                "g": slot._last_feedback_rgb[1],
+                "b": slot._last_feedback_rgb[2],
+            },
+            slot_idx=slot.slot_idx,
+        )
 
         missed_pings = 0
         frag_buf = bytearray()
@@ -1225,11 +1532,10 @@ class PhoneControllerServer:
                 try:
                     hdr = _recv_exact_buf(2)
                 except socket.timeout:
-                    # Send WebSocket Ping keepalive instead of dropping idle connections
                     missed_pings += 1
                     if missed_pings > 2:
                         break
-                    if not self._ws_send_frame(conn, 0x09, b"hb"):
+                    if not self._ws_send_frame(slot, conn, 0x09, b"hb"):
                         break
                     continue
                 if hdr is None:
@@ -1239,42 +1545,39 @@ class PhoneControllerServer:
                 fin = bool(b0 & 0x80)
                 opcode = b0 & 0x0F
                 masked = bool(b1 & 0x80)
-                # RFC 6455 §5.1: client-to-server frames MUST be masked
                 if not masked:
-                    self._ws_send_frame(conn, 0x08, struct.pack("!H", 1002))
                     break
-                length = b1 & 0x7F
-                if length == 126:
+                plen = b1 & 0x7F
+                if plen == 126:
                     ext = _recv_exact_buf(2)
                     if ext is None:
                         break
-                    length = struct.unpack("!H", ext)[0]
-                elif length == 127:
+                    plen = struct.unpack("!H", ext)[0]
+                elif plen == 127:
                     ext = _recv_exact_buf(8)
                     if ext is None:
                         break
-                    length = struct.unpack("!Q", ext)[0]
-                if length > 65536:
+                    plen = struct.unpack("!Q", ext)[0]
+                if plen > 65536:
                     break
-
                 mask_key = _recv_exact_buf(4)
                 if mask_key is None:
                     break
-                payload = _recv_exact_buf(length) if length > 0 else b""
+                payload = _recv_exact_buf(plen) if plen > 0 else b""
                 if payload is None:
                     break
-                if length > 0:
-                    payload = bytes(payload[i] ^ mask_key[i & 3] for i in range(length))
+                if plen > 0:
+                    payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
 
                 if opcode == 0x08:  # Close
                     break
                 if opcode == 0x09:  # Ping
-                    self._ws_send_frame(conn, 0x0A, payload)
+                    self._ws_send_frame(slot, conn, 0x0A, payload)
                     continue
                 if opcode == 0x0A:  # Pong
                     continue
 
-                if opcode == 0x01:  # Text JSON (may be fragmented)
+                if opcode == 0x01:
                     if not fin:
                         frag_buf = bytearray(payload)
                         frag_opcode = 0x01
@@ -1282,7 +1585,7 @@ class PhoneControllerServer:
                     frag_buf.clear()
                     frag_opcode = None
                     full_payload = payload
-                elif opcode == 0x00 and frag_opcode == 0x01:  # Continuation
+                elif opcode == 0x00 and frag_opcode == 0x01:
                     if len(frag_buf) + len(payload) > 65536:
                         break
                     frag_buf.extend(payload)
@@ -1297,22 +1600,25 @@ class PhoneControllerServer:
                 try:
                     msg = json.loads(full_payload.decode("utf-8", errors="ignore"))
                     if isinstance(msg, dict):
-                        self._process_client_message(msg)
+                        self._process_client_message(msg, slot_idx=slot.slot_idx)
                 except Exception:
                     pass
         except Exception:
             pass
         finally:
             with self._lock:
-                if self._client_sock is conn:
-                    self._client_sock = None
-                    self.is_client_connected = False
-                    self.sensors_active = False
-                    self.measured_hz = 0.0
-            # Note: _feedback_poll_loop preserves active PS Move state for 2.5 s reconnect grace
-            # before calling write_inactive(), preventing instant controller drop/reconnect blinks.
+                if slot.client_sock is conn:
+                    slot.client_sock = None
+                    slot.is_client_connected = False
+                    slot.sensors_active = False
+                    slot.measured_hz = 0.0
+                    # Intentionally keep `slot.reserved = True` and `slot.client_id` so the same
+                    # phone reclaims its exact player slot after screen lock or browser switch.
 
-    def _process_client_message(self, msg: Dict[str, Any]) -> None:
+    def _process_client_message(self, msg: Dict[str, Any], slot_idx: int = 0) -> None:
+        if slot_idx < 0 or slot_idx >= self.MAX_SLOTS:
+            return
+        slot = self.slots[slot_idx]
         mtype = str(msg.get("t", "")).strip().lower()
         if mtype == "ping":
             return
@@ -1322,33 +1628,33 @@ class PhoneControllerServer:
                 plat = str(msg.get("platform") or "other").strip().lower()
                 if plat not in ("ios", "android"):
                     plat = "other"
-                self.client_device_name = dev
-                self.client_platform = plat
+                slot.client_device_name = dev
+                slot.client_platform = plat
                 if "battery" in msg:
                     raw_b = msg["battery"]
                     if raw_b is None:
-                        self.battery_pct = None
+                        slot.battery_pct = None
                     else:
                         try:
-                            self.battery_pct = max(0, min(100, int(raw_b)))
+                            slot.battery_pct = max(0, min(100, int(raw_b)))
                         except Exception:
                             pass
                 if "charging" in msg:
-                    self.is_charging = bool(msg["charging"])
+                    slot.is_charging = bool(msg["charging"])
             return
 
         if mtype == "battery":
             with self._lock:
                 raw_b = msg.get("battery")
                 if raw_b is None:
-                    self.battery_pct = None
+                    slot.battery_pct = None
                 else:
                     try:
-                        self.battery_pct = max(0, min(100, int(raw_b)))
+                        slot.battery_pct = max(0, min(100, int(raw_b)))
                     except Exception:
                         pass
                 if "charging" in msg:
-                    self.is_charging = bool(msg["charging"])
+                    slot.is_charging = bool(msg["charging"])
             return
 
         if mtype == "imu":
@@ -1368,24 +1674,23 @@ class PhoneControllerServer:
 
             btns_raw = msg.get("b")
             with self._lock:
-                # Resting gyroscope zero-bias calibration (auto-locks after 30 still samples)
-                if not self._gyro_bias_locked:
+                if not slot._gyro_bias_locked:
                     if abs(gx) < 0.25 and abs(gy) < 0.25 and abs(gz) < 0.25:
-                        self._gyro_bias_samples.append((gx, gy, gz))
-                        if len(self._gyro_bias_samples) >= 30:
-                            n_b = float(len(self._gyro_bias_samples))
-                            self._gyro_bias[0] = sum(s[0] for s in self._gyro_bias_samples) / n_b
-                            self._gyro_bias[1] = sum(s[1] for s in self._gyro_bias_samples) / n_b
-                            self._gyro_bias[2] = sum(s[2] for s in self._gyro_bias_samples) / n_b
-                            self._gyro_bias_locked = True
+                        slot._gyro_bias_samples.append((gx, gy, gz))
+                        if len(slot._gyro_bias_samples) >= 30:
+                            n_b = float(len(slot._gyro_bias_samples))
+                            slot._gyro_bias[0] = sum(s[0] for s in slot._gyro_bias_samples) / n_b
+                            slot._gyro_bias[1] = sum(s[1] for s in slot._gyro_bias_samples) / n_b
+                            slot._gyro_bias[2] = sum(s[2] for s in slot._gyro_bias_samples) / n_b
+                            slot._gyro_bias_locked = True
                     else:
-                        self._gyro_bias_samples.clear()
+                        slot._gyro_bias_samples.clear()
 
-                gx_c = gx - self._gyro_bias[0]
-                gy_c = gy - self._gyro_bias[1]
-                gz_c = gz - self._gyro_bias[2]
+                gx_c = gx - slot._gyro_bias[0]
+                gy_c = gy - slot._gyro_bias[1]
+                gz_c = gz - slot._gyro_bias[2]
 
-                filt_accel, filt_gyro = self._lpf.update((ax, ay, az), (gx_c, gy_c, gz_c), now)
+                filt_accel, filt_gyro = slot._lpf.update((ax, ay, az), (gx_c, gy_c, gz_c), now)
 
                 if isinstance(btns_raw, dict):
                     btns = {
@@ -1394,36 +1699,34 @@ class PhoneControllerServer:
                         if str(k) in _VALID_CONTROLLER_BUTTONS
                     }
                 else:
-                    btns = dict(self.latest_buttons)
+                    btns = dict(slot.latest_buttons)
 
                 trig = 255 if btns.get("r2") else 0
 
-                self.sensors_active = True
-                self.latest_accel_g = filt_accel
-                self.latest_gyro_rad_s = filt_gyro
-                self.latest_buttons = dict(btns)
-                self.latest_trigger = trig
-                self.last_packet_time = now
-                self.total_packets += 1
-                self._hz_counter += 1
-                elapsed = now - self._hz_last_time
+                slot.sensors_active = True
+                slot.latest_accel_g = filt_accel
+                slot.latest_gyro_rad_s = filt_gyro
+                slot.latest_buttons = dict(btns)
+                slot.latest_trigger = trig
+                slot.last_packet_time = now
+                slot.total_packets += 1
+                slot._hz_counter += 1
+                elapsed = now - slot._hz_last_time
                 if elapsed >= 0.5:
-                    self.measured_hz = self._hz_counter / elapsed
-                    self._hz_counter = 0
-                    self._hz_last_time = now
+                    slot.measured_hz = slot._hz_counter / elapsed
+                    slot._hz_counter = 0
+                    slot._hz_last_time = now
                 streaming = self._psmove_streaming
-                shm = self._psmove_shm
+                shm = slot._psmove_shm
                 sens = self.sensitivity
-                batt = self.battery_pct
-                chg = self.is_charging
-                macro_busy = self._macro_active
+                batt = slot.battery_pct
+                chg = slot.is_charging
+                macro_busy = slot._macro_active
 
             if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                     filt_accel, filt_gyro, sensitivity=sens
                 )
-                # Phone Controller is virtual-only (never read natively by Legacy Lab's gamepad
-                # driver), so full face & menu buttons are safely enabled for both Legacy Lab & 2018!
                 btn_mask = buttons_dict_to_psmove_mask(
                     btns, trigger_analog=trig, include_menu_face_buttons=True
                 )
@@ -1439,20 +1742,18 @@ class PhoneControllerServer:
             return
 
         if mtype in ("nav", "key"):
-            # Pure PS Move ZCM2 navigation & actions (synthetic Hold-T+Flick & native buttons, zero keyboard)
             act_name = str(msg.get("k") or "").strip().lower()
             if act_name not in _VALID_NAV_ACTIONS:
                 return
             now_key = time.perf_counter()
             with self._lock:
-                if (now_key - self._last_nav_key_ts) < 0.022:
+                if (now_key - slot._last_nav_key_ts) < 0.022:
                     return
-                self._last_nav_key_ts = now_key
-            self._enqueue_psmove_action(act_name)
+                slot._last_nav_key_ts = now_key
+            self._enqueue_psmove_action(act_name, slot_idx=slot_idx)
             return
 
         if mtype == "btn":
-            # Immediate 0-ms latency button edge update even between IMU ticks
             btns_raw = msg.get("b")
             if not isinstance(btns_raw, dict):
                 return
@@ -1463,16 +1764,16 @@ class PhoneControllerServer:
             }
             trig = 255 if btns.get("r2") else 0
             with self._lock:
-                self.latest_buttons = dict(btns)
-                self.latest_trigger = trig
+                slot.latest_buttons = dict(btns)
+                slot.latest_trigger = trig
                 streaming = self._psmove_streaming
-                shm = self._psmove_shm
-                filt_accel = self.latest_accel_g
-                filt_gyro = self.latest_gyro_rad_s
+                shm = slot._psmove_shm
+                filt_accel = slot.latest_accel_g
+                filt_gyro = slot.latest_gyro_rad_s
                 sens = self.sensitivity
-                batt = self.battery_pct
-                chg = self.is_charging
-                macro_busy = self._macro_active
+                batt = slot.battery_pct
+                chg = slot.is_charging
+                macro_busy = slot._macro_active
             if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                     filt_accel, filt_gyro, sensitivity=sens
@@ -1504,7 +1805,9 @@ def get_phone_controller_server(port: int = 8444) -> PhoneControllerServer:
 
 
 __all__ = [
+    "DEFAULT_SLOT_RGBS",
     "PhoneControllerServer",
+    "PhoneControllerSlot",
     "compute_synthetic_flick_frame",
     "get_phone_controller_server",
     "normalize_player_rgb",

@@ -1,8 +1,7 @@
 """
-Phone Controller Handlers Mixin for Legacy PSCam Sensor Qt 6 GUI.
-Mirrors Phone Camera UX through `self.controller.devices`:
-  - Disconnected: shows ONLY status balloon + QR Code pairing card + Firewall/IP helper.
-  - Connected: hides QR Code, shows connected settings card + live 3D accel + DISCONNECT button.
+Phone Controller Handlers Mixin for Legacy PSCam Sensor Qt 6 GUI (1P-4P Multi-Slot).
+Manages the 4 player slot pills (P1..P4), the centered modal QR Code pairing dialog,
+individual slot removal (`×`), and live Just Dance Motion Link status.
 """
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ from ui.widgets import pil_to_qpixmap
 
 
 class UIPhoneCtrlHandlersMixin:
-    """Mixin handling Phone Controller (iPhone / Android Motion) server, QR, visibility, and UI readout."""
+    """Mixin handling 1P-4P Phone Controller server, modal QR dialog, slot pills, and readout."""
 
     def _start_phone_ctrl_server_async(self):
         if getattr(self, "_is_closing", False):
@@ -40,6 +39,33 @@ class UIPhoneCtrlHandlersMixin:
         self._populate_phone_ctrl_ip_combo()
         self._refresh_phone_ctrl_qr()
         self._refresh_phone_ctrl_firewall_button()
+        self._update_phone_ctrl_status()
+
+    def _open_phone_ctrl_qr_dialog(self):
+        """Opens the centered QR Code modal dialog in front of settings to add the next player."""
+        if not hasattr(self, "pctrl_qr_dialog"):
+            return
+        try:
+            if not self.controller.devices.is_phone_ctrl_server_running():
+                self._start_phone_ctrl_server_async()
+            else:
+                self._populate_phone_ctrl_ip_combo()
+                self._refresh_phone_ctrl_qr()
+                self._refresh_phone_ctrl_firewall_button()
+            st = self.controller.devices.get_phone_ctrl_status()
+            self._qr_dialog_base_conn_count = int(st.get("connected_count", 0))
+        except Exception:
+            self._qr_dialog_base_conn_count = 0
+        self.pctrl_qr_dialog.show()
+        self.pctrl_qr_dialog.raise_()
+        self.pctrl_qr_dialog.activateWindow()
+
+    def _on_remove_phone_ctrl_slot(self, slot_idx: int):
+        """Explicitly removes a player from slot `slot_idx` (0..3) and frees its reservation."""
+        try:
+            self.controller.devices.remove_phone_ctrl_slot(slot_idx)
+        except Exception:
+            pass
         self._update_phone_ctrl_status()
 
     def _populate_phone_ctrl_ip_combo(self):
@@ -173,7 +199,7 @@ class UIPhoneCtrlHandlersMixin:
             self._on_disconnect_phone_cam()
 
     def _on_disconnect_phone_ctrl(self):
-        """Disconnects the active phone controller, rotates pairing token, and restores the QR view."""
+        """Disconnects all connected phone controllers and rotates the pairing token."""
         if getattr(self, "is_tracking_active", False) and self.cfg.get("camera_mode") == "phone_ctrl":
             self.controller.session.stop_tracking()
         try:
@@ -182,7 +208,6 @@ class UIPhoneCtrlHandlersMixin:
             self._refresh_phone_ctrl_qr()
         except Exception:
             pass
-        self._last_phone_ctrl_conn = None
         self._update_phone_ctrl_status()
 
     def _on_phone_ctrl_sens_changed(self, idx: int):
@@ -193,13 +218,6 @@ class UIPhoneCtrlHandlersMixin:
         val = (state == Qt.CheckState.Checked.value or state == 2)
         self.controller.devices.set_phone_ctrl_sync_feedback(val)
 
-    def _update_phone_ctrl_view_visibility(self, is_connected: bool):
-        """Toggles Disconnected QR-only view vs Connected settings view (mirrors Phone Camera)."""
-        if hasattr(self, "phone_ctrl_disconnected_box"):
-            self.phone_ctrl_disconnected_box.setVisible(not is_connected)
-        if hasattr(self, "phone_ctrl_connected_card"):
-            self.phone_ctrl_connected_card.setVisible(is_connected)
-
     def _update_phone_ctrl_status(self):
         if self.cfg.get("camera_mode") != "phone_ctrl":
             return
@@ -208,58 +226,127 @@ class UIPhoneCtrlHandlersMixin:
         except Exception:
             return
 
-        is_conn = bool(st.get("connected", False))
-        prev_conn = getattr(self, "_last_phone_ctrl_conn", None)
-        if prev_conn != is_conn:
-            self._last_phone_ctrl_conn = is_conn
-            self._update_phone_ctrl_view_visibility(is_conn)
+        slots = st.get("slots") or []
+        conn_cnt = int(st.get("connected_count", 0))
+        max_slots = int(st.get("max_slots", 4))
 
-        if is_conn:
-            batt = st.get("battery")
-            chg_str = " (Charging)" if st.get("is_charging") else ""
-            batt_str = f" • Battery {int(batt)}%{chg_str}" if batt is not None else ""
-            ip_str = st.get("client_ip") or "Wi-Fi"
-            if hasattr(self, "lbl_pctrl_sensor_badge"):
-                if st.get("sensors_active"):
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_sensor_badge,
-                        f"{st['device_name']} connected ({ip_str} • {st['hz']:.0f} Hz{batt_str})",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_pctrl_sensor_badge,
-                        f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_ok']}; background: transparent; border: none;",
-                    )
+        # Auto-close modal QR dialog as soon as a newly scanned phone connects
+        if hasattr(self, "pctrl_qr_dialog") and self.pctrl_qr_dialog.isVisible():
+            base_cnt = getattr(self, "_qr_dialog_base_conn_count", conn_cnt)
+            if conn_cnt > base_cnt:
+                self.pctrl_qr_dialog.close()
+
+        if hasattr(self, "lbl_pctrl_count_badge"):
+            self._set_text_if_changed(self.lbl_pctrl_count_badge, f"{conn_cnt} / {max_slots} Players")
+
+        # Update each of the 4 player slot pills (P1..P4)
+        if hasattr(self, "pctrl_slot_cards"):
+            for idx in range(min(4, len(self.pctrl_slot_cards))):
+                sst = slots[idx] if idx < len(slots) else {}
+                reserved = bool(sst.get("reserved", False))
+                connected = bool(sst.get("connected", False))
+                reconnecting = bool(sst.get("reconnecting", False))
+                sensors_on = bool(sst.get("sensors_active", False))
+                in_song = bool(sst.get("in_song", False))
+
+                btn_add = self.pctrl_slot_add_btns[idx]
+                filled_box = self.pctrl_slot_filled_boxes[idx]
+                dot = self.pctrl_slot_dots[idx]
+                lbl_title = self.pctrl_slot_titles[idx]
+                lbl_sub = self.pctrl_slot_subs[idx]
+
+                if not reserved:
+                    if not btn_add.isVisible():
+                        btn_add.setVisible(True)
+                    if filled_box.isVisible():
+                        filled_box.setVisible(False)
+                    continue
+
+                if btn_add.isVisible():
+                    btn_add.setVisible(False)
+                if not filled_box.isVisible():
+                    filled_box.setVisible(True)
+
+                r, g, b = sst.get("rgb", (0, 112, 209))
+                dev_name = sst.get("device_name") or "Smartphone"
+                batt = sst.get("battery")
+                chg_str = "⚡" if sst.get("is_charging") else ""
+                batt_str = f" • {int(batt)}%{chg_str}" if batt is not None else ""
+
+                self._set_text_if_changed(lbl_title, f"P{idx + 1} • {dev_name}")
+                if connected:
+                    if in_song:
+                        sub_txt = f"Dancing • {sst.get('hz', 0):.0f} Hz{batt_str}"
+                    elif sensors_on:
+                        sub_txt = f"Ready • {sst.get('hz', 0):.0f} Hz{batt_str}"
+                    else:
+                        sub_txt = "Tap phone to allow motion"
+                    border_css = f"rgb({r},{g},{b})"
+                    dot_css = f"rgb({r},{g},{b})"
+                    sub_color = PALETTE["status_ok"] if sensors_on else PALETTE["status_warn"]
+                elif reconnecting:
+                    sub_txt = "Reconnecting... (slot reserved)"
+                    border_css = PALETTE["status_warn"]
+                    dot_css = PALETTE["status_warn"]
+                    sub_color = PALETTE["status_warn"]
                 else:
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_sensor_badge,
-                        f"{st['device_name']} paired ({ip_str}{batt_str}) — Tap your phone screen to allow Motion Sensors",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_pctrl_sensor_badge,
-                        f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_warn']}; background: transparent; border: none;",
-                    )
+                    sub_txt = "Reserved"
+                    border_css = PALETTE["input_border"]
+                    dot_css = PALETTE["text_dim"]
+                    sub_color = PALETTE["text_muted"]
 
-            if hasattr(self, "lbl_pctrl_swatch"):
-                r, g, b = st.get("rgb", (0, 67, 156))
+                self._set_text_if_changed(lbl_sub, sub_txt)
                 self._set_style_if_changed(
-                    self.lbl_pctrl_swatch,
-                    f"background-color: rgb({r},{g},{b}); border: 1px solid #CBD5E1; border-radius: 6px;",
+                    filled_box,
+                    f"QFrame#pctrlSlotFilled{idx} {{ background-color: {PALETTE['bg_card_subtle']}; "
+                    f"border: 1.5px solid {border_css}; border-radius: 14px; }}",
+                )
+                self._set_style_if_changed(
+                    dot,
+                    f"background-color: {dot_css}; border: none; border-radius: 5px;",
+                )
+                self._set_style_if_changed(
+                    lbl_title,
+                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 700; "
+                    f"color: {PALETTE['text_main']}; background: transparent; border: none;",
+                )
+                self._set_style_if_changed(
+                    lbl_sub,
+                    f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; "
+                    f"color: {sub_color}; background: transparent; border: none;",
                 )
 
-            if hasattr(self, "lbl_pctrl_pm_status"):
-                emu = getattr(self, "kinect_emulator", None)
-                emu_st = emu.get_status() if emu is not None else {}
-                if st.get("streaming") and emu_st.get("psmove_hooked"):
-                    gname = emu_st.get("game_name") or "Just Dance"
-                    self._set_text_if_changed(self.lbl_pctrl_pm_status, f"Status: Linked to {gname} ({st['hz']:.0f} Hz)")
-                elif st.get("sensors_active"):
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_pm_status, "Status: Phone Ready — Click 'START PHONE CONTROLLER'"
-                    )
-                else:
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_pm_status, "Status: Paired — Tap your phone screen to allow Motion Sensors"
-                    )
+        if hasattr(self, "lbl_pctrl_swatch"):
+            r, g, b = st.get("rgb", (0, 112, 209))
+            self._set_style_if_changed(
+                self.lbl_pctrl_swatch,
+                f"background-color: rgb({r},{g},{b}); border: 1px solid #CBD5E1; border-radius: 6px;",
+            )
+
+        if hasattr(self, "lbl_pctrl_pm_status"):
+            emu = getattr(self, "kinect_emulator", None)
+            emu_st = emu.get_status() if emu is not None else {}
+            if st.get("streaming") and emu_st.get("psmove_hooked"):
+                gname = emu_st.get("game_name") or "Just Dance"
+                self._set_text_if_changed(
+                    self.lbl_pctrl_pm_status,
+                    f"Status: Linked to {gname} ({conn_cnt}/{max_slots} Players)",
+                )
+            elif conn_cnt > 0 and st.get("sensors_active"):
+                self._set_text_if_changed(
+                    self.lbl_pctrl_pm_status,
+                    f"Status: {conn_cnt} Player{'s' if conn_cnt > 1 else ''} Ready — Click 'START PHONE CONTROLLER'",
+                )
+            elif conn_cnt > 0:
+                self._set_text_if_changed(
+                    self.lbl_pctrl_pm_status,
+                    "Status: Paired — Tap your phone screen to allow Motion Sensors",
+                )
+            else:
+                self._set_text_if_changed(
+                    self.lbl_pctrl_pm_status,
+                    "Status: Click '+ Add Player' to pair a phone",
+                )
 
         self._update_start_button_state()
 

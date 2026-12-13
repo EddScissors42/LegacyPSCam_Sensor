@@ -113,7 +113,7 @@ class TestPhoneController(unittest.TestCase):
             srv.running = True
             srv.is_client_connected = True
             sent_cmds = []
-            with patch.object(srv, "send_command", side_effect=lambda payload: sent_cmds.append(payload) or True):
+            with patch.object(srv, "send_command", side_effect=lambda payload, **_kw: sent_cmds.append(payload) or True):
                 srv.start_psmove_streaming(shm=shm)
                 shm.write_feedback_for_test(True, (63, 45, 0), fb_seq=2, output_reports=1)
                 time.sleep(0.06)
@@ -186,15 +186,17 @@ class TestPhoneController(unittest.TestCase):
                 srv._macro_thread.join(timeout=1.0)
             shm.close()
 
-        # 5. Redesigned WebApp assertions: player-colored ready pill, no sphere orb, no Pair Move,
-        # no center Enter badge, Back on the far right, auto dance lock, fading hint, zoom lock
+        # 5. Redesigned WebApp assertions + visual parity between Phone Camera and Phone Controller
         html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
         html = html_path.read_text(encoding="utf-8")
+        cam_html = (BASE_DIR / "assets" / "webapp" / "mobile_webapp.html").read_text(encoding="utf-8")
         for needle in (
             'id="touchPad"',
             'id="readyPill"',
+            'id="playerBadge"',
             'id="padHint"',
             "Swipe to navigate, click to select",
+            "lpscam_pctrl_cid",
             "gesturestart",
             't: "nav"',
             'k: "select"',
@@ -212,6 +214,9 @@ class TestPhoneController(unittest.TestCase):
             "applyTheme",
         ):
             self.assertIn(needle, html)
+        for shared_token in ("body.dark", "--ps-blue", "applyTheme", "Legacy PSCam"):
+            self.assertIn(shared_token, cam_html)
+            self.assertIn(shared_token, html)
         # Back button must be positioned on the far right of the action dock
         self.assertGreater(html.index('data-nav="back"'), html.index('data-nav="friends"'))
         self.assertGreater(html.index('data-nav="friends"'), html.index('data-nav="start"'))
@@ -315,6 +320,86 @@ class TestPhoneController(unittest.TestCase):
         emu = KinectEmulatorDaemon(cfg={"camera_mode": "phone_ctrl"})
         self.assertTrue(emu._is_ds4_mode(), "phone_ctrl must activate LegacyMove PS Move ZCM2 injection")
 
+    def test_four_player_slots_isolation_and_reconnect_reservation(self):
+        from sensor.phone_controller import PhoneControllerServer
+        from sensor.psmove_shared_memory import (
+            PSMOVE_BTN_CIRCLE,
+            PSMOVE_BTN_SQUARE,
+            PSMOVE_MAX_SLOTS,
+            PSMoveSharedMemory,
+            get_psmove_slot_name,
+        )
+
+        self.assertEqual(PSMOVE_MAX_SLOTS, 4)
+        self.assertEqual(get_psmove_slot_name(0), "Local\\LegacyPSMoveState")
+        self.assertEqual(get_psmove_slot_name(1), "Local\\LegacyPSMoveState_1")
+        self.assertEqual(get_psmove_slot_name(2), "Local\\LegacyPSMoveState_2")
+        self.assertEqual(get_psmove_slot_name(3), "Local\\LegacyPSMoveState_3")
+
+        srv = PhoneControllerServer(port=0)
+        shms = {
+            i: PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_4PTest_{os.getpid()}_{i}")
+            for i in range(4)
+        }
+        try:
+            srv.start_psmove_streaming(shm_map=shms)
+            # Sequential connects fill P1 -> P2 -> P3 -> P4 automatically
+            fake_socks = [object() for _ in range(5)]
+            s0, _ = srv._allocate_or_reclaim_slot(fake_socks[0], "192.168.1.10", "cid_p1")
+            s1, _ = srv._allocate_or_reclaim_slot(fake_socks[1], "192.168.1.11", "cid_p2")
+            s2, _ = srv._allocate_or_reclaim_slot(fake_socks[2], "192.168.1.12", "cid_p3")
+            s3, _ = srv._allocate_or_reclaim_slot(fake_socks[3], "192.168.1.13", "cid_p4")
+            self.assertEqual([s0.slot_idx, s1.slot_idx, s2.slot_idx, s3.slot_idx], [0, 1, 2, 3])
+            self.assertEqual(srv.connected_count, 4)
+
+            # 5th phone rejected when all 4 slots are full
+            s4, _ = srv._allocate_or_reclaim_slot(fake_socks[4], "192.168.1.14", "cid_p5")
+            self.assertIsNone(s4)
+
+            # Independent per-slot inputs: P2's buttons never bleed into P1
+            srv._process_client_message(
+                {"t": "imu", "ax": 0.0, "ay": 1.0, "az": 0.0, "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"circle": True}},
+                slot_idx=0,
+            )
+            srv._process_client_message(
+                {"t": "imu", "ax": 0.0, "ay": 1.0, "az": 0.0, "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"square": True}},
+                slot_idx=1,
+            )
+            st_p1 = shms[0].read_sensor_state()
+            st_p2 = shms[1].read_sensor_state()
+            self.assertEqual(st_p1["buttons_mask"] & PSMOVE_BTN_CIRCLE, PSMOVE_BTN_CIRCLE)
+            self.assertEqual(st_p1["buttons_mask"] & PSMOVE_BTN_SQUARE, 0)
+            self.assertEqual(st_p2["buttons_mask"] & PSMOVE_BTN_SQUARE, PSMOVE_BTN_SQUARE)
+            self.assertEqual(st_p2["buttons_mask"] & PSMOVE_BTN_CIRCLE, 0)
+
+            # Temporary disconnect (screen lock) on P2 keeps Slot 1 exclusively reserved
+            with srv._lock:
+                srv.slots[1].client_sock = None
+                srv.slots[1].is_client_connected = False
+            slots_st = srv.get_slots_status()
+            self.assertTrue(slots_st[1]["reserved"])
+            self.assertTrue(slots_st[1]["reconnecting"])
+
+            # A different phone CANNOT steal P2's reserved slot (all 4 slots still reserved)
+            s_other, _ = srv._allocate_or_reclaim_slot(object(), "192.168.1.99", "cid_intruder")
+            self.assertIsNone(s_other)
+
+            # Original P2 phone wakes up and reclaims its exact Slot 1
+            s1_back, _ = srv._allocate_or_reclaim_slot(object(), "192.168.1.11", "cid_p2")
+            self.assertIsNotNone(s1_back)
+            self.assertEqual(s1_back.slot_idx, 1)
+
+            # Explicit host Remove (`×`) frees Slot 1 so a brand-new phone fills Slot 1 next
+            self.assertTrue(srv.remove_slot(1))
+            self.assertFalse(srv.slots[1].reserved)
+            s_new, _ = srv._allocate_or_reclaim_slot(object(), "192.168.1.99", "cid_new_p2")
+            self.assertIsNotNone(s_new)
+            self.assertEqual(s_new.slot_idx, 1)
+        finally:
+            srv.stop()
+            for shm in shms.values():
+                shm.close()
+
     def test_qt_gui_fifth_sidebar_tab_phone_controller(self):
         import json
         import tempfile
@@ -341,6 +426,10 @@ class TestPhoneController(unittest.TestCase):
                 self.assertTrue(hasattr(win, "page_phone_ctrl"))
                 self.assertTrue(hasattr(win, "lbl_pctrl_qr"))
                 self.assertTrue(hasattr(win, "cb_pctrl_sens"))
+                self.assertTrue(hasattr(win, "pctrl_qr_dialog"))
+                self.assertEqual(len(win.pctrl_slot_cards), 4)
+                self.assertEqual(len(win.pctrl_slot_add_btns), 4)
+                self.assertEqual(len(win.pctrl_slot_remove_btns), 4)
                 self.assertFalse(hasattr(win, "lbl_pctrl_accel"))
 
                 win._set_mode("phone_ctrl", animate=False, persist=False)
@@ -348,17 +437,16 @@ class TestPhoneController(unittest.TestCase):
                 self.assertEqual(win.btn_start.text(), "START PHONE CONTROLLER")
                 self.assertEqual(win.stacked_view.currentIndex(), 3)
 
-                # Disconnected: ONLY QR/pairing view visible; settings, START, and DISCONNECT hidden (mirrors Phone Camera)
-                win._update_phone_ctrl_view_visibility(False)
-                self.assertFalse(win.phone_ctrl_disconnected_box.isHidden())
-                self.assertTrue(win.phone_ctrl_connected_card.isHidden())
-                self.assertTrue(win.btn_start.isHidden())
-                self.assertTrue(win.btn_bottom_disconnect_phone.isHidden())
+                # All 4 slots start empty showing "+ Add Player", QR modal dialog hidden until clicked
+                win._update_phone_ctrl_status()
+                self.assertFalse(win.pctrl_slot_add_btns[0].isHidden())
+                self.assertTrue(win.pctrl_slot_filled_boxes[0].isHidden())
+                self.assertTrue(win.pctrl_qr_dialog.isHidden())
 
-                # Connected: QR view disappears; settings card reveals
-                win._update_phone_ctrl_view_visibility(True)
-                self.assertTrue(win.phone_ctrl_disconnected_box.isHidden())
-                self.assertFalse(win.phone_ctrl_connected_card.isHidden())
+                # Clicking "+ Add Player" opens the centered QR modal dialog in front of settings
+                win._open_phone_ctrl_qr_dialog()
+                self.assertFalse(win.pctrl_qr_dialog.isHidden())
+                win.pctrl_qr_dialog.close()
             finally:
                 win.controller.cleanup()
                 win.close()

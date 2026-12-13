@@ -2,57 +2,110 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Legacy PSCam Sensor — Phone Camera</title>
 <style>
   :root {
-    --ps-blue: #00439C;
-    --ps-accent: #38BDF8;
-    --bg-dark: #070B14;
-    --card-bg: #111827;
-    --border: #1E293B;
-    --text-main: #F8FAFC;
-    --text-muted: #94A3B8;
-    --ok: #22C55E;
-    --warn: #F59E0B;
-    --err: #EF4444;
+    /* Apple-Inspired Crisp Light & PlayStation Blue (1:1 with PC ui/theme.py & Phone Controller) */
+    --ps-blue: #0052B4;
+    --ps-blue-hover: #004296;
+    --ps-blue-tint: #EDF4FF;
+    --ps-blue-border: #BFDBFE;
+    --bg: #F5F5F7;
+    --card: #FFFFFF;
+    --card-subtle: #FAFAFC;
+    --border: #E6E6EB;
+    --border-strong: #D2D2D7;
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --dim: #8E8E93;
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.045);
+    --shadow-key: 0 2px 6px rgba(0, 0, 0, 0.055), inset 0 -2px 0 rgba(0, 0, 0, 0.04);
+    --ok-fg: #16A34A;
+    --ok-bg: #DCFCE7;
+    --ok-bd: #BBF7D0;
+    --warn-fg: #D97706;
+    --warn-bg: #FFFBEB;
+    --warn-bd: #FDE68A;
+    --err-fg: #DC2626;
+    --err-bg: #FEE2E2;
+    --err-bd: #FECACA;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+
+  body.dark {
+    /* PlayStation Dark Obsidian & Luminous Blue (1:1 with PC ui/theme.py & Phone Controller) */
+    --ps-blue: #1A73E8;
+    --ps-blue-hover: #3384EC;
+    --ps-blue-tint: #1A2B47;
+    --ps-blue-border: #2E4F82;
+    --bg: #12151C;
+    --card: #1C212C;
+    --card-subtle: #181D27;
+    --border: #262E3E;
+    --border-strong: #343E52;
+    --text: #F2F4F8;
+    --muted: #9CA6BA;
+    --dim: #6E7A90;
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+    --shadow-key: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+    --ok-fg: #4ADE80;
+    --ok-bg: rgba(22, 163, 74, 0.16);
+    --ok-bd: rgba(74, 222, 128, 0.32);
+    --warn-fg: #FBBF24;
+    --warn-bg: rgba(217, 119, 6, 0.16);
+    --warn-bd: rgba(251, 191, 36, 0.32);
+    --err-fg: #F87171;
+    --err-bg: rgba(220, 38, 38, 0.18);
+    --err-bd: rgba(248, 113, 113, 0.34);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
   body {
-    background: var(--bg-dark);
-    color: var(--text-main);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    min-height: 100dvh;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 14px;
+    padding: max(14px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom)) 16px;
+    gap: 12px;
+    transition: background-color 0.22s ease, color 0.22s ease;
   }
   .header {
-    width: 100%; max-width: 460px;
+    width: 100%; max-width: 480px;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 16px; background: var(--card-bg);
-    border: 1px solid var(--border); border-radius: 12px;
-    margin-bottom: 12px;
+    gap: 8px; min-height: 36px;
   }
-  .brand { font-size: 16px; font-weight: 700; color: #FFFFFF; letter-spacing: 0.3px; }
-  .sub { font-size: 11px; color: var(--text-muted); }
+  .brand { font-size: 17px; font-weight: 800; color: var(--ps-blue); letter-spacing: -0.3px; line-height: 1.1; }
+  .sub { font-size: 10px; font-weight: 600; letter-spacing: 0.7px; text-transform: uppercase; color: var(--dim); margin-top: 1px; }
   .badge {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 5px 10px; border-radius: 999px;
     font-size: 11px; font-weight: 700;
-    background: rgba(245, 158, 11, 0.15); color: var(--warn);
+    background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-bd);
+    white-space: nowrap;
   }
-  .badge.connected { background: rgba(34, 197, 94, 0.16); color: var(--ok); }
-  .badge.error { background: rgba(239, 68, 68, 0.16); color: var(--err); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .badge.connected { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+  .badge.error { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
   .preview-wrap {
-    position: relative; width: 100%; max-width: 460px;
-    background: #000; border: 1px solid var(--border);
-    border-radius: 14px; overflow: hidden;
+    position: relative; width: 100%; max-width: 480px;
+    background: #0B0E14; border: 1.5px solid var(--border);
+    border-radius: 22px; overflow: hidden;
     aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center;
-    margin-bottom: 12px;
+    box-shadow: var(--shadow-card);
   }
   video { width: 100%; height: 100%; object-fit: cover; }
   video.mirrored { transform: scaleX(-1); }
@@ -70,32 +123,34 @@
     pointer-events: none !important;
   }
   .hud-pill {
-    position: absolute; top: 10px; left: 10px;
-    background: rgba(7, 11, 20, 0.86);
-    padding: 5px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12);
-    font-size: 11px; font-weight: 600; color: #E2E8F0;
+    position: absolute; top: 12px; left: 12px;
+    background: rgba(18, 21, 28, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16);
+    font-size: 11px; font-weight: 700; color: #F2F4F8;
     z-index: 2;
   }
   .sleep-overlay {
     display: none;
     position: absolute; inset: 0;
-    background: #04070E;
+    background: #0B0E14;
     z-index: 3;
     flex-direction: column; align-items: center; justify-content: center;
     text-align: center; padding: 20px; cursor: pointer;
   }
   .sleep-overlay.visible { display: flex; }
-  .sleep-title { font-size: 13px; font-weight: 700; color: #38BDF8; letter-spacing: 0.4px; margin-bottom: 6px; }
-  .sleep-sub { font-size: 11px; color: #94A3B8; line-height: 1.4; }
+  .sleep-title { font-size: 13px; font-weight: 700; color: #60A5FA; letter-spacing: 0.4px; margin-bottom: 6px; }
+  .sleep-sub { font-size: 11.5px; color: #9CA6BA; line-height: 1.45; }
   .rotate-pill {
     display: none;
-    width: 100%; max-width: 460px;
+    width: 100%; max-width: 480px;
     align-items: center; gap: 12px;
-    padding: 10px 14px;
-    margin-bottom: 12px;
-    border-radius: 12px;
-    background: rgba(245, 158, 11, 0.14);
-    border: 1px solid rgba(245, 158, 11, 0.55);
+    padding: 11px 14px;
+    border-radius: 16px;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-bd);
+    box-shadow: var(--shadow-card);
   }
   .rotate-pill.visible { display: flex; }
   .rotate-icon-wrap {
@@ -103,51 +158,55 @@
     width: 38px; height: 30px;
     display: flex; align-items: center; justify-content: center;
   }
-  .rotate-title { font-size: 13px; font-weight: 700; color: #FEF3C7; line-height: 1.25; }
-  .rotate-sub { font-size: 11px; color: #FCD34D; opacity: 0.9; margin-top: 2px; }
+  .rotate-title { font-size: 13px; font-weight: 700; color: var(--text); line-height: 1.25; }
+  .rotate-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
   .controls {
-    width: 100%; max-width: 460px;
+    width: 100%; max-width: 480px;
     display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
-    margin-bottom: 12px;
   }
   button {
-    background: var(--card-bg); color: var(--text-main);
-    border: 1px solid var(--border); border-radius: 10px;
-    padding: 13px 12px; font-size: 13px; font-weight: 600;
-    cursor: pointer; transition: 0.15s ease;
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 16px;
+    padding: 13px 12px; font-size: 13px; font-weight: 700;
+    cursor: pointer; box-shadow: var(--shadow-key);
+    transition: transform 0.08s ease, background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
-  button:active { transform: scale(0.98); background: var(--ps-blue); }
-  button.primary { background: var(--ps-blue); border-color: #1D4ED8; }
+  button:active { transform: scale(0.96); }
+  button.primary {
+    background: var(--ps-blue); color: #FFFFFF;
+    border-color: var(--ps-blue);
+  }
   .btn-cool {
     grid-column: span 2;
-    background: var(--card-bg);
-    color: var(--text-muted);
-    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted);
+    border: 1px solid var(--border-strong);
   }
   .btn-cool.active {
-    background: rgba(14, 165, 233, 0.14);
-    color: #7DD3FC;
-    border-color: rgba(56, 189, 248, 0.50);
+    background: var(--ps-blue-tint);
+    color: var(--ps-blue);
+    border-color: var(--ps-blue-border);
   }
   .btn-cool:active { transform: scale(0.98); }
   .info-card {
-    width: 100%; max-width: 460px;
-    background: var(--card-bg); border: 1px solid var(--border);
-    border-radius: 12px; padding: 12px 14px;
-    font-size: 12px; color: var(--text-muted); line-height: 1.5;
+    width: 100%; max-width: 480px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 12px 14px;
+    font-size: 12px; color: var(--muted); line-height: 1.5;
+    box-shadow: var(--shadow-card);
   }
   #oledOverlay {
     display: none; position: fixed; inset: 0; background: #000000;
     z-index: 9999; flex-direction: column; align-items: center; justify-content: center;
-    color: #334155; font-size: 13px; text-align: center; padding: 24px;
+    color: #475569; font-size: 13px; text-align: center; padding: 24px;
   }
 </style>
 </head>
 <body>
   <div class="header">
     <div>
-      <div class="brand">Legacy PSCam Sensor</div>
-      <div class="sub" id="deviceLabel">Phone Camera Stream</div>
+      <div class="brand">Legacy PSCam</div>
+      <div class="sub" id="deviceLabel">Phone Camera</div>
     </div>
     <div class="badge" id="statusBadge"><span class="dot"></span><span id="statusText">Connecting...</span></div>
   </div>
@@ -261,6 +320,12 @@ function detectDeviceName() {
     return m && m[1] ? `Android (${m[1].trim()})` : "Android Smartphone";
   }
   return "Smartphone WebApp";
+}
+
+function applyTheme(isDark) {
+  document.body.classList.toggle("dark", Boolean(isDark));
+  const meta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+  if (meta) meta.setAttribute("content", isDark ? "black-translucent" : "default");
 }
 
 function setStatus(state, text) {
@@ -1116,6 +1181,12 @@ function connectWebSocket() {
       const msg = JSON.parse(ev.data);
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "pong") {
+        return;
+      }
+      if (typeof msg.dark_mode === "boolean") {
+        applyTheme(msg.dark_mode);
+      }
+      if (msg.type === "theme") {
         return;
       }
       if (msg.type === "config") {

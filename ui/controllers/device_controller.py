@@ -50,6 +50,7 @@ class DeviceController:
         import sensor
         with self._phone_start_lock:
             srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
+            srv.dark_mode = bool(self.cfg.get("dark_mode", False))
             just_started = not srv.running
             if just_started:
                 srv.start()
@@ -155,6 +156,18 @@ class DeviceController:
         import sensor
         srv = sensor.get_phone_camera_server()
         srv.configure_stream(width=w, height=h, fps=fps)
+
+    def set_phone_cam_dark_mode(self, enabled: bool) -> None:
+        """Pushes PC Light/Dark theme live to the Phone Camera WebApp if running."""
+        if not self.is_phone_cam_server_running():
+            return
+        try:
+            import sensor
+            srv = sensor.get_phone_camera_server()
+            if hasattr(srv, "set_dark_mode"):
+                srv.set_dark_mode(bool(enabled))
+        except Exception:
+            pass
 
     def disconnect_phone_cam(self, rotate_token: bool = True):
         import sensor
@@ -341,6 +354,13 @@ class DeviceController:
             self.get_phone_ctrl_server().set_dark_mode(bool(enabled))
         except Exception:
             pass
+
+    def remove_phone_ctrl_slot(self, slot_idx: int) -> bool:
+        """Explicitly removes a player from slot 0..3 and frees its exclusive reconnect reservation."""
+        try:
+            return bool(self.get_phone_ctrl_server().remove_slot(int(slot_idx)))
+        except Exception:
+            return False
 
     def disconnect_phone_ctrl(self, rotate_token: bool = True) -> None:
         srv = self.get_phone_ctrl_server()

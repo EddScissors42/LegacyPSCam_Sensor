@@ -776,6 +776,7 @@ class LegacySensorQtGUI(
         self.cfg["dark_mode"] = dark
         self._apply_theme(dark)
         self.controller.devices.set_phone_ctrl_dark_mode(dark)
+        self.controller.devices.set_phone_cam_dark_mode(dark)
         self._save_settings()
 
     def _on_gpu_accel_toggled(self, enabled: bool) -> None:

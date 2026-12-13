@@ -39,10 +39,20 @@
 #include <string.h>
 
 // ============================================================================
-// Shared Memory Contract — Local\LegacyPSMoveState (128 bytes fixed)
+// Shared Memory Contract — 4 Independent Slots (128 bytes fixed each, 'PSM1')
+//   Slot 0 (P1 / DS4): Local\LegacyPSMoveState
+//   Slot 1 (P2):       Local\LegacyPSMoveState_1
+//   Slot 2 (P3):       Local\LegacyPSMoveState_2
+//   Slot 3 (P4):       Local\LegacyPSMoveState_3
 // ============================================================================
 
-static constexpr const wchar_t* kSharedMemName = L"Local\\LegacyPSMoveState";
+static constexpr int kMaxMoveSlots = 4;
+static constexpr const wchar_t* kSharedMemNames[kMaxMoveSlots] = {
+    L"Local\\LegacyPSMoveState",
+    L"Local\\LegacyPSMoveState_1",
+    L"Local\\LegacyPSMoveState_2",
+    L"Local\\LegacyPSMoveState_3",
+};
 static constexpr uint32_t kSharedMagic         = 0x314D5350u; // 'PSM1'
 static constexpr uint32_t kSharedVersion       = 1u;
 
@@ -187,12 +197,21 @@ static constexpr USHORT kMoveZcm2  = 0x0C5Eu;
 static constexpr USHORT kMoveVer   = 0x0100u;
 static constexpr USHORT kReportLen = 49u;
 
-static constexpr const wchar_t* kVirtDevicePath =
-    L"\\\\?\\hid#vid_054c&pid_0c5e&col01#legacypscam_vpmove_0#{4d1e55b2-f16f-11cf-88cb-001111000030}";
-static constexpr const wchar_t* kVirtSerial = L"LEGACYDS4P1";
+static constexpr const wchar_t* kVirtDevicePaths[kMaxMoveSlots] = {
+    L"\\\\?\\hid#vid_054c&pid_0c5e&col01#legacypscam_vpmove_0#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+    L"\\\\?\\hid#vid_054c&pid_0c5e&col01#legacypscam_vpmove_1#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+    L"\\\\?\\hid#vid_054c&pid_0c5e&col01#legacypscam_vpmove_2#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+    L"\\\\?\\hid#vid_054c&pid_0c5e&col01#legacypscam_vpmove_3#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+};
+static constexpr const wchar_t* kVirtSerials[kMaxMoveSlots] = {
+    L"LEGACYDS4P1",
+    L"LEGACYPSMOVE2",
+    L"LEGACYPSMOVE3",
+    L"LEGACYPSMOVE4",
+};
 
-static constexpr ULONG_PTR kVirtualInterfaceTag = (ULONG_PTR)0x4C4D5630u; // 'LMV0'
-static constexpr ULONG_PTR kVirtualPreparsedTag = (ULONG_PTR)0x4C4D5050u; // 'LMPP'
+static constexpr ULONG_PTR kVirtualInterfaceTagBase = (ULONG_PTR)0x4C4D5630u; // 'LMV0'..'LMV3'
+static constexpr ULONG_PTR kVirtualPreparsedTag     = (ULONG_PTR)0x4C4D5050u; // 'LMPP'
 
 // ============================================================================
 // Original Win32 Function Pointer Types
@@ -248,12 +267,16 @@ static CRITICAL_SECTION g_lock;
 static bool             g_lockReady = false;
 static LONG             g_hookedCount = 0;
 
-static HANDLE             g_shmHandle = nullptr;
-static PSMoveSharedState* g_shmView = nullptr;
-static DWORD              g_lastShmProbeTick = 0;
-static PSMoveSharedState  g_lastGoodSnap = {};
-static bool               g_hasGoodSnap = false;
-static ULONGLONG          g_lastGoodSnapTick = 0;
+struct SlotShmContext {
+    HANDLE             shmHandle;
+    PSMoveSharedState* shmView;
+    DWORD              lastProbeTick;
+    PSMoveSharedState  lastGoodSnap;
+    bool               hasGoodSnap;
+    ULONGLONG          lastGoodSnapTick;
+};
+
+static SlotShmContext g_slots[kMaxMoveSlots] = {};
 
 static inline BOOL SafeCloseHandle(HANDLE h) {
     return g_origCloseHandle ? g_origCloseHandle(h) : CloseHandle(h);
@@ -263,6 +286,9 @@ struct TrackedDevInfo {
     HANDLE hDevInfo;
     DWORD  realCount;
     bool   inUse;
+    bool   virtSnapTaken;
+    int    activeSlots[kMaxMoveSlots];
+    DWORD  activeSlotCount;
 };
 
 static constexpr int kMaxDevInfo = 32;
@@ -271,6 +297,7 @@ static TrackedDevInfo g_devInfos[kMaxDevInfo] = {};
 struct VirtualHandleSlot {
     bool         inUse;
     bool         closing;       // True while Hook_CloseHandle is draining PacerThreadProc
+    int          playerSlot;    // 0..3 (P1..P4)
     HANDLE       hToken;        // Real OS event handle used as collision-free token
     bool         isStreaming;   // Opened with GENERIC_READ
     bool         isOverlapped;
@@ -315,7 +342,7 @@ static inline uint16_t ComputeZcm2Ts16(LONGLONG nowQpc, LONGLONG startQpc, LONGL
     return (uint16_t)(ms & 0xFFFFu);
 }
 
-static constexpr int kMaxVirtHandles = 8;
+static constexpr int kMaxVirtHandles = 16;
 static VirtualHandleSlot g_virtHandles[kMaxVirtHandles] = {};
 
 static bool IsSameWStrIgnoreCase(const wchar_t* a, const wchar_t* b) {
@@ -342,17 +369,19 @@ static bool IsSameAsciiIgnoreCase(const char* a, const char* b) {
     return *a == 0 && *b == 0;
 }
 
-static PSMoveSharedState* EnsureSharedMemoryLocked() {
-    if (g_shmView != nullptr) {
-        return g_shmView;
+static PSMoveSharedState* EnsureSharedMemoryLocked(int playerSlot) {
+    if (playerSlot < 0 || playerSlot >= kMaxMoveSlots) return nullptr;
+    SlotShmContext& ctx = g_slots[playerSlot];
+    if (ctx.shmView != nullptr) {
+        return ctx.shmView;
     }
     DWORD now = GetTickCount();
-    if (g_lastShmProbeTick != 0 && (now - g_lastShmProbeTick) < 200u) {
+    if (ctx.lastProbeTick != 0 && (now - ctx.lastProbeTick) < 200u) {
         return nullptr;
     }
-    g_lastShmProbeTick = now;
+    ctx.lastProbeTick = now;
 
-    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, kSharedMemName);
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, kSharedMemNames[playerSlot]);
     if (!hMap) {
         return nullptr;
     }
@@ -362,15 +391,16 @@ static PSMoveSharedState* EnsureSharedMemoryLocked() {
         else CloseHandle(hMap);
         return nullptr;
     }
-    g_shmHandle = hMap;
-    g_shmView = reinterpret_cast<PSMoveSharedState*>(view);
-    return g_shmView;
+    ctx.shmHandle = hMap;
+    ctx.shmView = reinterpret_cast<PSMoveSharedState*>(view);
+    return ctx.shmView;
 }
 
-static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
-    if (!outSnap) return false;
+static bool ReadSharedSnapshot(int playerSlot, PSMoveSharedState* outSnap) {
+    if (!outSnap || playerSlot < 0 || playerSlot >= kMaxMoveSlots) return false;
     EnterCriticalSection(&g_lock);
-    PSMoveSharedState* shm = EnsureSharedMemoryLocked();
+    SlotShmContext& ctx = g_slots[playerSlot];
+    PSMoveSharedState* shm = EnsureSharedMemoryLocked(playerSlot);
     if (!shm) {
         LeaveCriticalSection(&g_lock);
         return false;
@@ -384,7 +414,7 @@ static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
                 LeaveCriticalSection(&g_lock);
                 SwitchToThread();
                 EnterCriticalSection(&g_lock);
-                shm = g_shmView;
+                shm = g_slots[playerSlot].shmView;
                 if (!shm) {
                     LeaveCriticalSection(&g_lock);
                     return false;
@@ -401,9 +431,9 @@ static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
         if (s1 == s2) {
             bool valid = (tmp.magic == kSharedMagic && tmp.version == kSharedVersion);
             if (valid) {
-                g_lastGoodSnap = tmp;
-                g_hasGoodSnap = true;
-                g_lastGoodSnapTick = GetTickCount64();
+                ctx.lastGoodSnap = tmp;
+                ctx.hasGoodSnap = true;
+                ctx.lastGoodSnapTick = GetTickCount64();
                 *outSnap = tmp;
             }
             LeaveCriticalSection(&g_lock);
@@ -411,30 +441,31 @@ static bool ReadSharedSnapshot(PSMoveSharedState* outSnap) {
         }
     }
 
-    // Transient seqlock contention under heavy 500 Hz DS4 writes must NEVER be mistaken
+    // Transient seqlock contention under heavy 500 Hz writes must NEVER be mistaken
     // for a disconnect: fall back to the last verified clean snapshot briefly (< 2s),
     // but expire if the producer crashed leaving seq odd indefinitely.
-    if (g_hasGoodSnap && (GetTickCount64() - g_lastGoodSnapTick) <= 2000ULL) {
-        *outSnap = g_lastGoodSnap;
+    if (ctx.hasGoodSnap && (GetTickCount64() - ctx.lastGoodSnapTick) <= 2000ULL) {
+        *outSnap = ctx.lastGoodSnap;
         LeaveCriticalSection(&g_lock);
         return true;
     }
-    g_hasGoodSnap = false;
+    ctx.hasGoodSnap = false;
     LeaveCriticalSection(&g_lock);
     return false;
 }
 
-static bool IsVirtualMoveActive() {
+static bool IsVirtualMoveActive(int playerSlot) {
     PSMoveSharedState snap = {};
-    if (!ReadSharedSnapshot(&snap)) return false;
+    if (!ReadSharedSnapshot(playerSlot, &snap)) return false;
     return snap.active != 0u;
 }
 
 static volatile LONG g_activeVirtCount = 0;
 
-static void WriteFeedbackConnected(bool connected) {
+static void WriteFeedbackConnected(int playerSlot, bool connected) {
+    if (playerSlot < 0 || playerSlot >= kMaxMoveSlots) return;
     EnterCriticalSection(&g_lock);
-    PSMoveSharedState* shm = EnsureSharedMemoryLocked();
+    PSMoveSharedState* shm = EnsureSharedMemoryLocked(playerSlot);
     if (shm && shm->magic == kSharedMagic) {
         uint32_t seqOdd = (shm->fb_seq + 1u) | 1u;
         shm->fb_seq = seqOdd;
@@ -450,9 +481,10 @@ static void WriteFeedbackConnected(bool connected) {
     LeaveCriticalSection(&g_lock);
 }
 
-static void WriteFeedbackOutputReport(uint8_t r, uint8_t g, uint8_t b, uint8_t rumble) {
+static void WriteFeedbackOutputReport(int playerSlot, uint8_t r, uint8_t g, uint8_t b, uint8_t rumble) {
+    if (playerSlot < 0 || playerSlot >= kMaxMoveSlots) return;
     EnterCriticalSection(&g_lock);
-    PSMoveSharedState* shm = EnsureSharedMemoryLocked();
+    PSMoveSharedState* shm = EnsureSharedMemoryLocked(playerSlot);
     if (shm && shm->magic == kSharedMagic) {
         uint32_t seqOdd = (shm->fb_seq + 1u) | 1u;
         shm->fb_seq = seqOdd;
@@ -470,9 +502,10 @@ static void WriteFeedbackOutputReport(uint8_t r, uint8_t g, uint8_t b, uint8_t r
     LeaveCriticalSection(&g_lock);
 }
 
-static void BumpInputReportCounter() {
+static void BumpInputReportCounter(int playerSlot) {
+    if (playerSlot < 0 || playerSlot >= kMaxMoveSlots) return;
     EnterCriticalSection(&g_lock);
-    PSMoveSharedState* shm = EnsureSharedMemoryLocked();
+    PSMoveSharedState* shm = EnsureSharedMemoryLocked(playerSlot);
     if (shm && shm->magic == kSharedMagic) {
         shm->input_reports = shm->input_reports + 1u;
     }
@@ -580,6 +613,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
 
         nowQpc = QueryQpcNow();
         bool needService = false;
+        int playerSlot = 0;
         EnterCriticalSection(&g_lock);
         if (slotIdx < 0 || slotIdx >= kMaxVirtHandles ||
             !g_virtHandles[slotIdx].inUse || g_virtHandles[slotIdx].closing) {
@@ -588,6 +622,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         }
         {
             VirtualHandleSlot& slotCheck = g_virtHandles[slotIdx];
+            playerSlot = slotCheck.playerSlot;
             if (slotCheck.readPending && slotCheck.readOv != nullptr &&
                 nowQpc >= slotCheck.nextReportQpc) {
                 needService = true;
@@ -600,7 +635,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         }
 
         PSMoveSharedState snap = {};
-        bool okSnap = ReadSharedSnapshot(&snap);
+        bool okSnap = ReadSharedSnapshot(playerSlot, &snap);
         bool active = okSnap && (snap.active != 0u);
 
         HANDLE eventToSignal = nullptr;
@@ -642,7 +677,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         LeaveCriticalSection(&g_lock);
 
         if (delivered) {
-            BumpInputReportCounter();
+            BumpInputReportCounter(playerSlot);
         }
         if (eventToSignal != nullptr) {
             SetEvent(eventToSignal);
@@ -667,6 +702,8 @@ static HANDLE WINAPI Hook_SetupDiGetClassDevsW(const GUID* ClassGuid, PCWSTR Enu
                     g_devInfos[i].inUse = true;
                     g_devInfos[i].hDevInfo = h;
                     g_devInfos[i].realCount = 0;
+                    g_devInfos[i].virtSnapTaken = false;
+                    g_devInfos[i].activeSlotCount = 0;
                     break;
                 }
             }
@@ -704,22 +741,61 @@ static BOOL WINAPI Hook_SetupDiEnumDeviceInterfaces(
     DWORD err = GetLastError();
     if (err == ERROR_NO_MORE_ITEMS && DeviceInterfaceData != nullptr && InterfaceClassGuid != nullptr &&
         memcmp(InterfaceClassGuid, &kHidClassGuid, sizeof(GUID)) == 0) {
-        bool shouldEmitVirtual = false;
+        bool needSnapshot = false;
+        int matchedPlayerSlot = -1;
+
         EnterCriticalSection(&g_lock);
         for (int i = 0; i < kMaxDevInfo; ++i) {
             if (g_devInfos[i].inUse && g_devInfos[i].hDevInfo == DeviceInfoSet) {
-                if (MemberIndex == g_devInfos[i].realCount) {
-                    shouldEmitVirtual = true;
+                if (MemberIndex >= g_devInfos[i].realCount) {
+                    if (!g_devInfos[i].virtSnapTaken) {
+                        needSnapshot = true;
+                    } else {
+                        DWORD virtOffset = MemberIndex - g_devInfos[i].realCount;
+                        if (virtOffset < g_devInfos[i].activeSlotCount) {
+                            matchedPlayerSlot = g_devInfos[i].activeSlots[virtOffset];
+                        }
+                    }
                 }
                 break;
             }
         }
         LeaveCriticalSection(&g_lock);
 
-        if (shouldEmitVirtual && IsVirtualMoveActive()) {
+        if (needSnapshot) {
+            int activeList[kMaxMoveSlots] = {};
+            DWORD activeCnt = 0;
+            for (int s = 0; s < kMaxMoveSlots; ++s) {
+                if (IsVirtualMoveActive(s)) {
+                    activeList[activeCnt++] = s;
+                }
+            }
+            EnterCriticalSection(&g_lock);
+            for (int i = 0; i < kMaxDevInfo; ++i) {
+                if (g_devInfos[i].inUse && g_devInfos[i].hDevInfo == DeviceInfoSet) {
+                    if (!g_devInfos[i].virtSnapTaken) {
+                        g_devInfos[i].virtSnapTaken = true;
+                        g_devInfos[i].activeSlotCount = activeCnt;
+                        for (DWORD k = 0; k < activeCnt; ++k) {
+                            g_devInfos[i].activeSlots[k] = activeList[k];
+                        }
+                    }
+                    if (MemberIndex >= g_devInfos[i].realCount) {
+                        DWORD virtOffset = MemberIndex - g_devInfos[i].realCount;
+                        if (virtOffset < g_devInfos[i].activeSlotCount) {
+                            matchedPlayerSlot = g_devInfos[i].activeSlots[virtOffset];
+                        }
+                    }
+                    break;
+                }
+            }
+            LeaveCriticalSection(&g_lock);
+        }
+
+        if (matchedPlayerSlot >= 0 && matchedPlayerSlot < kMaxMoveSlots) {
             DeviceInterfaceData->InterfaceClassGuid = kHidClassGuid;
             DeviceInterfaceData->Flags = SPINT_ACTIVE;
-            DeviceInterfaceData->Reserved = kVirtualInterfaceTag;
+            DeviceInterfaceData->Reserved = kVirtualInterfaceTagBase + (ULONG_PTR)matchedPlayerSlot;
             SetLastError(ERROR_SUCCESS);
             return TRUE;
         }
@@ -737,8 +813,12 @@ static BOOL WINAPI Hook_SetupDiGetDeviceInterfaceDetailW(
     DWORD* RequiredSize,
     LM_SP_DEVINFO_DATA* DeviceInfoData
 ) {
-    if (DeviceInterfaceData != nullptr && DeviceInterfaceData->Reserved == kVirtualInterfaceTag) {
-        const size_t pathChars = wcslen(kVirtDevicePath) + 1u;
+    if (DeviceInterfaceData != nullptr &&
+        DeviceInterfaceData->Reserved >= kVirtualInterfaceTagBase &&
+        DeviceInterfaceData->Reserved < kVirtualInterfaceTagBase + (ULONG_PTR)kMaxMoveSlots) {
+        int slotIdx = (int)(DeviceInterfaceData->Reserved - kVirtualInterfaceTagBase);
+        const wchar_t* devPath = kVirtDevicePaths[slotIdx];
+        const size_t pathChars = wcslen(devPath) + 1u;
         const DWORD reqBytes = (DWORD)(4u + pathChars * sizeof(WCHAR));
         if (RequiredSize != nullptr) {
             *RequiredSize = reqBytes;
@@ -748,7 +828,7 @@ static BOOL WINAPI Hook_SetupDiGetDeviceInterfaceDetailW(
             return FALSE;
         }
         // DevicePath always begins at byte offset +4 in both x86 and x64
-        memcpy(reinterpret_cast<uint8_t*>(DeviceInterfaceDetailData) + 4, kVirtDevicePath, pathChars * sizeof(WCHAR));
+        memcpy(reinterpret_cast<uint8_t*>(DeviceInterfaceDetailData) + 4, devPath, pathChars * sizeof(WCHAR));
         if (DeviceInfoData != nullptr) {
             memset(&DeviceInfoData->ClassGuid, 0, sizeof(GUID));
             DeviceInfoData->DevInst = 0;
@@ -852,20 +932,23 @@ static BOOLEAN WINAPI Hook_HidD_SetNumInputBuffers(HANDLE HidDeviceObject, ULONG
 }
 
 static BOOLEAN WINAPI Hook_HidD_GetSerialNumberString(HANDLE HidDeviceObject, void* Buffer, ULONG BufferLength) {
+    int playerSlot = -1;
     EnterCriticalSection(&g_lock);
-    bool isVirt = (FindVirtHandleLocked(HidDeviceObject) != nullptr);
+    VirtualHandleSlot* vslot = FindVirtHandleLocked(HidDeviceObject);
+    if (vslot) playerSlot = vslot->playerSlot;
     LeaveCriticalSection(&g_lock);
 
-    if (isVirt) {
+    if (playerSlot >= 0 && playerSlot < kMaxMoveSlots) {
         if (!Buffer || BufferLength < 4u) return 0;
-        const size_t chars = wcslen(kVirtSerial) + 1u;
+        const wchar_t* serial = kVirtSerials[playerSlot];
+        const size_t chars = wcslen(serial) + 1u;
         const size_t bytesNeeded = chars * sizeof(WCHAR);
         if (bytesNeeded > BufferLength) {
             size_t maxChars = (BufferLength / sizeof(WCHAR)) - 1u;
-            memcpy(Buffer, kVirtSerial, maxChars * sizeof(WCHAR));
+            memcpy(Buffer, serial, maxChars * sizeof(WCHAR));
             reinterpret_cast<WCHAR*>(Buffer)[maxChars] = 0;
         } else {
-            memcpy(Buffer, kVirtSerial, bytesNeeded);
+            memcpy(Buffer, serial, bytesNeeded);
         }
         return 1;
     }
@@ -897,8 +980,17 @@ static HANDLE WINAPI Hook_CreateFileW(
     DWORD dwFlagsAndAttributes,
     HANDLE hTemplateFile
 ) {
-    if (lpFileName != nullptr && IsSameWStrIgnoreCase(lpFileName, kVirtDevicePath)) {
-        if (!IsVirtualMoveActive()) {
+    int matchedSlot = -1;
+    if (lpFileName != nullptr) {
+        for (int s = 0; s < kMaxMoveSlots; ++s) {
+            if (IsSameWStrIgnoreCase(lpFileName, kVirtDevicePaths[s])) {
+                matchedSlot = s;
+                break;
+            }
+        }
+    }
+    if (matchedSlot >= 0) {
+        if (!IsVirtualMoveActive(matchedSlot)) {
             SetLastError(ERROR_FILE_NOT_FOUND);
             return INVALID_HANDLE_VALUE;
         }
@@ -926,6 +1018,7 @@ static HANDLE WINAPI Hook_CreateFileW(
                 memset(&slot, 0, sizeof(slot));
                 slot.inUse = true;
                 slot.closing = false;
+                slot.playerSlot = matchedSlot;
                 slot.hToken = hToken;
                 slot.isStreaming = isStreaming;
                 slot.isOverlapped = isOverlapped;
@@ -968,7 +1061,7 @@ static HANDLE WINAPI Hook_CreateFileW(
             g_virtHandles[chosenIdx].hPacerThread = hThread;
             LeaveCriticalSection(&g_lock);
             ResumeThread(hThread);
-            WriteFeedbackConnected(true);
+            WriteFeedbackConnected(matchedSlot, true);
         }
 
         SetLastError(ERROR_SUCCESS);
@@ -998,13 +1091,14 @@ static BOOL WINAPI Hook_ReadFile(
         return g_origReadFile(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead, lpOverlapped);
     }
 
+    int playerSlot = slot->playerSlot;
     if (lpOverlapped != nullptr && lpOverlapped->hEvent != nullptr) {
         ResetEvent(lpOverlapped->hEvent);
     }
     LeaveCriticalSection(&g_lock);
 
     PSMoveSharedState snap = {};
-    if (!ReadSharedSnapshot(&snap) || snap.active == 0u) {
+    if (!ReadSharedSnapshot(playerSlot, &snap) || snap.active == 0u) {
         SetLastError(ERROR_DEVICE_NOT_CONNECTED);
         return FALSE;
     }
@@ -1047,7 +1141,7 @@ static BOOL WINAPI Hook_ReadFile(
             ev = lpOverlapped->hEvent;
         }
         LeaveCriticalSection(&g_lock);
-        BumpInputReportCounter();
+        BumpInputReportCounter(playerSlot);
         if (ev != nullptr) SetEvent(ev);
         SetLastError(ERROR_SUCCESS);
         return TRUE;
@@ -1078,11 +1172,13 @@ static BOOL WINAPI Hook_WriteFile(
     if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
         return g_origWriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped);
     }
+    int playerSlot = -1;
     EnterCriticalSection(&g_lock);
-    bool isVirt = (FindVirtHandleLocked(hFile) != nullptr);
+    VirtualHandleSlot* vslot = FindVirtHandleLocked(hFile);
+    if (vslot) playerSlot = vslot->playerSlot;
     LeaveCriticalSection(&g_lock);
 
-    if (!isVirt) {
+    if (playerSlot < 0) {
         return g_origWriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped);
     }
 
@@ -1094,7 +1190,7 @@ static BOOL WINAPI Hook_WriteFile(
             uint8_t g = bytes[3];
             uint8_t b = bytes[4];
             uint8_t rumble = bytes[6];
-            WriteFeedbackOutputReport(r, g, b, rumble);
+            WriteFeedbackOutputReport(playerSlot, r, g, b, rumble);
         }
     }
 
@@ -1219,6 +1315,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     HANDLE hStop = nullptr;
     HANDLE hThread = nullptr;
     int closingSlotIdx = -1;
+    int closingPlayerSlot = -1;
     bool wasStreaming = false;
     bool isVirt = false;
 
@@ -1227,6 +1324,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     if (slot) {
         isVirt = true;
         closingSlotIdx = (int)(slot - g_virtHandles);
+        closingPlayerSlot = slot->playerSlot;
         wasStreaming = slot->isStreaming;
         hStop = slot->hStopEvent;
         hThread = slot->hPacerThread;
@@ -1257,6 +1355,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         SafeCloseHandle(hStop);
     }
 
+    bool stillStreamingSamePlayer = false;
     if (closingSlotIdx >= 0 && closingSlotIdx < kMaxVirtHandles) {
         EnterCriticalSection(&g_lock);
         g_virtHandles[closingSlotIdx].hStopEvent = nullptr;
@@ -1264,11 +1363,18 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         g_virtHandles[closingSlotIdx].closing = false;
         g_virtHandles[closingSlotIdx].inUse = false;
         InterlockedDecrement(&g_activeVirtCount);
+        for (int i = 0; i < kMaxVirtHandles; ++i) {
+            if (g_virtHandles[i].inUse && !g_virtHandles[i].closing &&
+                g_virtHandles[i].isStreaming && g_virtHandles[i].playerSlot == closingPlayerSlot) {
+                stillStreamingSamePlayer = true;
+                break;
+            }
+        }
         LeaveCriticalSection(&g_lock);
     }
 
-    if (wasStreaming) {
-        WriteFeedbackConnected(false);
+    if (wasStreaming && !stillStreamingSamePlayer && closingPlayerSlot >= 0) {
+        WriteFeedbackConnected(closingPlayerSlot, false);
     }
     return SafeCloseHandle(hObject);
 }
@@ -1409,13 +1515,15 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                 }
             }
             if (InterlockedCompareExchange(&g_activeVirtCount, 0, 0) == 0) {
-                if (g_shmView) {
-                    UnmapViewOfFile(g_shmView);
-                    g_shmView = nullptr;
-                }
-                if (g_shmHandle) {
-                    SafeCloseHandle(g_shmHandle);
-                    g_shmHandle = nullptr;
+                for (int s = 0; s < kMaxMoveSlots; ++s) {
+                    if (g_slots[s].shmView) {
+                        UnmapViewOfFile(g_slots[s].shmView);
+                        g_slots[s].shmView = nullptr;
+                    }
+                    if (g_slots[s].shmHandle) {
+                        SafeCloseHandle(g_slots[s].shmHandle);
+                        g_slots[s].shmHandle = nullptr;
+                    }
                 }
             }
         }

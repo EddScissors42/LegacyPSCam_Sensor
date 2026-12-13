@@ -332,6 +332,7 @@ class PhoneCameraServer:
         self.client_lens: str = "user"  # "user" (Front) or "environment" (Rear)
         self.client_capabilities: List[str] = ["pc_video"]
         self.processing_mode: str = "pc_video"  # "pc_video" or "phone_edge"
+        self.dark_mode: bool = False
 
         # Target configuration requested by PC UI
         self.target_w: int = 640
@@ -732,6 +733,19 @@ class PhoneCameraServer:
             except Exception:
                 pass
 
+    def set_dark_mode(self, enabled: bool) -> None:
+        """Synchronizes PC Light/Dark theme live to the connected Phone Camera WebApp."""
+        val = bool(enabled)
+        with self._lock:
+            self.dark_mode = val
+            sock = self._client_sock
+            connected = self.is_client_connected
+        if sock is not None and connected:
+            try:
+                self._ws_send_text_locked(sock, json.dumps({"type": "theme", "dark_mode": val}))
+            except Exception:
+                pass
+
     def set_streaming_active(self, active: bool) -> None:
         """Toggles phone between active video streaming and cool low-power Standby mode."""
         self.configure_stream(streaming_active=bool(active))
@@ -791,6 +805,7 @@ class PhoneCameraServer:
                 "lens": new_cfg[3],
                 "processing_mode": new_cfg[4],
                 "active": new_cfg[5],
+                "dark_mode": bool(self.dark_mode),
             })
             try:
                 self._ws_send_text_locked(sock, msg)

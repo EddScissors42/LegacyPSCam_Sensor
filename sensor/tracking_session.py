@@ -1164,7 +1164,6 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     """
     from sensor.kinect_emulator import get_kinect_emulator
     from sensor.phone_controller import get_phone_controller_server
-    from sensor.psmove_shared_memory import get_psmove_bridge
     from sensor.session_logger import get_session_logger
 
     port = int(config.get("phone_ctrl_port", 8444))
@@ -1182,8 +1181,7 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     local_emulator.enabled = True
     local_emulator.start()
 
-    psmove_bridge = get_psmove_bridge()
-    srv.start_psmove_streaming(shm=psmove_bridge)
+    srv.start_psmove_streaming()
 
     set_high_resolution_timer(True)
     set_realtime_process_qos(True)
@@ -1233,8 +1231,7 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
                 break
 
             st = srv.get_status()
-            ax, ay, az = srv.latest_accel_g
-            tot_g = math.sqrt(ax * ax + ay * ay + az * az)
+            ax, ay, az = st.get("accel_g", (0.0, 1.0, 0.0))
 
             emu_st = local_emulator.get_status()
             if emu_st.get("psmove_hooked"):
@@ -1268,18 +1265,38 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
                 pass
 
             canvas = dark_bg.copy()
-            r_c, g_c, b_c = st.get("rgb", (0, 112, 209))
-            cv2.circle(canvas, (320, 175), 54, (b_c, g_c, r_c), -1, cv2.LINE_AA)
-            cv2.circle(canvas, (320, 175), 56, (235, 240, 248), 2, cv2.LINE_AA)
-
-            conn_txt = (
-                f"{st['device_name']} ({st['hz']:.0f} Hz)"
-                if st["connected"] and st["sensors_active"]
-                else ("Phone Connected — Tap 'Enable Motion Sensors'" if st["connected"] else "Waiting for Phone (Scan QR Code)")
+            slots_st = st.get("slots") or []
+            conn_cnt = int(st.get("connected_count", 0))
+            cv2.putText(
+                canvas,
+                f"PHONE CONTROLLER ({conn_cnt}/4 PLAYERS)",
+                (125, 58),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.72,
+                (240, 244, 250),
+                2,
+                cv2.LINE_AA,
             )
-            cv2.putText(canvas, "PHONE CONTROLLER (PS MOVE)", (155, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (240, 244, 250), 2, cv2.LINE_AA)
-            cv2.putText(canvas, conn_txt, (max(24, 320 - len(conn_txt) * 5), 275), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (140, 225, 165) if st["sensors_active"] else (110, 190, 255), 1, cv2.LINE_AA)
-            cv2.putText(canvas, f"Game Link: {psmove_status}  |  IMU: {tot_g:.2f} G", (120, 320), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (200, 212, 228), 1, cv2.LINE_AA)
+
+            # Render 4 player slot pills (P1..P4) cleanly across the canvas
+            xs = (100, 246, 394, 540)
+            for idx, cx in enumerate(xs):
+                sst = slots_st[idx] if idx < len(slots_st) else {}
+                is_c = bool(sst.get("connected"))
+                is_r = bool(sst.get("reconnecting"))
+                r_c, g_c, b_c = sst.get("rgb", (0, 112, 209)) if (is_c or is_r) else (52, 62, 82)
+                cv2.circle(canvas, (cx, 175), 38, (b_c, g_c, r_c), -1 if is_c else 2, cv2.LINE_AA)
+                cv2.circle(canvas, (cx, 175), 40, (235, 240, 248) if is_c else (90, 102, 124), 2, cv2.LINE_AA)
+                lbl = f"P{idx + 1}"
+                cv2.putText(canvas, lbl, (cx - 16, 183), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255) if is_c else (150, 162, 180), 2, cv2.LINE_AA)
+                sub_lbl = (
+                    f"{sst.get('hz', 0):.0f} Hz"
+                    if is_c and sst.get("sensors_active")
+                    else ("Reconn..." if is_r else ("Allow..." if is_c else "Empty"))
+                )
+                cv2.putText(canvas, sub_lbl, (cx - 28, 242), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (140, 225, 165) if is_c else (130, 144, 166), 1, cv2.LINE_AA)
+
+            cv2.putText(canvas, f"Game Link: {psmove_status}", (175, 315), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (200, 212, 228), 1, cv2.LINE_AA)
             cv2.putText(canvas, "Press [Q] or [ESC] to stop controller session", (150, 440), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (140, 154, 175), 1, cv2.LINE_AA)
 
             cv2.imshow(window_name, canvas)
@@ -1292,7 +1309,6 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
         print(f"[ERROR] Exception in Phone Controller loop: {e}")
     finally:
         srv.stop_psmove_streaming()
-        psmove_bridge.write_inactive()
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
         try:

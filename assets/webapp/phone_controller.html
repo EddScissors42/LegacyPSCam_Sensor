@@ -218,6 +218,22 @@
   .ready-pill.beat-pulse .player-dot {
     transform: scale(1.32);
   }
+  .player-badge {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    color: #FFFFFF;
+    background: rgb(var(--player-r), var(--player-g), var(--player-b));
+    flex-shrink: 0;
+  }
+  .player-badge.visible {
+    display: inline-flex;
+  }
   .ready-title {
     font-size: 13.5px;
     font-weight: 700;
@@ -498,6 +514,7 @@
   <div class="ready-pill" id="readyPill">
     <div class="ready-left">
       <div class="player-dot" id="playerDot"></div>
+      <div class="player-badge" id="playerBadge">P1</div>
       <div class="ready-title" id="readyTitle">Ready to Dance</div>
     </div>
     <div class="ready-hz" id="imuStats">Starting Motion...</div>
@@ -575,6 +592,7 @@
   const sensorBanner = document.getElementById("sensorBanner");
   const sensorBannerText = document.getElementById("sensorBannerText");
   const readyPill = document.getElementById("readyPill");
+  const playerBadge = document.getElementById("playerBadge");
   const readyTitle = document.getElementById("readyTitle");
   const imuStats = document.getElementById("imuStats");
   const touchPad = document.getElementById("touchPad");
@@ -607,6 +625,18 @@
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
+
+  // Persistent per-device Client ID so screen locks / brief browser switches reclaim the exact same slot
+  let clientId = "";
+  try {
+    clientId = localStorage.getItem("lpscam_pctrl_cid") || "";
+    if (!clientId) {
+      clientId = "pc_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem("lpscam_pctrl_cid", clientId);
+    }
+  } catch (_) {
+    clientId = "pc_" + Math.random().toString(36).slice(2, 10);
+  }
 
   function applyTheme(isDark) {
     document.body.classList.toggle("dark", Boolean(isDark));
@@ -758,7 +788,7 @@
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = proto + "//" + window.location.host + "/ws?t=" + encodeURIComponent(token);
+    const url = proto + "//" + window.location.host + "/ws?t=" + encodeURIComponent(token) + "&cid=" + encodeURIComponent(clientId);
     const sock = new WebSocket(url);
     ws = sock;
 
@@ -805,6 +835,10 @@
         if (typeof msg.dark_mode === "boolean") {
           applyTheme(msg.dark_mode);
         }
+        if (typeof msg.slot === "number" && msg.slot >= 1 && msg.slot <= 4) {
+          playerBadge.textContent = "P" + msg.slot;
+          playerBadge.classList.add("visible");
+        }
         if (typeof msg.in_song === "boolean") {
           setSongLocked(msg.in_song);
         }
@@ -827,14 +861,19 @@
     sock.onclose = (ev) => {
       if (myGen !== wsGen) return;
       ws = null;
-      if (ev && (ev.code === 4401 || ev.code === 4403)) {
+      if (ev && (ev.code === 4401 || ev.code === 4403 || ev.code === 4409)) {
         sessionRevoked = true;
         if (keepaliveTimer) {
           clearInterval(keepaliveTimer);
           keepaliveTimer = null;
         }
-        setConnStatus("Session Expired", "err");
-        readyTitle.textContent = "Rescan QR Code on PC";
+        if (ev.code === 4409) {
+          setConnStatus("Slots Full (4/4)", "err");
+          readyTitle.textContent = "All 4 player slots are full";
+        } else {
+          setConnStatus("Session Ended", "err");
+          readyTitle.textContent = "Removed — scan QR Code to rejoin";
+        }
         return;
       }
       setConnStatus("Reconnecting...", "warn");

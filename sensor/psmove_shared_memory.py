@@ -44,6 +44,15 @@ PSMOVE_SHARED_NAME = "Local\\LegacyPSMoveState"
 PSMOVE_SHARED_SIZE = 128
 PSMOVE_MAGIC = 0x314D5350  # 'PSM1'
 PSMOVE_VERSION = 1
+PSMOVE_MAX_SLOTS = 4
+
+
+def get_psmove_slot_name(slot_idx: int) -> str:
+    """Returns the Windows Shared Memory tagname for PS Move slot 0..3."""
+    idx = int(slot_idx)
+    if idx < 0 or idx >= PSMOVE_MAX_SLOTS:
+        raise ValueError(f"slot_idx must be in 0..{PSMOVE_MAX_SLOTS - 1}, got {slot_idx}")
+    return PSMOVE_SHARED_NAME if idx == 0 else f"{PSMOVE_SHARED_NAME}_{idx}"
 
 # Verified ZCM2 default scales inside Legacy.exe, Legacy Lab.exe, and LegacyLab_Offline.exe
 PSMOVE_ACCEL_COUNTS_PER_G = 4400.0
@@ -392,22 +401,38 @@ class PSMoveSharedMemory:
 
 
 _psmove_bridge_lock = threading.Lock()
-_psmove_bridge_instance: Optional[PSMoveSharedMemory] = None
+_psmove_slot_bridges: Dict[int, PSMoveSharedMemory] = {}
+
+
+def get_psmove_slot_bridge(slot_idx: int = 0) -> PSMoveSharedMemory:
+    """Returns the process-wide singleton PSMoveSharedMemory for slot 0..3."""
+    idx = int(slot_idx)
+    name = get_psmove_slot_name(idx)
+    with _psmove_bridge_lock:
+        inst = _psmove_slot_bridges.get(idx)
+        if inst is None or inst.shm is None:
+            inst = PSMoveSharedMemory(name=name)
+            _psmove_slot_bridges[idx] = inst
+        return inst
 
 
 def get_psmove_bridge() -> PSMoveSharedMemory:
-    """Returns the process-wide singleton PSMoveSharedMemory instance."""
-    global _psmove_bridge_instance
+    """Returns the process-wide singleton PSMoveSharedMemory for Slot 0 (P1 / DS4)."""
+    return get_psmove_slot_bridge(0)
+
+
+def close_all_psmove_bridges() -> None:
+    """Safely marks all virtual PS Move slots (0..3) inactive and closes their shared memory."""
     with _psmove_bridge_lock:
-        if _psmove_bridge_instance is None or _psmove_bridge_instance.shm is None:
-            _psmove_bridge_instance = PSMoveSharedMemory()
-        return _psmove_bridge_instance
+        bridges = list(_psmove_slot_bridges.values())
+        _psmove_slot_bridges.clear()
+    for br in bridges:
+        try:
+            br.close()
+        except Exception:
+            pass
 
 
 def close_psmove_bridge() -> None:
-    """Safely marks virtual PS Move inactive and closes the shared memory bridge."""
-    global _psmove_bridge_instance
-    with _psmove_bridge_lock:
-        if _psmove_bridge_instance is not None:
-            _psmove_bridge_instance.close()
-            _psmove_bridge_instance = None
+    """Safely marks virtual PS Move bridge(s) inactive and closes shared memory."""
+    close_all_psmove_bridges()
