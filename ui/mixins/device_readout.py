@@ -134,20 +134,26 @@ class UIDeviceReadoutMixin:
             conn_type = st.get("connection_type", "Connected")
             charging_str = st.get("charging_str", "")
             batt = st.get("battery_pct", 0)
+            is_bt = "bluetooth" in str(conn_type).lower() or "bt" in str(conn_type).lower()
+            conn_kind = "bluetooth" if is_bt else "usb"
 
             if st.get("imu_frozen", False):
+                if hasattr(self, "_refresh_ds4_conn_badge_icon"):
+                    self._refresh_ds4_conn_badge_icon(conn_kind, error=True)
                 self._set_text_if_changed(
                     self.lbl_ds4_status,
-                    f"{ctrl_name} ({conn_type}) — Motion sensor paused over Bluetooth; plug in via USB cable.",
+                    f"{ctrl_name} — Motion sensor paused; plug in via USB cable.",
                 )
                 self._set_style_if_changed(
                     self.lbl_ds4_status,
                     f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_err']}; background: transparent; border: none;",
                 )
             else:
+                if hasattr(self, "_refresh_ds4_conn_badge_icon"):
+                    self._refresh_ds4_conn_badge_icon(conn_kind, error=False)
                 self._set_text_if_changed(
                     self.lbl_ds4_status,
-                    f"{ctrl_name} • {conn_type} • Battery {batt}%{charging_str}",
+                    f"{ctrl_name} • Battery {batt}%{charging_str}",
                 )
                 self._set_style_if_changed(
                     self.lbl_ds4_status,

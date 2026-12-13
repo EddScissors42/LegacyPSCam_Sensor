@@ -4,17 +4,70 @@ Constructs the modernized grouped DualShock 4 card (caution strip, disconnected 
 connected grouped settings rows for device, motion sensitivity, light bar/vibration,
 third-party controllers toggle) and the How to Hold grip guide card.
 """
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QPen, QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
 )
 
-from assets import ICON_DS4_GRIP_GUIDE_PATH
+from assets import ICON_DS4_GRIP_GUIDE_PATH, ICON_USB_PATH
+from ui.icons import tint_rgba_image_pil
 from ui.theme import PALETTE, is_dark_mode
 from ui.widgets import (
-    CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo
+    CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo, pil_to_qpixmap
 )
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return (0, 82, 180)
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def _build_ds4_conn_icon(kind: str, color_hex: str, size: int = 15) -> QPixmap:
+    """
+    Returns a crisp HiDPI (2x) 15x15 icon for the DS4 connection transport:
+    - 'usb': tinted from assets/icons/usb.png
+    - 'bluetooth': vector Bluetooth rune drawn with anti-aliased QPainter
+    """
+    dpr = 2
+    px = size * dpr
+    if kind == "usb" and ICON_USB_PATH and ICON_USB_PATH.exists():
+        tinted = tint_rgba_image_pil(ICON_USB_PATH, color_rgb=_hex_to_rgb(color_hex))
+        if tinted is not None:
+            from PIL import Image
+            resized = tinted.resize((px, px), Image.Resampling.LANCZOS)
+            return pil_to_qpixmap(resized, dpr=float(dpr))
+
+    # Crisp vector Bluetooth rune (also used as fallback)
+    canvas = QPixmap(px, px)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex), 1.65 * dpr, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+
+    cx = px * 0.50
+    top_y = px * 0.14
+    bot_y = px * 0.86
+    right_x = px * 0.76
+    left_x = px * 0.24
+    upper_y = px * 0.32
+    lower_y = px * 0.68
+
+    path = QPainterPath()
+    path.moveTo(QPointF(left_x, upper_y))
+    path.lineTo(QPointF(right_x, lower_y))
+    path.lineTo(QPointF(cx, bot_y))
+    path.lineTo(QPointF(cx, top_y))
+    path.lineTo(QPointF(right_x, upper_y))
+    path.lineTo(QPointF(left_x, lower_y))
+    painter.drawPath(path)
+    painter.end()
+
+    canvas.setDevicePixelRatio(float(dpr))
+    return canvas
 
 
 def _load_rounded_grip_pixmap(width: int = 196, height: int = 128, radius: float = 8.0) -> QPixmap:
@@ -160,17 +213,33 @@ class UIDS4PageMixin:
         ds4_info_layout.setContentsMargins(0, 0, 0, 0)
         ds4_info_layout.setSpacing(0)
 
-        # Row 1: Connected Controller Status + Test Vibration + Reload
+        # Row 1: Connected Controller (Actions on right, connection icon + info on clean second line below)
         row_ds4_dev = SettingRow(
             "Controller",
-            "Active wireless or USB connection",
+            "",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=True,
             parent=self.ds4_info_frame,
         )
-        self.lbl_ds4_status = QLabel("Connected", row_ds4_dev)
-        row_ds4_dev.control_layout.addWidget(self.lbl_ds4_status)
+        # Insert a clean second line directly under the "Controller" title for [USB/BT icon] + info
+        dev_info_row = QHBoxLayout()
+        dev_info_row.setContentsMargins(0, 2, 0, 0)
+        dev_info_row.setSpacing(6)
+
+        self._ds4_conn_icon_kind = "usb"
+        self.lbl_ds4_conn_badge_icon = QLabel(row_ds4_dev)
+        self.lbl_ds4_conn_badge_icon.setFixedSize(16, 16)
+        self.lbl_ds4_conn_badge_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_ds4_conn_badge_icon.setStyleSheet("background: transparent; border: none;")
+        dev_info_row.addWidget(self.lbl_ds4_conn_badge_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.lbl_ds4_status = QLabel("DualShock 4", row_ds4_dev)
+        self.lbl_ds4_status.setWordWrap(True)
+        dev_info_row.addWidget(self.lbl_ds4_status, stretch=1)
+
+        # Attach dev_info_row right under lbl_title inside SettingRow's left text column
+        row_ds4_dev.lbl_title.parentWidget().layout().itemAt(0).layout().addLayout(dev_info_row)
 
         self.btn_ds4_rumble = QPushButton("Test Vibration", row_ds4_dev)
         self.btn_ds4_rumble.setProperty("class", "btn_secondary")
@@ -236,7 +305,7 @@ class UIDS4PageMixin:
         self._ds4_theme_widgets.extend([row_ds4_sens, self.seg_ds4_sens])
         ds4_info_layout.addWidget(row_ds4_sens)
 
-        # Row 3: Light Bar & Vibration Sync + Live Swatch & Status
+        # Row 3: Light Bar & Vibration Sync (clean toggle only — hidden legacy status handles preserved)
         row_ds4_lightbar = SettingRow(
             "Light Bar & Vibration",
             "Sync controller color and rumble with Just Dance",
@@ -247,13 +316,10 @@ class UIDS4PageMixin:
         )
         self.lbl_psmove_swatch = QLabel("", row_ds4_lightbar)
         self.lbl_psmove_swatch.setFixedSize(12, 12)
-        self.lbl_psmove_swatch.setStyleSheet(
-            "background-color: #00439C; border: 1px solid #CBD5E1; border-radius: 6px;"
-        )
-        row_ds4_lightbar.control_layout.addWidget(self.lbl_psmove_swatch)
+        self.lbl_psmove_swatch.setVisible(False)
 
         self.lbl_ds4_pm_status = QLabel("Status: Ready", row_ds4_lightbar)
-        row_ds4_lightbar.control_layout.addWidget(self.lbl_ds4_pm_status)
+        self.lbl_ds4_pm_status.setVisible(False)
 
         self.chk_ds4_sync_lightbar = ToggleSwitch("", row_ds4_lightbar)
         self.chk_ds4_sync_lightbar.setChecked(bool(self.cfg.get("ds4_sync_lightbar", True)))
@@ -385,12 +451,9 @@ class UIDS4PageMixin:
             )
         if hasattr(self, "lbl_ds4_status"):
             self.lbl_ds4_status.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; color: {PALETTE['status_ok']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
             )
-        if hasattr(self, "lbl_ds4_pm_status"):
-            self.lbl_ds4_pm_status.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-            )
+        self._refresh_ds4_conn_badge_icon()
         if hasattr(self, "lbl_grip_body"):
             self.lbl_grip_body.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
@@ -408,3 +471,18 @@ class UIDS4PageMixin:
                     padding: 6px 10px;
                 }}
             """)
+
+    def _refresh_ds4_conn_badge_icon(self, kind: str | None = None, *, error: bool = False) -> None:
+        """Updates the USB / Bluetooth connection icon next to the connected DS4 name."""
+        if not hasattr(self, "lbl_ds4_conn_badge_icon"):
+            return
+        if kind is not None:
+            self._ds4_conn_icon_kind = kind
+        active_kind = getattr(self, "_ds4_conn_icon_kind", "usb")
+        color_hex = PALETTE["status_err"] if error else PALETTE["ps_blue"]
+        cache_key = (active_kind, color_hex)
+        if getattr(self, "_ds4_conn_icon_cache_key", None) == cache_key:
+            return
+        self._ds4_conn_icon_cache_key = cache_key
+        self.lbl_ds4_conn_badge_icon.setPixmap(_build_ds4_conn_icon(active_kind, color_hex, size=15))
+        self.lbl_ds4_conn_badge_icon.setToolTip("Connected via USB" if active_kind == "usb" else "Connected via Bluetooth")
