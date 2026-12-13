@@ -206,6 +206,8 @@ class TestPhoneController(unittest.TestCase):
             "detectEdgeDirection",
             "startEdgeRepeat",
             "startNoSleepVideoFallback",
+            "levelchange",
+            "chargingchange",
             "setPointerCapture",
             "applyTheme",
         ):
@@ -261,8 +263,15 @@ class TestPhoneController(unittest.TestCase):
             ctx_err.exception.close()
             self.assertIn("Expired", exp_html)
 
-            # Start streaming to isolated PSMoveSharedMemory and inject hello + imu + btn messages
+            # Start streaming to isolated PSMoveSharedMemory and inject hello + battery + imu messages
             srv.start_psmove_streaming(shm=shm)
+            # iOS Safari sends battery=None (Battery API blocked by WebKit): must NOT fake 100%
+            srv._process_client_message({"t": "hello", "device": "iPhone / iPad", "platform": "ios", "battery": None})
+            self.assertIsNone(srv.get_status()["battery"])
+            # Android live battery update event
+            srv._process_client_message({"t": "battery", "battery": 64, "charging": True})
+            self.assertEqual(srv.get_status()["battery"], 64)
+            self.assertTrue(srv.get_status()["is_charging"])
             srv._process_client_message({"t": "hello", "device": "iPhone 15", "platform": "ios", "battery": 85})
             srv._process_client_message({
                 "t": "imu",
@@ -332,6 +341,7 @@ class TestPhoneController(unittest.TestCase):
                 self.assertTrue(hasattr(win, "page_phone_ctrl"))
                 self.assertTrue(hasattr(win, "lbl_pctrl_qr"))
                 self.assertTrue(hasattr(win, "cb_pctrl_sens"))
+                self.assertFalse(hasattr(win, "lbl_pctrl_accel"))
 
                 win._set_mode("phone_ctrl", animate=False, persist=False)
                 self.assertEqual(win.cfg["camera_mode"], "phone_ctrl")

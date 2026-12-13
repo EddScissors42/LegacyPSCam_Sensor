@@ -592,6 +592,7 @@
   let wsGen = 0;
   let reconnectTimer = null;
   let keepaliveTimer = null;
+  let batteryRef = null;
   let sessionRevoked = false;
   let sensorsRunning = false;
   let permissionPending = false;
@@ -764,12 +765,26 @@
     sock.onopen = async () => {
       if (myGen !== wsGen) return;
       setConnStatus("Connected", "ok");
-      let batt = 100, charging = false;
+      let batt = null, charging = false;
       try {
-        if (navigator.getBattery) {
+        if (typeof navigator.getBattery === "function") {
           const b = await navigator.getBattery();
-          batt = Math.round((b.level || 1) * 100);
+          batt = Math.round(Math.max(0, Math.min(1, Number(b.level))) * 100);
           charging = Boolean(b.charging);
+          if (batteryRef !== b) {
+            batteryRef = b;
+            const pushBatt = () => {
+              wsSend({
+                t: "battery",
+                battery: Math.round(Math.max(0, Math.min(1, Number(b.level))) * 100),
+                charging: Boolean(b.charging),
+              });
+            };
+            try {
+              b.addEventListener("levelchange", pushBatt);
+              b.addEventListener("chargingchange", pushBatt);
+            } catch (_) {}
+          }
         }
       } catch (_) {}
       const devLabel = isIOS ? "iPhone / iPad" : (isAndroid ? "Android Phone" : "Mobile Browser");

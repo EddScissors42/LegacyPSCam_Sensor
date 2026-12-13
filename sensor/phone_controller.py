@@ -391,7 +391,7 @@ class PhoneControllerServer:
         self.client_ip: str = ""
         self.client_device_name: str = "Smartphone"
         self.client_platform: str = "unknown"  # "ios", "android", "other"
-        self.battery_pct: int = 100
+        self.battery_pct: Optional[int] = None
         self.is_charging: bool = False
 
         # Controller settings
@@ -587,7 +587,10 @@ class PhoneControllerServer:
         with self._lock:
             shm = self._psmove_shm
             streaming = self._psmove_streaming
-            batt_code = encode_psmove_battery(self.battery_pct, is_charging=self.is_charging)
+            batt_code = encode_psmove_battery(
+                self.battery_pct if self.battery_pct is not None else 100,
+                is_charging=self.is_charging,
+            )
             sens = self.sensitivity
         if not streaming or shm is None:
             return
@@ -748,7 +751,7 @@ class PhoneControllerServer:
                                 btn_mask = buttons_dict_to_psmove_mask(
                                     btns, trigger_analog=trig, include_menu_face_buttons=True
                                 )
-                                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                                batt_code = encode_psmove_battery(batt if batt is not None else 100, is_charging=chg)
                                 shm.write_state(
                                     active=True,
                                     accel_counts=acc_counts,
@@ -1322,8 +1325,26 @@ class PhoneControllerServer:
                 self.client_device_name = dev
                 self.client_platform = plat
                 if "battery" in msg:
+                    raw_b = msg["battery"]
+                    if raw_b is None:
+                        self.battery_pct = None
+                    else:
+                        try:
+                            self.battery_pct = max(0, min(100, int(raw_b)))
+                        except Exception:
+                            pass
+                if "charging" in msg:
+                    self.is_charging = bool(msg["charging"])
+            return
+
+        if mtype == "battery":
+            with self._lock:
+                raw_b = msg.get("battery")
+                if raw_b is None:
+                    self.battery_pct = None
+                else:
                     try:
-                        self.battery_pct = max(0, min(100, int(msg["battery"])))
+                        self.battery_pct = max(0, min(100, int(raw_b)))
                     except Exception:
                         pass
                 if "charging" in msg:
@@ -1406,7 +1427,7 @@ class PhoneControllerServer:
                 btn_mask = buttons_dict_to_psmove_mask(
                     btns, trigger_analog=trig, include_menu_face_buttons=True
                 )
-                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                batt_code = encode_psmove_battery(batt if batt is not None else 100, is_charging=chg)
                 shm.write_state(
                     active=True,
                     accel_counts=acc_counts,
@@ -1459,7 +1480,7 @@ class PhoneControllerServer:
                 btn_mask = buttons_dict_to_psmove_mask(
                     btns, trigger_analog=trig, include_menu_face_buttons=True
                 )
-                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                batt_code = encode_psmove_battery(batt if batt is not None else 100, is_charging=chg)
                 shm.write_state(
                     active=True,
                     accel_counts=acc_counts,

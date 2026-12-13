@@ -106,7 +106,7 @@ class UIPhoneCtrlPageMixin:
             "<div style='line-height: 145%;'>"
             "<b>1. Same Wi-Fi</b> — Join the same network as this PC.<br>"
             "<b>2. Scan QR Code</b> — Point your phone camera here or open the link below.<br>"
-            "<b>3. Enable Motion</b> — Tap <b>Advanced → Proceed</b> if prompted, then allow <b>Enable Motion Sensors</b>."
+            "<b>3. Allow Motion</b> — Tap <b>Advanced → Proceed</b> if prompted, then tap the screen to allow Motion Sensors."
             "</div>",
             self.pctrl_pair_box,
         )
@@ -198,22 +198,19 @@ class UIPhoneCtrlPageMixin:
         self.lbl_pctrl_sub.setWordWrap(True)
         pc_layout.addWidget(self.lbl_pctrl_sub)
 
-        # Connected Smartphone Info & Live IMU Readout
+        # Connected Smartphone Info
         block_pctrl_dev = SettingBlock(
             "Connected Phone",
             object_name="settingBlockPhoneCtrlDev",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=76,
+            min_height=58,
             parent=self.phone_ctrl_connected_card,
         )
         dev_layout = block_pctrl_dev.content_layout
 
         self.lbl_pctrl_sensor_badge = QLabel("Phone connected over Wi-Fi", block_pctrl_dev)
         dev_layout.addWidget(self.lbl_pctrl_sensor_badge)
-
-        self.lbl_pctrl_accel = QLabel("3D Accelerometer: Waiting for motion sensors...", block_pctrl_dev)
-        dev_layout.addWidget(self.lbl_pctrl_accel)
         pc_layout.addWidget(block_pctrl_dev)
 
         # Safety Caution Banner
@@ -228,7 +225,7 @@ class UIPhoneCtrlPageMixin:
         warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_pctrl_warn_text = QLabel(
-            "Play safely: Hold your phone firmly in your right hand and keep clear space around you. Swipe the touch pad to navigate, tap to Enter, or use Backspace / Shift.",
+            "Play safely: Hold your phone firmly in your right hand and keep clear space around you. Swipe the touchpad to navigate, hold the edge to scroll, or tap to select.",
             self.pctrl_warn_box,
         )
         self.lbl_pctrl_warn_text.setWordWrap(True)
@@ -408,10 +405,6 @@ class UIPhoneCtrlPageMixin:
         if hasattr(self, "lbl_pctrl_br_desc"):
             self.lbl_pctrl_br_desc.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "lbl_pctrl_accel"):
-            self.lbl_pctrl_accel.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
         if hasattr(self, "pctrl_status_box"):
             self.pctrl_status_box.setStyleSheet(f"""

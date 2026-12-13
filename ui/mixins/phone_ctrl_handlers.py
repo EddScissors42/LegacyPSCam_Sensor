@@ -215,14 +215,15 @@ class UIPhoneCtrlHandlersMixin:
             self._update_phone_ctrl_view_visibility(is_conn)
 
         if is_conn:
-            batt = int(st.get("battery", 100))
+            batt = st.get("battery")
             chg_str = " (Charging)" if st.get("is_charging") else ""
+            batt_str = f" • Battery {int(batt)}%{chg_str}" if batt is not None else ""
             ip_str = st.get("client_ip") or "Wi-Fi"
             if hasattr(self, "lbl_pctrl_sensor_badge"):
                 if st.get("sensors_active"):
                     self._set_text_if_changed(
                         self.lbl_pctrl_sensor_badge,
-                        f"{st['device_name']} connected ({ip_str} • {st['hz']:.0f} Hz • Battery {batt}%{chg_str})",
+                        f"{st['device_name']} connected ({ip_str} • {st['hz']:.0f} Hz{batt_str})",
                     )
                     self._set_style_if_changed(
                         self.lbl_pctrl_sensor_badge,
@@ -231,35 +232,11 @@ class UIPhoneCtrlHandlersMixin:
                 else:
                     self._set_text_if_changed(
                         self.lbl_pctrl_sensor_badge,
-                        f"{st['device_name']} paired ({ip_str}) — Tap 'Enable Motion Sensors' on your phone",
+                        f"{st['device_name']} paired ({ip_str}{batt_str}) — Tap your phone screen to allow Motion Sensors",
                     )
                     self._set_style_if_changed(
                         self.lbl_pctrl_sensor_badge,
                         f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_warn']}; background: transparent; border: none;",
-                    )
-
-            if hasattr(self, "lbl_pctrl_accel"):
-                if st.get("sensors_active"):
-                    ax, ay, az = st.get("accel_g", (0.0, 1.0, 0.0))
-                    tot = float(st.get("total_g", 1.0))
-                    btns = st.get("buttons", [])
-                    b_str = f"  |  Buttons: {', '.join(btns)}" if btns else ""
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_accel,
-                        f"3D Accelerometer: X: {ax:+.2f}G  |  Y: {ay:+.2f}G  |  Z: {az:+.2f}G  |  |G|: {tot:.2f}G{b_str}",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_pctrl_accel,
-                        f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;",
-                    )
-                else:
-                    self._set_text_if_changed(
-                        self.lbl_pctrl_accel,
-                        "3D Accelerometer: Waiting for 'Enable Motion Sensors'...",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_pctrl_accel,
-                        f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; color: {PALETTE['text_muted']}; background: transparent; border: none;",
                     )
 
             if hasattr(self, "lbl_pctrl_swatch"):
@@ -281,7 +258,7 @@ class UIPhoneCtrlHandlersMixin:
                     )
                 else:
                     self._set_text_if_changed(
-                        self.lbl_pctrl_pm_status, "Status: Paired — Tap 'Enable Motion Sensors' on phone"
+                        self.lbl_pctrl_pm_status, "Status: Paired — Tap your phone screen to allow Motion Sensors"
                     )
 
         self._update_start_button_state()
