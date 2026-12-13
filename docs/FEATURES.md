@@ -68,7 +68,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ## 3. Motor de Rastreamento Corporal e Visão Computacional
 
-- **Modelo MediaPipe Offline (Full AI):** Empacota localmente `models/pose_landmarker_full.task` para todos os perfis (**Performance**, **Balanced**, **High** e **Custom**), com inferência sempre sobre o frame bruto não-espelhado e timestamps estritamente monotônicos (`capture_ts`).
+- **Modelo MediaPipe Offline (Full AI) & Silhueta:** Empacota localmente `models/pose_landmarker_full.task` para todos os perfis (**Performance**, **Balanced**, **High** e **Custom**), com inferência sempre sobre o frame bruto não-espelhado e timestamps estritamente monotônicos (`capture_ts`). No modo **Body Silhouette = Fast**, gera a silhueta real do jogador em grade pixelada retrô (`80×60 → 320×240` `INTER_NEAREST`, `< 0,15 ms`); no modo **Accurate**, aplica o recorte neural refinado completo em `320×240`.
 - **Cinemática de Alta Precisão (`skalitz/kinematics/pose_filters.py`, `arm_guards.py`, `landmarks.py`, `calibration.py`, `body_cache.py`):**
   - `HandAnchorFilter` com centro de palma (`INDEX + PINKY`) e guardas contra estiramento/colapso do punho, além de roll real de palma e estimativa de `HandState` (`Open`/`Closed`/`Lasso`/`Unknown`) no canal Durango `JDB2`.
   - `AdaptiveSmoother` (One-Euro 3D contínuo em tempo com compensação de `dt`, damping desacoplado XY/Z, supressão de Z-flips monoculares de 1 frame, boost de ataque *jerk* em golpes secos, phase-lead adaptativo universal por `capture_ts` em 30/60 FPS, continuidade de giros 360°, âncora de oclusão no referencial dos ombros e separação de camadas em cruzamentos frontais).

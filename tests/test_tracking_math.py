@@ -305,6 +305,71 @@ class TestTrackingMath(unittest.TestCase):
         self.assertFalse(pt._adaptive_infer_enabled)
         self.assertEqual(pt._fixed_infer_max_w, 640)
 
+    def test_fast_pixelated_neural_silhouette_and_mode_switch(self):
+        import numpy as np
+        from skalitz.engine.player_slot import PlayerSlotState
+
+        slot = PlayerSlotState(slot_index=0, cfg={})
+
+        # Synthetic 160x120 neural segmentation tensor with a solid torso blob in the center
+        prob = np.zeros((120, 160, 1), dtype=np.float32)
+        prob[24:96, 52:108, 0] = 0.92
+
+        class _FakeSegMask:
+            def __init__(self, arr):
+                self._arr = arr
+
+            def numpy_view(self):
+                return self._arr
+
+        fallback_called = []
+
+        def _sentinel_fallback(norm_lm, mw, mh):
+            fallback_called.append(True)
+            return np.full((mh, mw), 128, dtype=np.uint8)
+
+        # 1. Fast mode uses real neural mask -> 80x60 -> 320x240 INTER_NEAREST (4x4 pixel blocks)
+        mask_fast = slot._build_player_mask(
+            seg_mask_obj=_FakeSegMask(prob),
+            norm_lm=None,
+            mw=320,
+            mh=240,
+            build_body_mask_fn=_sentinel_fallback,
+            segmentation_mode="fast",
+        )
+        self.assertEqual(mask_fast.shape, (240, 320))
+        self.assertEqual(fallback_called, [])
+        self.assertEqual(slot._seg_prob_ema.shape, (60, 80))
+        self.assertGreater(int(np.count_nonzero(mask_fast)), 1000)
+        # Every 4x4 block in 320x240 must be uniform (pure INTER_NEAREST upscaling from 80x60)
+        blocks = mask_fast.reshape(60, 4, 80, 4)
+        self.assertTrue(np.all(blocks == blocks[:, :1, :, :1]))
+
+        # 2. Switching seamlessly from fast (60x80 EMA) -> accurate (240x320 EMA) must not fail
+        mask_acc = slot._build_player_mask(
+            seg_mask_obj=_FakeSegMask(prob),
+            norm_lm=None,
+            mw=320,
+            mh=240,
+            build_body_mask_fn=_sentinel_fallback,
+            segmentation_mode="accurate",
+        )
+        self.assertEqual(mask_acc.shape, (240, 320))
+        self.assertEqual(slot._seg_prob_ema.shape, (240, 320))
+        self.assertGreater(int(np.count_nonzero(mask_acc)), 1000)
+
+        # 3. Fallback to geometric mask only when seg_mask_obj is None
+        mask_fb = slot._build_player_mask(
+            seg_mask_obj=None,
+            norm_lm=None,
+            mw=320,
+            mh=240,
+            build_body_mask_fn=_sentinel_fallback,
+            segmentation_mode="fast",
+        )
+        self.assertEqual(len(fallback_called), 1)
+        self.assertEqual(int(mask_fb[0, 0]), 128)
+
     def test_calibrator_stereo_z_persistence_and_scale_clamp(self):
         from skalitz.kinematics.pose_filters import SkeletonCalibrator
 

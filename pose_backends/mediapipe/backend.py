@@ -75,7 +75,7 @@ class MediaPipePoseBackend:
             track_c = max(0.50, min(0.65, det_c))
             detector_num_poses = 1
 
-        use_neural_seg = bool(self.use_segmentation and self.segmentation_mode != "fast")
+        use_neural_seg = bool(self.use_segmentation)
         delegate_label = "CPU"
         self.detector = None
 

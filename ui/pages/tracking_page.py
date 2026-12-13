@@ -244,8 +244,8 @@ class UITrackingPageMixin:
         self.seg_silhouette_mode = SegmentedControl(
             ["Fast", "Accurate"],
             tooltips=[
-                "Fast (Recommended) — Uses less PC power",
-                "Accurate (Detailed) — Tighter silhouette cutout",
+                "Fast (Recommended) — Retro pixelated",
+                "Accurate (Detailed) — Full-resolution smooth cutout",
             ],
             font_heading=self.font_heading,
             parent=row_sil,

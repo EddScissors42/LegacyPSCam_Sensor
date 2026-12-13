@@ -246,7 +246,7 @@ class SkalitzTracker:
         self.slots[0].last_norm_landmarks = val
 
     def _init_detector(self):
-        use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "fast")
+        use_neural_seg = True
         if self.backend is not None:
             if not self._injected_backend:
                 self.backend.reconfigure(
@@ -323,7 +323,7 @@ class SkalitzTracker:
                 self.backend.reconfigure(
                     max_players=self.max_players,
                     detection_confidence=self.detection_confidence,
-                    use_segmentation=(getattr(self, "segmentation_mode", "accurate") != "fast"),
+                    use_segmentation=True,
                     infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
                     segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
                     gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
@@ -935,6 +935,7 @@ class SkalitzTracker:
                     pipeline_latency_ms=self._pipeline_latency_ms_ema,
                     rectified_stereo=rectified_stereo,
                     defer_mask=defer_mask,
+                    segmentation_mode=self.segmentation_mode,
                 )
             else:
                 was_active = slot.identity_profile.active
@@ -1060,6 +1061,7 @@ class SkalitzTracker:
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 rectified_stereo=rectified_stereo,
                 defer_mask=defer_mask,
+                segmentation_mode=self.segmentation_mode,
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:

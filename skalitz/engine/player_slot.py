@@ -657,6 +657,7 @@ class PlayerSlotState:
         pipeline_latency_ms: Optional[float] = None,
         rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
         defer_mask: bool = False,
+        segmentation_mode: str = "accurate",
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
@@ -1209,11 +1210,12 @@ class PlayerSlotState:
                 other_norm_lm,
                 is_crowded,
                 stereo_bg_mask,
+                segmentation_mode,
             )
             body_mask = None
         else:
             self._deferred_mask_args = None
-            body_mask = self._build_exact_player_mask(
+            body_mask = self._build_player_mask(
                 seg_mask_obj=seg_mask_obj,
                 norm_lm=norm_lm,
                 mw=mw,
@@ -1222,6 +1224,7 @@ class PlayerSlotState:
                 other_norm_lm=other_norm_lm,
                 is_crowded=is_crowded,
                 stereo_bg_mask=stereo_bg_mask,
+                segmentation_mode=segmentation_mode,
             )
 
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
@@ -1278,8 +1281,62 @@ class PlayerSlotState:
         self._deferred_mask_args = None
         if pf is None or args is None:
             return pf
-        seg_mask_obj, norm_lm, mw, mh, build_body_mask_fn, other_norm_lm, is_crowded, stereo_bg_mask = args
-        body_mask = self._build_exact_player_mask(
+        (
+            seg_mask_obj,
+            norm_lm,
+            mw,
+            mh,
+            build_body_mask_fn,
+            other_norm_lm,
+            is_crowded,
+            stereo_bg_mask,
+            segmentation_mode,
+        ) = args
+        body_mask = self._build_player_mask(
+            seg_mask_obj=seg_mask_obj,
+            norm_lm=norm_lm,
+            mw=mw,
+            mh=mh,
+            build_body_mask_fn=build_body_mask_fn,
+            other_norm_lm=other_norm_lm,
+            is_crowded=is_crowded,
+            stereo_bg_mask=stereo_bg_mask,
+            segmentation_mode=segmentation_mode,
+        )
+        pf.body_mask = body_mask
+        if body_mask is not None:
+            self.person_lock.coasting.last_mask = body_mask.copy()
+        return pf
+
+    _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    FAST_MASK_W = 80
+    FAST_MASK_H = 60
+
+    def _build_player_mask(
+        self,
+        seg_mask_obj: Any,
+        norm_lm: Any,
+        mw: int,
+        mh: int,
+        build_body_mask_fn: Callable,
+        other_norm_lm: Any = None,
+        is_crowded: bool = False,
+        stereo_bg_mask: Optional[np.ndarray] = None,
+        segmentation_mode: str = "accurate",
+    ) -> np.ndarray:
+        """Dispatches between ultra-light retro pixelated Fast silhouette and full-detail Accurate cutout."""
+        if str(segmentation_mode).strip().lower() == "fast":
+            return self._build_fast_pixelated_mask(
+                seg_mask_obj=seg_mask_obj,
+                norm_lm=norm_lm,
+                mw=mw,
+                mh=mh,
+                build_body_mask_fn=build_body_mask_fn,
+                other_norm_lm=other_norm_lm,
+                is_crowded=is_crowded,
+            )
+        return self._build_exact_player_mask(
             seg_mask_obj=seg_mask_obj,
             norm_lm=norm_lm,
             mw=mw,
@@ -1289,13 +1346,60 @@ class PlayerSlotState:
             is_crowded=is_crowded,
             stereo_bg_mask=stereo_bg_mask,
         )
-        pf.body_mask = body_mask
-        if body_mask is not None:
-            self.person_lock.coasting.last_mask = body_mask.copy()
-        return pf
 
-    _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    def _build_fast_pixelated_mask(
+        self,
+        seg_mask_obj: Any,
+        norm_lm: Any,
+        mw: int,
+        mh: int,
+        build_body_mask_fn: Callable,
+        other_norm_lm: Any = None,
+        is_crowded: bool = False,
+    ) -> np.ndarray:
+        """
+        Ultra-lightweight real silhouette in retro PS Camera pixelated style:
+          1. Downscales MediaPipe's neural segmentation probability map directly to 80x60.
+          2. Applies fast temporal EMA at 80x60 (16x cheaper than 320x240) to stabilize edges.
+          3. Thresholds directly (no GaussianBlur, morphologyEx, connectedComponents, or findContours).
+          4. In 2P crowded overlap, splits cleanly along the midpoint between both dancers' torsos.
+          5. Upscales 80x60 -> 320x240 with INTER_NEAREST for crisp 4x4 retro pixel blocks.
+        """
+        if seg_mask_obj is not None:
+            try:
+                seg_view = seg_mask_obj.numpy_view()
+                if seg_view.ndim == 3:
+                    seg_view = seg_view[:, :, 0]
+                fw = min(int(self.FAST_MASK_W), mw)
+                fh = min(int(self.FAST_MASK_H), mh)
+                interp = cv2.INTER_AREA if (seg_view.shape[1] > fw or seg_view.shape[0] > fh) else cv2.INTER_LINEAR
+                prob_low = cv2.resize(seg_view.astype(np.float32, copy=False), (fw, fh), interpolation=interp)
+
+                if self._seg_prob_ema is None or self._seg_prob_ema.shape != prob_low.shape:
+                    self._seg_prob_ema = prob_low.astype(np.float32, copy=True)
+                else:
+                    cv2.addWeighted(prob_low, 0.82, self._seg_prob_ema, 0.18, 0.0, dst=self._seg_prob_ema)
+
+                low_bin = np.where(self._seg_prob_ema >= 0.38, np.uint8(255), np.uint8(0))
+
+                # Lightweight 2P anti-swallow split at 80x60 when dancers overlap
+                if is_crowded and other_norm_lm is not None and norm_lm is not None:
+                    my_cx = 0.5 * (float(norm_lm[LEFT_SHOULDER].x) + float(norm_lm[RIGHT_SHOULDER].x))
+                    ot_cx = 0.5 * (float(other_norm_lm[LEFT_SHOULDER].x) + float(other_norm_lm[RIGHT_SHOULDER].x))
+                    split_x = int(round(0.5 * (my_cx + ot_cx) * fw))
+                    if my_cx < ot_cx and 0 <= split_x < fw:
+                        low_bin[:, split_x:] = 0
+                    elif my_cx > ot_cx and 0 < split_x <= fw:
+                        low_bin[:, :split_x] = 0
+
+                if int(np.count_nonzero(low_bin)) >= 12:
+                    return cv2.resize(low_bin, (mw, mh), interpolation=cv2.INTER_NEAREST)
+            except Exception as exc:
+                if not self._warned_seg_err:
+                    print(f"[WARN] Fast pixelated neural mask fallback to anatomical mask: {exc}")
+                    self._warned_seg_err = True
+
+        return build_body_mask_fn(norm_lm, mw, mh)
 
     def _build_exact_player_mask(
         self,
