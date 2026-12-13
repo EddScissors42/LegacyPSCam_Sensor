@@ -102,6 +102,16 @@ def phone_imu_to_psmove_counts(
         ay, az = (ay * c + az * s), (-ay * s + az * c)
         gy, gz = (gy * c + gz * s), (-gy * s + gz * c)
 
+        # Wii-Remote pointing assist during Hold-T when phone is held tilted/flat pointing at the TV:
+        # smoothly ramps from 0 at 15 deg to 1.0 at 45+ deg so pointing left/right (gy) and up/down (gx)
+        # feels crisp and direct while accidental wrist-roll (gz) and lateral gravity roll (ax) are suppressed.
+        wii_blend = max(0.0, min(1.0, (abs(tilt_pitch_rad) - math.radians(15.0)) / math.radians(30.0)))
+        if wii_blend > 0.0:
+            gx *= 1.0 + 0.35 * wii_blend
+            gy *= 1.0 + 0.75 * wii_blend
+            gz *= 1.0 - 0.75 * wii_blend
+            ax *= 1.0 - 0.55 * wii_blend
+
     # Apply sensitivity to dynamic linear acceleration while preserving 1G static gravity vector
     g_norm = math.sqrt(ax * ax + ay * ay + az * az)
     if g_norm > 0.15 and abs(sens - 1.0) > 1e-3:
@@ -1000,15 +1010,25 @@ class PhoneControllerServer:
                         + filt_accel[2] * filt_accel[2]
                     )
                     if 0.65 <= g_mag <= 1.35:
-                        self._grav_y_ema += 0.12 * (filt_accel[1] - self._grav_y_ema)
-                        self._grav_z_ema += 0.12 * (filt_accel[2] - self._grav_z_ema)
+                        self._grav_y_ema += 0.25 * (filt_accel[1] - self._grav_y_ema)
+                        self._grav_z_ema += 0.25 * (filt_accel[2] - self._grav_z_ema)
                     self._trigger_held = False
                     self._menu_tilt_pitch_rad = 0.0
                 elif not self._trigger_held:
                     self._trigger_held = True
-                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
-                        pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
-                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                    # If the phone is currently steady (~1G), snap baseline immediately so quick
+                    # raise-and-point gestures latch the exact pointing pitch without EMA lag.
+                    g_mag = math.sqrt(
+                        filt_accel[0] * filt_accel[0]
+                        + filt_accel[1] * filt_accel[1]
+                        + filt_accel[2] * filt_accel[2]
+                    )
+                    if 0.80 <= g_mag <= 1.20:
+                        self._grav_y_ema = filt_accel[1]
+                        self._grav_z_ema = filt_accel[2]
+                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.35:
+                        pitch = math.atan2(self._grav_z_ema, max(0.0, self._grav_y_ema))
+                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(90.0), pitch))
                     else:
                         self._menu_tilt_pitch_rad = 0.0
                 tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
@@ -1070,9 +1090,9 @@ class PhoneControllerServer:
                     self._menu_tilt_pitch_rad = 0.0
                 elif not self._trigger_held:
                     self._trigger_held = True
-                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
-                        pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
-                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.35:
+                        pitch = math.atan2(self._grav_z_ema, max(0.0, self._grav_y_ema))
+                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(90.0), pitch))
                     else:
                         self._menu_tilt_pitch_rad = 0.0
                 tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0

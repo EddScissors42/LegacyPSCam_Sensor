@@ -53,6 +53,18 @@ class TestPhoneController(unittest.TestCase):
         self.assertAlmostEqual(acc_rot[1], 4400, delta=10)
         self.assertAlmostEqual(acc_rot[2], 0, delta=10)
 
+        # Flat Wii-Remote Hold-T pointing (90 deg): pointing left/right (gz) boosts into gy_move,
+        # pointing up/down (gx) boosts cleanly, and accidental wrist-roll (gy -> -gz_move) is suppressed.
+        flat_pitch = math.radians(90.0)
+        _, gyro_point_left = phone_imu_to_psmove_counts(
+            (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), sensitivity=1.0, tilt_pitch_rad=flat_pitch
+        )
+        _, gyro_wrist_roll = phone_imu_to_psmove_counts(
+            (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), sensitivity=1.0, tilt_pitch_rad=flat_pitch
+        )
+        self.assertGreater(gyro_point_left[1], 1600)   # 1.75x yaw boost for crisp left/right pointing
+        self.assertLess(abs(gyro_wrist_roll[2]), 350)  # 0.25x roll suppression against accidental wrist twist
+
         # Verify server latches gravity baseline on Hold-T press and resets on release
         srv = PhoneControllerServer(port=0)
         for _ in range(25):
