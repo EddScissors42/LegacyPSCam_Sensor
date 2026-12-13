@@ -1,18 +1,20 @@
 """
 Declarative Qt 6 Page 1 Builder: Tracking & Quality Presets.
 Constructs the 2x2 Quality Presets grid (Performance, Balanced, High, Custom),
-model download & 2P tip banners, 1P/2P selector, automatic height calibration callout,
-and the Fine-Tune Tracking card (Tracking Detail, Body Silhouette, Dancer Lock).
+model download & 2P tip banners, 1P/2P selector, and the Fine-Tune Tracking card
+(Tracking Detail, Body Silhouette, Dancer Lock).
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QComboBox, QFrame, QSlider
+    QFrame, QSlider
 )
 
 from ui.theme import PALETTE, CALIB_PRESETS, is_dark_mode
-from ui.widgets import CalibPresetCard, SettingBlock
+from ui.widgets import (
+    CalibPresetCard, CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo
+)
 
 
 class UITrackingPageMixin:
@@ -25,16 +27,32 @@ class UITrackingPageMixin:
         layout.setContentsMargins(0, 4, 6, 0)
         layout.setSpacing(12)
 
+        self._tracking_theme_widgets = []
+
+        # --- Card 1: Tracking Quality Presets & Players ---
         main_card = QFrame(self.page_calib)
         main_card.setProperty("class", "card")
         card_layout = QVBoxLayout(main_card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(10)
+        card_layout.setContentsMargins(0, 0, 0, 4)
+        card_layout.setSpacing(0)
 
-        self.lbl_calib_head = QLabel("Tracking Quality", main_card)
-        self.lbl_calib_sub = QLabel("Pick a preset that matches your PC, or fine-tune individual options below.", main_card)
-        card_layout.addWidget(self.lbl_calib_head)
-        card_layout.addWidget(self.lbl_calib_sub)
+        hdr_quality = CardSectionHeader(
+            "Tracking Quality",
+            "Pick a preset that matches your PC, or customize individual options below",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=main_card,
+        )
+        self.lbl_calib_head = hdr_quality.lbl_title
+        self.lbl_calib_sub = hdr_quality.lbl_subtitle
+        self._tracking_theme_widgets.append(hdr_quality)
+        card_layout.addWidget(hdr_quality)
+
+        # Body area for 2x2 preset cards + status banners
+        presets_body = QWidget(main_card)
+        presets_body_layout = QVBoxLayout(presets_body)
+        presets_body_layout.setContentsMargins(16, 12, 16, 12)
+        presets_body_layout.setSpacing(10)
 
         # 4 Quality Preset cards in a crisp 2x2 grid (Performance, Balanced, High, Custom)
         cards_grid = QGridLayout()
@@ -44,30 +62,27 @@ class UITrackingPageMixin:
 
         for idx, (pid, pdata) in enumerate(CALIB_PRESETS.items()):
             pix_act, pix_inact = self.mode_pixmaps.get(pid, (QPixmap(), QPixmap()))
-            card = CalibPresetCard(pid, pdata, self.font_heading, self.font_body, pix_act, pix_inact, main_card)
+            card = CalibPresetCard(pid, pdata, self.font_heading, self.font_body, pix_act, pix_inact, presets_body)
             card.clicked.connect(self._select_calib_preset)
             cards_grid.addWidget(card, idx // 2, idx % 2)
             self.calib_cards[pid] = card
 
-        card_layout.addLayout(cards_grid)
+        presets_body_layout.addLayout(cards_grid)
 
         # On-demand AI Model Download Status Banner (hidden unless downloading Full AI to %APPDATA%)
-        self.model_dl_box = QFrame(main_card)
+        self.model_dl_box = QFrame(presets_body)
         self.model_dl_box.setObjectName("modelDownloadBox")
         mdl_layout = QHBoxLayout(self.model_dl_box)
         mdl_layout.setContentsMargins(12, 8, 12, 8)
         mdl_layout.setSpacing(10)
         self.lbl_model_dl_status = QLabel("", self.model_dl_box)
         self.lbl_model_dl_status.setWordWrap(True)
-        self.lbl_model_dl_status.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; color: {PALETTE['blue_dark']}; background: transparent; border: none;"
-        )
         mdl_layout.addWidget(self.lbl_model_dl_status, stretch=1)
         self.model_dl_box.setVisible(False)
-        card_layout.addWidget(self.model_dl_box)
+        presets_body_layout.addWidget(self.model_dl_box)
 
         # 2-Player Performance Tip Banner (displayed when 2 Players is active)
-        self.two_player_warn_box = QFrame(main_card)
+        self.two_player_warn_box = QFrame(presets_body)
         self.two_player_warn_box.setObjectName("twoPlayerWarnBox")
         tp_warn_layout = QHBoxLayout(self.two_player_warn_box)
         tp_warn_layout.setContentsMargins(12, 9, 12, 9)
@@ -85,23 +100,37 @@ class UITrackingPageMixin:
         self.lbl_2p_model_warning.setWordWrap(True)
         tp_warn_layout.addWidget(self.lbl_2p_model_warning, stretch=1)
         self.two_player_warn_box.setVisible(int(self.cfg.get("max_players", 1)) >= 2)
-        card_layout.addWidget(self.two_player_warn_box)
+        presets_body_layout.addWidget(self.two_player_warn_box)
 
-        # Players Mode Selector Block (1 Player Solo / 2 Players Duo)
-        self.block_players_mode = SettingBlock(
+        card_layout.addWidget(presets_body)
+
+        # Hairline divider above Players row
+        div_players_wrap = QHBoxLayout()
+        div_players_wrap.setContentsMargins(16, 0, 16, 0)
+        self.tracking_players_divider = QFrame(main_card)
+        self.tracking_players_divider.setFixedHeight(1)
+        div_players_wrap.addWidget(self.tracking_players_divider)
+        card_layout.addLayout(div_players_wrap)
+
+        # Players Mode Row (1 Player / 2 Players segmented pill synced with cb_players_mode)
+        row_players = SettingRow(
             "Players",
-            "Dance solo or with a friend — both players stay tracked cleanly without swapping places.",
-            object_name="settingBlockPlayersMode",
+            "Dance solo or with a friend without swapping places",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=96,
-            spacing=3,
+            show_divider=False,
             parent=main_card,
         )
-        pm_layout = self.block_players_mode.content_layout
-
-        self.cb_players_mode = QComboBox(self.block_players_mode)
-        self.cb_players_mode.setFixedHeight(32)
+        self.seg_players_mode = SegmentedControl(
+            ["1 Player", "2 Players"],
+            tooltips=[
+                "1 Player (Solo)",
+                "2 Players [Experimental] — Track two dancers side by side",
+            ],
+            font_heading=self.font_heading,
+            parent=row_players,
+        )
+        self.cb_players_mode = SyncedHiddenCombo(self.seg_players_mode, parent=main_card)
         self.cb_players_mode.addItems([
             "1 Player",
             "2 Players [Experimental]",
@@ -109,55 +138,25 @@ class UITrackingPageMixin:
         curr_mp = max(1, min(2, int(self.cfg.get("max_players", 1))))
         self.cb_players_mode.setCurrentIndex(1 if curr_mp >= 2 else 0)
         self.cb_players_mode.currentIndexChanged.connect(self._on_players_mode_changed)
-        pm_layout.addWidget(self.cb_players_mode)
-        card_layout.addWidget(self.block_players_mode)
+        self.seg_players_mode.indexChanged.connect(self.cb_players_mode.setCurrentIndex)
+        row_players.control_layout.addWidget(self.seg_players_mode)
+        self._tracking_theme_widgets.extend([row_players, self.seg_players_mode])
+        card_layout.addWidget(row_players)
 
-        # Auto-height callout
-        self.auto_h_frame = QFrame(main_card)
-        ah_layout = QHBoxLayout(self.auto_h_frame)
-        ah_layout.setContentsMargins(14, 10, 14, 10)
-        ah_layout.setSpacing(10)
-        lbl_ruler = QLabel("", self.auto_h_frame)
-        lbl_ruler.setVisible(False)
-        ah_text = QVBoxLayout()
-        ah_text.setSpacing(2)
-        self.ah_title = QLabel("Automatic Height Adjustment", self.auto_h_frame)
-        self.ah_sub = QLabel(
-            "Automatically adapts to your height and room distance while you dance — no manual calibration needed.",
-            self.auto_h_frame
-        )
-        self.ah_sub.setWordWrap(True)
-        ah_text.addWidget(self.ah_title)
-        ah_text.addWidget(self.ah_sub)
-        ah_layout.addLayout(ah_text, stretch=1)
-        card_layout.addWidget(self.auto_h_frame)
-
-        # Advanced settings controls (hidden for now per user request)
+        # Advanced settings controls (hidden legacy drawer)
         self.btn_toggle_adv = QPushButton("Show Advanced Filter Settings ▼", main_card)
         self.btn_toggle_adv.setProperty("class", "btn_secondary")
         self.btn_toggle_adv.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_adv.clicked.connect(self._toggle_advanced_calib)
         self.btn_toggle_adv.setVisible(False)
 
-        # Advanced drawer (hidden for now per user request)
         self.adv_drawer = QFrame(main_card)
         self.adv_drawer.setVisible(False)
-        self.adv_drawer.setStyleSheet(f"""
-            QFrame {{
-                background-color: {PALETTE["bg_card"]};
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 8px;
-            }}
-        """)
         adv_layout = QVBoxLayout(self.adv_drawer)
         adv_layout.setContentsMargins(14, 10, 14, 10)
         adv_layout.setSpacing(6)
 
-        # Slider 1: Smoothing
         self.lbl_smooth = QLabel("", self.adv_drawer)
-        self.lbl_smooth.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
         adv_layout.addWidget(self.lbl_smooth)
         self.slider_smooth = QSlider(Qt.Orientation.Horizontal, self.adv_drawer)
         self.slider_smooth.setRange(20, 85)
@@ -166,11 +165,7 @@ class UITrackingPageMixin:
         adv_layout.addWidget(self.slider_smooth)
         self._update_smooth_label(self.cfg.get("smoothing_alpha", 0.55))
 
-        # Slider 2: Confidence
         self.lbl_conf = QLabel("", self.adv_drawer)
-        self.lbl_conf.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
         adv_layout.addWidget(self.lbl_conf)
         self.slider_conf = QSlider(Qt.Orientation.Horizontal, self.adv_drawer)
         self.slider_conf.setRange(30, 80)
@@ -179,7 +174,6 @@ class UITrackingPageMixin:
         adv_layout.addWidget(self.slider_conf)
         self._update_conf_label(self.cfg.get("detection_confidence", 0.50))
 
-        # Reset button row (preserved inside hidden legacy drawer)
         adv_actions = QHBoxLayout()
         btn_reset = QPushButton("↺ Reset to Recommended Preset (Balanced — Full AI)", self.adv_drawer)
         btn_reset.setProperty("class", "btn_secondary")
@@ -188,80 +182,105 @@ class UITrackingPageMixin:
         adv_actions.addWidget(btn_reset)
         adv_actions.addStretch()
         adv_layout.addLayout(adv_actions)
-
         self.adv_drawer.setVisible(False)
 
         layout.addWidget(main_card)
 
-        # Custom Tracking Options Card (2x2 SettingBlocks matching Video & Controller pages)
+        # --- Card 2: Fine-Tune Tracking (Modern Grouped Rows) ---
         self.custom_tracking_card = QFrame(self.page_calib)
         self.custom_tracking_card.setProperty("class", "card")
         cust_layout = QVBoxLayout(self.custom_tracking_card)
-        cust_layout.setContentsMargins(16, 14, 16, 14)
-        cust_layout.setSpacing(10)
+        cust_layout.setContentsMargins(0, 0, 0, 4)
+        cust_layout.setSpacing(0)
 
-        self.lbl_cust_head = QLabel("Fine-Tune Tracking", self.custom_tracking_card)
-        self.lbl_cust_sub = QLabel(
-            "Adjust individual options below. Changing any setting switches your preset to Custom.",
-            self.custom_tracking_card,
-        )
-        cust_layout.addWidget(self.lbl_cust_head)
-        cust_layout.addWidget(self.lbl_cust_sub)
-
-        # Row 1: Tracking Detail (Full Width)
-        self.block_infer_quality = SettingBlock(
-            "Tracking Detail",
-            "Auto adjusts quality on the fly to keep your framerate smooth.",
-            object_name="settingBlockInferQuality",
+        hdr_cust = CardSectionHeader(
+            "Fine-Tune Tracking",
+            "Changing any setting below switches your preset to Custom",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=96,
             parent=self.custom_tracking_card,
         )
-        self.cb_infer_quality = QComboBox(self.block_infer_quality)
-        self.cb_infer_quality.setFixedHeight(32)
+        self.lbl_cust_head = hdr_cust.lbl_title
+        self.lbl_cust_sub = hdr_cust.lbl_subtitle
+        self._tracking_theme_widgets.append(hdr_cust)
+        cust_layout.addWidget(hdr_cust)
+
+        # Row 1: Tracking Detail (Low | Auto | High)
+        row_detail = SettingRow(
+            "Tracking Detail",
+            "Auto adapts quality on the fly to keep framerate smooth",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=self.custom_tracking_card,
+        )
+        self.seg_infer_quality = SegmentedControl(
+            ["Low", "Auto", "High"],
+            tooltips=[
+                "Low (Fastest) — Lowest CPU load",
+                "Auto (Recommended) — Balances detail and speed automatically",
+                "High (Sharpest) — Maximum pose detail",
+            ],
+            font_heading=self.font_heading,
+            parent=row_detail,
+        )
+        self.cb_infer_quality = SyncedHiddenCombo(self.seg_infer_quality, parent=self.custom_tracking_card)
         self.cb_infer_quality.addItems(["Low (Fastest)", "Auto (Recommended)", "High (Sharpest)"])
         self.cb_infer_quality.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
-        self.block_infer_quality.content_layout.addWidget(self.cb_infer_quality)
-        cust_layout.addWidget(self.block_infer_quality)
+        self.seg_infer_quality.indexChanged.connect(self.cb_infer_quality.setCurrentIndex)
+        row_detail.control_layout.addWidget(self.seg_infer_quality)
+        self._tracking_theme_widgets.extend([row_detail, self.seg_infer_quality])
+        cust_layout.addWidget(row_detail)
 
-        # Row 2: Body Silhouette + Dancer Lock
-        row_opt_2 = QHBoxLayout()
-        row_opt_2.setSpacing(10)
-
-        self.block_silhouette = SettingBlock(
+        # Row 2: Body Silhouette (Fast | Accurate)
+        row_sil = SettingRow(
             "Body Silhouette",
-            "Fast uses less PC power; Accurate creates a tighter cutout around you.",
-            object_name="settingBlockSilhouette",
+            "Accurate creates a tighter player cutout in the HUD",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=True,
             parent=self.custom_tracking_card,
         )
-        self.cb_silhouette_mode = QComboBox(self.block_silhouette)
-        self.cb_silhouette_mode.setFixedHeight(32)
+        self.seg_silhouette_mode = SegmentedControl(
+            ["Fast", "Accurate"],
+            tooltips=[
+                "Fast (Recommended) — Uses less PC power",
+                "Accurate (Detailed) — Tighter silhouette cutout",
+            ],
+            font_heading=self.font_heading,
+            parent=row_sil,
+        )
+        self.cb_silhouette_mode = SyncedHiddenCombo(self.seg_silhouette_mode, parent=self.custom_tracking_card)
         self.cb_silhouette_mode.addItems(["Fast (Recommended)", "Accurate (Detailed)"])
         self.cb_silhouette_mode.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
-        self.block_silhouette.content_layout.addWidget(self.cb_silhouette_mode)
-        row_opt_2.addWidget(self.block_silhouette, stretch=1)
+        self.seg_silhouette_mode.indexChanged.connect(self.cb_silhouette_mode.setCurrentIndex)
+        row_sil.control_layout.addWidget(self.seg_silhouette_mode)
+        self._tracking_theme_widgets.extend([row_sil, self.seg_silhouette_mode])
+        cust_layout.addWidget(row_sil)
 
-        self.block_player_lock = SettingBlock(
+        # Row 3: Dancer Lock (Toggle Switch synced with cb_player_lock)
+        row_lock = SettingRow(
             "Dancer Lock",
-            "Stays focused on you even if someone walks behind you.",
-            object_name="settingBlockPlayerLock",
+            "Stay focused on you even if someone walks behind you",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=False,
             parent=self.custom_tracking_card,
         )
-        self.cb_player_lock = QComboBox(self.block_player_lock)
-        self.cb_player_lock.setFixedHeight(32)
+        self.sw_player_lock = ToggleSwitch("", row_lock)
+        self.cb_player_lock = SyncedHiddenCombo(
+            self.sw_player_lock,
+            toggle_checked_index=0,
+            parent=self.custom_tracking_card,
+        )
         self.cb_player_lock.addItems(["Enabled (Recommended)", "Disabled"])
         self.cb_player_lock.currentIndexChanged.connect(self._on_custom_tracking_option_changed)
-        self.block_player_lock.content_layout.addWidget(self.cb_player_lock)
-        row_opt_2.addWidget(self.block_player_lock, stretch=1)
-
-        cust_layout.addLayout(row_opt_2)
+        self.sw_player_lock.stateChanged.connect(
+            lambda _state: self.cb_player_lock.setCurrentIndex(0 if self.sw_player_lock.isChecked() else 1)
+        )
+        row_lock.control_layout.addWidget(self.sw_player_lock)
+        self._tracking_theme_widgets.extend([row_lock, self.sw_player_lock])
+        cust_layout.addWidget(row_lock)
 
         layout.addWidget(self.custom_tracking_card)
         layout.addStretch()
@@ -273,17 +292,13 @@ class UITrackingPageMixin:
         self._refresh_tracking_page_theme()
 
     def _refresh_tracking_page_theme(self) -> None:
-        """Refreshes inline colors and callout banners on the Tracking page from PALETTE."""
+        """Refreshes inline colors, headers, rows, and callout banners on the Tracking page from PALETTE."""
         dark = is_dark_mode()
-        heading_13 = f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        body_muted = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
 
-        for attr in ("lbl_calib_head", "lbl_cust_head"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(heading_13)
-        for attr in ("lbl_calib_sub", "lbl_cust_sub"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(body_muted)
+        for widget in getattr(self, "_tracking_theme_widgets", []):
+            widget.refresh_theme()
+        if hasattr(self, "tracking_players_divider"):
+            self.tracking_players_divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
 
         if hasattr(self, "model_dl_box"):
             self.model_dl_box.setStyleSheet(f"""
@@ -314,22 +329,6 @@ class UITrackingPageMixin:
             self.lbl_2p_model_warning.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; "
                 f"color: {'#FCD34D' if dark else '#92400E'}; background: transparent; border: none;"
-            )
-        if hasattr(self, "auto_h_frame"):
-            self.auto_h_frame.setStyleSheet(f"""
-                QFrame {{
-                    background-color: {PALETTE["input_bg"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 11px;
-                }}
-            """)
-        if hasattr(self, "ah_title"):
-            self.ah_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "ah_sub"):
-            self.ah_sub.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
         if hasattr(self, "adv_drawer"):
             self.adv_drawer.setStyleSheet(f"""

@@ -1,15 +1,15 @@
 """
 Reusable custom Qt 6 widgets and High-DPI image utilities for Legacy PSCam Sensor.
 """
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Sequence
 
 from PySide6.QtCore import (
-    Qt, QPropertyAnimation, QEasingCurve, QPoint, Signal, QParallelAnimationGroup, QAbstractAnimation
+    Qt, QPropertyAnimation, QEasingCurve, QPoint, QRectF, QSize, Signal, QParallelAnimationGroup, QAbstractAnimation
 )
 from PySide6.QtWidgets import (
-    QWidget, QStackedWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel
+    QWidget, QStackedWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QComboBox, QSizePolicy
 )
-from PySide6.QtGui import QPixmap, QImage
+from PySide6.QtGui import QPixmap, QImage, QPainter, QColor, QPen
 
 from ui.theme import PALETTE
 
@@ -449,4 +449,419 @@ class SettingBlock(QFrame):
                 f"font-family: '{self._font_body}'; font-size: 10.5px; "
                 f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
+
+
+class SegmentedControl(QFrame):
+    """
+    Modern Apple/PS5-inspired segmented pill selector.
+    Renders crisp side-by-side options inside a subtle rounded track with a vibrant
+    PlayStation Blue active pill.
+    """
+    indexChanged = Signal(int)
+
+    def __init__(
+        self,
+        options: Sequence[str],
+        *,
+        tooltips: Optional[Sequence[str]] = None,
+        font_heading: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._font_heading = font_heading
+        self._current_index = 0
+        self._buttons: List[QPushButton] = []
+
+        self.setObjectName("segmentedControl")
+        self.setFixedHeight(32)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(2)
+
+        for idx, label in enumerate(options):
+            btn = QPushButton(label, self)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(26)
+            if tooltips and idx < len(tooltips) and tooltips[idx]:
+                btn.setToolTip(tooltips[idx])
+            btn.clicked.connect(lambda _checked=False, i=idx: self._on_button_clicked(i))
+            layout.addWidget(btn)
+            self._buttons.append(btn)
+
+        self.setCurrentIndex(0, emit=False)
+        self.refresh_theme()
+
+    def _on_button_clicked(self, index: int) -> None:
+        if index == self._current_index:
+            self._buttons[index].setChecked(True)
+            return
+        self.setCurrentIndex(index, emit=True)
+
+    def currentIndex(self) -> int:
+        return self._current_index
+
+    def setCurrentIndex(self, index: int, *, emit: bool = False) -> None:
+        if not self._buttons:
+            return
+        index = max(0, min(int(index), len(self._buttons) - 1))
+        changed = index != self._current_index
+        self._current_index = index
+        for i, btn in enumerate(self._buttons):
+            btn.setChecked(i == index)
+        self._refresh_button_styles()
+        if emit and changed:
+            self.indexChanged.emit(index)
+
+    def refresh_theme(self) -> None:
+        self.setStyleSheet(f"""
+            QFrame#segmentedControl {{
+                background-color: {PALETTE["input_bg"]};
+                border: 1px solid {PALETTE["border_subtle"]};
+                border-radius: 9px;
+            }}
+        """)
+        self._refresh_button_styles()
+
+    def _refresh_button_styles(self) -> None:
+        for i, btn in enumerate(self._buttons):
+            if i == self._current_index:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: {PALETTE["ps_blue"]};
+                        color: #FFFFFF;
+                        font-family: '{self._font_heading}', sans-serif;
+                        font-size: 11px;
+                        font-weight: 600;
+                        border: none;
+                        border-radius: 6px;
+                        padding: 0px 11px;
+                    }}
+                    QPushButton:hover {{
+                        background-color: {PALETTE["ps_blue_hover"]};
+                    }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: transparent;
+                        color: {PALETTE["text_muted"]};
+                        font-family: '{self._font_heading}', sans-serif;
+                        font-size: 11px;
+                        font-weight: 600;
+                        border: none;
+                        border-radius: 6px;
+                        padding: 0px 11px;
+                    }}
+                    QPushButton:hover {{
+                        background-color: {PALETTE["tab_gray_hover"]};
+                        color: {PALETTE["text_main"]};
+                    }}
+                """)
+
+
+class ToggleSwitch(QCheckBox):
+    """
+    Modern iOS/macOS-style pill toggle switch.
+    Subclasses QCheckBox so .isChecked(), .setChecked(), and .stateChanged remain
+    100% API-compatible with standard checkbox handlers and tests.
+    """
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._track_w = 40
+        self._track_h = 22
+        self._hovered = False
+        self.setFixedSize(self._track_w, self._track_h)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._track_w, self._track_h)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def refresh_theme(self) -> None:
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        w, h = float(self._track_w), float(self._track_h)
+        radius = h / 2.0
+        checked = self.isChecked()
+
+        if checked:
+            track_color = QColor(PALETTE["ps_blue_hover"] if self._hovered else PALETTE["ps_blue"])
+            border_color = track_color
+        else:
+            track_color = QColor(PALETTE["tab_gray_hover"] if self._hovered else PALETTE["slider_groove"])
+            border_color = QColor(PALETTE["input_border"])
+
+        painter.setPen(QPen(border_color, 1.0))
+        painter.setBrush(track_color)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
+
+        knob_d = h - 6.0
+        knob_x = (w - knob_d - 3.0) if checked else 3.0
+        knob_y = 3.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
+        painter.end()
+
+
+class SettingRow(QFrame):
+    """
+    Clean grouped settings row (macOS / PlayStation 5 style):
+    Title + concise subtitle on the left, right-aligned interactive control on the right,
+    with optional subtle hairline bottom divider and soft hover state.
+    """
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = "",
+        *,
+        font_heading: str = "",
+        font_body: str = "",
+        show_divider: bool = True,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._font_heading = font_heading
+        self._font_body = font_body
+        self._show_divider = show_divider
+        self.setObjectName("settingRow")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._row_surface = QFrame(self)
+        self._row_surface.setObjectName("settingRowSurface")
+        row_layout = QHBoxLayout(self._row_surface)
+        row_layout.setContentsMargins(16, 12, 16, 12)
+        row_layout.setSpacing(14)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        self.lbl_title = QLabel(title, self._row_surface)
+        text_col.addWidget(self.lbl_title)
+
+        self.lbl_subtitle: Optional[QLabel] = None
+        if subtitle:
+            self.lbl_subtitle = QLabel(subtitle, self._row_surface)
+            self.lbl_subtitle.setWordWrap(True)
+            text_col.addWidget(self.lbl_subtitle)
+
+        row_layout.addLayout(text_col, stretch=1)
+
+        self.control_layout = QHBoxLayout()
+        self.control_layout.setContentsMargins(0, 0, 0, 0)
+        self.control_layout.setSpacing(6)
+        self.control_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row_layout.addLayout(self.control_layout)
+
+        outer.addWidget(self._row_surface)
+
+        self._divider: Optional[QFrame] = None
+        if show_divider:
+            div_wrap = QHBoxLayout()
+            div_wrap.setContentsMargins(16, 0, 16, 0)
+            div_wrap.setSpacing(0)
+            self._divider = QFrame(self)
+            self._divider.setFixedHeight(1)
+            div_wrap.addWidget(self._divider)
+            outer.addLayout(div_wrap)
+
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        self.setStyleSheet("QFrame#settingRow { background: transparent; border: none; }")
+        self._row_surface.setStyleSheet(f"""
+            QFrame#settingRowSurface {{
+                background-color: transparent;
+                border: none;
+                border-radius: 10px;
+            }}
+            QFrame#settingRowSurface:hover {{
+                background-color: {PALETTE["bg_card_subtle"]};
+            }}
+        """)
+        self.lbl_title.setStyleSheet(
+            f"font-family: '{self._font_heading}'; font-size: 12px; font-weight: 600; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
+        if self.lbl_subtitle is not None:
+            self.lbl_subtitle.setStyleSheet(
+                f"font-family: '{self._font_body}'; font-size: 10.5px; "
+                f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        if self._divider is not None:
+            self._divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
+
+
+class SyncedHiddenCombo(QComboBox):
+    """
+    Hidden QComboBox that mirrors programmatic setCurrentIndex() calls to a
+    SegmentedControl or ToggleSwitch (even when blockSignals(True) is active),
+    preserving 100% compatibility with existing handlers and tests.
+
+    Optional `seg_to_combo`: maps segmented-control index -> combobox index
+    (e.g. `[2, 0, 1]` for Gentle/Standard/High mapped to Standard/High/Gentle).
+    """
+    def __init__(
+        self,
+        target_control,
+        *,
+        toggle_checked_index: int = 0,
+        seg_to_combo: Optional[Sequence[int]] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._target_control = target_control
+        self._toggle_checked_index = toggle_checked_index
+        self._seg_to_combo = list(seg_to_combo) if seg_to_combo is not None else None
+        self._combo_to_seg = (
+            {combo_idx: seg_idx for seg_idx, combo_idx in enumerate(self._seg_to_combo)}
+            if self._seg_to_combo is not None
+            else None
+        )
+        self.setVisible(False)
+
+    def segment_index_to_combo(self, seg_idx: int) -> int:
+        if self._seg_to_combo is not None and 0 <= seg_idx < len(self._seg_to_combo):
+            return self._seg_to_combo[seg_idx]
+        return seg_idx
+
+    def setCurrentIndex(self, index: int) -> None:
+        super().setCurrentIndex(index)
+        ctrl = self._target_control
+        if ctrl is None:
+            return
+        if isinstance(ctrl, SegmentedControl):
+            seg_idx = self._combo_to_seg.get(index, index) if self._combo_to_seg is not None else index
+            ctrl.setCurrentIndex(seg_idx, emit=False)
+        elif isinstance(ctrl, ToggleSwitch):
+            ctrl.blockSignals(True)
+            ctrl.setChecked(index == self._toggle_checked_index)
+            ctrl.blockSignals(False)
+
+
+class CardSectionHeader(QFrame):
+    """
+    Highlighted top header band for grouped settings cards:
+    subtle tinted top surface, 4px PlayStation Blue vertical accent bar,
+    bold 14.5px title, muted subtitle, optional right-side badge layout,
+    and optional crisp bottom hairline divider.
+    """
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = "",
+        *,
+        font_heading: str = "",
+        font_body: str = "",
+        show_divider: bool = True,
+        subtitle_color_token: str = "text_muted",
+        subtitle_bold: bool = False,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._font_heading = font_heading
+        self._font_body = font_body
+        self._show_divider = show_divider
+        self._subtitle_color_token = subtitle_color_token
+        self._subtitle_bold = subtitle_bold
+        self.setObjectName("cardSectionHeader")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._band = QFrame(self)
+        self._band.setObjectName("cardSectionHeaderBand")
+        band_layout = QHBoxLayout(self._band)
+        band_layout.setContentsMargins(16, 12, 16, 11)
+        band_layout.setSpacing(10)
+
+        self._accent = QFrame(self._band)
+        self._accent.setFixedSize(4, 28)
+        band_layout.addWidget(self._accent, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+
+        self.lbl_title = QLabel(title, self._band)
+        text_col.addWidget(self.lbl_title)
+
+        self.lbl_subtitle: Optional[QLabel] = None
+        if subtitle:
+            self.lbl_subtitle = QLabel(subtitle, self._band)
+            self.lbl_subtitle.setWordWrap(True)
+            text_col.addWidget(self.lbl_subtitle)
+
+        band_layout.addLayout(text_col, stretch=1)
+
+        self.right_layout = QHBoxLayout()
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(8)
+        self.right_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        band_layout.addLayout(self.right_layout)
+
+        outer.addWidget(self._band)
+
+        self._divider: Optional[QFrame] = None
+        if show_divider:
+            self._divider = QFrame(self)
+            self._divider.setFixedHeight(1)
+            outer.addWidget(self._divider)
+
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        self.setStyleSheet("QFrame#cardSectionHeader { background: transparent; border: none; }")
+        bottom_radius = "0px" if self._show_divider else "13px"
+        self._band.setStyleSheet(f"""
+            QFrame#cardSectionHeaderBand {{
+                background-color: {PALETTE["bg_card_subtle"]};
+                border: none;
+                border-top-left-radius: 13px;
+                border-top-right-radius: 13px;
+                border-bottom-left-radius: {bottom_radius};
+                border-bottom-right-radius: {bottom_radius};
+            }}
+        """)
+        self._accent.setStyleSheet(
+            f"background-color: {PALETTE['ps_blue']}; border: none; border-radius: 2px;"
+        )
+        self.lbl_title.setStyleSheet(
+            f"font-family: '{self._font_heading}'; font-size: 14.5px; font-weight: 700; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
+        if self.lbl_subtitle is not None:
+            weight = "600" if self._subtitle_bold else "400"
+            sub_col = PALETTE.get(self._subtitle_color_token, PALETTE["text_muted"])
+            self.lbl_subtitle.setStyleSheet(
+                f"font-family: '{self._font_body}'; font-size: 11px; font-weight: {weight}; "
+                f"color: {sub_col}; background: transparent; border: none;"
+            )
+        if self._divider is not None:
+            self._divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
 

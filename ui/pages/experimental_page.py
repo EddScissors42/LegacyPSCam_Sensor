@@ -1,8 +1,8 @@
 """
 Full-Window Experimental Features View — Legacy PSCam Sensor (Qt 6).
 Embedded inside the main window's root stack (matching CreditsInfoPage navigation
-with a bottom-left '<' back button), styled with the clean card & SettingBlock
-design used in standard tabs like Tracking.
+with a bottom-left '<' back button), styled with the modernized grouped settings
+cards, section headers, and toggle switches.
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -21,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.theme import PALETTE, is_dark_mode
-from ui.widgets import SettingBlock
+from ui.widgets import CardSectionHeader, SettingRow, ToggleSwitch
 
 
 class ExperimentalPage(QWidget):
@@ -47,6 +46,7 @@ class ExperimentalPage(QWidget):
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
         self._on_back = on_back
         self._gpu_status_tone: str = "neutral"
+        self._exp_theme_widgets = []
 
         self.setObjectName("experimentalPage")
         self._build_ui(
@@ -81,31 +81,31 @@ class ExperimentalPage(QWidget):
         col.setContentsMargins(4, 4, 8, 8)
         col.setSpacing(14)
 
-        # Hero Header (same Kanit brand typography as main window & Credits)
+        # Hero Header
         header_box = QVBoxLayout()
-        header_box.setSpacing(3)
+        header_box.setSpacing(2)
 
         self.lbl_hero_title = QLabel("Experimental", col_widget)
         header_box.addWidget(self.lbl_hero_title)
 
         self.lbl_hero_sub = QLabel(
-            "Early features and upcoming additions to try out. You can toggle any option on or off anytime.",
+            "Early features you can toggle on or off anytime.",
             col_widget,
         )
         self.lbl_hero_sub.setWordWrap(True)
         header_box.addWidget(self.lbl_hero_sub)
         col.addLayout(header_box)
 
-        # Subtle Experimental Notice Banner
+        # Compact Experimental Notice Banner
         self.exp_warn_box = QFrame(col_widget)
         warn_layout = QHBoxLayout(self.exp_warn_box)
-        warn_layout.setContentsMargins(14, 11, 14, 11)
-        warn_layout.setSpacing(10)
+        warn_layout.setContentsMargins(12, 9, 12, 9)
+        warn_layout.setSpacing(9)
 
         self.lbl_warn_icon = QLabel("!", self.exp_warn_box)
-        self.lbl_warn_icon.setFixedSize(20, 20)
+        self.lbl_warn_icon.setFixedSize(18, 18)
         self.lbl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        warn_layout.addWidget(self.lbl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
+        warn_layout.addWidget(self.lbl_warn_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_warn_text = QLabel(
             "These options are still being refined and may change in future updates.",
@@ -115,66 +115,84 @@ class ExperimentalPage(QWidget):
         warn_layout.addWidget(self.lbl_warn_text, stretch=1)
         col.addWidget(self.exp_warn_box)
 
-        # Main Card (standard Tracking-tab card + SettingBlock design)
+        # Card 1 — Interface & Appearance
         self.appearance_card = QFrame(col_widget)
         self.appearance_card.setProperty("class", "card")
         card_layout = QVBoxLayout(self.appearance_card)
-        card_layout.setContentsMargins(16, 16, 16, 16)
-        card_layout.setSpacing(12)
+        card_layout.setContentsMargins(0, 0, 0, 4)
+        card_layout.setSpacing(0)
 
-        self.lbl_section_title = QLabel("Interface & Appearance", self.appearance_card)
-        card_layout.addWidget(self.lbl_section_title)
-
-        self.dark_mode_block = SettingBlock(
-            "Dark Mode",
-            "Switch the entire application to a dark theme UI",
-            object_name="darkModeBlock",
+        hdr_app = CardSectionHeader(
+            "Interface & Appearance",
+            "Customize how Legacy PSCam Sensor looks",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=84,
-            spacing=8,
             parent=self.appearance_card,
         )
-        self.chk_dark_mode = QCheckBox("Enable Dark Mode", self.dark_mode_block)
-        self.chk_dark_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_section_title = hdr_app.lbl_title
+        self._exp_theme_widgets.append(hdr_app)
+        card_layout.addWidget(hdr_app)
+
+        row_dark = SettingRow(
+            "Dark Mode",
+            "Switch the entire app to a dark obsidian theme",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.appearance_card,
+        )
+        self.chk_dark_mode = ToggleSwitch("", row_dark)
         self.chk_dark_mode.setChecked(dark_mode_enabled)
         self.chk_dark_mode.toggled.connect(self._handle_dark_mode_toggled)
-        self.dark_mode_block.content_layout.addWidget(self.chk_dark_mode)
+        row_dark.control_layout.addWidget(self.chk_dark_mode)
+        self.dark_mode_block = row_dark
+        self._exp_theme_widgets.extend([row_dark, self.chk_dark_mode])
+        card_layout.addWidget(row_dark)
 
-        card_layout.addWidget(self.dark_mode_block)
         col.addWidget(self.appearance_card)
 
-        # Card 2 — Performance & Hardware (GPU Acceleration)
+        # Card 2 — Performance & Hardware (GPU Assist)
         self.perf_card = QFrame(col_widget)
         self.perf_card.setProperty("class", "card")
         perf_layout = QVBoxLayout(self.perf_card)
-        perf_layout.setContentsMargins(16, 16, 16, 16)
-        perf_layout.setSpacing(12)
+        perf_layout.setContentsMargins(0, 0, 0, 12)
+        perf_layout.setSpacing(0)
 
-        self.lbl_perf_section_title = QLabel("Performance & Hardware", self.perf_card)
-        perf_layout.addWidget(self.lbl_perf_section_title)
-
-        self.gpu_accel_block = SettingBlock(
-            "GPU Assist",
-            "Uses a small amount of your graphics card in the background to help process camera video, taking load off your processor without slowing down the game.",
-            object_name="gpuAccelBlock",
+        hdr_perf = CardSectionHeader(
+            "Performance & Hardware",
+            "Hardware acceleration for camera video processing",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
-            spacing=8,
             parent=self.perf_card,
         )
-        self.chk_gpu_accel = QCheckBox("Enable GPU Assist", self.gpu_accel_block)
-        self.chk_gpu_accel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_perf_section_title = hdr_perf.lbl_title
+        self._exp_theme_widgets.append(hdr_perf)
+        perf_layout.addWidget(hdr_perf)
+
+        row_gpu = SettingRow(
+            "GPU Assist",
+            "Offloads camera processing to your GPU to free up CPU",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.perf_card,
+        )
+        self.chk_gpu_accel = ToggleSwitch("", row_gpu)
         self.chk_gpu_accel.setChecked(gpu_accel_enabled)
         self.chk_gpu_accel.toggled.connect(self._handle_gpu_accel_toggled)
-        self.gpu_accel_block.content_layout.addWidget(self.chk_gpu_accel)
+        row_gpu.control_layout.addWidget(self.chk_gpu_accel)
+        self.gpu_accel_block = row_gpu
+        self._exp_theme_widgets.extend([row_gpu, self.chk_gpu_accel])
+        perf_layout.addWidget(row_gpu)
 
-        self.lbl_gpu_status = QLabel("Detecting GPU hardware...", self.gpu_accel_block)
+        gpu_status_wrap = QWidget(self.perf_card)
+        gpu_status_lay = QHBoxLayout(gpu_status_wrap)
+        gpu_status_lay.setContentsMargins(16, 2, 16, 0)
+        self.lbl_gpu_status = QLabel("Detecting GPU hardware...", gpu_status_wrap)
         self.lbl_gpu_status.setWordWrap(True)
-        self.gpu_accel_block.content_layout.addWidget(self.lbl_gpu_status)
+        gpu_status_lay.addWidget(self.lbl_gpu_status, stretch=1)
+        perf_layout.addWidget(gpu_status_wrap)
 
-        perf_layout.addWidget(self.gpu_accel_block)
         col.addWidget(self.perf_card)
 
         col.addStretch()
@@ -184,7 +202,7 @@ class ExperimentalPage(QWidget):
         scroll.setWidget(scroll_host)
         outer.addWidget(scroll, 1)
 
-        # Bottom-left '<' Back button (matching Open Logs Folder & CreditsInfoPage)
+        # Bottom-left '<' Back button
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 4, 0, 0)
         self.btn_back = QPushButton("<", self)
@@ -207,19 +225,19 @@ class ExperimentalPage(QWidget):
             self._on_gpu_accel_toggled(bool(checked))
 
     def set_dark_mode_checked(self, checked: bool) -> None:
-        """Synchronizes checkbox state without re-emitting toggle callback."""
+        """Synchronizes toggle state without re-emitting toggle callback."""
         prev = self.chk_dark_mode.blockSignals(True)
         self.chk_dark_mode.setChecked(bool(checked))
         self.chk_dark_mode.blockSignals(prev)
 
     def set_gpu_accel_checked(self, checked: bool) -> None:
-        """Synchronizes GPU Acceleration checkbox without re-emitting toggle callback."""
+        """Synchronizes GPU Assist toggle without re-emitting toggle callback."""
         prev = self.chk_gpu_accel.blockSignals(True)
         self.chk_gpu_accel.setChecked(bool(checked))
         self.chk_gpu_accel.blockSignals(prev)
 
     def set_gpu_status(self, tone: str, text: str) -> None:
-        """Updates the live GPU hardware & backend status pill inside the GPU Acceleration block."""
+        """Updates the live GPU hardware & backend status pill inside the GPU Assist card."""
         self._gpu_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
         self.lbl_gpu_status.setText(str(text))
         self._style_gpu_status_pill()
@@ -239,7 +257,7 @@ class ExperimentalPage(QWidget):
         )
 
     def refresh_theme(self) -> None:
-        """Refreshes all colors and child blocks from the active PALETTE."""
+        """Refreshes all colors and child components from the active PALETTE."""
         dark = is_dark_mode()
         self.setStyleSheet(
             f"""
@@ -267,29 +285,21 @@ class ExperimentalPage(QWidget):
             QFrame {{
                 background-color: {PALETTE["status_warn_bg"]};
                 border: 1px solid {PALETTE["status_warn_border"]};
-                border-radius: 12px;
+                border-radius: 10px;
             }}
             """
         )
         self.lbl_warn_icon.setStyleSheet(
-            f"font-size: 11px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
-            f"background-color: {PALETTE['status_warn']}; border-radius: 10px; border: none;"
+            f"font-size: 10.5px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
+            f"background-color: {PALETTE['status_warn']}; border-radius: 9px; border: none;"
         )
         warn_text_col = "#FCD34D" if dark else "#92400E"
         self.lbl_warn_text.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11.5px; font-weight: 500; "
+            f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
             f"color: {warn_text_col}; background: transparent; border: none;"
         )
-        self.lbl_section_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; "
-            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        self.lbl_perf_section_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; "
-            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        self.dark_mode_block.refresh_theme()
-        self.gpu_accel_block.refresh_theme()
+        for widget in getattr(self, "_exp_theme_widgets", []):
+            widget.refresh_theme()
         self._style_gpu_status_pill()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"

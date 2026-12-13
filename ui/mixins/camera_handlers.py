@@ -571,7 +571,7 @@ class UICameraHandlersMixin:
         elif state == "READY":
             self.lbl_pscam_icon.setPixmap(self.pix_status_ok)
             self.lbl_pscam_conn_title.setText("PlayStation Camera connected")
-            self.lbl_pscam_ready_info.setText("Connected and ready to dance • 60 FPS Depth Mode")
+            self.lbl_pscam_ready_info.setText("Connected")
             if hasattr(self, "btn_install_ps4_driver"):
                 self.btn_install_ps4_driver.setVisible(False)
 

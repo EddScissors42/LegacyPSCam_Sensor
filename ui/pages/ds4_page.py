@@ -1,18 +1,20 @@
 """
 Declarative Qt 6 Page 3 Builder: DualShock 4 Controller Settings.
-Constructs the caution banner, Permissive Discovery toggle, disconnected balloon,
-and connected controller hardware + PlayStation Move (ZCM2) Emulator block (ds4_info_frame).
+Constructs the modernized grouped DualShock 4 card (caution strip, disconnected state,
+connected grouped settings rows for device, motion sensitivity, light bar/vibration,
+third-party controllers toggle) and the How to Hold grip guide card.
 """
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QPen, QColor
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QCheckBox, QFrame
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
 )
 
 from assets import ICON_DS4_GRIP_GUIDE_PATH
 from ui.theme import PALETTE, is_dark_mode
-from ui.widgets import SettingBlock
+from ui.widgets import (
+    CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo
+)
 
 
 def _load_rounded_grip_pixmap(width: int = 196, height: int = 128, radius: float = 8.0) -> QPixmap:
@@ -63,86 +65,79 @@ class UIDS4PageMixin:
         layout.setContentsMargins(0, 4, 6, 0)
         layout.setSpacing(12)
 
+        self._ds4_theme_widgets = []
+
+        # =====================================================================
+        # 1. MAIN DUALSHOCK 4 CARD
+        # =====================================================================
         ds4_card = QFrame(self.page_ds4)
         ds4_card.setProperty("class", "card")
         ds4_layout = QVBoxLayout(ds4_card)
-        ds4_layout.setContentsMargins(16, 16, 16, 16)
-        ds4_layout.setSpacing(12)
+        ds4_layout.setContentsMargins(0, 0, 0, 4)
+        ds4_layout.setSpacing(0)
 
-        self.lbl_ds4_title = QLabel("DualShock® 4 Controller", ds4_card)
-        ds4_layout.addWidget(self.lbl_ds4_title)
-
-        self.lbl_ds4_sub = QLabel(
-            "Use your DualShock 4 as a wireless motion controller to dance — no camera required.",
-            ds4_card,
+        hdr_ds4 = CardSectionHeader(
+            "DualShock® 4",
+            "Wireless or USB motion controller for Just Dance",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=ds4_card,
         )
-        ds4_layout.addWidget(self.lbl_ds4_sub)
+        self.lbl_ds4_title = hdr_ds4.lbl_title
+        self.lbl_ds4_sub = hdr_ds4.lbl_subtitle
+        self._ds4_theme_widgets.append(hdr_ds4)
+        ds4_layout.addWidget(hdr_ds4)
 
-        # Warning Callout Box
-        self.ds4_warn_box = QFrame(ds4_card)
+        # Compact Safety Caution Strip
+        warn_wrap = QWidget(ds4_card)
+        warn_wrap_lay = QVBoxLayout(warn_wrap)
+        warn_wrap_lay.setContentsMargins(16, 12, 16, 8)
+        warn_wrap_lay.setSpacing(0)
+
+        self.ds4_warn_box = QFrame(warn_wrap)
         warn_layout = QHBoxLayout(self.ds4_warn_box)
-        warn_layout.setContentsMargins(14, 11, 14, 11)
-        warn_layout.setSpacing(10)
+        warn_layout.setContentsMargins(12, 8, 12, 8)
+        warn_layout.setSpacing(9)
 
         self.lbl_ds4_warn_icon = QLabel("!", self.ds4_warn_box)
-        self.lbl_ds4_warn_icon.setFixedSize(20, 20)
+        self.lbl_ds4_warn_icon.setFixedSize(18, 18)
         self.lbl_ds4_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        warn_layout.addWidget(self.lbl_ds4_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
+        warn_layout.addWidget(self.lbl_ds4_warn_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_ds4_warn_text = QLabel(
-            "Play safely: DualShock 4 motion play is experimental. Hold the controller firmly and make sure there is clear space around you before dancing.",
+            "Hold the controller firmly and keep clear space around you while dancing.",
             self.ds4_warn_box,
         )
         self.lbl_ds4_warn_text.setWordWrap(True)
         warn_layout.addWidget(self.lbl_ds4_warn_text, stretch=1)
-        ds4_layout.addWidget(self.ds4_warn_box)
-
-        # Permissive Mode Toggle
-        self.ds4_perm_box = QFrame(ds4_card)
-        perm_layout = QHBoxLayout(self.ds4_perm_box)
-        perm_layout.setContentsMargins(14, 10, 14, 10)
-        perm_layout.setSpacing(10)
-
-        self.chk_ds4_permissive = QCheckBox("Allow third-party && compatible PS4 controllers", self.ds4_perm_box)
-        self.chk_ds4_permissive.setChecked(bool(self.cfg.get("ds4_permissive_mode", True)))
-        self.chk_ds4_permissive.setToolTip(
-            "Also detect licensed and third-party PS4-style controllers (Hori, Nacon, Razer, Scuf, and replicas)."
-        )
-        self.chk_ds4_permissive.stateChanged.connect(self._on_ds4_permissive_changed)
-        perm_layout.addWidget(self.chk_ds4_permissive)
-        perm_layout.addStretch()
-        ds4_layout.addWidget(self.ds4_perm_box)
+        warn_wrap_lay.addWidget(self.ds4_warn_box)
+        ds4_layout.addWidget(warn_wrap)
 
         # =====================================================================
-        # Disconnected Balloon (Identical structure to Webcam & PS Camera)
+        # Disconnected View (Clean inline status + Search button)
         # =====================================================================
         self.ds4_disconnected_box = QWidget(ds4_card)
         ds4_disc_layout = QVBoxLayout(self.ds4_disconnected_box)
-        ds4_disc_layout.setContentsMargins(0, 0, 0, 0)
+        ds4_disc_layout.setContentsMargins(16, 4, 16, 12)
         ds4_disc_layout.setSpacing(10)
 
         self.ds4_status_card = QFrame(self.ds4_disconnected_box)
         self.ds4_status_card.setProperty("class", "status_balloon")
         card_layout = QHBoxLayout(self.ds4_status_card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(14)
+        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout.setSpacing(12)
 
         self.lbl_ds4_icon = QLabel(self.ds4_status_card)
         self.lbl_ds4_icon.setPixmap(self.pix_status_err)
-        self.lbl_ds4_icon.setFixedSize(38, 38)
+        self.lbl_ds4_icon.setFixedSize(34, 34)
+        self.lbl_ds4_icon.setScaledContents(True)
         self.lbl_ds4_icon.setStyleSheet("background: transparent; border: none;")
         card_layout.addWidget(self.lbl_ds4_icon)
 
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
         self.lbl_ds4_conn_title = QLabel("DualShock® 4 not connected", self.ds4_status_card)
-        self.lbl_ds4_conn_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        self.lbl_ds4_conn_info = QLabel("Connect via USB cable or pair in Windows Bluetooth settings.", self.ds4_status_card)
-        self.lbl_ds4_conn_info.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
+        self.lbl_ds4_conn_info = QLabel("Connect via USB cable or pair in Windows Bluetooth.", self.ds4_status_card)
         text_col.addWidget(self.lbl_ds4_conn_title)
         text_col.addWidget(self.lbl_ds4_conn_info)
         card_layout.addLayout(text_col, stretch=1)
@@ -150,7 +145,7 @@ class UIDS4PageMixin:
 
         self.btn_refresh_ds4 = QPushButton("Search for Controllers", self.ds4_disconnected_box)
         self.btn_refresh_ds4.setProperty("class", "btn_balloon_action")
-        self.btn_refresh_ds4.setFixedHeight(42)
+        self.btn_refresh_ds4.setFixedHeight(40)
         self.btn_refresh_ds4.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_ds4.clicked.connect(self._reconnect_ds4)
         ds4_disc_layout.addWidget(self.btn_refresh_ds4)
@@ -158,63 +153,71 @@ class UIDS4PageMixin:
         ds4_layout.addWidget(self.ds4_disconnected_box)
 
         # =====================================================================
-        # Connected Controller View (Shown ONLY when a DualShock 4 is connected)
+        # Connected Controller Rows (Shown ONLY when a DualShock 4 is connected)
         # =====================================================================
         self.ds4_info_frame = QWidget(ds4_card)
         ds4_info_layout = QVBoxLayout(self.ds4_info_frame)
         ds4_info_layout.setContentsMargins(0, 0, 0, 0)
-        ds4_info_layout.setSpacing(10)
+        ds4_info_layout.setSpacing(0)
 
-        # Block 1: Active Controller Device & Refresh
-        block_ds4_dev = SettingBlock(
-            "Connected Controller",
-            "Active wireless or USB controller",
-            object_name="settingBlockDs4Dev",
+        # Row 1: Connected Controller Status + Test Vibration + Reload
+        row_ds4_dev = SettingRow(
+            "Controller",
+            "Active wireless or USB connection",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=90,
+            show_divider=True,
             parent=self.ds4_info_frame,
         )
-        ds4_dev_layout = block_ds4_dev.content_layout
+        self.lbl_ds4_status = QLabel("Connected", row_ds4_dev)
+        row_ds4_dev.control_layout.addWidget(self.lbl_ds4_status)
 
-        dev_ctrl_row = QHBoxLayout()
-        dev_ctrl_row.setContentsMargins(0, 0, 0, 0)
-        dev_ctrl_row.setSpacing(8)
-
-        self.ds4_status_box = QFrame(block_ds4_dev)
-        self.ds4_status_box.setFixedHeight(32)
-        st_box_layout = QHBoxLayout(self.ds4_status_box)
-        st_box_layout.setContentsMargins(6, 0, 6, 0)
-
-        self.lbl_ds4_status = QLabel("Status: Controller Connected", self.ds4_status_box)
-        st_box_layout.addWidget(self.lbl_ds4_status)
-        dev_ctrl_row.addWidget(self.ds4_status_box, stretch=1)
+        self.btn_ds4_rumble = QPushButton("Test Vibration", row_ds4_dev)
+        self.btn_ds4_rumble.setProperty("class", "btn_secondary")
+        self.btn_ds4_rumble.setFixedHeight(30)
+        self.btn_ds4_rumble.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ds4_rumble.clicked.connect(self._test_ds4_rumble)
+        row_ds4_dev.control_layout.addWidget(self.btn_ds4_rumble)
 
         self.btn_refresh_ds4_icon = self._create_reload_button(
-            block_ds4_dev,
+            row_ds4_dev,
             "Reconnect / Rescan Controller",
             self._reconnect_ds4,
         )
         self.btn_ds4_reconnect = self.btn_refresh_ds4_icon
-        dev_ctrl_row.addWidget(self.btn_refresh_ds4_icon)
-        ds4_dev_layout.addLayout(dev_ctrl_row)
+        row_ds4_dev.control_layout.addWidget(self.btn_refresh_ds4_icon)
+        self._ds4_theme_widgets.append(row_ds4_dev)
+        ds4_info_layout.addWidget(row_ds4_dev)
 
-        ds4_info_layout.addWidget(block_ds4_dev)
+        # Hidden Telemetry Readout (kept for backward compatibility)
+        self.lbl_ds4_accel = QLabel("", self.ds4_info_frame)
+        self.lbl_ds4_accel.setVisible(False)
+        ds4_info_layout.addWidget(self.lbl_ds4_accel)
 
-        # Block 2: Motion Sensitivity
-        block_sens = SettingBlock(
+        # Row 2: Motion Sensitivity (Gentle | Standard | High synced with cb_ds4_sens)
+        row_ds4_sens = SettingRow(
             "Motion Sensitivity",
             "How strongly your moves register",
-            object_name="settingBlockDs4Sens",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=96,
+            show_divider=True,
             parent=self.ds4_info_frame,
         )
-        sens_layout = block_sens.content_layout
-
-        self.cb_ds4_sens = QComboBox(block_sens)
-        self.cb_ds4_sens.setFixedHeight(32)
+        self.seg_ds4_sens = SegmentedControl(
+            ["Gentle", "Standard", "High"],
+            tooltips=[
+                "Gentle — Smoother moves (0.85×)",
+                "Standard (Recommended) — Balanced response (1.0×)",
+                "High — Fast & energetic response (1.25×)",
+            ],
+            font_heading=self.font_heading,
+            parent=row_ds4_sens,
+        )
+        self.cb_ds4_sens = SyncedHiddenCombo(
+            self.seg_ds4_sens,
+            seg_to_combo=[2, 0, 1],
+            parent=self.ds4_info_frame,
+        )
         self.cb_ds4_sens.addItem("Standard (Recommended)")
         self.cb_ds4_sens.addItem("High (Fast & Energetic)")
         self.cb_ds4_sens.addItem("Gentle (Smoother Moves)")
@@ -226,82 +229,92 @@ class UIDS4PageMixin:
         else:
             self.cb_ds4_sens.setCurrentIndex(0)
         self.cb_ds4_sens.currentIndexChanged.connect(self._on_ds4_sens_changed)
-        sens_layout.addWidget(self.cb_ds4_sens)
+        self.seg_ds4_sens.indexChanged.connect(
+            lambda seg_i: self.cb_ds4_sens.setCurrentIndex(self.cb_ds4_sens.segment_index_to_combo(seg_i))
+        )
+        row_ds4_sens.control_layout.addWidget(self.seg_ds4_sens)
+        self._ds4_theme_widgets.extend([row_ds4_sens, self.seg_ds4_sens])
+        ds4_info_layout.addWidget(row_ds4_sens)
 
-        ds4_info_layout.addWidget(block_sens)
-
-        # Block 3: Quick Action (Test Vibration)
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(10)
-
-        self.btn_ds4_rumble = QPushButton("Test Vibration", self.ds4_info_frame)
-        self.btn_ds4_rumble.setFixedHeight(36)
-        self.btn_ds4_rumble.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ds4_rumble.clicked.connect(self._test_ds4_rumble)
-
-        actions_row.addWidget(self.btn_ds4_rumble)
-        actions_row.addStretch()
-        ds4_info_layout.addLayout(actions_row)
-
-        # Hidden Telemetry Readout (kept for backward compatibility)
-        self.lbl_ds4_accel = QLabel("", self.ds4_info_frame)
-        self.lbl_ds4_accel.setVisible(False)
-        ds4_info_layout.addWidget(self.lbl_ds4_accel)
-
-        # =====================================================================
-        # PlayStation Move (ZCM2) Native Emulator Block
-        # Lives inside ds4_info_frame so it ONLY appears when a DS4 is connected.
-        # =====================================================================
-        self.psmove_bridge_box = QFrame(self.ds4_info_frame)
-        self.psmove_bridge_box.setObjectName("settingBlockPSMoveBridge")
-        pm_layout = QVBoxLayout(self.psmove_bridge_box)
-        pm_layout.setContentsMargins(14, 12, 14, 12)
-        pm_layout.setSpacing(8)
-
-        self.lbl_pm_title = QLabel("Light Bar & Game Link", self.psmove_bridge_box)
-        pm_layout.addWidget(self.lbl_pm_title)
-
-        # Status badge container with live sphere color swatch
-        self.pm_status_box = QFrame(self.psmove_bridge_box)
-        self.pm_status_box.setFixedHeight(32)
-        pm_st_layout = QHBoxLayout(self.pm_status_box)
-        pm_st_layout.setContentsMargins(8, 0, 8, 0)
-        pm_st_layout.setSpacing(8)
-
-        self.lbl_psmove_swatch = QLabel("", self.pm_status_box)
+        # Row 3: Light Bar & Vibration Sync + Live Swatch & Status
+        row_ds4_lightbar = SettingRow(
+            "Light Bar & Vibration",
+            "Sync controller color and rumble with Just Dance",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=self.ds4_info_frame,
+        )
+        self.lbl_psmove_swatch = QLabel("", row_ds4_lightbar)
         self.lbl_psmove_swatch.setFixedSize(12, 12)
         self.lbl_psmove_swatch.setStyleSheet(
             "background-color: #00439C; border: 1px solid #CBD5E1; border-radius: 6px;"
         )
-        pm_st_layout.addWidget(self.lbl_psmove_swatch)
+        row_ds4_lightbar.control_layout.addWidget(self.lbl_psmove_swatch)
 
-        self.lbl_ds4_pm_status = QLabel("Status: Ready to play", self.pm_status_box)
-        pm_st_layout.addWidget(self.lbl_ds4_pm_status, stretch=1)
-        pm_layout.addWidget(self.pm_status_box)
+        self.lbl_ds4_pm_status = QLabel("Status: Ready", row_ds4_lightbar)
+        row_ds4_lightbar.control_layout.addWidget(self.lbl_ds4_pm_status)
 
-        # Light Bar & Rumble Sync checkbox
-        self.chk_ds4_sync_lightbar = QCheckBox(
-            "Sync Light Bar color && vibration with Just Dance",
-            self.psmove_bridge_box,
-        )
+        self.chk_ds4_sync_lightbar = ToggleSwitch("", row_ds4_lightbar)
         self.chk_ds4_sync_lightbar.setChecked(bool(self.cfg.get("ds4_sync_lightbar", True)))
         self.chk_ds4_sync_lightbar.stateChanged.connect(self._on_ds4_sync_lightbar_changed)
-        pm_layout.addWidget(self.chk_ds4_sync_lightbar)
-
-        ds4_info_layout.addWidget(self.psmove_bridge_box)
+        row_ds4_lightbar.control_layout.addWidget(self.chk_ds4_sync_lightbar)
+        self.psmove_bridge_box = row_ds4_lightbar
+        self._ds4_theme_widgets.extend([row_ds4_lightbar, self.chk_ds4_sync_lightbar])
+        ds4_info_layout.addWidget(row_ds4_lightbar)
 
         ds4_layout.addWidget(self.ds4_info_frame)
 
-        # =====================================================================
-        # How to Hold Your DualShock 4 — Visual Grip Guide Card (Always visible)
-        # =====================================================================
-        self.ds4_grip_guide_box = QFrame(ds4_card)
-        self.ds4_grip_guide_box.setObjectName("settingBlockDs4GripGuide")
-        grip_layout = QHBoxLayout(self.ds4_grip_guide_box)
-        grip_layout.setContentsMargins(12, 12, 14, 12)
-        grip_layout.setSpacing(14)
+        # Row 4 (Always visible): Third-Party PS4 Controllers Toggle
+        row_ds4_perm = SettingRow(
+            "Third-Party Controllers",
+            "Detect licensed and compatible PS4 controllers",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=ds4_card,
+        )
+        self.chk_ds4_permissive = ToggleSwitch("", row_ds4_perm)
+        self.chk_ds4_permissive.setChecked(bool(self.cfg.get("ds4_permissive_mode", True)))
+        self.chk_ds4_permissive.setToolTip(
+            "Also detect Hori, Nacon, Razer, Scuf, and compatible PS4 controllers."
+        )
+        self.chk_ds4_permissive.stateChanged.connect(self._on_ds4_permissive_changed)
+        row_ds4_perm.control_layout.addWidget(self.chk_ds4_permissive)
+        self._ds4_theme_widgets.extend([row_ds4_perm, self.chk_ds4_permissive])
+        ds4_layout.addWidget(row_ds4_perm)
 
-        self.lbl_ds4_grip_img = QLabel(self.ds4_grip_guide_box)
+        # Initial visibility: disconnected shown, connected rows hidden until controller found
+        self.ds4_disconnected_box.setVisible(True)
+        self.ds4_info_frame.setVisible(False)
+        layout.addWidget(ds4_card)
+
+        # =====================================================================
+        # 2. HOW TO HOLD — SEPARATE CLEAN GUIDE CARD
+        # =====================================================================
+        self.ds4_grip_guide_box = QFrame(self.page_ds4)
+        self.ds4_grip_guide_box.setProperty("class", "card")
+        grip_outer = QVBoxLayout(self.ds4_grip_guide_box)
+        grip_outer.setContentsMargins(0, 0, 0, 12)
+        grip_outer.setSpacing(0)
+
+        hdr_grip = CardSectionHeader(
+            "How to Hold",
+            "Best grip for accurate motion scoring",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.ds4_grip_guide_box,
+        )
+        self.lbl_grip_title = hdr_grip.lbl_title
+        self._ds4_theme_widgets.append(hdr_grip)
+        grip_outer.addWidget(hdr_grip)
+
+        grip_body_wrap = QWidget(self.ds4_grip_guide_box)
+        grip_layout = QHBoxLayout(grip_body_wrap)
+        grip_layout.setContentsMargins(16, 12, 16, 2)
+        grip_layout.setSpacing(16)
+
+        self.lbl_ds4_grip_img = QLabel(grip_body_wrap)
         self.lbl_ds4_grip_img.setFixedSize(196, 128)
         self.lbl_ds4_grip_img.setPixmap(_load_rounded_grip_pixmap(196, 128, radius=10.0))
         self.lbl_ds4_grip_img.setStyleSheet("background: transparent; border: none;")
@@ -309,33 +322,27 @@ class UIDS4PageMixin:
 
         grip_text_col = QVBoxLayout()
         grip_text_col.setContentsMargins(0, 2, 0, 2)
-        grip_text_col.setSpacing(6)
-
-        self.lbl_grip_title = QLabel("How to Hold Your Controller", self.ds4_grip_guide_box)
-        grip_text_col.addWidget(self.lbl_grip_title)
+        grip_text_col.setSpacing(8)
 
         self.lbl_grip_body = QLabel(
-            "Hold the controller upright like a wand — buttons facing up, fingers wrapped around the touchpad, and your thumb resting along the side.",
-            self.ds4_grip_guide_box,
+            "Hold the controller upright like a wand with the buttons facing up and your fingers wrapped firmly around the grip.",
+            grip_body_wrap,
         )
         self.lbl_grip_body.setWordWrap(True)
         grip_text_col.addWidget(self.lbl_grip_body)
 
         self.lbl_grip_tip = QLabel(
-            "Tip: Keep a firm grip while dancing. Use R2 as the trigger and Cross / R1 to confirm in menus.",
-            self.ds4_grip_guide_box,
+            "Use the D-Pad to browse menus, Cross to select, and Circle to go back.",
+            grip_body_wrap,
         )
         self.lbl_grip_tip.setWordWrap(True)
         grip_text_col.addWidget(self.lbl_grip_tip)
         grip_text_col.addStretch()
 
         grip_layout.addLayout(grip_text_col, stretch=1)
-        ds4_layout.addWidget(self.ds4_grip_guide_box)
+        grip_outer.addWidget(grip_body_wrap)
+        layout.addWidget(self.ds4_grip_guide_box)
 
-        # Initial visibility: disconnected balloon shown, details & PS Move Emulator hidden until connected
-        self.ds4_disconnected_box.setVisible(True)
-        self.ds4_info_frame.setVisible(False)
-        layout.addWidget(ds4_card)
         layout.addStretch()
 
         self.scroll_ds4 = self._create_scroll_page(self.page_ds4)
@@ -344,134 +351,49 @@ class UIDS4PageMixin:
         self._update_device_readout()
 
     def _refresh_ds4_page_theme(self) -> None:
-        """Refreshes inline colors, cards, badges, and buttons on the DualShock 4 page from PALETTE."""
+        """Refreshes inline colors, headers, rows, and badges on the DualShock 4 page from PALETTE."""
         dark = is_dark_mode()
-        if hasattr(self, "lbl_ds4_title"):
-            self.lbl_ds4_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "lbl_ds4_sub"):
-            self.lbl_ds4_sub.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-            )
+        for widget in getattr(self, "_ds4_theme_widgets", []):
+            widget.refresh_theme()
         if hasattr(self, "ds4_warn_box"):
             self.ds4_warn_box.setStyleSheet(f"""
                 QFrame {{
                     background-color: {PALETTE["status_warn_bg"]};
                     border: 1px solid {PALETTE["status_warn_border"]};
-                    border-radius: 11px;
+                    border-radius: 10px;
                 }}
             """)
         if hasattr(self, "lbl_ds4_warn_icon"):
             self.lbl_ds4_warn_icon.setStyleSheet(
-                f"font-size: 11px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
-                f"background-color: {PALETTE['status_warn']}; border-radius: 10px; border: none;"
+                f"font-size: 10.5px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
+                f"background-color: {PALETTE['status_warn']}; border-radius: 9px; border: none;"
             )
         if hasattr(self, "lbl_ds4_warn_text"):
             self.lbl_ds4_warn_text.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
                 f"color: {'#FCD34D' if dark else '#92400E'}; background: transparent; border: none;"
             )
-        if hasattr(self, "ds4_perm_box"):
-            self.ds4_perm_box.setStyleSheet(f"""
-                QFrame {{
-                    background-color: {PALETTE["bg_card_subtle"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 11px;
-                }}
-            """)
         if hasattr(self, "lbl_ds4_icon"):
             self.lbl_ds4_icon.setPixmap(self.pix_status_err)
         if hasattr(self, "lbl_ds4_conn_title"):
             self.lbl_ds4_conn_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
             )
         if hasattr(self, "lbl_ds4_conn_info"):
             self.lbl_ds4_conn_info.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
-        status_pill_css = f"""
-            QFrame {{
-                background-color: {PALETTE["input_bg"]};
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 6px;
-                padding: 0px 8px;
-            }}
-        """
-        for attr in ("ds4_status_box", "pm_status_box"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(status_pill_css)
         if hasattr(self, "lbl_ds4_status"):
             self.lbl_ds4_status.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; color: {PALETTE['status_ok']}; background: transparent; border: none;"
             )
-        if hasattr(self, "btn_ds4_rumble"):
-            self.btn_ds4_rumble.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {PALETTE["bg_card"]};
-                    color: {PALETTE["ps_blue"]};
-                    font-family: '{self.font_heading}', sans-serif;
-                    font-size: 11px;
-                    font-weight: bold;
-                    border: 1px solid {PALETTE["tab_gray_border"]};
-                    border-radius: 6px;
-                    padding: 6px 16px;
-                }}
-                QPushButton:hover {{
-                    border-color: {PALETTE["ps_blue"]};
-                    background-color: {PALETTE["bg_card_hover"]};
-                }}
-            """)
-        if hasattr(self, "btn_ds4_reconnect"):
-            self.btn_ds4_reconnect.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {PALETTE["bg_card"]};
-                    color: {PALETTE["text_main"]};
-                    font-family: '{self.font_heading}', sans-serif;
-                    font-size: 11px;
-                    font-weight: bold;
-                    border: 1px solid {PALETTE["tab_gray_border"]};
-                    border-radius: 6px;
-                    padding: 6px 16px;
-                }}
-                QPushButton:hover {{
-                    border-color: {PALETTE["ps_blue"]};
-                    background-color: {PALETTE["bg_card_hover"]};
-                }}
-            """)
-        for obj_name, attr in (
-            ("settingBlockPSMoveBridge", "psmove_bridge_box"),
-            ("settingBlockDs4GripGuide", "ds4_grip_guide_box"),
-        ):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(f"""
-                    QFrame#{obj_name} {{
-                        background-color: {PALETTE["bg_card_subtle"]};
-                        border: 1px solid {PALETTE["border_subtle"]};
-                        border-radius: 12px;
-                    }}
-                    QFrame#{obj_name}:hover {{
-                        background-color: {PALETTE["bg_card_hover"]};
-                        border-color: {PALETTE["input_border"]};
-                    }}
-                """)
-        for attr in ("lbl_pm_title", "lbl_grip_title"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(
-                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-                )
-        for attr in ("lbl_ds4_pm_desc", "lbl_grip_body"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(
-                    f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-                )
         if hasattr(self, "lbl_ds4_pm_status"):
             self.lbl_ds4_pm_status.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
-        if hasattr(self, "lbl_btn_map"):
-            self.lbl_btn_map.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        if hasattr(self, "lbl_grip_body"):
+            self.lbl_grip_body.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
         if hasattr(self, "lbl_grip_tip"):
             self.lbl_grip_tip.setStyleSheet(f"""

@@ -3,14 +3,17 @@ Declarative Qt 6 Page 0 Builder: Video Settings.
 Constructs the PlayStation 4 Camera, Standard Webcam, Phone Camera (Wi-Fi QR),
 and Additional Display Options sections.
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QCheckBox, QFrame, QProgressBar, QSizePolicy
+    QComboBox, QFrame, QProgressBar, QSizePolicy
 )
 
 from ui.theme import PALETTE
-from ui.widgets import SettingBlock
+from ui.widgets import (
+    CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo
+)
 
 
 class UIVideoPageMixin:
@@ -40,19 +43,13 @@ class UIVideoPageMixin:
         heading_14 = f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
         body_muted = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         body_dim = f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_dim']}; background: transparent; border: none;"
-        status_ok = f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['status_ok']}; background: transparent; border: none;"
 
         for attr in ("lbl_pscam_conn_title", "lbl_webcam_conn_title"):
             if hasattr(self, attr):
                 getattr(self, attr).setStyleSheet(heading_14)
-        if hasattr(self, "lbl_phone_cam_conn_title"):
-            self.lbl_phone_cam_conn_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
-        for attr in ("lbl_ps_title", "lbl_wc_title", "lbl_qr_hdr", "lbl_ph_title", "lbl_disp_title"):
-            if hasattr(self, attr):
-                getattr(self, attr).setStyleSheet(heading_13)
-        for attr in ("lbl_pscam_info", "lbl_webcam_info", "lbl_wc_sub", "lbl_phone_cam_info", "lbl_steps", "lbl_disp_sub"):
+        if hasattr(self, "lbl_qr_hdr"):
+            self.lbl_qr_hdr.setStyleSheet(heading_13)
+        for attr in ("lbl_pscam_info", "lbl_webcam_info", "lbl_steps"):
             if hasattr(self, attr):
                 getattr(self, attr).setStyleSheet(body_muted)
         if hasattr(self, "lbl_net_help"):
@@ -61,8 +58,6 @@ class UIVideoPageMixin:
             )
         if hasattr(self, "lbl_qr_caption"):
             self.lbl_qr_caption.setStyleSheet(body_dim)
-        if hasattr(self, "lbl_pscam_ready_info"):
-            self.lbl_pscam_ready_info.setStyleSheet(status_ok)
         if hasattr(self, "lbl_phone_cam_ready_info"):
             self.lbl_phone_cam_ready_info.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_ok']}; background: transparent; border: none;"
@@ -76,23 +71,12 @@ class UIVideoPageMixin:
                     border-radius: 14px;
                 }}
             """)
-        if hasattr(self, "lbl_phone_cam_url"):
-            self.lbl_phone_cam_url.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['ps_blue']}; "
-                f"background-color: {PALETTE['ps_blue_tint']}; padding: 7px 11px; border-radius: 9px; border: 1px solid {PALETTE['spec_badge_border']};"
-            )
-        if hasattr(self, "phone_cam_troubleshoot_pill"):
-            self.phone_cam_troubleshoot_pill.setStyleSheet(f"""
-                QFrame#phoneTroubleshootPill {{
-                    background-color: {PALETTE["bg_card_subtle"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 14px;
-                }}
-            """)
+        if hasattr(self, "phone_cam_net_divider"):
+            self.phone_cam_net_divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
+        if hasattr(self, "btn_refresh_phone_qr"):
+            self.btn_refresh_phone_qr.setIcon(getattr(self, "icon_reload", QIcon()))
         if hasattr(self, "lbl_webcam_icon"):
             self.lbl_webcam_icon.setPixmap(self.pix_status_err)
-        if hasattr(self, "lbl_phone_cam_icon"):
-            self.lbl_phone_cam_icon.setPixmap(self.pix_status_warn)
         if hasattr(self, "ps4_driver_progress_box"):
             self.ps4_driver_progress_box.setStyleSheet(f"""
                 QFrame#ps4DriverProgressBox {{
@@ -125,6 +109,10 @@ class UIVideoPageMixin:
             self.lbl_ps4_driver_pct.setStyleSheet(
                 f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {pct_color}; background: transparent; border: none;"
             )
+        for row_widget in getattr(self, "_video_setting_rows", []):
+            row_widget.refresh_theme()
+        for ctrl_widget in getattr(self, "_video_modern_controls", []):
+            ctrl_widget.refresh_theme()
 
     def _build_pscam_section(self, layout: QVBoxLayout):
         """Constructs PlayStation 4 Camera disconnected balloon & connected options card."""
@@ -152,7 +140,7 @@ class UIVideoPageMixin:
         self.lbl_pscam_conn_title.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: bold; color: {PALETTE['text_main']}; background: transparent; border: none;"
         )
-        self.lbl_pscam_info = QLabel("Plug your camera into a USB 3.0 port using an AUX adapter.", self.pscam_status_card)
+        self.lbl_pscam_info = QLabel("Connect to a USB 3.0 port using an AUX adapter.", self.pscam_status_card)
         self.lbl_pscam_info.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
@@ -224,21 +212,28 @@ class UIVideoPageMixin:
         ps_disc_layout.addWidget(self.ps4_driver_progress_box)
         layout.addWidget(self.pscam_disconnected_box)
 
-        # 1.2 Connected Options Card (compact so Display Options sits right underneath)
+        # 1.2 Connected Card (clean highlighted header band — simply "Connected")
+        self._video_modern_controls = getattr(self, "_video_modern_controls", [])
         self.pscam_card = QFrame(self.page_video)
         self.pscam_card.setProperty("class", "card")
         ps_conn_layout = QVBoxLayout(self.pscam_card)
-        ps_conn_layout.setContentsMargins(16, 12, 16, 12)
-        ps_conn_layout.setSpacing(3)
+        ps_conn_layout.setContentsMargins(0, 0, 0, 0)
+        ps_conn_layout.setSpacing(0)
 
-        self.lbl_ps_title = QLabel("PlayStation®Camera", self.pscam_card)
-        ps_conn_layout.addWidget(self.lbl_ps_title)
-
-        self.lbl_pscam_ready_info = QLabel("Connected and ready to dance at 60 FPS", self.pscam_card)
-        self.lbl_pscam_ready_info.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['status_ok']}; background: transparent; border: none;"
+        hdr_ps = CardSectionHeader(
+            "PlayStation®Camera",
+            "Connected",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            subtitle_color_token="status_ok",
+            subtitle_bold=True,
+            parent=self.pscam_card,
         )
-        ps_conn_layout.addWidget(self.lbl_pscam_ready_info)
+        self.lbl_ps_title = hdr_ps.lbl_title
+        self.lbl_pscam_ready_info = hdr_ps.lbl_subtitle
+        self._video_modern_controls.append(hdr_ps)
+        ps_conn_layout.addWidget(hdr_ps)
 
         layout.addWidget(self.pscam_card)
 
@@ -285,94 +280,108 @@ class UIVideoPageMixin:
         web_disc_layout.addWidget(self.btn_refresh_webcam)
         layout.addWidget(self.webcam_disconnected_box)
 
-        # 2.2 Connected Card
+        # 2.2 Connected Card — Modern Grouped Settings Design (no nested boxes)
+        self._video_setting_rows = getattr(self, "_video_setting_rows", [])
+        self._video_modern_controls = getattr(self, "_video_modern_controls", [])
+
         self.webcam_card = QFrame(self.page_video)
         self.webcam_card.setProperty("class", "card")
-        self.webcam_card.setMinimumHeight(280)
         web_conn_layout = QVBoxLayout(self.webcam_card)
-        web_conn_layout.setContentsMargins(16, 14, 16, 14)
-        web_conn_layout.setSpacing(10)
+        web_conn_layout.setContentsMargins(0, 0, 0, 4)
+        web_conn_layout.setSpacing(0)
 
-        self.lbl_wc_title = QLabel("Webcam", self.webcam_card)
-        web_conn_layout.addWidget(self.lbl_wc_title)
-
-        self.lbl_wc_sub = QLabel("Choose your camera, picture quality, and capture speed.", self.webcam_card)
-        web_conn_layout.addWidget(self.lbl_wc_sub)
-
-        # 1. Row 1: Camera Device (Full width block)
-        block_dev = SettingBlock(
-            "Camera",
-            "Active video source",
-            object_name="settingBlockDev",
+        # Highlighted Section Header Band
+        hdr_wc = CardSectionHeader(
+            "Webcam",
+            "Camera source, resolution, and capture speed",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=90,
             parent=self.webcam_card,
         )
-        dev_layout = block_dev.content_layout
+        self.lbl_wc_title = hdr_wc.lbl_title
+        self.lbl_wc_sub = hdr_wc.lbl_subtitle
+        self._video_modern_controls.append(hdr_wc)
+        web_conn_layout.addWidget(hdr_wc)
 
-        dev_ctrl_row = QHBoxLayout()
-        dev_ctrl_row.setContentsMargins(0, 0, 0, 0)
-        dev_ctrl_row.setSpacing(6)
-
-        self.cb_cameras = QComboBox(block_dev)
+        # Row 1: Active Camera Device
+        row_dev = SettingRow(
+            "Camera",
+            "Active video source",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=self.webcam_card,
+        )
+        self.cb_cameras = QComboBox(row_dev)
         self.cb_cameras.setFixedHeight(32)
+        self.cb_cameras.setMinimumWidth(195)
+        self.cb_cameras.setMaximumWidth(260)
         self.cb_cameras.currentIndexChanged.connect(self._on_camera_selected)
-        dev_ctrl_row.addWidget(self.cb_cameras, stretch=1)
+        row_dev.control_layout.addWidget(self.cb_cameras)
 
         self.btn_refresh = self._create_reload_button(
-            block_dev,
+            row_dev,
             "Scan / Refresh connected webcams",
             self._refresh_cameras,
         )
-        dev_ctrl_row.addWidget(self.btn_refresh)
-        dev_layout.addLayout(dev_ctrl_row)
+        row_dev.control_layout.addWidget(self.btn_refresh)
+        self._video_setting_rows.append(row_dev)
+        web_conn_layout.addWidget(row_dev)
 
-        web_conn_layout.addWidget(block_dev)
-
-        # 2. Row 2: Resolution & FPS side-by-side blocks below Camera Device
-        row_res_fps = QHBoxLayout()
-        row_res_fps.setSpacing(10)
-
-        # Block 2: Resolution
-        block_res = SettingBlock(
+        # Row 2: Resolution (Segmented Pill synced with cb_res)
+        row_res = SettingRow(
             "Resolution",
-            "Higher quality looks sharper in the preview, while 640x480 keeps your PC cool and fast.",
-            object_name="settingBlockRes",
+            "480p keeps tracking fastest and coolest",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=True,
             parent=self.webcam_card,
         )
-        res_layout = block_res.content_layout
-
-        self.cb_res = QComboBox(block_res)
-        self.cb_res.setFixedHeight(32)
+        self.seg_res = SegmentedControl(
+            ["480p", "720p", "1080p"],
+            tooltips=[
+                "640×480 (Recommended) — Lowest latency and CPU usage",
+                "1280×720 (HD) — Sharper preview",
+                "1920×1080 (Full HD) — Maximum preview detail",
+            ],
+            font_heading=self.font_heading,
+            parent=row_res,
+        )
+        self.cb_res = SyncedHiddenCombo(self.seg_res, parent=self.webcam_card)
         self.cb_res.addItems(["640x480 (Recommended)", "1280x720", "1920x1080"])
         self.cb_res.currentIndexChanged.connect(self._on_webcam_res_or_fps_changed)
-        res_layout.addWidget(self.cb_res)
-        row_res_fps.addWidget(block_res, stretch=1)
+        self.seg_res.indexChanged.connect(self.cb_res.setCurrentIndex)
+        row_res.control_layout.addWidget(self.seg_res)
+        self._video_setting_rows.append(row_res)
+        self._video_modern_controls.append(self.seg_res)
+        web_conn_layout.addWidget(row_res)
 
-        # Block 3: FPS
-        block_fps = SettingBlock(
+        # Row 3: Framerate (Segmented Pill synced with cb_fps)
+        row_fps = SettingRow(
             "Framerate",
-            "30 FPS works great on most webcams; pick 60 FPS if your camera supports it.",
-            object_name="settingBlockFps",
+            "Pick 60 FPS if your webcam supports it",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=False,
             parent=self.webcam_card,
         )
-        fps_layout = block_fps.content_layout
-
-        self.cb_fps = QComboBox(block_fps)
-        self.cb_fps.setFixedHeight(32)
+        self.seg_fps = SegmentedControl(
+            ["30 FPS", "60 FPS"],
+            tooltips=[
+                "30 FPS (Recommended) — Works reliably on all webcams",
+                "60 FPS — Ultra-smooth motion on 60 FPS webcams",
+            ],
+            font_heading=self.font_heading,
+            parent=row_fps,
+        )
+        self.cb_fps = SyncedHiddenCombo(self.seg_fps, parent=self.webcam_card)
         self.cb_fps.addItems(["30 FPS (Recommended)", "60 FPS"])
         self.cb_fps.currentIndexChanged.connect(self._on_webcam_res_or_fps_changed)
-        fps_layout.addWidget(self.cb_fps)
-        row_res_fps.addWidget(block_fps, stretch=1)
-
-        web_conn_layout.addLayout(row_res_fps)
+        self.seg_fps.indexChanged.connect(self.cb_fps.setCurrentIndex)
+        row_fps.control_layout.addWidget(self.seg_fps)
+        self._video_setting_rows.append(row_fps)
+        self._video_modern_controls.append(self.seg_fps)
+        web_conn_layout.addWidget(row_fps)
 
         # Backward compatibility handle for cb_preset
         self.cb_preset = QComboBox(self.webcam_card)
@@ -383,282 +392,307 @@ class UIVideoPageMixin:
 
     def _build_phone_cam_section(self, layout: QVBoxLayout):
         """Constructs Phone Camera (Wi-Fi WebApp QR Code) disconnected & connected views."""
-        # 2.5.1 Disconnected View (Compact Status Header + Clean Two-Column QR Pairing Card)
+        self._video_setting_rows = getattr(self, "_video_setting_rows", [])
+        self._video_modern_controls = getattr(self, "_video_modern_controls", [])
+
+        # 2.5.1 Disconnected View (Unified QR Pairing Card — no URL clutter, no duplicate balloon)
         self.phone_cam_disconnected_box = QWidget(self.page_video)
         ph_disc_layout = QVBoxLayout(self.phone_cam_disconnected_box)
         ph_disc_layout.setContentsMargins(0, 0, 0, 0)
         ph_disc_layout.setSpacing(10)
 
-        self.phone_cam_status_card = QFrame(self.phone_cam_disconnected_box)
-        self.phone_cam_status_card.setProperty("class", "status_balloon")
-        ph_bal_layout = QHBoxLayout(self.phone_cam_status_card)
-        ph_bal_layout.setContentsMargins(16, 12, 16, 12)
-        ph_bal_layout.setSpacing(12)
-
-        self.lbl_phone_cam_icon = QLabel(self.phone_cam_status_card)
-        self.lbl_phone_cam_icon.setPixmap(self.pix_status_warn)
-        self.lbl_phone_cam_icon.setFixedSize(34, 34)
-        self.lbl_phone_cam_icon.setScaledContents(True)
-        self.lbl_phone_cam_icon.setStyleSheet("background: transparent; border: none;")
-        ph_bal_layout.addWidget(self.lbl_phone_cam_icon)
-
-        ph_text_col = QVBoxLayout()
-        ph_text_col.setSpacing(1)
-        self.lbl_phone_cam_conn_title = QLabel("Waiting for Phone Camera", self.phone_cam_status_card)
-        self.lbl_phone_cam_conn_title.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-        )
-        self.lbl_phone_cam_info = QLabel("Connect your iPhone or Android on the same Wi-Fi — no app install needed.", self.phone_cam_status_card)
-        self.lbl_phone_cam_info.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-        )
-        ph_text_col.addWidget(self.lbl_phone_cam_conn_title)
-        ph_text_col.addWidget(self.lbl_phone_cam_info)
-        ph_bal_layout.addLayout(ph_text_col, stretch=1)
-        ph_disc_layout.addWidget(self.phone_cam_status_card)
-
-        # Clean Two-Zone QR Pairing Card
         self.phone_cam_qr_card = QFrame(self.phone_cam_disconnected_box)
         self.phone_cam_qr_card.setProperty("class", "card")
         qr_card_layout = QVBoxLayout(self.phone_cam_qr_card)
-        qr_card_layout.setContentsMargins(18, 16, 18, 14)
-        qr_card_layout.setSpacing(14)
+        qr_card_layout.setContentsMargins(0, 0, 0, 6)
+        qr_card_layout.setSpacing(0)
 
-        qr_row = QHBoxLayout()
-        qr_row.setSpacing(18)
+        hdr_ph_qr = CardSectionHeader(
+            "Phone Camera",
+            "Connect your iPhone or Android on the same Wi-Fi.",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.phone_cam_qr_card,
+        )
+        self.lbl_phone_cam_conn_title = hdr_ph_qr.lbl_title
+        self.lbl_phone_cam_info = hdr_ph_qr.lbl_subtitle
+        self._video_modern_controls.append(hdr_ph_qr)
+        qr_card_layout.addWidget(hdr_ph_qr)
 
-        # Left column: QR Code inside crisp framed card + subtle caption
+        # QR + Concise Steps Zone
+        qr_body = QWidget(self.phone_cam_qr_card)
+        qr_row = QHBoxLayout(qr_body)
+        qr_row.setContentsMargins(18, 16, 18, 14)
+        qr_row.setSpacing(20)
+
+        # Left column: Crisp QR Code frame + subtle caption
         qr_left_col = QVBoxLayout()
         qr_left_col.setSpacing(6)
         qr_left_col.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
 
-        self.qr_frame_box = QFrame(self.phone_cam_qr_card)
-        self.qr_frame_box.setFixedSize(168, 168)
-        self.qr_frame_box.setStyleSheet(f"""
-            QFrame {{
-                background-color: #FFFFFF;
-                border: 1px solid {PALETTE["border_subtle"]};
-                border-radius: 14px;
-            }}
-        """)
+        self.qr_frame_box = QFrame(qr_body)
+        self.qr_frame_box.setFixedSize(172, 172)
         qr_box_layout = QVBoxLayout(self.qr_frame_box)
         qr_box_layout.setContentsMargins(8, 8, 8, 8)
         qr_box_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.lbl_phone_qr_img = QLabel(self.qr_frame_box)
-        self.lbl_phone_qr_img.setFixedSize(150, 150)
+        self.lbl_phone_qr_img.setFixedSize(154, 154)
         self.lbl_phone_qr_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_phone_qr_img.setStyleSheet("background: transparent; border: none;")
         qr_box_layout.addWidget(self.lbl_phone_qr_img)
         qr_left_col.addWidget(self.qr_frame_box)
 
-        self.lbl_qr_caption = QLabel("Scan with your phone", self.phone_cam_qr_card)
+        self.lbl_qr_caption = QLabel("Scan with your phone", qr_body)
         self.lbl_qr_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         qr_left_col.addWidget(self.lbl_qr_caption)
         qr_row.addLayout(qr_left_col)
 
-        # Right column: Clear numbered steps + Direct link bar
+        # Right column: Short direct steps + Refresh QR button (no visible URL box)
         instr_col = QVBoxLayout()
         instr_col.setSpacing(10)
 
-        self.lbl_qr_hdr = QLabel("How to Connect", self.phone_cam_qr_card)
+        self.lbl_qr_hdr = QLabel("How to Connect", qr_body)
         instr_col.addWidget(self.lbl_qr_hdr)
 
         self.lbl_steps = QLabel(
-            "<div style='line-height: 145%;'>"
-            "<b>1. Same Wi-Fi</b> — Join the same network as this PC.<br>"
-            "<b>2. Scan QR Code</b> — Point your phone camera here or open the link below.<br>"
-            "<b>3. Allow Camera</b> — Tap <b>Advanced → Proceed</b> if prompted, then grant camera access."
+            "<div style='line-height: 155%;'>"
+            "<b>1.</b> Join the same Wi-Fi as this PC.<br>"
+            "<b>2.</b> Scan the QR Code with your phone camera.<br>"
+            "<b>3.</b> Tap <b>Advanced → Proceed</b> if asked, then allow camera."
             "</div>",
-            self.phone_cam_qr_card
+            qr_body,
         )
         self.lbl_steps.setWordWrap(True)
         instr_col.addWidget(self.lbl_steps)
         instr_col.addStretch()
 
-        url_bar = QHBoxLayout()
-        url_bar.setSpacing(6)
+        qr_action_row = QHBoxLayout()
+        qr_action_row.setSpacing(8)
+        self.btn_refresh_phone_qr = QPushButton("  New QR Code", qr_body)
+        self.btn_refresh_phone_qr.setProperty("class", "btn_secondary")
+        self.btn_refresh_phone_qr.setFixedHeight(32)
+        self.btn_refresh_phone_qr.setIcon(getattr(self, "icon_reload", QIcon()))
+        self.btn_refresh_phone_qr.setIconSize(QSize(13, 13))
+        self.btn_refresh_phone_qr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_refresh_phone_qr.setToolTip("Generate a fresh QR Code")
+        self.btn_refresh_phone_qr.clicked.connect(lambda: self._refresh_phone_cam_qr(rotate_token=True))
+        qr_action_row.addWidget(self.btn_refresh_phone_qr)
+        qr_action_row.addStretch()
+        instr_col.addLayout(qr_action_row)
 
-        self.lbl_phone_cam_url = QLabel("https://127.0.0.1:8443", self.phone_cam_qr_card)
-        self.lbl_phone_cam_url.setMinimumWidth(0)
-        self.lbl_phone_cam_url.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.lbl_phone_cam_url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_phone_cam_url.setStyleSheet(
-            f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['ps_blue']}; "
-            f"background-color: {PALETTE['ps_blue_tint']}; padding: 7px 11px; border-radius: 9px; border: 1px solid #D7E7FF;"
-        )
-        url_bar.addWidget(self.lbl_phone_cam_url, stretch=1)
-
-        self.btn_refresh_phone_qr = self._create_reload_button(
-            self.phone_cam_qr_card,
-            "Refresh link and QR Code",
-            lambda: self._refresh_phone_cam_qr(rotate_token=True),
-        )
-        url_bar.addWidget(self.btn_refresh_phone_qr)
-
-        instr_col.addLayout(url_bar)
         qr_row.addLayout(instr_col, stretch=1)
-        qr_card_layout.addLayout(qr_row)
+        qr_card_layout.addWidget(qr_body)
 
-        # Troubleshooting pill (mini explanation + Wi-Fi adapter & Firewall controls)
-        self.phone_cam_troubleshoot_pill = QFrame(self.phone_cam_qr_card)
-        self.phone_cam_troubleshoot_pill.setObjectName("phoneTroubleshootPill")
-        pill_layout = QVBoxLayout(self.phone_cam_troubleshoot_pill)
-        pill_layout.setContentsMargins(14, 10, 14, 10)
-        pill_layout.setSpacing(8)
+        # Clean hairline divider + integrated network troubleshooting strip
+        net_div_wrap = QHBoxLayout()
+        net_div_wrap.setContentsMargins(16, 0, 16, 0)
+        self.phone_cam_net_divider = QFrame(self.phone_cam_qr_card)
+        self.phone_cam_net_divider.setFixedHeight(1)
+        net_div_wrap.addWidget(self.phone_cam_net_divider)
+        qr_card_layout.addLayout(net_div_wrap)
+
+        net_footer = QWidget(self.phone_cam_qr_card)
+        net_footer_lay = QVBoxLayout(net_footer)
+        net_footer_lay.setContentsMargins(16, 10, 16, 8)
+        net_footer_lay.setSpacing(7)
 
         self.lbl_net_help = QLabel(
-            "<b>Can't connect?</b> Switch your PC's Wi-Fi adapter or allow Windows Firewall if the page won't open.",
-            self.phone_cam_troubleshoot_pill,
+            "<b>Can't connect?</b> Switch network adapter or allow Windows Firewall.",
+            net_footer,
         )
         self.lbl_net_help.setWordWrap(True)
-        pill_layout.addWidget(self.lbl_net_help)
+        net_footer_lay.addWidget(self.lbl_net_help)
 
         net_bar = QHBoxLayout()
         net_bar.setSpacing(8)
 
-        self.cb_phone_cam_ip = QComboBox(self.phone_cam_troubleshoot_pill)
+        self.cb_phone_cam_ip = QComboBox(net_footer)
         self.cb_phone_cam_ip.setFixedHeight(30)
         self.cb_phone_cam_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb_phone_cam_ip.setMinimumContentsLength(14)
         self.cb_phone_cam_ip.setMinimumWidth(140)
         self.cb_phone_cam_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cb_phone_cam_ip.view().setMinimumWidth(280)
-        self.cb_phone_cam_ip.setToolTip("Pick your PC's Wi-Fi or Ethernet address if your phone can't reach it")
+        self.cb_phone_cam_ip.setToolTip("Select your PC's Wi-Fi or Ethernet address")
         self.cb_phone_cam_ip.currentIndexChanged.connect(self._on_phone_cam_ip_changed)
         net_bar.addWidget(self.cb_phone_cam_ip, stretch=1)
 
-        self.btn_phone_firewall = QPushButton("Allow Firewall", self.phone_cam_troubleshoot_pill)
+        self.btn_phone_firewall = QPushButton("Allow Firewall", net_footer)
         self.btn_phone_firewall.setProperty("class", "btn_secondary")
         self.btn_phone_firewall.setFixedHeight(30)
         self.btn_phone_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_phone_firewall.setToolTip(
-            "Allow Phone Camera through Windows Firewall if the page won't open on your phone"
-        )
+        self.btn_phone_firewall.setToolTip("Allow Phone Camera through Windows Firewall")
         self.btn_phone_firewall.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_phone_firewall.clicked.connect(self._on_allow_phone_cam_firewall)
         net_bar.addWidget(self.btn_phone_firewall)
 
-        pill_layout.addLayout(net_bar)
-        qr_card_layout.addWidget(self.phone_cam_troubleshoot_pill)
+        net_footer_lay.addLayout(net_bar)
+        qr_card_layout.addWidget(net_footer)
 
         ph_disc_layout.addWidget(self.phone_cam_qr_card)
         layout.addWidget(self.phone_cam_disconnected_box)
 
-        # 2.5.2 Connected Card (Shown when smartphone connects; QR Code disappears)
+        # 2.5.2 Connected Card — Modern Grouped Settings Design
         self.phone_cam_card = QFrame(self.page_video)
         self.phone_cam_card.setProperty("class", "card")
-        self.phone_cam_card.setMinimumHeight(280)
         ph_conn_layout = QVBoxLayout(self.phone_cam_card)
-        ph_conn_layout.setContentsMargins(16, 14, 16, 14)
-        ph_conn_layout.setSpacing(10)
+        ph_conn_layout.setContentsMargins(0, 0, 0, 4)
+        ph_conn_layout.setSpacing(0)
 
-        self.lbl_ph_title = QLabel("Phone Camera", self.phone_cam_card)
-        ph_conn_layout.addWidget(self.lbl_ph_title)
+        hdr_ph = CardSectionHeader(
+            "Phone Camera",
+            "Streaming over Wi-Fi",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.phone_cam_card,
+        )
+        self.lbl_ph_title = hdr_ph.lbl_title
+        self._video_modern_controls.append(hdr_ph)
+        ph_conn_layout.addWidget(hdr_ph)
 
-        # Row 1: Connected Smartphone Info (Pulled to the top)
-        block_ph_dev = SettingBlock(
+        # Row 1: Connected Smartphone Status
+        row_ph_dev = SettingRow(
             "Connected Phone",
-            object_name="settingBlockPhoneDev",
+            "Active wireless video source",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=64,
+            show_divider=True,
             parent=self.phone_cam_card,
         )
-        ph_dev_layout = block_ph_dev.content_layout
-
-        self.lbl_phone_cam_ready_info = QLabel("Phone connected and ready over Wi-Fi", block_ph_dev)
-        self.lbl_phone_cam_ready_info.setStyleSheet(
-            f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_ok']}; background: transparent; border: none;"
-        )
-        ph_dev_layout.addWidget(self.lbl_phone_cam_ready_info)
+        self.lbl_phone_cam_ready_info = QLabel("Connected", row_ph_dev)
         self.lbl_phone_device_meta = self.lbl_phone_cam_ready_info
-        ph_conn_layout.addWidget(block_ph_dev)
+        row_ph_dev.control_layout.addWidget(self.lbl_phone_cam_ready_info)
+        self._video_setting_rows.append(row_ph_dev)
+        ph_conn_layout.addWidget(row_ph_dev)
 
-        # Row 2: Resolution & FPS side-by-side blocks
-        row_ph_res_fps = QHBoxLayout()
-        row_ph_res_fps.setSpacing(10)
-
-        block_ph_res = SettingBlock(
+        # Row 2: Resolution (Segmented Pill synced with cb_phone_res)
+        row_ph_res = SettingRow(
             "Resolution",
-            "640x480 gives the fastest response over Wi-Fi.",
-            object_name="settingBlockPhoneRes",
+            "480p gives the lowest latency over Wi-Fi",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=True,
             parent=self.phone_cam_card,
         )
-        ph_res_layout = block_ph_res.content_layout
-
-        self.cb_phone_res = QComboBox(block_ph_res)
-        self.cb_phone_res.setFixedHeight(32)
+        self.seg_phone_res = SegmentedControl(
+            ["480p", "720p"],
+            tooltips=[
+                "640×480 (Recommended) — Fastest Wi-Fi response",
+                "1280×720 (HD) — Sharper preview",
+            ],
+            font_heading=self.font_heading,
+            parent=row_ph_res,
+        )
+        self.cb_phone_res = SyncedHiddenCombo(self.seg_phone_res, parent=self.phone_cam_card)
         self.cb_phone_res.addItems(["640x480 (Recommended)", "1280x720"])
         self.cb_phone_res.currentIndexChanged.connect(self._on_phone_cam_settings_changed)
-        ph_res_layout.addWidget(self.cb_phone_res)
-        row_ph_res_fps.addWidget(block_ph_res, stretch=1)
+        self.seg_phone_res.indexChanged.connect(self.cb_phone_res.setCurrentIndex)
+        row_ph_res.control_layout.addWidget(self.seg_phone_res)
+        self._video_setting_rows.append(row_ph_res)
+        self._video_modern_controls.append(self.seg_phone_res)
+        ph_conn_layout.addWidget(row_ph_res)
 
-        block_ph_fps = SettingBlock(
+        # Row 3: Framerate (Segmented Pill synced with cb_phone_fps)
+        row_ph_fps = SettingRow(
             "Framerate",
-            "30 FPS is steady on any Wi-Fi; 60 FPS works best on fast 5 GHz Wi-Fi.",
-            object_name="settingBlockPhoneFps",
+            "60 FPS works best on 5 GHz Wi-Fi",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=108,
+            show_divider=False,
             parent=self.phone_cam_card,
         )
-        ph_fps_layout = block_ph_fps.content_layout
-
-        self.cb_phone_fps = QComboBox(block_ph_fps)
-        self.cb_phone_fps.setFixedHeight(32)
+        self.seg_phone_fps = SegmentedControl(
+            ["30 FPS", "60 FPS"],
+            tooltips=[
+                "30 FPS (Recommended) — Steady on any Wi-Fi",
+                "60 FPS — Best on fast 5 GHz Wi-Fi",
+            ],
+            font_heading=self.font_heading,
+            parent=row_ph_fps,
+        )
+        self.cb_phone_fps = SyncedHiddenCombo(self.seg_phone_fps, parent=self.phone_cam_card)
         self.cb_phone_fps.addItems(["30 FPS (Recommended)", "60 FPS"])
         self.cb_phone_fps.currentIndexChanged.connect(self._on_phone_cam_settings_changed)
-        ph_fps_layout.addWidget(self.cb_phone_fps)
-        row_ph_res_fps.addWidget(block_ph_fps, stretch=1)
+        self.seg_phone_fps.indexChanged.connect(self.cb_phone_fps.setCurrentIndex)
+        row_ph_fps.control_layout.addWidget(self.seg_phone_fps)
+        self._video_setting_rows.append(row_ph_fps)
+        self._video_modern_controls.append(self.seg_phone_fps)
+        ph_conn_layout.addWidget(row_ph_fps)
 
-        ph_conn_layout.addLayout(row_ph_res_fps)
         layout.addWidget(self.phone_cam_card)
 
     def _build_display_options_section(self, layout: QVBoxLayout):
         """Constructs Additional Display Options card (shown ONLY when connected)."""
+        self._video_setting_rows = getattr(self, "_video_setting_rows", [])
+        self._video_modern_controls = getattr(self, "_video_modern_controls", [])
+
         self.display_card = QFrame(self.page_video)
         self.display_card.setProperty("class", "card")
-        self.display_card.setMinimumHeight(195)
         disp_layout = QVBoxLayout(self.display_card)
-        disp_layout.setContentsMargins(16, 14, 16, 14)
-        disp_layout.setSpacing(10)
+        disp_layout.setContentsMargins(0, 0, 0, 4)
+        disp_layout.setSpacing(0)
 
-        self.lbl_disp_title = QLabel("Display Options", self.display_card)
-        disp_layout.addWidget(self.lbl_disp_title)
-
-        self.lbl_disp_sub = QLabel("Adjust camera rotation and what appears in the preview window.", self.display_card)
-        disp_layout.addWidget(self.lbl_disp_sub)
-
-        # Block: Camera Orientation
-        block_orient = SettingBlock(
-            "Camera Rotation",
-            "Rotate the picture if your camera is mounted sideways or upside down.",
-            object_name="settingBlockOrient",
+        # Highlighted Section Header Band
+        hdr_disp = CardSectionHeader(
+            "Display & Preview",
+            "Camera rotation and tracking window overlay",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=92,
             parent=self.display_card,
         )
-        orient_layout = block_orient.content_layout
+        self.lbl_disp_title = hdr_disp.lbl_title
+        self.lbl_disp_sub = hdr_disp.lbl_subtitle
+        self._video_modern_controls.append(hdr_disp)
+        disp_layout.addWidget(hdr_disp)
 
-        self.cb_orient = QComboBox(block_orient)
-        self.cb_orient.setFixedHeight(32)
+        # Row 1: Camera Rotation (4-way Segmented Pill synced with cb_orient)
+        row_orient = SettingRow(
+            "Camera Rotation",
+            "Rotate if your camera is mounted sideways or upside down",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=self.display_card,
+        )
+        self.seg_orient = SegmentedControl(
+            ["0°", "90°", "180°", "270°"],
+            tooltips=[
+                "0° (Default)",
+                "90° (Clockwise)",
+                "180° (Inverted)",
+                "270° (Counter-clockwise)",
+            ],
+            font_heading=self.font_heading,
+            parent=row_orient,
+        )
+        self.cb_orient = SyncedHiddenCombo(self.seg_orient, parent=self.display_card)
         self.cb_orient.addItems(["0° (Default)", "90° (Clockwise)", "180° (Inverted)", "270° (Counter-clockwise)"])
         curr_orient = self.cfg.get("camera_orientation", 0)
         orient_map = {0: 0, 90: 1, 180: 2, 270: 3}
         self.cb_orient.setCurrentIndex(orient_map.get(curr_orient, 0))
         self.cb_orient.currentIndexChanged.connect(self._on_orientation_changed)
-        orient_layout.addWidget(self.cb_orient)
+        self.seg_orient.indexChanged.connect(self.cb_orient.setCurrentIndex)
+        row_orient.control_layout.addWidget(self.seg_orient)
+        self._video_setting_rows.append(row_orient)
+        self._video_modern_controls.append(self.seg_orient)
+        disp_layout.addWidget(row_orient)
 
-        disp_layout.addWidget(block_orient)
-
-        self.chk_hud = QCheckBox("Show on-screen status and shortcuts in the tracking window", self.display_card)
+        # Row 2: On-screen HUD Toggle Switch
+        row_hud = SettingRow(
+            "On-Screen HUD",
+            "Show live status, FPS, and shortcuts in the preview window",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.display_card,
+        )
+        self.chk_hud = ToggleSwitch("", row_hud)
         self.chk_hud.setChecked(self.cfg.get("show_hud", True))
         self.chk_hud.stateChanged.connect(self._on_display_options_changed)
-        disp_layout.addWidget(self.chk_hud)
+        row_hud.control_layout.addWidget(self.chk_hud)
+        self._video_setting_rows.append(row_hud)
+        self._video_modern_controls.append(self.chk_hud)
+        disp_layout.addWidget(row_hud)
 
         layout.addWidget(self.display_card)

@@ -6,14 +6,15 @@ Features a clean 4-slot player pill grid (P1..P4) where:
   - Occupied slots display a live player-colored pill (Connected / Reconnecting / Dancing)
     with a dedicated `×` remove button to free that player's exclusive slot.
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QComboBox, QFrame, QSizePolicy, QDialog
 )
 
 from ui.theme import PALETTE, is_dark_mode
-from ui.widgets import SettingBlock
+from ui.widgets import CardSectionHeader, SettingRow, SegmentedControl, SyncedHiddenCombo
 
 
 class UIPhoneCtrlPageMixin:
@@ -26,35 +27,37 @@ class UIPhoneCtrlPageMixin:
         layout.setContentsMargins(0, 4, 6, 0)
         layout.setSpacing(12)
 
+        self._pctrl_theme_widgets = []
+
         # =====================================================================
         # 1. MAIN UNIFIED CARD (Always Visible: 4 Player Slots + Settings)
         # =====================================================================
         self.phone_ctrl_connected_card = QFrame(self.page_phone_ctrl)
         self.phone_ctrl_connected_card.setProperty("class", "card")
         pc_layout = QVBoxLayout(self.phone_ctrl_connected_card)
-        pc_layout.setContentsMargins(16, 14, 16, 14)
-        pc_layout.setSpacing(12)
+        pc_layout.setContentsMargins(0, 0, 0, 4)
+        pc_layout.setSpacing(0)
 
-        hdr_row = QHBoxLayout()
-        hdr_row.setSpacing(8)
-        hdr_text_col = QVBoxLayout()
-        hdr_text_col.setSpacing(2)
-
-        self.lbl_pctrl_title = QLabel("Phone Controller", self.phone_ctrl_connected_card)
-        hdr_text_col.addWidget(self.lbl_pctrl_title)
-
-        self.lbl_pctrl_sub = QLabel(
-            "Connect up to 4 phones over Wi-Fi to dance in Just Dance.",
-            self.phone_ctrl_connected_card,
+        hdr_pc = CardSectionHeader(
+            "Phone Controller",
+            "Connect up to 4 phones over Wi-Fi to play",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.phone_ctrl_connected_card,
         )
-        self.lbl_pctrl_sub.setWordWrap(True)
-        hdr_text_col.addWidget(self.lbl_pctrl_sub)
-        hdr_row.addLayout(hdr_text_col, stretch=1)
-
-        self.lbl_pctrl_count_badge = QLabel("0 / 4 Players", self.phone_ctrl_connected_card)
+        self.lbl_pctrl_title = hdr_pc.lbl_title
+        self.lbl_pctrl_sub = hdr_pc.lbl_subtitle
+        self.lbl_pctrl_count_badge = QLabel("0 / 4 Players", hdr_pc)
         self.lbl_pctrl_count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hdr_row.addWidget(self.lbl_pctrl_count_badge, alignment=Qt.AlignmentFlag.AlignTop)
-        pc_layout.addLayout(hdr_row)
+        hdr_pc.right_layout.addWidget(self.lbl_pctrl_count_badge)
+        self._pctrl_theme_widgets.append(hdr_pc)
+        pc_layout.addWidget(hdr_pc)
+
+        # Body area: 4 Player Slots Grid + Safety Note
+        slots_body = QWidget(self.phone_ctrl_connected_card)
+        slots_body_lay = QVBoxLayout(slots_body)
+        slots_body_lay.setContentsMargins(16, 14, 16, 12)
+        slots_body_lay.setSpacing(12)
 
         # 4 Player Slots Grid (2x2)
         slots_grid = QGridLayout()
@@ -68,7 +71,7 @@ class UIPhoneCtrlPageMixin:
         self.pctrl_slot_remove_btns = []
 
         for idx in range(4):
-            slot_card = QFrame(self.phone_ctrl_connected_card)
+            slot_card = QFrame(slots_body)
             slot_card.setObjectName(f"pctrlSlotCard{idx}")
             slot_card.setMinimumHeight(64)
             slot_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -126,41 +129,62 @@ class UIPhoneCtrlPageMixin:
             self.pctrl_slot_subs.append(lbl_sub)
             self.pctrl_slot_remove_btns.append(btn_rem)
 
-        pc_layout.addLayout(slots_grid)
+        slots_body_lay.addLayout(slots_grid)
 
-        # Safety Caution Banner
-        self.pctrl_warn_box = QFrame(self.phone_ctrl_connected_card)
+        # Compact Safety Caution Banner
+        self.pctrl_warn_box = QFrame(slots_body)
         warn_layout = QHBoxLayout(self.pctrl_warn_box)
-        warn_layout.setContentsMargins(14, 9, 14, 9)
-        warn_layout.setSpacing(10)
+        warn_layout.setContentsMargins(12, 8, 12, 8)
+        warn_layout.setSpacing(9)
 
         self.lbl_pctrl_warn_icon = QLabel("!", self.pctrl_warn_box)
-        self.lbl_pctrl_warn_icon.setFixedSize(20, 20)
+        self.lbl_pctrl_warn_icon.setFixedSize(18, 18)
         self.lbl_pctrl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
+        warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_pctrl_warn_text = QLabel(
-            "Play safely: Hold your phone firmly in your right hand and keep clear space around you while dancing.",
+            "Hold your phone firmly in your right hand and keep clear space around you.",
             self.pctrl_warn_box,
         )
         self.lbl_pctrl_warn_text.setWordWrap(True)
         warn_layout.addWidget(self.lbl_pctrl_warn_text, stretch=1)
-        pc_layout.addWidget(self.pctrl_warn_box)
+        slots_body_lay.addWidget(self.pctrl_warn_box)
 
-        # Motion Sensitivity Block
-        block_pctrl_sens = SettingBlock(
+        pc_layout.addWidget(slots_body)
+
+        # Hairline divider above Motion Sensitivity row
+        div_sens_wrap = QHBoxLayout()
+        div_sens_wrap.setContentsMargins(16, 0, 16, 0)
+        self.pctrl_sens_divider = QFrame(self.phone_ctrl_connected_card)
+        self.pctrl_sens_divider.setFixedHeight(1)
+        div_sens_wrap.addWidget(self.pctrl_sens_divider)
+        pc_layout.addLayout(div_sens_wrap)
+
+        # Motion Sensitivity Row (Gentle | Standard | High synced with cb_pctrl_sens)
+        row_pctrl_sens = SettingRow(
             "Motion Sensitivity",
-            "Adjust how strongly your hand movements register in Just Dance",
-            object_name="settingBlockPhoneCtrlSens",
+            "How strongly hand movements register",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            min_height=92,
+            show_divider=False,
             parent=self.phone_ctrl_connected_card,
         )
-        sens_layout = block_pctrl_sens.content_layout
-
-        self.cb_pctrl_sens = QComboBox(block_pctrl_sens)
-        self.cb_pctrl_sens.setFixedHeight(32)
+        self.seg_pctrl_sens = SegmentedControl(
+            ["Gentle", "Standard", "High"],
+            tooltips=[
+                "Gentle — Smoother moves (0.85×)",
+                "Standard (Recommended) — Balanced response (1.0×)",
+                "High — Fast & energetic response (1.25×)",
+            ],
+            font_heading=self.font_heading,
+            parent=row_pctrl_sens,
+        )
+        # Map segment order [Gentle(0), Standard(1), High(2)] -> combo indices [2, 0, 1]
+        self.cb_pctrl_sens = SyncedHiddenCombo(
+            self.seg_pctrl_sens,
+            seg_to_combo=[2, 0, 1],
+            parent=self.phone_ctrl_connected_card,
+        )
         self.cb_pctrl_sens.addItem("Standard (Recommended)")
         self.cb_pctrl_sens.addItem("High (Fast & Energetic)")
         self.cb_pctrl_sens.addItem("Gentle (Smoother Moves)")
@@ -172,14 +196,18 @@ class UIPhoneCtrlPageMixin:
         else:
             self.cb_pctrl_sens.setCurrentIndex(0)
         self.cb_pctrl_sens.currentIndexChanged.connect(self._on_phone_ctrl_sens_changed)
-        sens_layout.addWidget(self.cb_pctrl_sens)
-        pc_layout.addWidget(block_pctrl_sens)
+        self.seg_pctrl_sens.indexChanged.connect(
+            lambda seg_i: self.cb_pctrl_sens.setCurrentIndex(self.cb_pctrl_sens.segment_index_to_combo(seg_i))
+        )
+        row_pctrl_sens.control_layout.addWidget(self.seg_pctrl_sens)
+        self._pctrl_theme_widgets.extend([row_pctrl_sens, self.seg_pctrl_sens])
+        pc_layout.addWidget(row_pctrl_sens)
 
         layout.addWidget(self.phone_ctrl_connected_card)
         layout.addStretch()
 
         # =====================================================================
-        # 2. CENTERED QR PAIRING MODAL DIALOG (Opens in front of settings)
+        # 2. CENTERED QR PAIRING MODAL DIALOG (Clean QR-only — no URL clutter)
         # =====================================================================
         self._build_phone_ctrl_qr_dialog()
 
@@ -192,38 +220,49 @@ class UIPhoneCtrlPageMixin:
         self.pctrl_qr_dialog = QDialog(self)
         self.pctrl_qr_dialog.setWindowTitle("Add Player — Phone Controller")
         self.pctrl_qr_dialog.setModal(True)
-        self.pctrl_qr_dialog.setMinimumWidth(460)
-        self.pctrl_qr_dialog.setMaximumWidth(540)
+        self.pctrl_qr_dialog.setMinimumWidth(450)
+        self.pctrl_qr_dialog.setMaximumWidth(520)
         self.pctrl_qr_dialog.setObjectName("phoneCtrlQrDialog")
 
         dlg_lay = QVBoxLayout(self.pctrl_qr_dialog)
-        dlg_lay.setContentsMargins(20, 18, 20, 16)
-        dlg_lay.setSpacing(14)
+        dlg_lay.setContentsMargins(0, 0, 0, 14)
+        dlg_lay.setSpacing(0)
 
-        self.lbl_pctrl_dlg_title = QLabel("Add Player via QR Code", self.pctrl_qr_dialog)
-        dlg_lay.addWidget(self.lbl_pctrl_dlg_title)
+        hdr_dlg = CardSectionHeader(
+            "Add Player",
+            "Scan with your phone on the same Wi-Fi",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.pctrl_qr_dialog,
+        )
+        self.lbl_pctrl_dlg_title = hdr_dlg.lbl_title
+        self._pctrl_theme_widgets.append(hdr_dlg)
+        dlg_lay.addWidget(hdr_dlg)
 
-        qr_row = QHBoxLayout()
-        qr_row.setSpacing(18)
+        # QR + Steps Zone
+        qr_body = QWidget(self.pctrl_qr_dialog)
+        qr_row = QHBoxLayout(qr_body)
+        qr_row.setContentsMargins(18, 16, 18, 14)
+        qr_row.setSpacing(20)
 
         qr_left_col = QVBoxLayout()
         qr_left_col.setSpacing(6)
         qr_left_col.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
 
-        self.pctrl_qr_frame_box = QFrame(self.pctrl_qr_dialog)
-        self.pctrl_qr_frame_box.setFixedSize(168, 168)
+        self.pctrl_qr_frame_box = QFrame(qr_body)
+        self.pctrl_qr_frame_box.setFixedSize(172, 172)
         qr_box_layout = QVBoxLayout(self.pctrl_qr_frame_box)
         qr_box_layout.setContentsMargins(8, 8, 8, 8)
         qr_box_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.lbl_pctrl_qr = QLabel("Starting...", self.pctrl_qr_frame_box)
-        self.lbl_pctrl_qr.setFixedSize(150, 150)
+        self.lbl_pctrl_qr.setFixedSize(154, 154)
         self.lbl_pctrl_qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_pctrl_qr.setStyleSheet("background: transparent; border: none; color: #1E293B; font-size: 11px;")
         qr_box_layout.addWidget(self.lbl_pctrl_qr)
         qr_left_col.addWidget(self.pctrl_qr_frame_box)
 
-        self.lbl_pctrl_qr_caption = QLabel("Scan with your phone", self.pctrl_qr_dialog)
+        self.lbl_pctrl_qr_caption = QLabel("Scan with your phone", qr_body)
         self.lbl_pctrl_qr_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         qr_left_col.addWidget(self.lbl_pctrl_qr_caption)
         qr_row.addLayout(qr_left_col)
@@ -231,84 +270,86 @@ class UIPhoneCtrlPageMixin:
         instr_col = QVBoxLayout()
         instr_col.setSpacing(10)
 
-        self.lbl_pctrl_qr_hdr = QLabel("How to Connect", self.pctrl_qr_dialog)
+        self.lbl_pctrl_qr_hdr = QLabel("How to Connect", qr_body)
         instr_col.addWidget(self.lbl_pctrl_qr_hdr)
 
         self.lbl_pctrl_steps = QLabel(
-            "<div style='line-height: 145%;'>"
-            "<b>1. Same Wi-Fi</b> — Join the same network as this PC.<br>"
-            "<b>2. Scan QR Code</b> — New phones fill the next empty slot automatically.<br>"
-            "<b>3. Allow Motion</b> — Tap <b>Advanced → Proceed</b> if prompted, then tap the screen to allow Motion Sensors."
+            "<div style='line-height: 155%;'>"
+            "<b>1.</b> Join the same Wi-Fi as this PC.<br>"
+            "<b>2.</b> Scan the QR Code to take the next open slot.<br>"
+            "<b>3.</b> Tap <b>Advanced → Proceed</b> if asked, then allow Motion Sensors."
             "</div>",
-            self.pctrl_qr_dialog,
+            qr_body,
         )
         self.lbl_pctrl_steps.setWordWrap(True)
         instr_col.addWidget(self.lbl_pctrl_steps)
         instr_col.addStretch()
 
-        url_bar = QHBoxLayout()
-        url_bar.setSpacing(6)
+        qr_btn_row = QHBoxLayout()
+        qr_btn_row.setSpacing(8)
+        self.btn_refresh_pctrl_qr = QPushButton("  New QR Code", qr_body)
+        self.btn_refresh_pctrl_qr.setProperty("class", "btn_secondary")
+        self.btn_refresh_pctrl_qr.setFixedHeight(32)
+        self.btn_refresh_pctrl_qr.setIcon(getattr(self, "icon_reload", QIcon()))
+        self.btn_refresh_pctrl_qr.setIconSize(QSize(13, 13))
+        self.btn_refresh_pctrl_qr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_refresh_pctrl_qr.setToolTip("Generate a fresh QR Code and reset all player slots")
+        self.btn_refresh_pctrl_qr.clicked.connect(self._regenerate_phone_ctrl_qr)
+        qr_btn_row.addWidget(self.btn_refresh_pctrl_qr)
+        qr_btn_row.addStretch()
+        instr_col.addLayout(qr_btn_row)
 
-        self.lbl_pctrl_url = QLabel("https://127.0.0.1:8444", self.pctrl_qr_dialog)
-        self.lbl_pctrl_url.setMinimumWidth(0)
-        self.lbl_pctrl_url.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.lbl_pctrl_url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        url_bar.addWidget(self.lbl_pctrl_url, stretch=1)
-
-        self.btn_refresh_pctrl_qr = self._create_reload_button(
-            self.pctrl_qr_dialog,
-            "Refresh link and reset all player slots",
-            self._regenerate_phone_ctrl_qr,
-        )
-        url_bar.addWidget(self.btn_refresh_pctrl_qr)
-
-        instr_col.addLayout(url_bar)
         qr_row.addLayout(instr_col, stretch=1)
-        dlg_lay.addLayout(qr_row)
+        dlg_lay.addWidget(qr_body)
 
-        # Troubleshooting pill (Wi-Fi adapter & Firewall controls)
-        self.pctrl_troubleshoot_pill = QFrame(self.pctrl_qr_dialog)
-        self.pctrl_troubleshoot_pill.setObjectName("phoneCtrlTroubleshootPill")
-        pill_layout = QVBoxLayout(self.pctrl_troubleshoot_pill)
-        pill_layout.setContentsMargins(14, 10, 14, 10)
-        pill_layout.setSpacing(8)
+        # Hairline divider + compact network controls
+        net_div_wrap = QHBoxLayout()
+        net_div_wrap.setContentsMargins(16, 0, 16, 0)
+        self.pctrl_dlg_net_divider = QFrame(self.pctrl_qr_dialog)
+        self.pctrl_dlg_net_divider.setFixedHeight(1)
+        net_div_wrap.addWidget(self.pctrl_dlg_net_divider)
+        dlg_lay.addLayout(net_div_wrap)
+
+        net_footer = QWidget(self.pctrl_qr_dialog)
+        net_lay = QVBoxLayout(net_footer)
+        net_lay.setContentsMargins(18, 10, 18, 10)
+        net_lay.setSpacing(7)
 
         self.lbl_pctrl_net_help = QLabel(
-            "<b>Can't connect?</b> Switch your PC's Wi-Fi adapter or allow Windows Firewall if the page won't open.",
-            self.pctrl_troubleshoot_pill,
+            "<b>Can't connect?</b> Switch network adapter or allow Windows Firewall.",
+            net_footer,
         )
         self.lbl_pctrl_net_help.setWordWrap(True)
-        pill_layout.addWidget(self.lbl_pctrl_net_help)
+        net_lay.addWidget(self.lbl_pctrl_net_help)
 
         net_bar = QHBoxLayout()
         net_bar.setSpacing(8)
 
-        self.cb_pctrl_ip = QComboBox(self.pctrl_troubleshoot_pill)
+        self.cb_pctrl_ip = QComboBox(net_footer)
         self.cb_pctrl_ip.setFixedHeight(30)
         self.cb_pctrl_ip.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cb_pctrl_ip.setMinimumContentsLength(14)
         self.cb_pctrl_ip.setMinimumWidth(140)
         self.cb_pctrl_ip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cb_pctrl_ip.view().setMinimumWidth(280)
-        self.cb_pctrl_ip.setToolTip("Pick your PC's Wi-Fi or Ethernet address if your phone can't reach it")
+        self.cb_pctrl_ip.setToolTip("Select your PC's Wi-Fi or Ethernet address")
         self.cb_pctrl_ip.currentIndexChanged.connect(self._on_phone_ctrl_ip_changed)
         net_bar.addWidget(self.cb_pctrl_ip, stretch=1)
 
-        self.btn_pctrl_firewall = QPushButton("Allow Firewall", self.pctrl_troubleshoot_pill)
+        self.btn_pctrl_firewall = QPushButton("Allow Firewall", net_footer)
         self.btn_pctrl_firewall.setProperty("class", "btn_secondary")
         self.btn_pctrl_firewall.setFixedHeight(30)
         self.btn_pctrl_firewall.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_pctrl_firewall.setToolTip(
-            "Allow Phone Controller through Windows Firewall if the page won't open on your phone"
-        )
+        self.btn_pctrl_firewall.setToolTip("Allow Phone Controller through Windows Firewall")
         self.btn_pctrl_firewall.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pctrl_firewall.clicked.connect(self._allow_phone_ctrl_firewall)
         net_bar.addWidget(self.btn_pctrl_firewall)
 
-        pill_layout.addLayout(net_bar)
-        dlg_lay.addWidget(self.pctrl_troubleshoot_pill)
+        net_lay.addLayout(net_bar)
+        dlg_lay.addWidget(net_footer)
 
         footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(18, 4, 18, 0)
         footer_row.addStretch()
         self.btn_pctrl_qr_close = QPushButton("Close", self.pctrl_qr_dialog)
         self.btn_pctrl_qr_close.setProperty("class", "btn_secondary")
@@ -321,6 +362,13 @@ class UIPhoneCtrlPageMixin:
 
     def _refresh_phone_ctrl_page_theme(self) -> None:
         dark = is_dark_mode()
+        for widget in getattr(self, "_pctrl_theme_widgets", []):
+            widget.refresh_theme()
+        for attr in ("pctrl_sens_divider", "pctrl_dlg_net_divider"):
+            if hasattr(self, attr):
+                getattr(self, attr).setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
+        if hasattr(self, "btn_refresh_pctrl_qr"):
+            self.btn_refresh_pctrl_qr.setIcon(getattr(self, "icon_reload", QIcon()))
         if hasattr(self, "pctrl_qr_dialog"):
             self.pctrl_qr_dialog.setStyleSheet(f"""
                 QDialog#phoneCtrlQrDialog {{
@@ -328,10 +376,6 @@ class UIPhoneCtrlPageMixin:
                     color: {PALETTE["text_main"]};
                 }}
             """)
-        if hasattr(self, "lbl_pctrl_dlg_title"):
-            self.lbl_pctrl_dlg_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 15px; font-weight: 700; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
         if hasattr(self, "lbl_pctrl_count_badge"):
             self.lbl_pctrl_count_badge.setStyleSheet(
                 f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; color: {PALETTE['ps_blue']}; "
@@ -390,50 +434,28 @@ class UIPhoneCtrlPageMixin:
             )
         if hasattr(self, "lbl_pctrl_qr_hdr"):
             self.lbl_pctrl_qr_hdr.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+                f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
             )
         if hasattr(self, "lbl_pctrl_steps"):
             self.lbl_pctrl_steps.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
-        if hasattr(self, "lbl_pctrl_url"):
-            url_border = PALETTE["ps_blue_border"] if dark else "#D7E7FF"
-            self.lbl_pctrl_url.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; color: {PALETTE['ps_blue']}; "
-                f"background-color: {PALETTE['ps_blue_tint']}; padding: 7px 11px; border-radius: 9px; border: 1px solid {url_border};"
-            )
-        if hasattr(self, "pctrl_troubleshoot_pill"):
-            self.pctrl_troubleshoot_pill.setStyleSheet(f"""
-                QFrame#phoneCtrlTroubleshootPill {{
-                    background-color: {PALETTE["bg_card_subtle"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 11px;
-                }}
-            """)
         if hasattr(self, "lbl_pctrl_net_help"):
             self.lbl_pctrl_net_help.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "lbl_pctrl_title"):
-            self.lbl_pctrl_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 700; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "lbl_pctrl_sub"):
-            self.lbl_pctrl_sub.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
         if hasattr(self, "pctrl_warn_box"):
             self.pctrl_warn_box.setStyleSheet(f"""
                 QFrame {{
                     background-color: {PALETTE["status_warn_bg"]};
                     border: 1px solid {PALETTE["status_warn_border"]};
-                    border-radius: 11px;
+                    border-radius: 10px;
                 }}
             """)
         if hasattr(self, "lbl_pctrl_warn_icon"):
             self.lbl_pctrl_warn_icon.setStyleSheet(
-                f"font-size: 11px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
-                f"background-color: {PALETTE['status_warn']}; border-radius: 10px; border: none;"
+                f"font-size: 10.5px; font-weight: bold; color: {'#1C1917' if dark else '#FFFFFF'}; "
+                f"background-color: {PALETTE['status_warn']}; border-radius: 9px; border: none;"
             )
         if hasattr(self, "lbl_pctrl_warn_text"):
             self.lbl_pctrl_warn_text.setStyleSheet(
