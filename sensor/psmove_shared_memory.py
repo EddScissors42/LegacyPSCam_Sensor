@@ -329,11 +329,11 @@ class PSMoveSharedMemory:
                 if (seq1 & 1) != 0:
                     raw = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
                     continue
-                raw2 = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
-                seq2 = struct.unpack_from("<I", raw2, 0)[0]
-                raw = raw2
+                # Verify seq2 AFTER capturing `raw` — never overwrite `raw` with post-seq2 bytes
+                seq2 = struct.unpack_from("<I", self.shm, _FEEDBACK_OFFSET)[0]
                 if seq1 == seq2 and (seq2 & 1) == 0:
                     break
+                raw = bytes(self.shm[_FEEDBACK_OFFSET:PSMOVE_SHARED_SIZE])
         fb_seq, game_conn, r, g, b, rumble, game_pid, in_rep, out_rep, _res2 = struct.unpack(
             _FEEDBACK_FMT, raw
         )
@@ -353,7 +353,7 @@ class PSMoveSharedMemory:
         led_rgb: Tuple[int, int, int],
         rumble: int = 0,
         game_pid: int = 1234,
-        fb_seq: int = 1,
+        fb_seq: int = 2,
         input_reports: int = 10,
         output_reports: int = 1,
     ) -> None:

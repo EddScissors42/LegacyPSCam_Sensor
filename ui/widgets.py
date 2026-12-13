@@ -42,6 +42,9 @@ class SlidingStackedWidget(QStackedWidget):
         super().__init__(parent)
         self._is_animating = False
         self.anim_group: Optional[QParallelAnimationGroup] = None
+        self._anim_target_index: int = -1
+        self._anim_from_widget: Optional[QWidget] = None
+        self._anim_to_widget: Optional[QWidget] = None
 
     def slide_to_index(self, index: int, duration: int = 240) -> bool:
         if index < 0 or index >= self.count():
@@ -51,13 +54,30 @@ class SlidingStackedWidget(QStackedWidget):
 
         # Finish any in-flight transition cleanly so rapid tab clicks never desync tab & page
         if self._is_animating and self.anim_group is not None:
+            prev_group = self.anim_group
+            prev_target = self._anim_target_index
+            prev_from = self._anim_from_widget
+            prev_to = self._anim_to_widget
+            self.anim_group = None
+            self._is_animating = False
+            self._anim_target_index = -1
+            self._anim_from_widget = None
+            self._anim_to_widget = None
             try:
-                self.anim_group.setCurrentTime(self.anim_group.totalDuration())
-                self.anim_group.stop()
+                prev_group.finished.disconnect()
             except Exception:
                 pass
-            self._is_animating = False
-            self.anim_group = None
+            try:
+                prev_group.stop()
+            except Exception:
+                pass
+            if prev_target >= 0:
+                self.setCurrentIndex(prev_target)
+            if prev_from is not None and prev_from is not prev_to:
+                prev_from.hide()
+                prev_from.move(0, 0)
+            if prev_to is not None:
+                prev_to.move(0, 0)
             if index == self.currentIndex():
                 return True
 
@@ -78,6 +98,9 @@ class SlidingStackedWidget(QStackedWidget):
         next_widget.raise_()
 
         self._is_animating = True
+        self._anim_target_index = index
+        self._anim_from_widget = current_widget
+        self._anim_to_widget = next_widget
 
         group = QParallelAnimationGroup(self)
         anim_next = QPropertyAnimation(next_widget, b"pos", group)
@@ -97,13 +120,18 @@ class SlidingStackedWidget(QStackedWidget):
         self.anim_group = group
 
         def on_finished():
+            if self.anim_group is not group:
+                return
             self.setCurrentIndex(index)
-            current_widget.hide()
-            current_widget.move(0, 0)
+            if current_widget is not next_widget:
+                current_widget.hide()
+                current_widget.move(0, 0)
             next_widget.move(0, 0)
-            if self.anim_group is group:
-                self.anim_group = None
+            self.anim_group = None
             self._is_animating = False
+            self._anim_target_index = -1
+            self._anim_from_widget = None
+            self._anim_to_widget = None
 
         group.finished.connect(on_finished)
         group.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)

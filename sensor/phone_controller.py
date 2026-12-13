@@ -42,6 +42,7 @@ from sensor.tls_manager import SelfSignedTLSManager
 
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 
 _FALLBACK_PHONE_CTRL_HTML = (
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -237,11 +238,19 @@ class PhoneControllerServer:
 
     @classmethod
     def check_windows_firewall_rule(cls, port: int) -> Dict[str, Any]:
-        return PhoneCameraServer.check_windows_firewall_rule(port)
+        return PhoneCameraServer.check_windows_firewall_rule(
+            port, rule_name=_PHONE_CTRL_FIREWALL_RULE_NAME
+        )
+
+    @classmethod
+    def ensure_windows_firewall_rule(cls, port: int) -> Tuple[bool, str]:
+        return PhoneCameraServer.ensure_windows_firewall_rule(
+            port, rule_name=_PHONE_CTRL_FIREWALL_RULE_NAME
+        )
 
     @classmethod
     def add_windows_firewall_rule(cls, port: int) -> Tuple[bool, str]:
-        return PhoneCameraServer.add_windows_firewall_rule(port)
+        return cls.ensure_windows_firewall_rule(port)
 
     def set_preferred_ip(self, ip: Optional[str]) -> str:
         cleaned = str(ip or "").strip()

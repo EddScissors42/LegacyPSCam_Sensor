@@ -313,7 +313,7 @@ class CreditsInfoPage(QWidget):
             f"<b>{self.info['engine_name']}</b> — Custom 60 FPS tracking engine built for "
             f"smooth movement, natural hand response, PlayStation 4 Camera depth, and automatic room calibration.<br><br>"
             f"<b>MediaPipe Pose ({self.info['mediapipe']})</b> — Google's BlazePose 3D body tracking running "
-            f"locally on your PC with bundled offline Lite &amp; Full models."
+            f"locally on your PC with a bundled offline Full AI model."
         )
         self.lbl_eng.setWordWrap(True)
         self.lbl_eng.setTextFormat(Qt.TextFormat.RichText)

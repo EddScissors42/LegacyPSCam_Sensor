@@ -20,10 +20,11 @@ class UIPhoneHandlersMixin:
 
     def _start_phone_cam_server_async(self):
         """Starts the Phone Camera HTTPS/WSS server off the Qt main thread."""
-        if hasattr(self, "lbl_phone_cam_status"):
-            self.lbl_phone_cam_status.setText("Starting secure Wi-Fi server...")
-        if hasattr(self, "lbl_phone_qr"):
-            self.lbl_phone_qr.setText("Generating TLS\n& QR Code...")
+        if hasattr(self, "lbl_phone_cam_info"):
+            self.lbl_phone_cam_info.setText("Starting secure Wi-Fi server...")
+        if hasattr(self, "lbl_phone_qr_img"):
+            self.lbl_phone_qr_img.clear()
+            self.lbl_phone_qr_img.setText("Generating TLS\n& QR Code...")
 
         def _done(ok: bool):
             if getattr(self, "_is_closing", False):
@@ -42,11 +43,18 @@ class UIPhoneHandlersMixin:
         if self.cfg.get("camera_mode") != "phone_cam":
             return
         if ok:
+            if hasattr(self, "lbl_phone_cam_info"):
+                self.lbl_phone_cam_info.setText(
+                    "Connect your iPhone or Android on the same Wi-Fi — no app install needed."
+                )
             self._refresh_phone_cam_qr()
             self._update_phone_cam_status()
             self._update_start_button_state()
-        elif hasattr(self, "lbl_phone_cam_status"):
-            self.lbl_phone_cam_status.setText("Failed to start Phone Camera server.")
+        elif hasattr(self, "lbl_phone_cam_info"):
+            self.lbl_phone_cam_info.setText("Failed to start Phone Camera server.")
+            if hasattr(self, "lbl_phone_qr_img"):
+                self.lbl_phone_qr_img.clear()
+                self.lbl_phone_qr_img.setText("Server Error")
 
     def _refresh_phone_cam_ip_selector(self):
         if not hasattr(self, "cb_phone_cam_ip"):

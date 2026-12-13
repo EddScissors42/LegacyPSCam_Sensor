@@ -864,6 +864,7 @@ class LegacySensorQtGUI(
             ("card_webcam", self.pix_web_act, self.pix_web_inact),
             ("card_ds4", self.pix_ds4_act, self.pix_ds4_inact),
             ("card_phone_cam", self.pix_phone_act, self.pix_phone_inact),
+            ("card_phone_ctrl", self.pix_phone_act, self.pix_phone_inact),
         ):
             card = getattr(self, card_attr, None)
             if card is not None:
@@ -907,6 +908,10 @@ class LegacySensorQtGUI(
             pass
         try:
             self._update_ds4_ui_readout()
+        except Exception:
+            pass
+        try:
+            self._update_phone_ctrl_status()
         except Exception:
             pass
         self.update()

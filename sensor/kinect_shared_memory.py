@@ -205,9 +205,13 @@ class KinectSharedMemory:
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 hdr_bytes = struct.pack(HEADER_FMT, MAGIC, VERSION, self.seq, tracked_val, ts_ms)
 
+                # Publish odd seq at offset 8 FIRST so readers never observe torn payload
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
+
                 self.mm.seek(0)
                 self.mm.write(hdr_bytes + payload_bytes)
-                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
@@ -307,9 +311,13 @@ class KinectMultiPoseSharedMemory:
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 hdr_bytes = struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, tracked_mask, ts_ms)
 
+                # Publish odd seq at offset 8 FIRST before overwriting header + slots
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
+
                 self.mm.seek(0)
                 self.mm.write(hdr_bytes + b"".join(slot_chunks))
-                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
@@ -335,9 +343,11 @@ class KinectMultiPoseSharedMemory:
             try:
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
                 self.mm.seek(0)
                 self.mm.write(struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, 0, ts_ms))
-                odd_written = True
                 self.mm.write(ZERO_JOINTS_BYTES)
                 self.mm.write(ZERO_JOINTS_BYTES)
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
@@ -537,9 +547,13 @@ class KinectBody25SharedMemory:
                     head_uv_packed,
                 )
 
+                # Publish odd seq at offset 8 FIRST before overwriting header + Body25 slots
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
+
                 self.mm.seek(0)
                 self.mm.write(hdr_bytes + b"".join(slot_chunks))
-                odd_written = True
 
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
@@ -565,11 +579,13 @@ class KinectBody25SharedMemory:
             try:
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
                 self.mm.seek(0)
                 self.mm.write(struct.pack(
                     BODY25_HEADER_FMT, BODY25_MAGIC, BODY25_VERSION, self.seq, 0, ts_ms, 0.90, 0
                 ))
-                odd_written = True
                 self.mm.write(ZERO_BODY25_SLOT_BYTES)
                 self.mm.write(ZERO_BODY25_SLOT_BYTES)
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
@@ -739,6 +755,9 @@ class KinectImageSharedMemory:
                 # 3. Write JMI1 channel
                 if self.mm_v1 is not None:
                     self.seq_v1 = ((self.seq_v1 + 2) | 1) & 0xFFFFFFFF
+                    self.mm_v1.seek(8)
+                    self.mm_v1.write(struct.pack('<I', self.seq_v1))
+                    v1_odd = True
                     self.mm_v1.seek(0)
                     self.mm_v1.write(struct.pack(
                         IMAGE_HEADER_FMT,
@@ -750,7 +769,6 @@ class KinectImageSharedMemory:
                         IMAGE_H,
                         ts_ms
                     ))
-                    v1_odd = True
                     if do_skip_bgra:
                         self.mm_v1.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
                     else:
@@ -765,6 +783,9 @@ class KinectImageSharedMemory:
                 # 4. Write JMI2 channel
                 if self.mm_v2 is not None:
                     self.seq_v2 = ((self.seq_v2 + 2) | 1) & 0xFFFFFFFF
+                    self.mm_v2.seek(8)
+                    self.mm_v2.write(struct.pack('<I', self.seq_v2))
+                    v2_odd = True
                     self.mm_v2.seek(0)
                     self.mm_v2.write(struct.pack(
                         IMAGE_HEADER_FMT,
@@ -776,7 +797,6 @@ class KinectImageSharedMemory:
                         IMAGE_H,
                         ts_ms
                     ))
-                    v2_odd = True
                     if do_skip_bgra:
                         self.mm_v2.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
                     else:
@@ -865,6 +885,9 @@ class KinectCoachXSharedMemory:
                 self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
                 ts_ms = int(time.time() * 1000)
                 en_val = 1 if enabled else 0
+                self.mm.seek(8)
+                self.mm.write(struct.pack('<I', self.seq))
+                odd_written = True
                 self.mm.seek(0)
                 self.mm.write(struct.pack(
                     COACHX_HEADER_FMT,
@@ -875,7 +898,6 @@ class KinectCoachXSharedMemory:
                     float(coach_x),
                     ts_ms
                 ))
-                odd_written = True
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))

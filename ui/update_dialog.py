@@ -64,6 +64,7 @@ class UpdateDialog(QDialog):
         self._on_ready_to_install = on_ready_to_install
         self._cancel_event = threading.Event()
         self._is_downloading = False
+        self._closed = False
 
         self.setWindowTitle(f"Update Available — {info.tag_name}")
         self.setModal(True)
@@ -307,6 +308,19 @@ class UpdateDialog(QDialog):
         if self._on_open_github is not None and self.info.release_url:
             self._on_open_github(self.info.release_url)
 
+    def _mark_closed_and_cancel(self) -> None:
+        self._closed = True
+        if self._is_downloading:
+            self._cancel_event.set()
+
+    def reject(self) -> None:
+        self._mark_closed_and_cancel()
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        self._mark_closed_and_cancel()
+        super().closeEvent(event)
+
     def _handle_later_or_cancel(self) -> None:
         if self._is_downloading:
             self._cancel_event.set()
@@ -316,7 +330,7 @@ class UpdateDialog(QDialog):
         self.reject()
 
     def _start_download(self) -> None:
-        if self._is_downloading:
+        if self._is_downloading or self._closed:
             return
         self._is_downloading = True
         self._cancel_event.clear()
@@ -327,24 +341,42 @@ class UpdateDialog(QDialog):
         self.progress_box.setVisible(True)
         self._on_progress(2, "Starting update download...")
 
+        def _safe_emit_progress(p: int, s: str) -> None:
+            if self._closed:
+                return
+            try:
+                self.progress_signal.emit(p, s)
+            except RuntimeError:
+                pass
+
+        def _safe_emit_finished(ok: bool, staged: object, err: str) -> None:
+            if self._closed:
+                return
+            try:
+                self.finished_signal.emit(ok, staged, err)
+            except RuntimeError:
+                pass
+
         def _worker():
             try:
                 staged = download_and_stage_update(
                     self.info,
                     install_mode=self.install_mode,
-                    progress_callback=lambda p, s: self.progress_signal.emit(p, s),
+                    progress_callback=_safe_emit_progress,
                     cancel_event=self._cancel_event,
                 )
-                self.finished_signal.emit(True, staged, "")
+                _safe_emit_finished(True, staged, "")
             except UpdateCancelledError as exc:
-                self.finished_signal.emit(False, None, str(exc))
+                _safe_emit_finished(False, None, str(exc))
             except Exception as exc:
-                self.finished_signal.emit(False, None, str(exc))
+                _safe_emit_finished(False, None, str(exc))
 
         threading.Thread(target=_worker, daemon=True, name="AutoUpdateDownloadThread").start()
 
     @Slot(int, str)
     def _on_progress(self, pct: int, step_text: str) -> None:
+        if self._closed:
+            return
         val = max(0, min(100, int(pct)))
         self.progress_bar.setValue(val)
         self._style_progress_bar(val)
@@ -354,6 +386,8 @@ class UpdateDialog(QDialog):
     @Slot(bool, object, str)
     def _on_download_finished(self, ok: bool, staged: object, err_msg: str) -> None:
         self._is_downloading = False
+        if self._closed:
+            return
         if ok and isinstance(staged, StagedUpdate):
             self._on_progress(100, "Restarting to finish update...")
             if self._on_ready_to_install is not None:

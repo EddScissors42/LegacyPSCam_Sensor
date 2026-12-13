@@ -57,7 +57,7 @@ jobs:
 
       - name: Run Test Suite & Modular Unit Tests
         run: |
-          python -m compileall -q main.py sensor ui
+          python -m compileall -q main.py skalitz pose_backends sensor ui
           python -u test_suite.py
 
       - name: Build Standalone Executable (--onefile with Splash)

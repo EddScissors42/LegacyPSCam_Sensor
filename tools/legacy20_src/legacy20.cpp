@@ -1226,8 +1226,10 @@ public:
         InitializeCriticalSection(&m_cs);
         QueryPerformanceFrequency(&m_qpcFreq);
         QueryPerformanceCounter(&m_qpcStart);
-        m_tmpBgra = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        m_tmpMask = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_MASK_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_tmpBgra   = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_tmpMask   = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_MASK_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_stageBgra = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        m_stageMask = static_cast<uint8_t*>(VirtualAlloc(nullptr, IPC_MASK_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         for (int i = 0; i < 2; ++i) {
             m_poolBodyIdx[i]   = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             m_poolDepth[i]     = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
@@ -1248,8 +1250,10 @@ public:
             if (m_poolColor[i])     { VirtualFree(m_poolColor[i], 0, MEM_RELEASE);     m_poolColor[i] = nullptr; }
             if (m_poolColorFull[i]) { VirtualFree(m_poolColorFull[i], 0, MEM_RELEASE); m_poolColorFull[i] = nullptr; }
         }
-        if (m_tmpBgra) { VirtualFree(m_tmpBgra, 0, MEM_RELEASE); m_tmpBgra = nullptr; }
-        if (m_tmpMask) { VirtualFree(m_tmpMask, 0, MEM_RELEASE); m_tmpMask = nullptr; }
+        if (m_tmpBgra)   { VirtualFree(m_tmpBgra, 0, MEM_RELEASE);   m_tmpBgra = nullptr; }
+        if (m_tmpMask)   { VirtualFree(m_tmpMask, 0, MEM_RELEASE);   m_tmpMask = nullptr; }
+        if (m_stageBgra) { VirtualFree(m_stageBgra, 0, MEM_RELEASE); m_stageBgra = nullptr; }
+        if (m_stageMask) { VirtualFree(m_stageMask, 0, MEM_RELEASE); m_stageMask = nullptr; }
         DeleteCriticalSection(&m_cs);
     }
 
@@ -1443,8 +1447,14 @@ public:
             (!needMask || m_cachedHasMask)) {
             return m_cachedImgOk;
         }
-        uint8_t* dstBgra = (needBgra || m_cachedImgTick != tick) ? m_tmpBgra : nullptr;
-        uint8_t* dstMask = (needMask || m_cachedImgTick != tick) ? m_tmpMask : nullptr;
+        const bool newTick = (m_cachedImgTick != tick);
+        if (newTick) {
+            m_cachedHasBgra = false;
+            m_cachedHasMask = false;
+        }
+        // Stage into dedicated buffers so transient seqlock contention never corrupts m_tmpBgra/m_tmpMask
+        uint8_t* dstBgra = (needBgra && !m_cachedHasBgra) ? m_stageBgra : nullptr;
+        uint8_t* dstMask = (needMask && !m_cachedHasMask) ? m_stageMask : nullptr;
         ImageHeader hdr{};
         bool isV2 = false;
         bool ok = false;
@@ -1455,14 +1465,24 @@ public:
         }
         m_cachedImgTick = tick;
         if (ok) {
+            if (dstBgra) {
+                uint8_t* prev = m_tmpBgra;
+                m_tmpBgra = m_stageBgra;
+                m_stageBgra = prev;
+                m_cachedHasBgra = true;
+            }
+            if (dstMask) {
+                uint8_t* prev = m_tmpMask;
+                m_tmpMask = m_stageMask;
+                m_stageMask = prev;
+                m_cachedHasMask = true;
+            }
             m_cachedImgHdr  = hdr;
             m_cachedImgIsV2 = isV2;
             m_cachedImgOk   = true;
             m_hasValidImg   = true;
-            if (dstBgra) m_cachedHasBgra = true;
-            if (dstMask) m_cachedHasMask = true;
         } else if (m_hasValidImg) {
-            // Preserve last coherent image/mask snapshot during transient seqlock contention
+            // Preserve last coherent image/mask snapshot untouched during transient seqlock contention
             m_cachedImgOk = true;
         } else {
             m_cachedImgOk = false;
@@ -1676,8 +1696,10 @@ private:
     ShmChannel             m_shmBody25;
     ShmChannel             m_shmImgV2;
     ShmChannel             m_shmImgV1;
-    uint8_t*               m_tmpBgra = nullptr;
-    uint8_t*               m_tmpMask = nullptr;
+    uint8_t*               m_tmpBgra   = nullptr;
+    uint8_t*               m_tmpMask   = nullptr;
+    uint8_t*               m_stageBgra = nullptr;
+    uint8_t*               m_stageMask = nullptr;
     LONG                   m_cachedImgTick = -1;
     ImageHeader            m_cachedImgHdr  = {};
     bool                   m_cachedImgIsV2 = false;

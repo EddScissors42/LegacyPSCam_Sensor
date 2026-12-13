@@ -52,7 +52,7 @@ _LAZY_EXPORTS = {
     "StereoDepthEngine": (".vision.stereo_matcher", "StereoDepthEngine"),
     "STEREO_MODE_DISABLED": (".vision.stereo_matcher", "STEREO_MODE_DISABLED"),
     "STEREO_MODE_SPARSE_METRIC": (".vision.stereo_matcher", "STEREO_MODE_SPARSE_METRIC"),
-    "STEREO_MODE_DEPTH_SILHOUETTE": (".vision.stereo_matcher", "STEREO_MODE_DEPTH_SILHOUETTE"),
+    "STEREO_MODE_FULL_DEPTH": (".vision.stereo_matcher", "STEREO_MODE_FULL_DEPTH"),
     "InertialCoastingFilter": (".vision.person_lock", "InertialCoastingFilter"),
     "DancerIdentityLock": (".vision.person_lock", "DancerIdentityLock"),
     "PersonLockController": (".vision.person_lock", "PersonLockController"),

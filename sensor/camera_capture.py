@@ -16,6 +16,7 @@ from .ps4_backend import (
     PS4CameraBackend,
     DEFAULT_EYE,
     EYE_LEFT,
+    EYE_RIGHT,
 )
 
 # Global lock to serialize DirectShow / Camera hardware access across warmup and tracking threads

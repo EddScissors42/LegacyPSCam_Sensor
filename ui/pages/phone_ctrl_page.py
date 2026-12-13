@@ -319,6 +319,8 @@ class UIPhoneCtrlPageMixin:
 
     def _refresh_phone_ctrl_page_theme(self) -> None:
         dark = is_dark_mode()
+        if hasattr(self, "lbl_pctrl_status_icon") and hasattr(self, "pix_status_warn"):
+            self.lbl_pctrl_status_icon.setPixmap(self.pix_status_warn)
         if hasattr(self, "lbl_pctrl_conn_title"):
             self.lbl_pctrl_conn_title.setStyleSheet(
                 f"font-family: '{self.font_heading}'; font-size: 13.5px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"

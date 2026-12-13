@@ -456,7 +456,7 @@ class PhoneCameraServer:
         return ranked[0]["ip"] if ranked else "127.0.0.1"
 
     @staticmethod
-    def check_windows_firewall_rule(port: int = 8443) -> Dict[str, Any]:
+    def check_windows_firewall_rule(port: int = 8443, rule_name: str = _FIREWALL_RULE_NAME) -> Dict[str, Any]:
         """
         Checks Windows Defender Firewall rules via Registry (<2ms, no admin, locale-independent)
         to see whether inbound TCP traffic on `port` is explicitly allowed across Public & Private profiles.
@@ -468,7 +468,7 @@ class PhoneCameraServer:
             "port_rule_allowed": False,
             "covers_public": False,
             "covers_private": False,
-            "rule_name": _FIREWALL_RULE_NAME,
+            "rule_name": rule_name,
         }
         if sys.platform != "win32":
             result["port_rule_allowed"] = True
@@ -518,7 +518,7 @@ class PhoneCameraServer:
         return result
 
     @classmethod
-    def ensure_windows_firewall_rule(cls, port: int = 8443) -> Tuple[bool, str]:
+    def ensure_windows_firewall_rule(cls, port: int = 8443, rule_name: str = _FIREWALL_RULE_NAME) -> Tuple[bool, str]:
         """
         Adds an inbound Windows Defender Firewall allow rule for TCP `port` on all profiles
         (Private, Public, Domain) so smartphones on the local Wi-Fi do not hit ERR_CONNECTION_TIMED_OUT.
@@ -530,9 +530,10 @@ class PhoneCameraServer:
         if sys.platform != "win32":
             return True, "Firewall configuration is only required on Windows."
 
+        safe_rule = str(rule_name or _FIREWALL_RULE_NAME).replace('"', "")
         cmd_str = (
-            f'netsh advfirewall firewall delete rule name="{_FIREWALL_RULE_NAME}" >nul 2>&1 & '
-            f'netsh advfirewall firewall add rule name="{_FIREWALL_RULE_NAME}" '
+            f'netsh advfirewall firewall delete rule name="{safe_rule}" >nul 2>&1 & '
+            f'netsh advfirewall firewall add rule name="{safe_rule}" '
             f'dir=in action=allow protocol=TCP localport={port_int} profile=any enable=yes'
         )
         try:
@@ -581,7 +582,7 @@ class PhoneCameraServer:
             # Poll briefly until elevated netsh finishes updating the registry
             deadline = time.time() + 4.5
             while time.time() < deadline:
-                if cls.check_windows_firewall_rule(port_int).get("port_rule_allowed"):
+                if cls.check_windows_firewall_rule(port_int, rule_name=safe_rule).get("port_rule_allowed"):
                     return True, f"Windows Firewall rule enabled for TCP port {port_int} (Private & Public Wi-Fi)."
                 time.sleep(0.25)
             return False, f"Firewall rule for TCP port {port_int} could not be confirmed in Windows Registry."
