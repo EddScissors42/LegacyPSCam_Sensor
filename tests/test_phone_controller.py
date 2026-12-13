@@ -57,16 +57,14 @@ class TestPhoneController(unittest.TestCase):
             srv._process_client_message({"t": "key", "k": "__evil__"})
         self.assertEqual(dispatched, ["up", "down", "left", "right", "enter", "backspace", "shift"])
 
-        # Redesigned WebApp must have D-Pad + Enter/Backspace/Shift, no Hold-T, no face buttons,
-        # no blocking Enable Sensors splash screen, and preserve setPointerCapture (never pointerleave)
+        # Redesigned WebApp must have swipe touchpad (tap=Enter), zoom lock, Backspace/Shift keycaps,
+        # no Hold-T, no face buttons, no blocking Enable Sensors splash screen, and preserve setPointerCapture
         html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
         html = html_path.read_text(encoding="utf-8")
         for needle in (
-            'data-key="up"',
-            'data-key="down"',
-            'data-key="left"',
-            'data-key="right"',
-            'data-key="enter"',
+            'id="touchPad"',
+            "gesturestart",
+            'k: "enter"',
             'data-key="backspace"',
             'data-key="shift"',
             "Pair Move",
@@ -101,7 +99,7 @@ class TestPhoneController(unittest.TestCase):
             with urllib.request.urlopen(valid_url, context=ctx, timeout=4.0) as resp:
                 html = resp.read().decode("utf-8")
             self.assertIn("Phone Controller", html)
-            self.assertIn("Directional Pad", html)
+            self.assertIn("Touch Navigation Trackpad", html)
             self.assertIn("requestPermission", html)
 
             bad_url = f"https://127.0.0.1:{srv.actual_port}/?t=invalid_tok"

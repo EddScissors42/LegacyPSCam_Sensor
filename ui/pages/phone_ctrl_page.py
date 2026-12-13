@@ -228,7 +228,7 @@ class UIPhoneCtrlPageMixin:
         warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_pctrl_warn_text = QLabel(
-            "Play safely: Hold your phone firmly in your right hand and keep clear space around you. Use the on-screen D-Pad and Enter / Backspace / Shift keys to navigate menus.",
+            "Play safely: Hold your phone firmly in your right hand and keep clear space around you. Swipe the touch pad to navigate, tap to Enter, or use Backspace / Shift.",
             self.pctrl_warn_box,
         )
         self.lbl_pctrl_warn_text.setWordWrap(True)

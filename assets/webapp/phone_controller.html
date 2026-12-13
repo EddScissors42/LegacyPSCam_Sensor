@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Legacy PSCam Sensor — Phone Controller</title>
@@ -35,7 +35,7 @@
     --err-fg: #DC2626;
     --err-bg: #FEE2E2;
     --err-bd: #FECACA;
-    --dpad-well: #EFEFF4;
+    --pad-dot: rgba(29, 29, 31, 0.08);
     --key-pressed-bg: #EDF4FF;
     --key-pressed-bd: #0052B4;
     --key-pressed-fg: #0052B4;
@@ -66,7 +66,7 @@
     --err-fg: #F87171;
     --err-bg: rgba(220, 38, 38, 0.18);
     --err-bd: rgba(248, 113, 113, 0.34);
-    --dpad-well: #151922;
+    --pad-dot: rgba(242, 244, 248, 0.07);
     --key-pressed-bg: #1A2B47;
     --key-pressed-bd: #3B82F6;
     --key-pressed-fg: #8AB8FF;
@@ -78,6 +78,7 @@
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
+    touch-action: none;
   }
 
   html, body {
@@ -86,10 +87,11 @@
     width: 100%;
     height: 100dvh;
     overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-    touch-action: none;
+    -webkit-text-size-adjust: 100%;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
@@ -269,74 +271,129 @@
     border-color: var(--ps-blue);
   }
 
-  /* D-Pad Card (Hero Navigation Surface) */
-  .dpad-card {
+  /* Swipe Trackpad Surface (Swipe = Arrows, Tap = Enter) */
+  .touchpad {
+    position: relative;
     flex: 1;
     min-height: 220px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-    border-radius: 20px;
-    background: var(--card);
-    border: 1px solid var(--border);
+    border-radius: 22px;
+    background:
+      radial-gradient(var(--pad-dot) 1.2px, transparent 1.2px) 0 0 / 22px 22px,
+      var(--card);
+    border: 1.5px solid var(--border);
     box-shadow: var(--shadow-card);
-  }
-  .dpad-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    grid-template-rows: repeat(3, 1fr);
-    gap: 10px;
-    width: min(252px, 68vw, 38dvh);
-    height: min(252px, 68vw, 38dvh);
-  }
-  .dpad-btn {
-    border-radius: 18px;
-    border: 1px solid var(--border-strong);
-    background: var(--card-subtle);
-    color: var(--text);
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    box-shadow: var(--shadow-key);
-    transition: transform 0.05s ease, background-color 0.06s ease, border-color 0.06s ease, color 0.06s ease;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
   }
-  .dpad-btn svg {
-    width: 28px;
-    height: 28px;
+  .touchpad.active {
+    border-color: var(--ps-blue-border);
+  }
+  .pad-chev {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    color: var(--dim);
+    opacity: 0.45;
+    pointer-events: none;
+    transition: transform 0.1s ease, color 0.1s ease, opacity 0.1s ease;
+  }
+  .pad-chev svg {
+    width: 24px;
+    height: 24px;
     stroke: currentColor;
     fill: none;
-    stroke-width: 2.5;
+    stroke-width: 2.4;
     stroke-linecap: round;
     stroke-linejoin: round;
-    pointer-events: none;
   }
-  .dpad-btn.btn-pressed {
-    transform: scale(0.93);
-    background: var(--key-pressed-bg);
-    border-color: var(--key-pressed-bd);
-    color: var(--key-pressed-fg);
-  }
-  .dpad-center {
-    border-radius: 50%;
-    background: var(--dpad-well);
-    border: 1px solid var(--border);
-    margin: 10px;
-  }
-  .dpad-up    { grid-column: 2; grid-row: 1; }
-  .dpad-left  { grid-column: 1; grid-row: 2; }
-  .dpad-mid   { grid-column: 2; grid-row: 2; }
-  .dpad-right { grid-column: 3; grid-row: 2; }
-  .dpad-down  { grid-column: 2; grid-row: 3; }
+  .pad-chev.up    { top: 14px; left: 50%; transform: translateX(-50%); }
+  .pad-chev.down  { bottom: 14px; left: 50%; transform: translateX(-50%); }
+  .pad-chev.left  { left: 14px; top: 50%; transform: translateY(-50%); }
+  .pad-chev.right { right: 14px; top: 50%; transform: translateY(-50%); }
 
-  /* Legacy Lab In-Game Keycaps Row (Enter, Backspace, Shift) */
+  .pad-chev.flash {
+    color: var(--ps-blue);
+    opacity: 1;
+  }
+  .pad-chev.up.flash    { transform: translateX(-50%) translateY(-4px) scale(1.18); }
+  .pad-chev.down.flash  { transform: translateX(-50%) translateY(4px) scale(1.18); }
+  .pad-chev.left.flash  { transform: translateY(-50%) translateX(-4px) scale(1.18); }
+  .pad-chev.right.flash { transform: translateY(-50%) translateX(4px) scale(1.18); }
+
+  .pad-center-hint {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    text-align: center;
+    padding: 0 24px;
+  }
+  .enter-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 10px 18px;
+    border-radius: 14px;
+    background: var(--ps-blue-tint);
+    border: 1px solid var(--ps-blue-border);
+    color: var(--ps-blue);
+    font-size: 14px;
+    font-weight: 800;
+    transition: transform 0.08s ease, background-color 0.08s ease, color 0.08s ease;
+  }
+  .enter-badge svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .enter-badge.flash {
+    transform: scale(0.93);
+    background: var(--ps-blue);
+    color: #FFFFFF;
+    border-color: var(--ps-blue);
+  }
+  .pad-caption {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--dim);
+  }
+
+  /* Touch Ripple */
+  .pad-ripple {
+    position: absolute;
+    width: 84px;
+    height: 84px;
+    margin-left: -42px;
+    margin-top: -42px;
+    border-radius: 50%;
+    background: rgba(0, 82, 180, 0.22);
+    pointer-events: none;
+    transform: scale(0.2);
+    opacity: 0.9;
+    animation: padRipple 0.32s ease-out forwards;
+  }
+  body.dark .pad-ripple {
+    background: rgba(59, 130, 246, 0.30);
+  }
+  @keyframes padRipple {
+    to { transform: scale(1.9); opacity: 0; }
+  }
+
+  /* Legacy Lab In-Game Keycaps Row (Backspace, Shift) */
   .keys-row {
     display: grid;
-    grid-template-columns: 1.25fr 1fr 1fr;
+    grid-template-columns: 1fr 1fr;
     gap: 10px;
-    min-height: 82px;
+    min-height: 76px;
   }
   .keycap-btn {
     border-radius: 16px;
@@ -344,11 +401,11 @@
     background: var(--card);
     color: var(--text);
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    padding: 12px 8px;
+    gap: 9px;
+    padding: 14px 12px;
     cursor: pointer;
     box-shadow: var(--shadow-key);
     transition: transform 0.06s ease, background-color 0.08s ease, border-color 0.08s ease;
@@ -364,26 +421,15 @@
     pointer-events: none;
   }
   .keycap-label {
-    font-size: 12.5px;
+    font-size: 13.5px;
     font-weight: 700;
     letter-spacing: 0.1px;
-  }
-  .keycap-btn.primary {
-    background: var(--ps-blue);
-    border-color: var(--ps-blue);
-    color: #FFFFFF;
-    box-shadow: 0 4px 14px rgba(0, 82, 180, 0.28);
   }
   .keycap-btn.btn-pressed {
     transform: scale(0.95);
     background: var(--key-pressed-bg);
     border-color: var(--key-pressed-bd);
     color: var(--key-pressed-fg);
-  }
-  .keycap-btn.primary.btn-pressed {
-    background: var(--ps-blue-hover);
-    border-color: var(--ps-blue-hover);
-    color: #FFFFFF;
   }
 
   /* OLED-Friendly Dance Lock Overlay (Hold 0.6s to Unlock) */
@@ -466,29 +512,22 @@
     <button class="pair-btn" data-btn="r1">Pair Move</button>
   </div>
 
-  <div class="dpad-card">
-    <div class="dpad-grid" role="group" aria-label="Directional Pad">
-      <button class="dpad-btn dpad-up" data-key="up" aria-label="Up">
-        <svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
-      </button>
-      <button class="dpad-btn dpad-left" data-key="left" aria-label="Left">
-        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
-      </button>
-      <div class="dpad-center dpad-mid" aria-hidden="true"></div>
-      <button class="dpad-btn dpad-right" data-key="right" aria-label="Right">
-        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
-      </button>
-      <button class="dpad-btn dpad-down" data-key="down" aria-label="Down">
-        <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
-      </button>
+  <div class="touchpad" id="touchPad" role="application" aria-label="Touch Navigation Trackpad">
+    <div class="pad-chev up" id="chevUp"><svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg></div>
+    <div class="pad-chev down" id="chevDown"><svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg></div>
+    <div class="pad-chev left" id="chevLeft"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg></div>
+    <div class="pad-chev right" id="chevRight"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg></div>
+
+    <div class="pad-center-hint">
+      <div class="enter-badge" id="enterBadge">
+        <svg viewBox="0 0 24 24"><polyline points="9 10 4 15 9 20"></polyline><path d="M20 4v7a4 4 0 0 1-4 4H4"></path></svg>
+        <span>Enter</span>
+      </div>
+      <div class="pad-caption">Swipe to navigate • Tap to Enter</div>
     </div>
   </div>
 
   <div class="keys-row" role="group" aria-label="Action Keys">
-    <button class="keycap-btn primary" data-key="enter" aria-label="Enter">
-      <svg viewBox="0 0 24 24"><polyline points="9 10 4 15 9 20"></polyline><path d="M20 4v7a4 4 0 0 1-4 4H4"></path></svg>
-      <span class="keycap-label">Enter</span>
-    </button>
     <button class="keycap-btn" data-key="backspace" aria-label="Backspace">
       <svg viewBox="0 0 24 24"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path><line x1="18" y1="9" x2="12" y2="15"></line><line x1="12" y1="9" x2="18" y2="15"></line></svg>
       <span class="keycap-label">Backspace</span>
@@ -513,6 +552,23 @@
 
 <script>
 (function() {
+  // Strict Zoom Lock for iOS Safari & Android Chrome (blocks pinch-zoom & double-tap zoom)
+  document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("touchstart", (e) => {
+    if (e.touches && e.touches.length > 1) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener("touchmove", (e) => {
+    if (e.touches && e.touches.length > 1) e.preventDefault();
+  }, { passive: false });
+  let lastTouchEnd = 0;
+  document.addEventListener("touchend", (e) => {
+    const now = performance.now();
+    if (now - lastTouchEnd <= 320) e.preventDefault();
+    lastTouchEnd = now;
+  }, { passive: false });
+
   const qs = new URLSearchParams(window.location.search);
   const token = qs.get("t") || "";
   if (token && window.history && typeof window.history.replaceState === "function") {
@@ -536,6 +592,14 @@
   const btnUnlock = document.getElementById("btnUnlock");
   const unlockFill = document.getElementById("unlockFill");
   const lockHz = document.getElementById("lockHz");
+  const touchPad = document.getElementById("touchPad");
+  const enterBadge = document.getElementById("enterBadge");
+  const chevEls = {
+    up: document.getElementById("chevUp"),
+    down: document.getElementById("chevDown"),
+    left: document.getElementById("chevLeft"),
+    right: document.getElementById("chevRight"),
+  };
 
   const buttons = { r1: false };
   let ws = null;
@@ -759,7 +823,6 @@
         sensorBanner.classList.add("visible");
       }
     } catch (_) {
-      // iOS Safari requires a user tap gesture for requestPermission(); show compact banner & arm first tap
       if (!fromGesture) {
         sensorBannerText.textContent = "Tap anywhere to allow Motion Sensors";
         sensorBanner.classList.add("visible");
@@ -769,7 +832,6 @@
     }
   }
 
-  // Trigger iOS permission seamlessly on the very first touch anywhere on the controller
   function onFirstUserGesture() {
     if (!sensorsRunning) {
       requestMotionSensors(true);
@@ -816,6 +878,84 @@
   btnUnlock.addEventListener("pointercancel", cancelUnlock);
   btnUnlock.addEventListener("lostpointercapture", cancelUnlock);
 
+  // Swipe Trackpad (Swipe = up/down/left/right with continuous drag steps; Tap = enter)
+  let padPointerId = null;
+  let padStartX = 0;
+  let padStartY = 0;
+  let padAnchorX = 0;
+  let padAnchorY = 0;
+  let padStartT = 0;
+  let padSwiped = false;
+  const SWIPE_FIRST_PX = 30;
+  const SWIPE_STEP_PX = 42;
+  const TAP_MAX_MOVE_PX = 14;
+  const TAP_MAX_MS = 340;
+
+  function flashEl(el, ms) {
+    if (!el) return;
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), ms || 140);
+  }
+
+  function spawnRipple(clientX, clientY) {
+    const rect = touchPad.getBoundingClientRect();
+    const rip = document.createElement("div");
+    rip.className = "pad-ripple";
+    rip.style.left = (clientX - rect.left) + "px";
+    rip.style.top = (clientY - rect.top) + "px";
+    touchPad.appendChild(rip);
+    setTimeout(() => rip.remove(), 340);
+  }
+
+  touchPad.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    if (padPointerId !== null) return;
+    padPointerId = ev.pointerId;
+    try { touchPad.setPointerCapture(ev.pointerId); } catch (_) {}
+    padStartX = padAnchorX = ev.clientX;
+    padStartY = padAnchorY = ev.clientY;
+    padStartT = performance.now();
+    padSwiped = false;
+    touchPad.classList.add("active");
+  });
+
+  touchPad.addEventListener("pointermove", (ev) => {
+    if (ev.pointerId !== padPointerId) return;
+    ev.preventDefault();
+    const dx = ev.clientX - padAnchorX;
+    const dy = ev.clientY - padAnchorY;
+    const thresh = padSwiped ? SWIPE_STEP_PX : SWIPE_FIRST_PX;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    if (ax >= thresh || ay >= thresh) {
+      const dir = (ax >= ay) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up");
+      padSwiped = true;
+      padAnchorX = ev.clientX;
+      padAnchorY = ev.clientY;
+      tapHaptic(10);
+      flashEl(chevEls[dir], 140);
+      wsSend({ t: "key", k: dir });
+    }
+  });
+
+  function finishTouchPad(ev, cancelled) {
+    if (ev.pointerId !== padPointerId) return;
+    ev.preventDefault();
+    touchPad.classList.remove("active");
+    const totalMove = Math.hypot(ev.clientX - padStartX, ev.clientY - padStartY);
+    const elapsed = performance.now() - padStartT;
+    padPointerId = null;
+    if (!cancelled && !padSwiped && totalMove <= TAP_MAX_MOVE_PX && elapsed <= TAP_MAX_MS) {
+      tapHaptic(14);
+      spawnRipple(ev.clientX, ev.clientY);
+      flashEl(enterBadge, 150);
+      wsSend({ t: "key", k: "enter" });
+    }
+  }
+  touchPad.addEventListener("pointerup", (ev) => finishTouchPad(ev, false));
+  touchPad.addEventListener("pointercancel", (ev) => finishTouchPad(ev, true));
+  touchPad.addEventListener("lostpointercapture", (ev) => finishTouchPad(ev, true));
+
   // PS Move HID button binding (Pair Move = r1)
   document.querySelectorAll("[data-btn]").forEach((el) => {
     const key = el.getAttribute("data-btn");
@@ -843,41 +983,19 @@
     el.addEventListener("lostpointercapture", release);
   });
 
-  // D-Pad (with hold auto-repeat) & Legacy Lab Keycaps (Enter, Backspace, Shift)
-  const repeatTimers = new Map();
-  function stopKeyRepeat(el) {
-    const t = repeatTimers.get(el);
-    if (t) {
-      clearTimeout(t.delay);
-      clearInterval(t.interval);
-      repeatTimers.delete(el);
-    }
-    el.classList.remove("btn-pressed");
-  }
-
-  const REPEATABLE_KEYS = new Set(["up", "down", "left", "right"]);
+  // Legacy Lab Action Keycaps (Backspace, Shift)
   document.querySelectorAll("[data-key]").forEach((el) => {
     const k = el.getAttribute("data-key");
     const press = (ev) => {
       ev.preventDefault();
       try { el.setPointerCapture(ev.pointerId); } catch (_) {}
-      stopKeyRepeat(el);
       el.classList.add("btn-pressed");
       tapHaptic(12);
       wsSend({ t: "key", k: k });
-      if (REPEATABLE_KEYS.has(k)) {
-        const entry = { delay: null, interval: null };
-        entry.delay = setTimeout(() => {
-          entry.interval = setInterval(() => {
-            wsSend({ t: "key", k: k });
-          }, 115);
-        }, 340);
-        repeatTimers.set(el, entry);
-      }
     };
     const release = (ev) => {
       ev.preventDefault();
-      stopKeyRepeat(el);
+      el.classList.remove("btn-pressed");
     };
     el.addEventListener("pointerdown", press);
     el.addEventListener("pointerup", release);
@@ -886,7 +1004,8 @@
   });
 
   function releaseAllButtons() {
-    repeatTimers.forEach((_, el) => stopKeyRepeat(el));
+    padPointerId = null;
+    touchPad.classList.remove("active");
     let anyHeld = false;
     Object.keys(buttons).forEach((k) => {
       if (buttons[k]) {
