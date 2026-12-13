@@ -195,6 +195,7 @@ class UIDS4PageMixin:
             "Reconnect / Rescan Controller",
             self._reconnect_ds4,
         )
+        self.btn_ds4_reconnect = self.btn_refresh_ds4_icon
         dev_ctrl_row.addWidget(self.btn_refresh_ds4_icon)
         ds4_dev_layout.addLayout(dev_ctrl_row)
 
@@ -229,22 +230,16 @@ class UIDS4PageMixin:
 
         ds4_info_layout.addWidget(block_sens)
 
-        # Block 3: Quick Action Buttons (Rumble, Reconnect)
+        # Block 3: Quick Action (Test Vibration)
         actions_row = QHBoxLayout()
         actions_row.setSpacing(10)
 
-        self.btn_ds4_rumble = QPushButton("Test Rumble Vibration", self.ds4_info_frame)
+        self.btn_ds4_rumble = QPushButton("Test Vibration", self.ds4_info_frame)
         self.btn_ds4_rumble.setFixedHeight(36)
         self.btn_ds4_rumble.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ds4_rumble.clicked.connect(self._test_ds4_rumble)
 
-        self.btn_ds4_reconnect = QPushButton("Reconnect Controller", self.ds4_info_frame)
-        self.btn_ds4_reconnect.setFixedHeight(36)
-        self.btn_ds4_reconnect.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ds4_reconnect.clicked.connect(self._reconnect_ds4)
-
         actions_row.addWidget(self.btn_ds4_rumble)
-        actions_row.addWidget(self.btn_ds4_reconnect)
         actions_row.addStretch()
         ds4_info_layout.addLayout(actions_row)
 
@@ -263,15 +258,8 @@ class UIDS4PageMixin:
         pm_layout.setContentsMargins(14, 12, 14, 12)
         pm_layout.setSpacing(8)
 
-        self.lbl_pm_title = QLabel("Just Dance Motion Link", self.psmove_bridge_box)
+        self.lbl_pm_title = QLabel("Light Bar & Game Link", self.psmove_bridge_box)
         pm_layout.addWidget(self.lbl_pm_title)
-
-        self.lbl_ds4_pm_desc = QLabel(
-            "Connects your DualShock 4 directly to Just Dance as a PlayStation Move controller, with menu buttons, matching Light Bar color, and vibration on Gold Moves.",
-            self.psmove_bridge_box,
-        )
-        self.lbl_ds4_pm_desc.setWordWrap(True)
-        pm_layout.addWidget(self.lbl_ds4_pm_desc)
 
         # Status badge container with live sphere color swatch
         self.pm_status_box = QFrame(self.psmove_bridge_box)
@@ -287,26 +275,18 @@ class UIDS4PageMixin:
         )
         pm_st_layout.addWidget(self.lbl_psmove_swatch)
 
-        self.lbl_ds4_pm_status = QLabel("Status: Ready (Start controller session to connect to Just Dance)", self.pm_status_box)
+        self.lbl_ds4_pm_status = QLabel("Status: Ready to play", self.pm_status_box)
         pm_st_layout.addWidget(self.lbl_ds4_pm_status, stretch=1)
         pm_layout.addWidget(self.pm_status_box)
 
         # Light Bar & Rumble Sync checkbox
         self.chk_ds4_sync_lightbar = QCheckBox(
-            "Sync DualShock 4 Light Bar && Rumble with Just Dance Player Color",
+            "Sync Light Bar color && vibration with Just Dance",
             self.psmove_bridge_box,
         )
         self.chk_ds4_sync_lightbar.setChecked(bool(self.cfg.get("ds4_sync_lightbar", True)))
         self.chk_ds4_sync_lightbar.stateChanged.connect(self._on_ds4_sync_lightbar_changed)
         pm_layout.addWidget(self.chk_ds4_sync_lightbar)
-
-        # Compact button map reference
-        self.lbl_btn_map = QLabel(
-            "Buttons: R2 = Trigger (T)  •  Cross / R1 = Move (Confirm)  •  Circle = Back  •  Options = Start  •  PS = Menu",
-            self.psmove_bridge_box,
-        )
-        self.lbl_btn_map.setWordWrap(True)
-        pm_layout.addWidget(self.lbl_btn_map)
 
         ds4_info_layout.addWidget(self.psmove_bridge_box)
 

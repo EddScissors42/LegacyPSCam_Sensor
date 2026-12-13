@@ -450,6 +450,8 @@ class TestPhoneController(unittest.TestCase):
                 self.assertEqual(len(win.pctrl_slot_add_btns), 4)
                 self.assertEqual(len(win.pctrl_slot_remove_btns), 4)
                 self.assertFalse(hasattr(win, "lbl_pctrl_accel"))
+                self.assertFalse(hasattr(win, "pctrl_bridge_box"))
+                self.assertFalse(hasattr(win, "chk_pctrl_sync_fb"))
 
                 win._set_mode("phone_ctrl", animate=False, persist=False)
                 self.assertEqual(win.cfg["camera_mode"], "phone_ctrl")

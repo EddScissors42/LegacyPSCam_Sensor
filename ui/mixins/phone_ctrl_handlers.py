@@ -276,16 +276,16 @@ class UIPhoneCtrlHandlersMixin:
                 self._set_text_if_changed(lbl_title, f"P{idx + 1} • {dev_name}")
                 if connected:
                     if in_song:
-                        sub_txt = f"Dancing • {sst.get('hz', 0):.0f} Hz{batt_str}"
+                        sub_txt = f"Dancing{batt_str}"
                     elif sensors_on:
-                        sub_txt = f"Ready • {sst.get('hz', 0):.0f} Hz{batt_str}"
+                        sub_txt = f"Ready{batt_str}"
                     else:
                         sub_txt = "Tap phone to allow motion"
                     border_css = f"rgb({r},{g},{b})"
                     dot_css = f"rgb({r},{g},{b})"
                     sub_color = PALETTE["status_ok"] if sensors_on else PALETTE["status_warn"]
                 elif reconnecting:
-                    sub_txt = "Reconnecting... (slot reserved)"
+                    sub_txt = "Reconnecting..."
                     border_css = PALETTE["status_warn"]
                     dot_css = PALETTE["status_warn"]
                     sub_color = PALETTE["status_warn"]
@@ -314,38 +314,6 @@ class UIPhoneCtrlHandlersMixin:
                     lbl_sub,
                     f"font-family: '{self.font_body}'; font-size: 10.5px; font-weight: 600; "
                     f"color: {sub_color}; background: transparent; border: none;",
-                )
-
-        if hasattr(self, "lbl_pctrl_swatch"):
-            r, g, b = st.get("rgb", (0, 112, 209))
-            self._set_style_if_changed(
-                self.lbl_pctrl_swatch,
-                f"background-color: rgb({r},{g},{b}); border: 1px solid #CBD5E1; border-radius: 6px;",
-            )
-
-        if hasattr(self, "lbl_pctrl_pm_status"):
-            emu = getattr(self, "kinect_emulator", None)
-            emu_st = emu.get_status() if emu is not None else {}
-            if st.get("streaming") and emu_st.get("psmove_hooked"):
-                gname = emu_st.get("game_name") or "Just Dance"
-                self._set_text_if_changed(
-                    self.lbl_pctrl_pm_status,
-                    f"Status: Linked to {gname} ({conn_cnt}/{max_slots} Players)",
-                )
-            elif conn_cnt > 0 and st.get("sensors_active"):
-                self._set_text_if_changed(
-                    self.lbl_pctrl_pm_status,
-                    f"Status: {conn_cnt} Player{'s' if conn_cnt > 1 else ''} Ready — Click 'START PHONE CONTROLLER'",
-                )
-            elif conn_cnt > 0:
-                self._set_text_if_changed(
-                    self.lbl_pctrl_pm_status,
-                    "Status: Paired — Tap your phone screen to allow Motion Sensors",
-                )
-            else:
-                self._set_text_if_changed(
-                    self.lbl_pctrl_pm_status,
-                    "Status: Click '+ Add Player' to pair a phone",
                 )
 
         self._update_start_button_state()

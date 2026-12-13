@@ -9,7 +9,7 @@ Features a clean 4-slot player pill grid (P1..P4) where:
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QComboBox, QCheckBox, QFrame, QSizePolicy, QDialog
+    QComboBox, QFrame, QSizePolicy, QDialog
 )
 
 from ui.theme import PALETTE, is_dark_mode
@@ -40,11 +40,11 @@ class UIPhoneCtrlPageMixin:
         hdr_text_col = QVBoxLayout()
         hdr_text_col.setSpacing(2)
 
-        self.lbl_pctrl_title = QLabel("Phone Controller (1P–4P)", self.phone_ctrl_connected_card)
+        self.lbl_pctrl_title = QLabel("Phone Controller", self.phone_ctrl_connected_card)
         hdr_text_col.addWidget(self.lbl_pctrl_title)
 
         self.lbl_pctrl_sub = QLabel(
-            "Connect up to 4 iPhones or Android phones over Wi-Fi as independent PlayStation Move controllers.",
+            "Connect up to 4 phones over Wi-Fi to dance in Just Dance.",
             self.phone_ctrl_connected_card,
         )
         self.lbl_pctrl_sub.setWordWrap(True)
@@ -140,7 +140,7 @@ class UIPhoneCtrlPageMixin:
         warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_pctrl_warn_text = QLabel(
-            "Play safely: Hold your phone firmly in your right hand and keep clear space around you. Swipe the touchpad to navigate, hold the edge to scroll, or tap to select.",
+            "Play safely: Hold your phone firmly in your right hand and keep clear space around you while dancing.",
             self.pctrl_warn_box,
         )
         self.lbl_pctrl_warn_text.setWordWrap(True)
@@ -175,49 +175,6 @@ class UIPhoneCtrlPageMixin:
         sens_layout.addWidget(self.cb_pctrl_sens)
         pc_layout.addWidget(block_pctrl_sens)
 
-        # Just Dance Motion Link (PS Move ZCM2 Bridge)
-        self.pctrl_bridge_box = QFrame(self.phone_ctrl_connected_card)
-        self.pctrl_bridge_box.setObjectName("settingBlockPhoneCtrlBridge")
-        br_layout = QVBoxLayout(self.pctrl_bridge_box)
-        br_layout.setContentsMargins(14, 12, 14, 12)
-        br_layout.setSpacing(8)
-
-        self.lbl_pctrl_br_title = QLabel("Just Dance Motion Link", self.pctrl_bridge_box)
-        br_layout.addWidget(self.lbl_pctrl_br_title)
-
-        self.lbl_pctrl_br_desc = QLabel(
-            "Connects up to 4 phones directly to Legacy Lab & Legacy 2018 as independent PlayStation Move controllers with Auto Dance Lock and player color sync.",
-            self.pctrl_bridge_box,
-        )
-        self.lbl_pctrl_br_desc.setWordWrap(True)
-        br_layout.addWidget(self.lbl_pctrl_br_desc)
-
-        self.pctrl_status_box = QFrame(self.pctrl_bridge_box)
-        self.pctrl_status_box.setFixedHeight(32)
-        st_layout = QHBoxLayout(self.pctrl_status_box)
-        st_layout.setContentsMargins(8, 0, 8, 0)
-        st_layout.setSpacing(8)
-
-        self.lbl_pctrl_swatch = QLabel("", self.pctrl_status_box)
-        self.lbl_pctrl_swatch.setFixedSize(12, 12)
-        self.lbl_pctrl_swatch.setStyleSheet(
-            "background-color: #0070D1; border: 1px solid #CBD5E1; border-radius: 6px;"
-        )
-        st_layout.addWidget(self.lbl_pctrl_swatch)
-
-        self.lbl_pctrl_pm_status = QLabel("Status: Click '+ Add Player' to pair a phone", self.pctrl_status_box)
-        st_layout.addWidget(self.lbl_pctrl_pm_status, stretch=1)
-        br_layout.addWidget(self.pctrl_status_box)
-
-        self.chk_pctrl_sync_fb = QCheckBox(
-            "Sync Player Color Glow && Vibration Feedback to Phone Screen",
-            self.pctrl_bridge_box,
-        )
-        self.chk_pctrl_sync_fb.setChecked(bool(self.cfg.get("phone_ctrl_sync_feedback", True)))
-        self.chk_pctrl_sync_fb.stateChanged.connect(self._on_phone_ctrl_sync_fb_changed)
-        br_layout.addWidget(self.chk_pctrl_sync_fb)
-
-        pc_layout.addWidget(self.pctrl_bridge_box)
         layout.addWidget(self.phone_ctrl_connected_card)
         layout.addStretch()
 
@@ -482,35 +439,6 @@ class UIPhoneCtrlPageMixin:
             self.lbl_pctrl_warn_text.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
                 f"color: {'#FCD34D' if dark else '#92400E'}; background: transparent; border: none;"
-            )
-        if hasattr(self, "pctrl_bridge_box"):
-            self.pctrl_bridge_box.setStyleSheet(f"""
-                QFrame#settingBlockPhoneCtrlBridge {{
-                    background-color: {PALETTE["bg_card_subtle"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 12px;
-                }}
-            """)
-        if hasattr(self, "lbl_pctrl_br_title"):
-            self.lbl_pctrl_br_title.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "lbl_pctrl_br_desc"):
-            self.lbl_pctrl_br_desc.setStyleSheet(
-                f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
-            )
-        if hasattr(self, "pctrl_status_box"):
-            self.pctrl_status_box.setStyleSheet(f"""
-                QFrame {{
-                    background-color: {PALETTE["input_bg"]};
-                    border: 1px solid {PALETTE["border_subtle"]};
-                    border-radius: 6px;
-                    padding: 0px 8px;
-                }}
-            """)
-        if hasattr(self, "lbl_pctrl_pm_status"):
-            self.lbl_pctrl_pm_status.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_muted']}; background: transparent; border: none;"
             )
         if hasattr(self, "_refresh_phone_ctrl_firewall_button"):
             self._refresh_phone_ctrl_firewall_button()
