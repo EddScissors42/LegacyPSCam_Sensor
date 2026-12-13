@@ -72,6 +72,7 @@ def phone_imu_to_psmove_counts(
     accel_g: Tuple[float, float, float],
     gyro_rad_s: Tuple[float, float, float],
     sensitivity: float = 1.0,
+    tilt_pitch_rad: float = 0.0,
 ) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
     """
     Converts normalized upright-portrait smartphone IMU readings (G and rad/s) directly into
@@ -81,10 +82,21 @@ def phone_imu_to_psmove_counts(
       - +X: right across screen
       - +Y: up along top edge of phone (resting upright gravity = +1.0 G)
       - +Z: out of screen toward the dancer
+
+    When `tilt_pitch_rad` is non-zero (latched on Hold-T menu navigation when the user tilts
+    the phone face-up to read the screen), applies an exact proper 3D rotation (-tilt_pitch_rad
+    around +X, det = +1) so the user's comfortable holding angle aligns with the upright
+    PS Move ZCM2 reference (+Y = +1.0 G) while preserving all subsequent left/right/up/down flicks.
     """
     sens = max(0.25, min(2.5, float(sensitivity)))
     ax, ay, az = float(accel_g[0]), float(accel_g[1]), float(accel_g[2])
     gx, gy, gz = float(gyro_rad_s[0]) * sens, float(gyro_rad_s[1]) * sens, float(gyro_rad_s[2]) * sens
+
+    if abs(tilt_pitch_rad) > 1e-4:
+        c = math.cos(tilt_pitch_rad)
+        s = math.sin(tilt_pitch_rad)
+        ay, az = (ay * c + az * s), (-ay * s + az * c)
+        gy, gz = (gy * c + gz * s), (-gy * s + gz * c)
 
     # Apply sensitivity to dynamic linear acceleration while preserving 1G static gravity vector
     g_norm = math.sqrt(ax * ax + ay * ay + az * az)
@@ -205,6 +217,12 @@ class PhoneControllerServer:
         self._gyro_bias: List[float] = [0.0, 0.0, 0.0]
         self._gyro_bias_samples: List[Tuple[float, float, float]] = []
         self._gyro_bias_locked: bool = False
+
+        # Slow gravity baseline & Hold-T menu-navigation tilt anchor
+        self._grav_y_ema: float = 1.0
+        self._grav_z_ema: float = 0.0
+        self._trigger_held: bool = False
+        self._menu_tilt_pitch_rad: float = 0.0
 
         # PlayStation Move ZCM2 Shared Memory bridge (active during controller session)
         self._psmove_streaming: bool = False
@@ -346,8 +364,9 @@ class PhoneControllerServer:
                     recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
                     if connected or recently_active:
                         if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
+                            tilt_rad = self._menu_tilt_pitch_rad if self._trigger_held else 0.0
                             acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                                filt_accel, filt_gyro, sensitivity=sens
+                                filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
                             )
                             btn_mask = buttons_dict_to_psmove_mask(
                                 btns, trigger_analog=trig, include_menu_face_buttons=True
@@ -394,10 +413,15 @@ class PhoneControllerServer:
                 hz = 0.0
             else:
                 hz = self.measured_hz
+            recently_active = (self.last_packet_time > 0.0) and ((now - self.last_packet_time) <= 2.5)
+            ax, ay, az = self.latest_accel_g
+            tot_g = math.sqrt(ax * ax + ay * ay + az * az)
+            active_btns = [k for k, v in self.latest_buttons.items() if v]
             return {
                 "running": self.running,
                 "connected": self.is_client_connected,
                 "sensors_active": self.sensors_active,
+                "recently_active": recently_active,
                 "streaming": self._psmove_streaming,
                 "client_ip": self.client_ip,
                 "device_name": self.client_device_name,
@@ -405,6 +429,9 @@ class PhoneControllerServer:
                 "hz": round(float(hz), 1),
                 "battery": self.battery_pct,
                 "is_charging": self.is_charging,
+                "accel_g": (round(ax, 3), round(ay, 3), round(az, 3)),
+                "total_g": round(tot_g, 2),
+                "buttons": active_btns,
                 "url": self.get_url() if self.running else "",
                 "port": self.actual_port,
                 "tls": self._ssl_ctx is not None,
@@ -811,6 +838,29 @@ class PhoneControllerServer:
                 btns = self.latest_buttons
 
             trig = 255 if btns.get("r2") else 0
+            trig_held = bool(btns.get("r2"))
+
+            # Track slow gravity pitch baseline when NOT holding Trigger, and latch it on press
+            # so tilted screen-viewing angles normalize cleanly into upright PS Move Hold-T nav.
+            if not trig_held:
+                g_mag = math.sqrt(
+                    filt_accel[0] * filt_accel[0]
+                    + filt_accel[1] * filt_accel[1]
+                    + filt_accel[2] * filt_accel[2]
+                )
+                if 0.65 <= g_mag <= 1.35:
+                    self._grav_y_ema += 0.12 * (filt_accel[1] - self._grav_y_ema)
+                    self._grav_z_ema += 0.12 * (filt_accel[2] - self._grav_z_ema)
+                self._trigger_held = False
+                self._menu_tilt_pitch_rad = 0.0
+            elif not self._trigger_held:
+                self._trigger_held = True
+                if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
+                    pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
+                    self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                else:
+                    self._menu_tilt_pitch_rad = 0.0
+            tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
 
             with self._lock:
                 self.sensors_active = True
@@ -834,7 +884,7 @@ class PhoneControllerServer:
 
             if streaming and shm is not None:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                    filt_accel, filt_gyro, sensitivity=sens
+                    filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
                 )
                 # Phone Controller is virtual-only (never read natively by Legacy Lab's gamepad
                 # driver), so full face & menu buttons are safely enabled for both Legacy Lab & 2018!
@@ -859,6 +909,18 @@ class PhoneControllerServer:
                 return
             btns = {str(k): bool(v) for k, v in btns_raw.items()}
             trig = 255 if btns.get("r2") else 0
+            trig_held = bool(btns.get("r2"))
+            if not trig_held:
+                self._trigger_held = False
+                self._menu_tilt_pitch_rad = 0.0
+            elif not self._trigger_held:
+                self._trigger_held = True
+                if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
+                    pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
+                    self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                else:
+                    self._menu_tilt_pitch_rad = 0.0
+            tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
             with self._lock:
                 self.latest_buttons = dict(btns)
                 self.latest_trigger = trig
@@ -871,7 +933,7 @@ class PhoneControllerServer:
                 chg = self.is_charging
             if streaming and shm is not None:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                    filt_accel, filt_gyro, sensitivity=sens
+                    filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
                 )
                 btn_mask = buttons_dict_to_psmove_mask(
                     btns, trigger_analog=trig, include_menu_face_buttons=True

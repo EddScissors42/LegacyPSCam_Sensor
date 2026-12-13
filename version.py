@@ -1,4 +1,4 @@
-__version__ = "0.13.2"
+__version__ = "0.14.0"
 STAGE = "Alpha"
 VERSION_STRING = f"v{__version__} ({STAGE})"
 APP_NAME = "Legacy PSCam Sensor"

@@ -1253,19 +1253,23 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
                 psmove_connected = False
 
             samples_count += 1
+            active_btns = st.get("buttons", [])
+            btn_csv = "+".join(active_btns) if active_btns else ""
+            is_active_trk = bool((st["connected"] and st["sensors_active"]) or st.get("recently_active", False))
             try:
                 session_logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
                     source="phone_ctrl",
                     song_name=None,
                     coach_id=0,
-                    is_tracked=bool(st["connected"] and st["sensors_active"]),
+                    is_tracked=is_active_trk,
                     ax=ax,
                     ay=ay,
                     az=az,
                     speed_mps=0.0,
                     cam_fps=float(st["hz"]),
                     game_feedback="",
+                    controller_btn=btn_csv,
                 )
             except Exception:
                 pass

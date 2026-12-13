@@ -99,17 +99,24 @@ class UICameraHandlersMixin:
                 self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
                 self.btn_start.setToolTip("DualShock 4 not connected. Connect via USB cable or pair via Bluetooth.")
         elif mode == "phone_ctrl":
-            if hasattr(self, "btn_bottom_disconnect_phone"):
-                self.btn_bottom_disconnect_phone.setVisible(False)
+            try:
+                pctrl_connected = bool(self._get_phone_ctrl_server().get_status().get("connected", False))
+            except Exception:
+                pctrl_connected = False
             self.btn_start.setText("START PHONE CONTROLLER")
             self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(True)
+            self.btn_start.setVisible(pctrl_connected)
+            if hasattr(self, "btn_bottom_disconnect_phone"):
+                self.btn_bottom_disconnect_phone.setVisible(pctrl_connected)
             if ready:
                 self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.btn_start.setToolTip("Start wireless motion play with connected Phone Controller")
+            elif pctrl_connected:
+                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
+                self.btn_start.setToolTip("Tap 'Enable Motion Sensors' on your phone to start.")
             else:
                 self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("Scan the QR code and tap 'Enable Motion Sensors' on your phone to start.")
+                self.btn_start.setToolTip("Scan the QR code with your phone to connect.")
         elif mode == "pscam":
             if hasattr(self, "btn_bottom_disconnect_phone"):
                 self.btn_bottom_disconnect_phone.setVisible(False)

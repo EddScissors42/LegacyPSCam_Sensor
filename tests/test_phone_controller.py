@@ -37,6 +37,44 @@ class TestPhoneController(unittest.TestCase):
         self.assertEqual(gyro_hi[0], 32767)
         self.assertEqual(gyro_hi[1], -32767)
 
+    def test_hold_t_tilt_compensation_and_pointer_capture(self):
+        import math
+        from sensor.phone_controller import PhoneControllerServer, phone_imu_to_psmove_counts
+
+        # Phone held tilted 60 deg face-up while reading screen: gravity = (0, 0.5, 0.866)
+        pitch = math.radians(60.0)
+        acc_rot, _ = phone_imu_to_psmove_counts(
+            (0.0, math.cos(pitch), math.sin(pitch)),
+            (0.0, 0.0, 0.0),
+            sensitivity=1.0,
+            tilt_pitch_rad=pitch,
+        )
+        # Properly rotated back into upright PS Move ZCM2 reference (+Y ~ 4400, Z ~ 0)
+        self.assertAlmostEqual(acc_rot[1], 4400, delta=10)
+        self.assertAlmostEqual(acc_rot[2], 0, delta=10)
+
+        # Verify server latches gravity baseline on Hold-T press and resets on release
+        srv = PhoneControllerServer(port=0)
+        for _ in range(25):
+            srv._process_client_message({
+                "t": "imu", "ax": 0.0, "ay": 0.5, "az": 0.866,
+                "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"r2": False},
+            })
+        self.assertAlmostEqual(srv._menu_tilt_pitch_rad, 0.0)
+        srv._process_client_message({
+            "t": "imu", "ax": 0.0, "ay": 0.5, "az": 0.866,
+            "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"r2": True},
+        })
+        self.assertGreater(srv._menu_tilt_pitch_rad, math.radians(35.0))
+        srv._process_client_message({"t": "btn", "b": {"r2": False}})
+        self.assertAlmostEqual(srv._menu_tilt_pitch_rad, 0.0)
+
+        # Mobile WebApp must use setPointerCapture and NEVER pointerleave (which drops Hold-T on flick)
+        html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
+        html = html_path.read_text(encoding="utf-8")
+        self.assertIn("setPointerCapture", html)
+        self.assertNotIn("pointerleave", html)
+
     def test_phone_controller_server_https_webapp_and_psmove_shm_roundtrip(self):
         from sensor.phone_controller import PhoneControllerServer
         from sensor.psmove_shared_memory import (
@@ -131,6 +169,18 @@ class TestPhoneController(unittest.TestCase):
             self.assertEqual(win.cfg["camera_mode"], "phone_ctrl")
             self.assertEqual(win.btn_start.text(), "START PHONE CONTROLLER")
             self.assertEqual(win.stacked_view.currentIndex(), 3)
+
+            # Disconnected: ONLY QR/pairing view visible; settings, START, and DISCONNECT hidden (mirrors Phone Camera)
+            win._update_phone_ctrl_view_visibility(False)
+            self.assertFalse(win.phone_ctrl_disconnected_box.isHidden())
+            self.assertTrue(win.phone_ctrl_connected_card.isHidden())
+            self.assertTrue(win.btn_start.isHidden())
+            self.assertTrue(win.btn_bottom_disconnect_phone.isHidden())
+
+            # Connected: QR view disappears; settings card reveals
+            win._update_phone_ctrl_view_visibility(True)
+            self.assertTrue(win.phone_ctrl_disconnected_box.isHidden())
+            self.assertFalse(win.phone_ctrl_connected_card.isHidden())
         finally:
             win.close()
             app.processEvents()
