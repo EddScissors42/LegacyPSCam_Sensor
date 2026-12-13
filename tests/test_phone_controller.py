@@ -156,37 +156,56 @@ class TestPhoneController(unittest.TestCase):
         self.assertTrue(emu._is_ds4_mode(), "phone_ctrl must activate LegacyMove PS Move ZCM2 injection")
 
     def test_qt_gui_fifth_sidebar_tab_phone_controller(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from sensor.config_manager import DEFAULT_CONFIG
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui.gui_qt import LegacySensorQtGUI
 
-        app = QApplication.instance() or QApplication([])
-        win = LegacySensorQtGUI(auto_discover=False)
-        try:
-            self.assertTrue(hasattr(win, "card_phone_ctrl"))
-            self.assertTrue(hasattr(win, "page_phone_ctrl"))
-            self.assertTrue(hasattr(win, "lbl_pctrl_qr"))
-            self.assertTrue(hasattr(win, "cb_pctrl_sens"))
+        prev_appdata = os.environ.get("APPDATA")
+        with tempfile.TemporaryDirectory(prefix="legacy_pctrl_qt_") as tmp_appdata:
+            os.environ["APPDATA"] = tmp_appdata
+            app_dir = Path(tmp_appdata) / "LegacyPSCam_Sensor"
+            app_dir.mkdir(parents=True, exist_ok=True)
+            seed_cfg = dict(DEFAULT_CONFIG)
+            seed_cfg["phone_cam_port"] = 0
+            seed_cfg["phone_ctrl_port"] = 0
+            (app_dir / "config.json").write_text(json.dumps(seed_cfg), encoding="utf-8")
 
-            win._set_mode("phone_ctrl", animate=False, persist=False)
-            self.assertEqual(win.cfg["camera_mode"], "phone_ctrl")
-            self.assertEqual(win.btn_start.text(), "START PHONE CONTROLLER")
-            self.assertEqual(win.stacked_view.currentIndex(), 3)
+            app = QApplication.instance() or QApplication([])
+            win = LegacySensorQtGUI(auto_discover=False)
+            try:
+                self.assertTrue(hasattr(win, "card_phone_ctrl"))
+                self.assertTrue(hasattr(win, "page_phone_ctrl"))
+                self.assertTrue(hasattr(win, "lbl_pctrl_qr"))
+                self.assertTrue(hasattr(win, "cb_pctrl_sens"))
 
-            # Disconnected: ONLY QR/pairing view visible; settings, START, and DISCONNECT hidden (mirrors Phone Camera)
-            win._update_phone_ctrl_view_visibility(False)
-            self.assertFalse(win.phone_ctrl_disconnected_box.isHidden())
-            self.assertTrue(win.phone_ctrl_connected_card.isHidden())
-            self.assertTrue(win.btn_start.isHidden())
-            self.assertTrue(win.btn_bottom_disconnect_phone.isHidden())
+                win._set_mode("phone_ctrl", animate=False, persist=False)
+                self.assertEqual(win.cfg["camera_mode"], "phone_ctrl")
+                self.assertEqual(win.btn_start.text(), "START PHONE CONTROLLER")
+                self.assertEqual(win.stacked_view.currentIndex(), 3)
 
-            # Connected: QR view disappears; settings card reveals
-            win._update_phone_ctrl_view_visibility(True)
-            self.assertTrue(win.phone_ctrl_disconnected_box.isHidden())
-            self.assertFalse(win.phone_ctrl_connected_card.isHidden())
-        finally:
-            win.close()
-            app.processEvents()
+                # Disconnected: ONLY QR/pairing view visible; settings, START, and DISCONNECT hidden (mirrors Phone Camera)
+                win._update_phone_ctrl_view_visibility(False)
+                self.assertFalse(win.phone_ctrl_disconnected_box.isHidden())
+                self.assertTrue(win.phone_ctrl_connected_card.isHidden())
+                self.assertTrue(win.btn_start.isHidden())
+                self.assertTrue(win.btn_bottom_disconnect_phone.isHidden())
+
+                # Connected: QR view disappears; settings card reveals
+                win._update_phone_ctrl_view_visibility(True)
+                self.assertTrue(win.phone_ctrl_disconnected_box.isHidden())
+                self.assertFalse(win.phone_ctrl_connected_card.isHidden())
+            finally:
+                win.controller.cleanup()
+                win.close()
+                app.processEvents()
+                if prev_appdata is None:
+                    os.environ.pop("APPDATA", None)
+                else:
+                    os.environ["APPDATA"] = prev_appdata
 
 
 if __name__ == "__main__":

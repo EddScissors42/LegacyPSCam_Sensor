@@ -272,7 +272,7 @@ class TestAutoUpdater(unittest.TestCase):
         from sensor.update_checker import ALLOWED_DOWNLOAD_URL_PREFIX, ALLOWED_RELEASE_URL_PREFIX, UpdateInfo
         from ui.update_dialog import UpdateDialog
 
-        app = QApplication.instance() or QApplication([])
+        _ = QApplication.instance() or QApplication([])
         info = UpdateInfo(
             available=True,
             latest_version="1.0.0",

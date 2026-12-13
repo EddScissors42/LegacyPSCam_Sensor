@@ -23,7 +23,6 @@ from .camera_win32 import (
 )
 from .framebus_reader import FrameBusReader
 from .ps4_backend import (
-    PS4CameraBackend,
     PS4UsbDevice,
     PS4FirmwareManager,
     PS4DriverInstaller,

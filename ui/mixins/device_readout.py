@@ -134,7 +134,6 @@ class UIDeviceReadoutMixin:
             ctrl_name = st.get("controller_name", "DualShock 4")
             conn_type = st.get("connection_type", "Connected")
             charging_str = st.get("charging_str", "")
-            rate = st.get("sample_rate_hz", 0.0)
             batt = st.get("battery_pct", 0)
 
             if st.get("imu_frozen", False):

@@ -20,27 +20,24 @@ if str(BASE_DIR) not in sys.path:
 
 from sensor.config_manager import (
     ConfigManager, DEFAULT_CONFIG, parse_preset, PRESETS_PSCAM, PRESETS_WEBCAM,
-    get_app_data_dir, get_config_path, get_logs_dir, is_portable_mode
+    get_app_data_dir, get_config_path, get_logs_dir
 )
 from sensor.kinect_shared_memory import (
     KinectSharedMemory, SHARED_NAME, SHARED_SIZE, HEADER_FMT, JOINT_FMT, MAGIC, NEUTRAL_POSE,
     KinectMultiPoseSharedMemory, MULTI_SHARED_NAME, MULTI_SHARED_SIZE, MULTI_MAGIC, MULTI_VERSION,
     KinectImageSharedMemory, IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE, IMAGE_MAGIC, IMAGE_HEADER_FMT,
     MULTI_IMAGE_SHARED_NAME, MULTI_IMAGE_MAGIC, MULTI_IMAGE_VERSION,
-    IMAGE_W, IMAGE_H, MASK_W, MASK_H,
     KinectCoachXSharedMemory, COACHX_SHARED_NAME, COACHX_SHARED_SIZE, COACHX_MAGIC, COACHX_HEADER_FMT,
     KinectBridge
 )
 from skalitz.engine.tracker import (
     PoseTracker, HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
-    CameraSpaceXTracker, apply_camera_space_translation, apply_slot_snap,
-    avg, lerp
+    CameraSpaceXTracker, apply_camera_space_translation, apply_slot_snap
 )
 from sensor.camera_manager import CameraManager, FrameBusReader
 from skalitz.overlay import TrackingOverlay
 from sensor.psmove_shared_memory import (
     PSMoveSharedMemory,
-    PSMOVE_SHARED_SIZE,
     PSMOVE_MAGIC,
     PSMOVE_ACCEL_COUNTS_PER_G,
     PSMOVE_GYRO_COUNTS_PER_RAD_S,
@@ -54,7 +51,7 @@ from sensor.psmove_shared_memory import (
     encode_zcm2_input_report,
     encode_psmove_battery,
 )
-from sensor.session_logger import SessionLogger, get_session_logger, TELEMETRY_CSV_HEADER
+from sensor.session_logger import SessionLogger, TELEMETRY_CSV_HEADER
 
 def test_config():
     print("[TEST] ConfigManager & AppData Storage...")
@@ -99,12 +96,26 @@ def test_config():
 
 def test_shared_memory():
     print("[TEST] KinectSharedMemory...")
-    ksm = KinectSharedMemory()
+    # Verify immutable production shared-memory contract names without overwriting a live game session
+    assert SHARED_NAME == r"Local\LegacyWebcamKinectPose"
+    assert MULTI_SHARED_NAME == r"Local\LegacyWebcamKinectPoseV2"
+    assert IMAGE_SHARED_NAME == r"Local\LegacyWebcamKinectImage"
+    assert MULTI_IMAGE_SHARED_NAME == r"Local\LegacyWebcamKinectImageV2"
+    assert COACHX_SHARED_NAME == r"Local\LegacyWebcamKinectCoachX"
+
+    pid = os.getpid()
+    pose_tag = rf"Local\TestSuitePose_{pid}"
+    multi_pose_tag = rf"Local\TestSuitePoseV2_{pid}"
+    img_tag = rf"Local\TestSuiteImg_{pid}"
+    img_tag_v2 = f"{img_tag}V2"
+    cx_tag = rf"Local\TestSuiteCoachX_{pid}"
+
+    ksm = KinectSharedMemory(tagname=pose_tag)
     assert ksm.is_connected
     assert ksm.write_pose(NEUTRAL_POSE, tracked=True)
 
     # Read directly from shared memory to verify binary compatibility
-    mm = mmap.mmap(-1, SHARED_SIZE, tagname=SHARED_NAME)
+    mm = mmap.mmap(-1, SHARED_SIZE, tagname=pose_tag)
     mm.seek(0)
     magic, ver, seq, tracked, ts = struct.unpack(HEADER_FMT, mm.read(24))
     assert magic == MAGIC, f"Expected magic {MAGIC:#x}, got {magic:#x}"
@@ -130,12 +141,12 @@ def test_shared_memory():
     ksm.close()
     print("  -> KinectSharedMemory (Pose JDP1) PASSED")
 
-    # Test Multi-Pose Bridge (664 bytes, JDP2 - Primary channel for Kinect10.dll)
-    kmpsm = KinectMultiPoseSharedMemory()
+    # Test Multi-Pose Bridge (664 bytes, JDP2)
+    kmpsm = KinectMultiPoseSharedMemory(tagname=multi_pose_tag)
     assert kmpsm.is_connected
     assert kmpsm.write_poses(NEUTRAL_POSE, tracked=True)
 
-    mm_p2 = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=MULTI_SHARED_NAME)
+    mm_p2 = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=multi_pose_tag)
     mm_p2.seek(0)
     magic_p2, ver_p2, seq_p2, mask_p2, ts_p2 = struct.unpack(HEADER_FMT, mm_p2.read(24))
     assert magic_p2 == MULTI_MAGIC, f"Expected JDP2 magic {MULTI_MAGIC:#x}, got {magic_p2:#x}"
@@ -158,7 +169,7 @@ def test_shared_memory():
     print("  -> KinectMultiPoseSharedMemory (Pose JDP2 664-byte contract) PASSED")
 
     # Test Image & Segmentation Mask Bridge (1,305,632 bytes, JMI1 & JMI2)
-    kism = KinectImageSharedMemory()
+    kism = KinectImageSharedMemory(tagname=img_tag)
     assert kism.is_connected
     dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
     dummy_mask = np.zeros((480, 640), dtype=np.uint8)
@@ -166,7 +177,7 @@ def test_shared_memory():
     assert kism.write_image_and_mask(dummy_frame, dummy_mask, tracked=True)
 
     # 1. Read JMI1 directly from shared memory to verify binary compatibility
-    mm_img = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=IMAGE_SHARED_NAME)
+    mm_img = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=img_tag)
     mm_img.seek(0)
     magic_i, ver_i, seq_i, tracked_i, w_i, h_i, ts_i = struct.unpack(IMAGE_HEADER_FMT, mm_img.read(32))
     assert magic_i == IMAGE_MAGIC, f"Expected image magic {IMAGE_MAGIC:#x}, got {magic_i:#x}"
@@ -176,14 +187,14 @@ def test_shared_memory():
     assert h_i == 480
     assert seq_i % 2 == 0
     assert ts_i > 0
-    # Verify JMI1 mask format: player pixels must be >= 64 (0x40 in Kinect10.dll) -> 255
+    # Verify JMI1 mask format: player pixels must be >= 64 -> 255
     mm_img.seek(32 + 640 * 480 * 4)
     v1_mask_bytes = mm_img.read(320 * 240)
     v1_mask_arr = np.frombuffer(v1_mask_bytes, dtype=np.uint8).reshape((240, 320))
-    assert np.any(v1_mask_arr >= 64), "JMI1 mask must have values >= 64 (255) for Kinect10.dll!"
+    assert np.any(v1_mask_arr >= 64), "JMI1 mask must have values >= 64 (255)!"
 
     # 2. Read JMI2 directly from shared memory to verify multi-image compatibility
-    mm_img_v2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=MULTI_IMAGE_SHARED_NAME)
+    mm_img_v2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=img_tag_v2)
     mm_img_v2.seek(0)
     magic_i2, ver_i2, seq_i2, tracked_i2, w_i2, h_i2, ts_i2 = struct.unpack(IMAGE_HEADER_FMT, mm_img_v2.read(32))
     assert magic_i2 == MULTI_IMAGE_MAGIC, f"Expected image magic {MULTI_IMAGE_MAGIC:#x}, got {magic_i2:#x}"
@@ -206,7 +217,7 @@ def test_shared_memory():
     kism.close()
 
     # Verify custom tagname isolation (never silently overwrites production buffer)
-    custom_tag = f"Local\\LegacyTestImg_{os.getpid()}"
+    custom_tag = f"Local\\LegacyTestImg_{pid}"
     kism_custom = KinectImageSharedMemory(tagname=custom_tag)
     try:
         assert kism_custom.is_connected
@@ -225,10 +236,10 @@ def test_shared_memory():
     print("  -> KinectImageSharedMemory (Image/Mask JMI1 & JMI2 + Custom Tagname) PASSED")
 
     # Test CoachX Bridge (28 bytes, JXC1)
-    kcx = KinectCoachXSharedMemory()
+    kcx = KinectCoachXSharedMemory(tagname=cx_tag)
     assert kcx.is_connected
     assert COACHX_SHARED_SIZE == 28, f"Expected CoachX size 28 bytes, got {COACHX_SHARED_SIZE}"
-    mm_cx = mmap.mmap(-1, COACHX_SHARED_SIZE, tagname=COACHX_SHARED_NAME)
+    mm_cx = mmap.mmap(-1, COACHX_SHARED_SIZE, tagname=cx_tag)
     magic_cx, ver_cx, seq_cx, en_cx, coach_x, ts_cx = struct.unpack(COACHX_HEADER_FMT, mm_cx.read(28))
     assert magic_cx == COACHX_MAGIC
     assert ver_cx == 1
@@ -241,23 +252,27 @@ def test_shared_memory():
 
     # Test Unified Bridge (full-frame 640x480 BGRA + full-height 320x240 player mask without letterbox crops)
     bridge = KinectBridge()
-    assert bridge.is_connected
-    assert bridge.write(NEUTRAL_POSE, dummy_frame, dummy_mask, tracked=True)
+    try:
+        assert bridge.is_connected
+        assert bridge.write(NEUTRAL_POSE, dummy_frame, dummy_mask, tracked=True)
 
-    wide_frame = np.full((800, 1280, 3), 180, dtype=np.uint8)
-    wide_mask = np.full((240, 320), 255, dtype=np.uint8)
-    assert bridge.write(NEUTRAL_POSE, wide_frame, wide_mask, tracked=True)
-    mm_wide = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=IMAGE_SHARED_NAME)
-    mm_wide.seek(32)
-    bgra_wide = np.frombuffer(mm_wide.read(640 * 480 * 4), dtype=np.uint8).reshape((480, 640, 4))
-    mask_wide = np.frombuffer(mm_wide.read(320 * 240), dtype=np.uint8).reshape((240, 320))
-    mm_wide.close()
-    # Must fill full 640x480 / 320x240 canvas (no artificial black letterbox cuts at top/bottom)
-    assert int(bgra_wide[10, 320, 0]) == 180 and int(bgra_wide[470, 320, 0]) == 180
-    assert int(mask_wide[10, 160]) == 255 and int(mask_wide[230, 160]) == 255
+        wide_frame = np.full((800, 1280, 3), 180, dtype=np.uint8)
+        wide_mask = np.full((240, 320), 255, dtype=np.uint8)
+        assert bridge.write(NEUTRAL_POSE, wide_frame, wide_mask, tracked=True)
+        mm_wide = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=IMAGE_SHARED_NAME)
+        try:
+            mm_wide.seek(32)
+            bgra_wide = np.frombuffer(mm_wide.read(640 * 480 * 4), dtype=np.uint8).reshape((480, 640, 4))
+            mask_wide = np.frombuffer(mm_wide.read(320 * 240), dtype=np.uint8).reshape((240, 320))
+        finally:
+            mm_wide.close()
+        # Must fill full 640x480 / 320x240 canvas (no artificial black letterbox cuts at top/bottom)
+        assert int(bgra_wide[10, 320, 0]) == 180 and int(bgra_wide[470, 320, 0]) == 180
+        assert int(mask_wide[10, 160]) == 255 and int(mask_wide[230, 160]) == 255
 
-    assert bridge.write_empty()
-    bridge.close()
+        assert bridge.write_empty()
+    finally:
+        bridge.close()
     print("  -> KinectBridge (Unified IPC & Full-Frame Silhouette Mapping) PASSED")
 
     # Verify unified Legacy20.dll (32-bit PE32) + Legacy20_x64.dll (64-bit PE32+) binaries & exports,
@@ -852,114 +867,116 @@ def test_project_structure():
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         win = ui.LegacySensorQtGUI(auto_discover=False)
-        assert win.windowTitle() == version.WINDOW_TITLE
-        assert not win.pix_ps_act.isNull(), "PS Camera icon pixmap must not be null"
-        assert not win.pix_web_act.isNull(), "Webcam icon pixmap must not be null"
-        assert not win.pix_phone_act.isNull(), "Phone Camera icon pixmap must not be null"
-        assert not win.pix_phone_inact.isNull(), "Phone Camera inactive icon pixmap must not be null"
-        assert hasattr(win, "card_phone_cam"), "Phone Camera sidebar card must exist"
-        assert not win.pix_gear_act.isNull(), "Settings icon pixmap must not be null"
-        assert not win.pix_slid_act.isNull(), "Sliders icon pixmap must not be null"
-        assert not win.pix_slid_disabled.isNull(), "Disabled sliders icon pixmap must not be null"
-        assert not win.pix_lab_act.isNull(), "Lab icon pixmap must not be null"
-        assert win.pix_gear_act.devicePixelRatio() >= 2.0, "Icons must have High-DPI supersampling"
-        assert "performance" in win.mode_pixmaps and not win.mode_pixmaps["performance"][0].isNull(), "Mode icon performance must not be null"
-        assert "balanced" in win.mode_pixmaps and not win.mode_pixmaps["balanced"][0].isNull(), "Mode icon balanced must not be null"
-        assert "high" in win.mode_pixmaps and not win.mode_pixmaps["high"][0].isNull(), "Mode icon high must not be null"
-        assert "custom" in win.mode_pixmaps and not win.mode_pixmaps["custom"][0].isNull(), "Mode icon custom must not be null"
-        assert "stable" not in win.calib_cards and set(win.calib_cards.keys()) == {"performance", "balanced", "high", "custom"}, "Performance, Balanced, High and Custom cards must exist"
-        assert not hasattr(win, "cb_ai_model"), "cb_ai_model must be removed (Full AI only)"
-        assert hasattr(win, "cb_infer_quality") and hasattr(win, "cb_silhouette_mode") and hasattr(win, "cb_player_lock"), "All 3 manual tracking option comboboxes must exist"
-        assert not win.pix_status_err.isNull(), "Status X icon pixmap must not be null"
-        assert not win.pix_reload_act.isNull(), "Reload SVG icon pixmap must not be null"
-        assert not win.btn_refresh.icon().isNull(), "Webcam reload button must use reload.svg icon"
-        assert not win.btn_refresh_phone_qr.icon().isNull(), "Phone QR reload button must use reload.svg icon"
-        assert not win.btn_refresh_ds4_icon.icon().isNull(), "DS4 reload button must use reload.svg icon"
-        assert "border: 1px solid #D2D2D7" in win.styleSheet(), "Dropdown menus must have crisp visible thin border"
-        assert win.font_title == "Kanit", f"Expected Kanit title font, got {win.font_title}"
-        assert win.font_heading == "National Park", f"Expected National Park heading font, got {win.font_heading}"
-        assert win.font_body == "Inter Tight", f"Expected Inter Tight body font, got {win.font_body}"
+        try:
+            assert win.windowTitle() == version.WINDOW_TITLE
+            assert not win.pix_ps_act.isNull(), "PS Camera icon pixmap must not be null"
+            assert not win.pix_web_act.isNull(), "Webcam icon pixmap must not be null"
+            assert not win.pix_phone_act.isNull(), "Phone Camera icon pixmap must not be null"
+            assert not win.pix_phone_inact.isNull(), "Phone Camera inactive icon pixmap must not be null"
+            assert hasattr(win, "card_phone_cam"), "Phone Camera sidebar card must exist"
+            assert not win.pix_gear_act.isNull(), "Settings icon pixmap must not be null"
+            assert not win.pix_slid_act.isNull(), "Sliders icon pixmap must not be null"
+            assert not win.pix_slid_disabled.isNull(), "Disabled sliders icon pixmap must not be null"
+            assert not win.pix_lab_act.isNull(), "Lab icon pixmap must not be null"
+            assert win.pix_gear_act.devicePixelRatio() >= 2.0, "Icons must have High-DPI supersampling"
+            assert "performance" in win.mode_pixmaps and not win.mode_pixmaps["performance"][0].isNull(), "Mode icon performance must not be null"
+            assert "balanced" in win.mode_pixmaps and not win.mode_pixmaps["balanced"][0].isNull(), "Mode icon balanced must not be null"
+            assert "high" in win.mode_pixmaps and not win.mode_pixmaps["high"][0].isNull(), "Mode icon high must not be null"
+            assert "custom" in win.mode_pixmaps and not win.mode_pixmaps["custom"][0].isNull(), "Mode icon custom must not be null"
+            assert "stable" not in win.calib_cards and set(win.calib_cards.keys()) == {"performance", "balanced", "high", "custom"}, "Performance, Balanced, High and Custom cards must exist"
+            assert not hasattr(win, "cb_ai_model"), "cb_ai_model must be removed (Full AI only)"
+            assert hasattr(win, "cb_infer_quality") and hasattr(win, "cb_silhouette_mode") and hasattr(win, "cb_player_lock"), "All 3 manual tracking option comboboxes must exist"
+            assert not win.pix_status_err.isNull(), "Status X icon pixmap must not be null"
+            assert not win.pix_reload_act.isNull(), "Reload SVG icon pixmap must not be null"
+            assert not win.btn_refresh.icon().isNull(), "Webcam reload button must use reload.svg icon"
+            assert not win.btn_refresh_phone_qr.icon().isNull(), "Phone QR reload button must use reload.svg icon"
+            assert not win.btn_refresh_ds4_icon.icon().isNull(), "DS4 reload button must use reload.svg icon"
+            assert "border: 1px solid #D2D2D7" in win.styleSheet(), "Dropdown menus must have crisp visible thin border"
+            assert win.font_title == "Kanit", f"Expected Kanit title font, got {win.font_title}"
+            assert win.font_heading == "National Park", f"Expected National Park heading font, got {win.font_heading}"
+            assert win.font_body == "Inter Tight", f"Expected Inter Tight body font, got {win.font_body}"
 
-        # Verification of Experimental relocation (sidebar button + full-window root_stack page) & Dark Mode
-        assert not hasattr(win, "btn_tab_exp"), "Experimental top tab must be removed from all devices"
-        assert not hasattr(win, "page_exp"), "Legacy stacked Experimental tab page must be removed"
-        assert not hasattr(win, "auto_frame_box"), "Auto-Frame PTZ UI box must be removed"
-        assert not hasattr(win, "chk_face"), "Auto-Frame PTZ checkbox must be removed"
-        assert hasattr(win, "btn_experimental"), "Sidebar Experimental button must exist above Open Logs Folder"
-        assert hasattr(win, "experimental_page"), "Full-window ExperimentalPage must exist in root_stack"
-        assert win.root_stack.count() == 3, "root_stack must hold main_shell, credits_page, and experimental_page"
-        assert win.experimental_page.btn_back.text() == "<", "ExperimentalPage must have '<' back button"
-        assert hasattr(win.experimental_page, "chk_dark_mode"), "ExperimentalPage must expose Dark Mode toggle"
-        assert not hasattr(win, "chk_vphone_enabled"), "Virtual Phone toggle must be removed from UI"
-        assert not hasattr(win, "vphone_box"), "Virtual Phone box must be removed from UI"
-        assert not hasattr(win, "benchmark_box"), "Legacy Benchmark box must be removed from UI"
-        assert not hasattr(win, "stereo_box"), "Stereo Vision feature box must be removed from UI"
-        assert not hasattr(win, "chk_stereo"), "Stereo Vision toggle checkbox must be removed from UI"
-        assert win.cfg.get("stereo_mode") == "sparse_metric", "Stereo Vision must be enabled by default (sparse_metric)"
-        assert hasattr(win, "btn_logs_folder"), "Open Logs Folder button must exist in sidebar"
-        assert win.btn_logs_folder.text() == "Open Logs Folder"
-        assert not hasattr(win, "block_ps_eye"), "Camera eye sensor block must be removed from UI (Right Eye default)"
-        assert not hasattr(win, "cb_ps4_eye"), "PS4 eye selector combo must be removed from UI"
-        assert hasattr(win, "model_dl_box") and not win.model_dl_box.isVisible(), "Model download banner must exist and start hidden"
-        import assets as _assets_mod
-        assert _assets_mod.ICON_APP_ICO_PATH is not None and _assets_mod.ICON_APP_ICO_PATH.exists(), "Bundled app_icon.ico must exist"
-        assert _assets_mod.SPLASH_IMAGE_PATH is not None and _assets_mod.SPLASH_IMAGE_PATH.exists(), "Bundled splash.png must exist"
-        assert hasattr(win, "cb_res") and hasattr(win, "cb_fps"), "Split resolution and FPS combos must exist in webcam card"
-        assert hasattr(win, "btn_refresh"), "Refresh button in device card must exist"
+            # Verification of Experimental relocation (sidebar button + full-window root_stack page) & Dark Mode
+            assert not hasattr(win, "btn_tab_exp"), "Experimental top tab must be removed from all devices"
+            assert not hasattr(win, "page_exp"), "Legacy stacked Experimental tab page must be removed"
+            assert not hasattr(win, "auto_frame_box"), "Auto-Frame PTZ UI box must be removed"
+            assert not hasattr(win, "chk_face"), "Auto-Frame PTZ checkbox must be removed"
+            assert hasattr(win, "btn_experimental"), "Sidebar Experimental button must exist above Open Logs Folder"
+            assert hasattr(win, "experimental_page"), "Full-window ExperimentalPage must exist in root_stack"
+            assert win.root_stack.count() == 3, "root_stack must hold main_shell, credits_page, and experimental_page"
+            assert win.experimental_page.btn_back.text() == "<", "ExperimentalPage must have '<' back button"
+            assert hasattr(win.experimental_page, "chk_dark_mode"), "ExperimentalPage must expose Dark Mode toggle"
+            assert not hasattr(win, "chk_vphone_enabled"), "Virtual Phone toggle must be removed from UI"
+            assert not hasattr(win, "vphone_box"), "Virtual Phone box must be removed from UI"
+            assert not hasattr(win, "benchmark_box"), "Legacy Benchmark box must be removed from UI"
+            assert not hasattr(win, "stereo_box"), "Stereo Vision feature box must be removed from UI"
+            assert not hasattr(win, "chk_stereo"), "Stereo Vision toggle checkbox must be removed from UI"
+            assert win.cfg.get("stereo_mode") == "sparse_metric", "Stereo Vision must be enabled by default (sparse_metric)"
+            assert hasattr(win, "btn_logs_folder"), "Open Logs Folder button must exist in sidebar"
+            assert win.btn_logs_folder.text() == "Open Logs Folder"
+            assert not hasattr(win, "block_ps_eye"), "Camera eye sensor block must be removed from UI (Right Eye default)"
+            assert not hasattr(win, "cb_ps4_eye"), "PS4 eye selector combo must be removed from UI"
+            assert hasattr(win, "model_dl_box") and not win.model_dl_box.isVisible(), "Model download banner must exist and start hidden"
+            import assets as _assets_mod
+            assert _assets_mod.ICON_APP_ICO_PATH is not None and _assets_mod.ICON_APP_ICO_PATH.exists(), "Bundled app_icon.ico must exist"
+            assert _assets_mod.SPLASH_IMAGE_PATH is not None and _assets_mod.SPLASH_IMAGE_PATH.exists(), "Bundled splash.png must exist"
+            assert hasattr(win, "cb_res") and hasattr(win, "cb_fps"), "Split resolution and FPS combos must exist in webcam card"
+            assert hasattr(win, "btn_refresh"), "Refresh button in device card must exist"
 
-        # Verify live Dark Mode toggle & clean restoration to Light Mode
-        prev_dark = bool(win.cfg.get("dark_mode", False))
-        win._apply_theme(True)
-        assert ui.is_dark_mode() is True
-        assert ui.PALETTE["bg_window"] == ui.PALETTE_DARK["bg_window"]
-        assert ui.PALETTE_DARK["bg_window"] in win.styleSheet()
-        win._apply_theme(False)
-        assert ui.is_dark_mode() is False
-        assert ui.PALETTE["bg_window"] == ui.PALETTE_LIGHT["bg_window"]
-        if prev_dark:
+            # Verify live Dark Mode toggle & clean restoration to Light Mode
+            prev_dark = bool(win.cfg.get("dark_mode", False))
             win._apply_theme(True)
+            assert ui.is_dark_mode() is True
+            assert ui.PALETTE["bg_window"] == ui.PALETTE_DARK["bg_window"]
+            assert ui.PALETTE_DARK["bg_window"] in win.styleSheet()
+            win._apply_theme(False)
+            assert ui.is_dark_mode() is False
+            assert ui.PALETTE["bg_window"] == ui.PALETTE_LIGHT["bg_window"]
+            if prev_dark:
+                win._apply_theme(True)
 
-        # Verify DualShock 4 & PlayStation Move Emulator UI controls and tab switching
-        assert hasattr(win, "card_ds4"), "DualShock 4 sidebar card must exist"
-        assert hasattr(win, "btn_tab_controller"), "Controller Settings tab button must exist"
-        assert hasattr(win, "page_ds4"), "DualShock 4 page widget must exist"
-        assert hasattr(win, "btn_ds4_rumble"), "Test rumble button must exist in DS4 view"
-        assert hasattr(win, "btn_ds4_reconnect"), "Reconnect button must exist in DS4 view"
-        assert hasattr(win, "chk_ds4_permissive"), "Permissive mode checkbox must exist in DS4 settings"
-        assert hasattr(win, "psmove_bridge_box"), "PlayStation Move Emulator card must exist in Controller Settings"
-        assert hasattr(win, "lbl_ds4_pm_status"), "PlayStation Move Emulator status label must exist"
-        assert hasattr(win, "lbl_psmove_swatch"), "PlayStation Move sphere swatch must exist"
-        assert hasattr(win, "chk_ds4_sync_lightbar"), "Light Bar sync checkbox must exist"
-        assert not hasattr(win, "scoring_bridge_box"), "Legacy Virtual Phone Scoring Bridge must be removed"
+            # Verify DualShock 4 & PlayStation Move Emulator UI controls and tab switching
+            assert hasattr(win, "card_ds4"), "DualShock 4 sidebar card must exist"
+            assert hasattr(win, "btn_tab_controller"), "Controller Settings tab button must exist"
+            assert hasattr(win, "page_ds4"), "DualShock 4 page widget must exist"
+            assert hasattr(win, "btn_ds4_rumble"), "Test rumble button must exist in DS4 view"
+            assert hasattr(win, "btn_ds4_reconnect"), "Reconnect button must exist in DS4 view"
+            assert hasattr(win, "chk_ds4_permissive"), "Permissive mode checkbox must exist in DS4 settings"
+            assert hasattr(win, "psmove_bridge_box"), "PlayStation Move Emulator card must exist in Controller Settings"
+            assert hasattr(win, "lbl_ds4_pm_status"), "PlayStation Move Emulator status label must exist"
+            assert hasattr(win, "lbl_psmove_swatch"), "PlayStation Move sphere swatch must exist"
+            assert hasattr(win, "chk_ds4_sync_lightbar"), "Light Bar sync checkbox must exist"
+            assert not hasattr(win, "scoring_bridge_box"), "Legacy Virtual Phone Scoring Bridge must be removed"
 
-        win._set_mode("ds4")
-        assert win.active_tab == "controller", "Should switch to controller settings tab on ds4 mode"
-        assert not win.btn_tab_controller.isHidden(), "Controller settings tab must be visible in ds4 mode"
-        assert not hasattr(win, "emulate_kinect_box"), "Emulate Kinect box must be removed from Experimental UI"
-        assert not hasattr(win, "chk_emulate_kinect"), "Emulate Kinect checkbox must be removed from Experimental UI"
-        assert not hasattr(win, "lbl_emulate_tip"), "Sidebar Emulate Kinect reminder must be removed"
+            win._set_mode("ds4")
+            assert win.active_tab == "controller", "Should switch to controller settings tab on ds4 mode"
+            assert not win.btn_tab_controller.isHidden(), "Controller settings tab must be visible in ds4 mode"
+            assert not hasattr(win, "emulate_kinect_box"), "Emulate Kinect box must be removed from Experimental UI"
+            assert not hasattr(win, "chk_emulate_kinect"), "Emulate Kinect checkbox must be removed from Experimental UI"
+            assert not hasattr(win, "lbl_emulate_tip"), "Sidebar Emulate Kinect reminder must be removed"
 
-        # Verify Emulate Kinect + PS Move daemon stays active in both camera and DS4 modes
-        assert win.cfg.get("emulate_kinect_enabled") is True, "Emulate Kinect must always be enabled"
-        assert win.kinect_emulator.enabled is True and win.kinect_emulator._running is True, "KinectEmulatorDaemon must always be running"
-        win._set_mode("ds4")
-        assert win.kinect_emulator._running is True, "KinectEmulatorDaemon must stay active in ds4 mode"
+            # Verify Emulate Kinect + PS Move daemon stays active in both camera and DS4 modes
+            assert win.cfg.get("emulate_kinect_enabled") is True, "Emulate Kinect must always be enabled"
+            assert win.kinect_emulator.enabled is True and win.kinect_emulator._running is True, "KinectEmulatorDaemon must always be running"
+            win._set_mode("ds4")
+            assert win.kinect_emulator._running is True, "KinectEmulatorDaemon must stay active in ds4 mode"
 
-        win._set_mode("webcam")
+            win._set_mode("webcam")
 
-        # Calibration tab gating when camera is not connected
-        if not win.is_camera_accessible():
-            assert not win.btn_tab_calib.isEnabled(), "Calibration tab must be disabled when camera is not accessible"
-            win._switch_tab("calib")
-            assert win.active_tab == "video", "Switching to calib must be prevented when camera is not accessible"
-        win._switch_tab("video")
-        win.controller.cleanup()
-        win.close()
-        app.processEvents()
+            # Calibration tab gating when camera is not connected
+            if not win.is_camera_accessible():
+                assert not win.btn_tab_calib.isEnabled(), "Calibration tab must be disabled when camera is not accessible"
+                win._switch_tab("calib")
+                assert win.active_tab == "video", "Switching to calib must be prevented when camera is not accessible"
+            win._switch_tab("video")
+        finally:
+            win.controller.cleanup()
+            win.close()
+            app.processEvents()
 
     from sensor.ds4_controller import (
-        get_ds4_controller, DS4Controller, DS4State, find_ds4_devices,
-        KNOWN_DS4_TARGETS, is_compatible_ds4_path, detect_controller_name
+        get_ds4_controller, find_ds4_devices,
+        is_compatible_ds4_path, detect_controller_name
     )
     ds4 = get_ds4_controller()
     assert hasattr(ds4, "is_usb")
@@ -1147,7 +1164,6 @@ def test_telemetry_and_adaptive_benchmark():
 def test_ps4_native_backend():
     print("[TEST] PS4 Native WinUSB Backend (Driver, Firmware, UVC Depacketizer, Stereo Demux & Live HW)...")
     from sensor.ps4_backend import (
-        PS4CameraBackend,
         PS4UsbDevice,
         PS4FirmwareManager,
         PS4DriverInstaller,
@@ -1296,9 +1312,6 @@ def test_stereo_vision_engine():
     from skalitz.vision.stereo_matcher import (
         StereoCalibrator,
         StereoDepthEngine,
-        STEREO_MODE_DISABLED,
-        STEREO_MODE_SPARSE_METRIC,
-        STEREO_MODE_FULL_DEPTH,
         PS4_STEREO_BASELINE_M,
     )
     from skalitz.kinematics.pose_filters import SkeletonCalibrator
@@ -1461,10 +1474,8 @@ def test_stereo_vision_engine():
 def test_ds4_controller():
     print("[TEST] DualShock 4 Controller Compatibility & Clone IMU Engine...")
     from sensor.ds4_controller import (
-        KNOWN_DS4_TARGETS,
         is_known_ds4_target,
         is_compatible_ds4_path,
-        detect_controller_name,
         _score_hid_interface,
         DS4Controller,
     )
@@ -1533,10 +1544,10 @@ def test_ds4_controller():
         mag_b = math.sqrt(float(s4 * s4 + s5 * s5 + s6 * s6))
         if mag_b >= 1500.0 and mag_b >= mag_a * 0.7:
             is_block_a = False
-            ax, ay, az = s4, s5, s6
+            ay = s5
         else:
             is_block_a = True
-            ax, ay, az = s1, s2, s3
+            ay = s2
         assert is_block_a == exp_block_a
         assert math.isclose(ay, 8192, abs_tol=100)
 
@@ -1811,7 +1822,6 @@ def test_session_logger():
         assert parsed_rows[1][26] == "SUPER, COMBO"
 
         # 5. Test session rotation / backup on second initialization
-        orig_hook = sys.excepthook
         logger.close()
         assert sys.excepthook is not logger._exception_hook if hasattr(logger, "_exception_hook") else True
 
@@ -1948,7 +1958,6 @@ def test_person_lock_subsystem():
     # Phase 1 Regression A: PlayerSlotState.reset_transient() must preserve DancerIdentityLock
     # so the 18-frame impostor gate works even when inertial_coasting_enabled=False
     from skalitz.engine.player_slot import PlayerSlotState
-    from skalitz.engine.tracker import PoseTracker
     slot_lock_test = PlayerSlotState(
         slot_index=0,
         cfg={"person_lock_enabled": True, "dancer_lock_enabled": True, "inertial_coasting_enabled": False},
@@ -2302,7 +2311,7 @@ def test_phone_camera_webapp():
                 }).encode("utf-8")
                 mid = len(frag_payload) // 2
                 mask_k = b"\x12\x34\x56\x78"
-                for idx_f, (b0_val, chunk) in enumerate([(0x01, frag_payload[:mid]), (0x80, frag_payload[mid:])]):
+                for _idx_f, (b0_val, chunk) in enumerate([(0x01, frag_payload[:mid]), (0x80, frag_payload[mid:])]):
                     hdr_f = struct.pack("!BB", b0_val, 0x80 | len(chunk))
                     masked_c = bytes(b ^ mask_k[i % 4] for i, b in enumerate(chunk))
                     wss.sendall(hdr_f + mask_k + masked_c)
@@ -2385,7 +2394,6 @@ def test_phone_camera_webapp():
 
 def test_multi_player_tracking():
     print("[TEST] Multi-Player (2P Duo) Pose Engine, Long-Term Anti-Swap Identity Memory & JDP2/JMI2 IPC...")
-    import cv2
     from sensor.kinect_shared_memory import (
         get_kinect_bridge,
         close_kinect_bridge,
@@ -2395,7 +2403,6 @@ def test_multi_player_tracking():
         MULTI_VERSION,
         MULTI_IMAGE_SHARED_NAME,
         MULTI_IMAGE_MAGIC,
-        MULTI_IMAGE_VERSION,
         IMAGE_SHARED_NAME,
         IMAGE_SHARED_SIZE,
         HEADER_FMT,
@@ -2557,7 +2564,7 @@ def test_multi_player_tracking():
 
     # Phase C: Players finish crossing sides (P1 Blue is now on the RIGHT x=0.75, P2 Orange is on the LEFT x=0.25)
     # AND MediaPipe returns P2 first (index 0) and P1 second (index 1)!
-    for step in range(4):
+    for _step in range(4):
         t_sim += 0.033
         frm_crossed = np.zeros((240, 320, 3), dtype=np.uint8)
         paint_dancer(frm_crossed, 0.25, orange_shirt, light_pants)  # det[0] is P2 (Orange) on left
@@ -2867,16 +2874,23 @@ def _isolated_test_environment():
         app_dir = Path(temp_appdata) / "LegacyPSCam_Sensor"
         app_dir.mkdir(parents=True, exist_ok=True)
         seed_cfg = dict(DEFAULT_CONFIG)
-        seed_cfg["phone_cam_port"] = 0  # Ephemeral OS port prevents colliding with real port 8443
+        seed_cfg["phone_cam_port"] = 0   # Ephemeral OS port prevents colliding with real port 8443
+        seed_cfg["phone_ctrl_port"] = 0  # Ephemeral OS port prevents colliding with real port 8444
         (app_dir / "config.json").write_text(json.dumps(seed_cfg, indent=2), encoding="utf-8")
 
         try:
             yield app_dir
         finally:
             try:
-                from sensor.phone_camera import _phone_camera_server
-                if _phone_camera_server is not None and _phone_camera_server.is_running:
-                    _phone_camera_server.stop()
+                from sensor.phone_camera import _GLOBAL_PHONE_CAMERA_SERVER
+                if _GLOBAL_PHONE_CAMERA_SERVER is not None and _GLOBAL_PHONE_CAMERA_SERVER.running:
+                    _GLOBAL_PHONE_CAMERA_SERVER.stop()
+            except Exception:
+                pass
+            try:
+                from sensor.phone_controller import _GLOBAL_PHONE_CTRL_SERVER
+                if _GLOBAL_PHONE_CTRL_SERVER is not None and _GLOBAL_PHONE_CTRL_SERVER.running:
+                    _GLOBAL_PHONE_CTRL_SERVER.stop()
             except Exception:
                 pass
             if prev_appdata is None:
@@ -2913,30 +2927,50 @@ def run_modular_unit_tests():
 
 
 def run_all_tests():
+    import traceback
+
     print("==========================================")
     print("   RUNNING LEGACY PSCAM SENSOR TEST SUITE ")
     print("==========================================")
+    suites = [
+        ("ModularProjectStructure", test_project_structure),
+        ("ConfigManager", test_config),
+        ("KinectSharedMemory", test_shared_memory),
+        ("HandAnchorFilter", test_hand_anchor),
+        ("AdaptiveSmoother", test_adaptive_smoother),
+        ("SkeletonCalibrator", test_calibrator),
+        ("PoseTracker", test_pose_tracker),
+        ("TrackingOverlay", test_overlay),
+        ("CameraManager", test_camera_manager),
+        ("TelemetryBenchmark", test_telemetry_and_adaptive_benchmark),
+        ("PS4NativeBackend", test_ps4_native_backend),
+        ("StereoVisionEngine", test_stereo_vision_engine),
+        ("DS4Controller", test_ds4_controller),
+        ("KinectEmulator", test_kinect_emulator),
+        ("SessionLogger", test_session_logger),
+        ("PersonLockSubsystem", test_person_lock_subsystem),
+        ("ArmRaiseGesture", test_arm_raise_gesture),
+        ("PhoneCameraWebApp", test_phone_camera_webapp),
+        ("MultiPlayerTracking", test_multi_player_tracking),
+        ("ModularUnitTests", run_modular_unit_tests),
+    ]
+    failures = []
     with _isolated_test_environment():
-        test_project_structure()
-        test_config()
-        test_shared_memory()
-        test_hand_anchor()
-        test_adaptive_smoother()
-        test_calibrator()
-        test_pose_tracker()
-        test_overlay()
-        test_camera_manager()
-        test_telemetry_and_adaptive_benchmark()
-        test_ps4_native_backend()
-        test_stereo_vision_engine()
-        test_ds4_controller()
-        test_kinect_emulator()
-        test_session_logger()
-        test_person_lock_subsystem()
-        test_arm_raise_gesture()
-        test_phone_camera_webapp()
-        test_multi_player_tracking()
-        run_modular_unit_tests()
+        for name, fn in suites:
+            try:
+                fn()
+            except Exception as exc:
+                failures.append((name, exc, traceback.format_exc()))
+                print(f"  [FAIL] {name}: {exc}")
+
+    if failures:
+        print("==========================================")
+        print(f"   TEST SUITE FAILED ({len(failures)} suite(s) failed)")
+        print("==========================================")
+        for name, _exc, tb in failures:
+            print(f"\n--- FAILURE: {name} ---\n{tb}")
+        sys.exit(1)
+
     print("==========================================")
     print("   ALL TESTS PASSED SUCCESSFULLY (19/19)  ")
     print("==========================================")

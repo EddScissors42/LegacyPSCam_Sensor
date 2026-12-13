@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 TOOLS_DIR = Path(__file__).resolve().parent
 LEGACY20_SRC = TOOLS_DIR / "legacy20_src"

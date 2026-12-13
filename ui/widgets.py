@@ -7,7 +7,7 @@ from PySide6.QtCore import (
     Qt, QPropertyAnimation, QEasingCurve, QPoint, Signal, QParallelAnimationGroup, QAbstractAnimation
 )
 from PySide6.QtWidgets import (
-    QStackedWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel
+    QWidget, QStackedWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel
 )
 from PySide6.QtGui import QPixmap, QImage
 

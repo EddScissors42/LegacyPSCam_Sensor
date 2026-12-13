@@ -20,11 +20,9 @@ Features:
 from __future__ import annotations
 
 import atexit
-import csv
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
-import io
 import math
 import os
 from pathlib import Path

@@ -1030,7 +1030,6 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(abs(out[10][1] - out[9][1]), 0.025, "Forward arm must be leveled horizontally")
 
     def test_zero_lag_kinematic_lead_and_reversal_brake(self):
-        import math
 
         # 1) High-FPS (60 FPS): lead filter must be 100% active and track strictly ahead of 0ms baseline
         dt_60 = 1.0 / 60.0
@@ -1943,7 +1942,6 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_buscando_tracking_fixes_xy_ceiling_adaptive_roi_and_sgbm_backoff(self):
         """Verifies Buscando diagnosis fixes: physical XY accel ceiling, adaptive 320->384->480 recovery + Auto-ROI, and SGBM CPU backoff."""
-        import math
         from types import SimpleNamespace
         import numpy as np
         from skalitz.engine.tracker import PoseTracker
@@ -2164,7 +2162,6 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_slow_move_c1_smoothness_and_knee_relative_foot_coasting(self):
         """Verifies C1-continuous slow-move smoothness (no stick-slip) and knee-relative ankle/foot coasting on kicks/cha-cha."""
-        import math
         from types import SimpleNamespace
         import numpy as np
         from skalitz.engine.player_slot import PlayerSlotState
@@ -3133,7 +3130,7 @@ class TestTrackingMath(unittest.TestCase):
         smoother_jab = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         j0 = smoother_jab.apply(_pose(0.35, 1.05, cur_z), dt=dt)
         last_j = j0
-        for step in range(1, 5):
+        for _step in range(1, 5):
             cur_z -= 0.08
             last_j = smoother_jab.apply(_pose(0.35, 1.05, cur_z), dt=dt)
         total_jab = j0[11][2] - last_j[11][2]

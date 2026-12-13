@@ -6,7 +6,7 @@ for the PySide6 / Qt 6 user interface.
 import threading
 import time
 import webbrowser
-from typing import Optional, Callable, Tuple
+from typing import Optional, Callable
 from PySide6.QtCore import QObject, Signal, Slot
 
 from sensor.config_manager import ConfigManager

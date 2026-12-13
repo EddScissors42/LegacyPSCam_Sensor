@@ -570,7 +570,7 @@ class AsyncPoseWorker:
                 capture_ts = getattr(self._camera, "last_read_capture_ts", None)
                 pose_published_early = False
 
-                def _on_pose_ready(players_out, t_mask: int) -> None:
+                def _on_pose_ready(players_out, t_mask: int, _fw: int = fw, _fh: int = fh) -> None:
                     nonlocal pose_published_early
                     if not (use_split_ipc and self._image_worker is not None):
                         return
@@ -591,14 +591,14 @@ class AsyncPoseWorker:
                             and p0.tracked
                             and p0.pixel_joints
                             and len(p0.pixel_joints) > 3
-                            and fw > 0
-                            and fh > 0
+                            and _fw > 0
+                            and _fh > 0
                         ):
                             hx_raw, hy_raw, h_conf = p0.pixel_joints[3]
                             if h_conf > 0.05:
                                 h_uv = (
-                                    max(0.0, min(1.0, float(fw - 1 - hx_raw) / float(fw))),
-                                    max(0.0, min(1.0, float(hy_raw) / float(fh))),
+                                    max(0.0, min(1.0, float(_fw - 1 - hx_raw) / float(_fw))),
+                                    max(0.0, min(1.0, float(hy_raw) / float(_fh))),
                                 )
                         self._bridge.write_pose_only(
                             p3d,
@@ -803,7 +803,7 @@ class AsyncPoseWorker:
                         prev_rel, prev_t = telemetry_prev_hand
                         sample_dt = now_telemetry - prev_t
                         if 0.012 <= sample_dt <= 0.15:
-                            hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel))) / sample_dt
+                            hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel, strict=False))) / sample_dt
                     telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
                     self._logger.record_telemetry_sample(
                         ts_ms=int(time.time() * 1000),

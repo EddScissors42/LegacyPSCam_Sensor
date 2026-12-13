@@ -12,16 +12,14 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import cv2
 import numpy as np
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from sensor.ps4_backend.constants import EYE_LEFT, EYE_RIGHT, find_isp_geometry
+from sensor.ps4_backend.constants import EYE_RIGHT, find_isp_geometry
 from sensor.ps4_backend.frame_streamer import PS4CameraBackend
 from sensor.camera_capture import LatestFrameCamera
 from skalitz.engine.gpu_accelerator import GPUAccelerator

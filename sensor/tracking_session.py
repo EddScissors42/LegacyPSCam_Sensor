@@ -9,7 +9,6 @@ import math
 import cv2
 import ctypes
 from ctypes import wintypes
-import threading
 import numpy as np
 from typing import Tuple
 from sensor.camera_manager import LatestFrameCamera, CameraManager
@@ -17,7 +16,6 @@ from sensor.kinect_shared_memory import get_kinect_bridge
 from sensor.config_manager import parse_preset
 from skalitz.vision.gesture_detector import (
     ArmRaiseGestureDetector,
-    check_arm_raised,
 )
 from skalitz.logging_bridge import set_logger_sink
 from sensor.gesture_win32 import (
@@ -319,14 +317,14 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     max_players = max(1, min(2, int(config.get("max_players", 1))))
 
     mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
-    print(f"\n==========================================")
-    print(f"  STARTING TRACKING SESSION")
+    print("\n==========================================")
+    print("  STARTING TRACKING SESSION")
     print(f"  Mode: {mode_title} | Players: {max_players}P")
     print(f"  Camera: {cam_idx if mode != 'phone_cam' else 'WebApp'} | Resolution: {w}x{h} @ {target_fps} FPS")
     if mode == "pscam":
         print(f"  PS4 Backend: {ps4_backend_mode} | Eye: {ps4_eye}")
     print(f"  Smoothing: {smoothing_alpha}")
-    print(f"==========================================\n")
+    print("==========================================\n")
 
     # Enable Windows 1ms high-precision timer + disable Windows 11 EcoQoS background throttling
     set_high_resolution_timer(True)
@@ -984,11 +982,11 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     cv2.resizeWindow(window_name, 720, 480)
     apply_window_icon(window_name)
 
-    print(f"\n==========================================")
-    print(f"  STARTING DUALSHOCK 4 -> PS MOVE (ZCM2) SESSION")
+    print("\n==========================================")
+    print("  STARTING DUALSHOCK 4 -> PS MOVE (ZCM2) SESSION")
     print(f"  Hand: {hand.upper()} | Sensitivity: {sens:.2f}x | LightBar Sync: {ds4.sync_lightbar}")
     print(f"  Connected: {ds4.is_connected} | Polling: {ds4.state.sample_rate_hz:.0f} Hz | Battery: {ds4.state.battery_pct}%")
-    print(f"==========================================\n")
+    print("==========================================\n")
 
     canvas_w, canvas_h = 640, 480
     dark_bg = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
@@ -1168,7 +1166,6 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     from sensor.phone_controller import get_phone_controller_server
     from sensor.psmove_shared_memory import get_psmove_bridge
     from sensor.session_logger import get_session_logger
-    from sensor.tracking_overlay import TrackingOverlay
 
     port = int(config.get("phone_ctrl_port", 8444))
     sens = float(config.get("phone_ctrl_sensitivity", 1.0))
@@ -1191,7 +1188,6 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     set_high_resolution_timer(True)
     set_realtime_process_qos(True)
 
-    overlay = TrackingOverlay(show_hud=True)
     window_name = "Legacy PSCam Sensor — Phone Controller (PS Move)"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
     cv2.resizeWindow(window_name, 720, 480)
@@ -1244,13 +1240,10 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             if emu_st.get("psmove_hooked"):
                 game_lbl = emu_st.get("game_name") or "Just Dance"
                 psmove_status = f"Linked ({game_lbl})"
-                psmove_connected = True
             elif emu_st.get("connected"):
                 psmove_status = "Game Hooked"
-                psmove_connected = False
             else:
                 psmove_status = "Waiting for Game..."
-                psmove_connected = False
 
             samples_count += 1
             active_btns = st.get("buttons", [])

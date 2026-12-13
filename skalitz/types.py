@@ -8,7 +8,7 @@ Qt/UI, and OS-specific IPC layers.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Protocol, runtime_checkable
+from typing import Any, List, Protocol, runtime_checkable
 import numpy as np
 
 

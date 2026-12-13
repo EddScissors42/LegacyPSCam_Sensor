@@ -122,7 +122,7 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
         # Both must be unit quaternions and differ substantially due to real palm roll
         self.assertAlmostEqual(sum(c * c for c in q1), 1.0, places=4)
         self.assertAlmostEqual(sum(c * c for c in q2), 1.0, places=4)
-        dot = abs(sum(a * b for a, b in zip(q1, q2)))
+        dot = abs(sum(a * b for a, b in zip(q1, q2, strict=False)))
         angle_deg = math.degrees(2.0 * math.acos(min(1.0, dot)))
         self.assertGreater(angle_deg, 30.0, f"Expected substantial palm roll change, got {angle_deg:.1f} deg")
 

@@ -30,7 +30,6 @@ try:
 except Exception:
     pass
 
-from PySide6 import QtGui
 from PySide6.QtCore import Qt, QTimer, QSize, QPointF, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,

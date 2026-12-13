@@ -23,7 +23,7 @@ import os
 import struct
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import zlib
 
 from sensor.psmove_shared_memory import (
@@ -1299,8 +1299,6 @@ class DS4Controller:
             btn_r2 = bool(btn_byte1 & 0x08)
             btn_share = bool(btn_byte1 & 0x10)
             btn_options = bool(btn_byte1 & 0x20)
-            btn_l3 = bool(btn_byte1 & 0x40)
-            btn_r3 = bool(btn_byte1 & 0x80)
 
             btn_ps = bool(btn_byte2 & 0x01)
             btn_touch = bool(btn_byte2 & 0x02)

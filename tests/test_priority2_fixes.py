@@ -8,7 +8,6 @@ Regression unit tests for Priority 2 fixes:
     partial rollback, and PS4DriverInstaller Zadig SHA-256 & local cert removal
 """
 import base64
-import hashlib
 import os
 import socket
 import struct

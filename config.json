@@ -10,6 +10,9 @@
     "phone_cam_port": 8443,
     "phone_cam_lens": "user",
     "phone_cam_processing_mode": "pc_video",
+    "phone_ctrl_port": 8444,
+    "phone_ctrl_sensitivity": 1.0,
+    "phone_ctrl_sync_feedback": true,
     "tracking_preset": "balanced",
     "pose_model": "full",
     "infer_quality_mode": "auto",
@@ -52,5 +55,10 @@
     "stereo_mode": "sparse_metric",
     "emulate_kinect_enabled": true,
     "dark_mode": false,
-    "gpu_acceleration_enabled": false
+    "gpu_acceleration_enabled": false,
+    "adaptive_phase_lead_enabled": true,
+    "static_ghost_filter_enabled": true,
+    "exclusion_zones": [],
+    "room_memory_enabled": true,
+    "room_calibration_cache": {}
 }

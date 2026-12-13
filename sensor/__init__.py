@@ -291,4 +291,6 @@ __all__ = [
     "RenderPacket",
     "AsyncBridgeImageWorker",
     "AsyncPoseWorker",
+    "WristOpticalFlowTracker",
+    "ArmTwoBoneIKSolver",
 ]

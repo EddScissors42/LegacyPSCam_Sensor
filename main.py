@@ -48,7 +48,11 @@ def run():
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION_STRING}")
     parser.add_argument("--portable", action="store_true", help="Store config and logs next to the executable (portable mode)")
     parser.add_argument("--start", action="store_true", help="Start tracking directly without opening GUI menu")
-    parser.add_argument("--mode", choices=["pscam", "webcam", "phone_cam", "ds4"], help="Force input mode (pscam, webcam, phone_cam, or ds4)")
+    parser.add_argument(
+        "--mode",
+        choices=["pscam", "webcam", "phone_cam", "ds4", "phone_ctrl"],
+        help="Force input mode (pscam, webcam, phone_cam, ds4, or phone_ctrl)",
+    )
     parser.add_argument("--camera", type=int, help="Camera index to use")
     try:
         args = parser.parse_args()

@@ -662,7 +662,7 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
 
-        app = QApplication.instance() or QApplication([])
+        _ = QApplication.instance() or QApplication([])
         gui = LegacySensorGUI(auto_discover=False)
         try:
             gui._apply_pscam_state({"state": "NOT_INSTALLED"})

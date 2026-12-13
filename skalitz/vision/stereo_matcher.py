@@ -7,7 +7,7 @@ for the PlayStation 4 Camera (dual OmniVision OV9713 sensors + OV580 ISP bridge)
 import math
 import time
 import threading
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 import cv2
 import numpy as np
 

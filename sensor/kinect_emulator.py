@@ -7,7 +7,6 @@ Emulates the Microsoft Kinect v2 (Durango) sensor in-memory for Just Dance PC
 import sys
 import os
 import time
-import shutil
 import hashlib
 import ctypes
 from ctypes import wintypes

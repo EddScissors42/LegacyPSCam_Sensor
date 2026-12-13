@@ -510,7 +510,7 @@ class TrackingOverlay:
                     else:
                         filtered_vr = tuple(
                             old + vel_alpha * (new - old)
-                            for old, new in zip(self._dbg_filtered_vr, vr)
+                            for old, new in zip(self._dbg_filtered_vr, vr, strict=False)
                         )
                     spd = math.sqrt(sum(v * v for v in filtered_vr))
                     ke = 0.5 * spd * spd
@@ -918,7 +918,7 @@ class TrackingOverlay:
         scoring_idx = 7 if str(scoring_hand).lower() == "left" else 11
 
         # 2. Draw refined VisionOS/Kinect-v2-inspired joints (clean crisp white cores with colored rings)
-        for i, (px, py, conf) in enumerate(pixel_joints):
+        for i, (px, py, _conf) in enumerate(pixel_joints):
             px_i, py_i = int(px), int(py)
             if not (0 <= px_i < w and 0 <= py_i < h):
                 continue

@@ -14,7 +14,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import cv2
 import numpy as np
@@ -437,7 +436,6 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_arm_anti_entanglement_xy_z_split_parallel_gradual_and_clean_claps(self):
         """Arm entanglement guard catches XY-collapsed Z-split, parallel forearms & gradual drift while preserving claps/X-cross."""
-        import math
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         dt = 1.0 / 30.0

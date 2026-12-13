@@ -9,5 +9,5 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-# Focus on genuine runtime/syntax/name bugs (undefined names, syntax errors, bad raises, redefinitions)
-select = ["E9", "F63", "F7", "F82", "F811"]
+# Enforce syntax, pyflakes (F), and flake8-bugbear (B) across the entire repository
+select = ["E9", "F", "B"]

@@ -7,7 +7,6 @@ Provides atomic seqlock buffers consumed by Legacy10.dll / Kinect10.dll:
 4. Coach X Bridge: Local\\LegacyWebcamKinectCoachX (28 bytes, JXC1)
 """
 import mmap
-import os
 import struct
 import threading
 import time

@@ -11,8 +11,6 @@ from __future__ import annotations
 import math
 import time
 from typing import Optional
-import numpy as np
-import cv2
 
 from skalitz.kinematics.calibration import (
     cutoff_alpha as _cal_cutoff_alpha,
@@ -607,7 +605,7 @@ class AdaptiveSmoother:
             sh_i = 4 if side == "left" else 8
             ids = (5, 6, 7) if side == "left" else (9, 10, 11)
             sh = out[sh_i]
-            for j_id, off in zip(ids, self._entangled_anchor):
+            for j_id, off in zip(ids, self._entangled_anchor, strict=False):
                 dx, dy, dz = self._torso_to_world(off)
                 anc = (sh[0] + dx, sh[1] + dy, sh[2] + dz, 0.28)
                 if blend >= 0.99:
@@ -831,7 +829,7 @@ class AdaptiveSmoother:
                 self._rear_occ_unlock_streak.pop(side, None)
                 continue
 
-            sh, el, wr, hd = out[sh_i], out[el_i], out[wr_i], out[hd_i]
+            sh, el, wr, _hd = out[sh_i], out[el_i], out[wr_i], out[hd_i]
             el_conf, wr_conf = el[3], wr[3]
             cur_loc = tuple(
                 self._world_to_torso((out[j][0] - sh[0], out[j][1] - sh[1], out[j][2] - sh[2]))
@@ -1359,7 +1357,7 @@ class AdaptiveSmoother:
         next_out_vel = []
         next_trend = []
         next_lead = []
-        for i, (curr, prev, prev_raw, pvel, prvel, pracc, povel, tvel, plead) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_racc_list, prev_ovel_list, trend_vel_list, prev_lead_list)):
+        for i, (curr, prev, prev_raw, pvel, prvel, pracc, povel, tvel, plead) in enumerate(zip(joints, self.prev_joints, prev_raw_list, prev_vel_list, prev_rvel_list, prev_racc_list, prev_ovel_list, trend_vel_list, prev_lead_list, strict=False)):
             dx = curr[0] - prev[0]
             dy = curr[1] - prev[1]
             dz = curr[2] - prev[2]
@@ -1974,7 +1972,7 @@ class AdaptiveSmoother:
                         )
                 if self._entangled_px_anchor is not None:
                     sh = px_in[sh_i]
-                    for j_id, (ox, oy) in zip(ids, self._entangled_px_anchor):
+                    for j_id, (ox, oy) in zip(ids, self._entangled_px_anchor, strict=False):
                         px_in[j_id] = (int(round(sh[0] + ox)), int(round(sh[1] + oy)), 0.28)
             else:
                 self._entangled_px_anchor = None
@@ -2002,7 +2000,7 @@ class AdaptiveSmoother:
 
         smoothed_float = []
         smoothed_int = []
-        for i, (curr, prev) in enumerate(zip(px_in, self.prev_pixel_joints)):
+        for i, (curr, prev) in enumerate(zip(px_in, self.prev_pixel_joints, strict=False)):
             dx = (curr[0] - prev[0]) / diag
             dy = (curr[1] - prev[1]) / diag
             norm_speed = math.hypot(dx, dy) * dt_scale
@@ -2038,5 +2036,4 @@ __all__ = [
     "CameraSpaceYTracker",
     "apply_camera_space_y_translation",
     "apply_slot_snap",
-    "FaceFollowPTZ",
 ]

@@ -159,7 +159,7 @@ class InertialCoastingFilter:
         if self.reentry_remaining > 0 and self.last_joints_3d is not None and self.last_joints_2d is not None:
             alpha_blend = 1.0 - (self.reentry_remaining / float(reentry_total + 1))
             blended_3d = []
-            for curr, prev in zip(out_3d, self.last_joints_3d):
+            for curr, prev in zip(out_3d, self.last_joints_3d, strict=False):
                 bx = prev[0] + alpha_blend * (curr[0] - prev[0])
                 by = prev[1] + alpha_blend * (curr[1] - prev[1])
                 bz = prev[2] + alpha_blend * (curr[2] - prev[2])
@@ -167,7 +167,7 @@ class InertialCoastingFilter:
             out_3d = blended_3d
 
             blended_2d = []
-            for curr, prev in zip(out_2d, self.last_joints_2d):
+            for curr, prev in zip(out_2d, self.last_joints_2d, strict=False):
                 bpx = int(round(prev[0] + alpha_blend * (curr[0] - prev[0])))
                 bpy = int(round(prev[1] + alpha_blend * (curr[1] - prev[1])))
                 blended_2d.append((bpx, bpy, curr[2]))
@@ -178,7 +178,7 @@ class InertialCoastingFilter:
         if self.last_joints_3d is not None and len(self.last_joints_3d) == len(out_3d):
             new_vel_3d = []
             prev_vel_3d = self.vel_3d or [(0.0, 0.0, 0.0)] * len(out_3d)
-            for (cx, cy, cz, _), (px, py, pz, _), (pvx, pvy, pvz) in zip(out_3d, self.last_joints_3d, prev_vel_3d):
+            for (cx, cy, cz, _), (px, py, pz, _), (pvx, pvy, pvz) in zip(out_3d, self.last_joints_3d, prev_vel_3d, strict=False):
                 ivx = (cx - px) / dt_sec
                 ivy = (cy - py) / dt_sec
                 ivz = (cz - pz) / dt_sec
@@ -200,7 +200,7 @@ class InertialCoastingFilter:
         if self.last_joints_2d is not None and len(self.last_joints_2d) == len(out_2d):
             new_vel_2d = []
             prev_vel_2d = self.vel_2d or [(0.0, 0.0)] * len(out_2d)
-            for (cpx, cpy, _), (ppx, ppy, _), (pvpx, pvpy) in zip(out_2d, self.last_joints_2d, prev_vel_2d):
+            for (cpx, cpy, _), (ppx, ppy, _), (pvpx, pvpy) in zip(out_2d, self.last_joints_2d, prev_vel_2d, strict=False):
                 ivpx = (cpx - ppx) / dt_sec
                 ivpy = (cpy - ppy) / dt_sec
                 spd_2d = math.hypot(ivpx, ivpy)
@@ -273,7 +273,7 @@ class InertialCoastingFilter:
         coasted_3d = []
         new_vel_3d = []
         vel_3d = self.vel_3d or [(0.0, 0.0, 0.0)] * len(self.last_joints_3d)
-        for (x, y, z, conf), (vx, vy, vz) in zip(self.last_joints_3d, vel_3d):
+        for (x, y, z, conf), (vx, vy, vz) in zip(self.last_joints_3d, vel_3d, strict=False):
             nx = x + vx * dt_sec
             ny = y + vy * dt_sec
             nz = float(np.clip(z + vz * dt_sec, 0.8, 4.5))
@@ -284,7 +284,7 @@ class InertialCoastingFilter:
         coasted_2d = []
         new_vel_2d = []
         vel_2d = self.vel_2d or [(0.0, 0.0)] * len(self.last_joints_2d)
-        for (px, py, pconf), (vpx, vpy) in zip(self.last_joints_2d, vel_2d):
+        for (px, py, pconf), (vpx, vpy) in zip(self.last_joints_2d, vel_2d, strict=False):
             npx = int(round(min(frame_w - 1, max(0, px + vpx * dt_sec))))
             npy = int(round(min(frame_h - 1, max(0, py + vpy * dt_sec))))
             npconf = max(conf_floor, float(pconf) * conf_decay)

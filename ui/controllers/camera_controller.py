@@ -4,8 +4,6 @@ Handles PnP device discovery, PlayStation 4 Camera state machine,
 DirectShow/WinUSB negotiation, and background warm-up lifecycle with standby throttling.
 Decoupled from Qt UI presentation.
 """
-import os
-import time
 import threading
 from typing import List, Optional, Tuple, Callable
 
@@ -338,7 +336,7 @@ class CameraController(QObject):
                         else:
                             self._prewarmed_camera = cam
                             print(f"[WARMUP] Câmera pré-aquecida pronta em standby: {w}x{h}@{target_fps}fps")
-                except Exception as e:
+                except Exception:
                     with self._warmup_lock:
                         self._prewarmed_camera = None
             finally:
