@@ -78,36 +78,49 @@ LegacyPSCam_Sensor/
 │   └── release.yml             # Tag-validated Windows build, smoke test, SHA256SUMS & GitHub Release workflow
 ├── driver/
 │   └── legacy_pscam_device.inf # WinUSB association package for PS4 Camera
-├── sensor/                     # Tracking Engine and AI package
+├── skalitz/                    # Standalone Skalitz Tracking Engine (zero mediapipe, PySide6/ui, sensor, or Win32)
+│   ├── __init__.py             # Public PEP 562 lazy-load API (ENGINE_VERSION = "0.2.0")
+│   ├── types.py                # Backend-agnostic RawPoseDetection & PoseBackend protocol
+│   ├── logging_bridge.py       # Injectable logging sink (set_logger_sink, log_event, log_throttled)
+│   ├── overlay.py              # Skeleton, HUD, and silhouette renderer
+│   ├── engine/                 # Tracker orchestrator, per-player slots, multi-core async pipeline & GPU assist
+│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (1P/2P) consuming an injected PoseBackend
+│   │   ├── player_slot.py      # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
+│   │   ├── async_pipeline.py   # Multi-core 4/5-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
+│   │   └── gpu_accelerator.py  # Experimental GPU Camera Assist (OpenCL UMat, Eco Cap, Contention Guard & GPUPoseBackend hook)
+│   ├── kinematics/             # Metric calibration, arm surgery, body proportions & kinematic filters
+│   │   ├── pose_filters.py     # HandAnchorFilter & dt-compensated AdaptiveSmoother
+│   │   ├── calibration.py      # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker & SlotSnap
+│   │   ├── arm_surgery.py      # Post-detection arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)
+│   │   └── body_cache.py       # Ephemeral per-session body proportion learning & rigid-limb constraint solver
+│   └── vision/                 # Pure computer vision, stereo depth, Re-ID & gesture FSM
+│       ├── body_mask.py        # Pure geometric anatomical silhouette mask & 2D Kinect joint projection
+│       ├── stereo_matcher.py   # Stereo Vision Engine (Rectification, Sub-Pixel PyrLK 3D, Depth Mask)
+│       ├── person_lock.py      # Modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
+│       ├── player_reid.py      # Long-Term Identity Memory (Anti-Swap Re-ID), StaticBackgroundRejector & Pose NMS
+│       └── gesture_detector.py # Pure raised-arm ENTER gesture FSM (injectable Win32 callbacks)
+├── pose_backends/              # Pluggable Pose Inference Backends
+│   ├── __init__.py             # create_pose_backend() factory
+│   └── mediapipe/              # ONLY package allowed to import mediapipe
+│       ├── backend.py          # MediaPipePoseBackend (PoseLandmarker -> RawPoseDetection)
+│       └── model_manager.py    # Persistent %APPDATA%\models manager (strict SHA-256 + on-demand download)
+├── sensor/                     # Hardware, IPC, Session & Network layer
 │   ├── ps4_backend/            # Native WinUSB PlayStation 4 Camera Backend
 │   ├── camera_manager.py       # Camera discovery, PS4 state machine & compatibility facade
 │   ├── camera_win32.py         # Win32 ctypes helpers (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32)
+│   ├── gesture_win32.py        # Isolated Win32 callbacks for raised-arm ENTER gesture
 │   ├── framebus_reader.py      # Direct seqlock IPC reader for PSCam4Win FrameBus YUY2 memory
 │   ├── camera_capture.py       # Zero-latency event-driven LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, MSMF/DSHOW + USB stall recovery)
-│   ├── async_pipeline.py       # Multi-core 4-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, RenderPacket, adaptive OpenCV threads)
-│   ├── stereo_matcher.py       # Stereo Vision Engine (Rectification, Sub-Pixel PyrLK 3D, Depth Mask)
-│   ├── pose_tracker.py         # MediaPipe 1P/2P engine & multi-player slot dispatch
-│   ├── body_cache.py           # Ephemeral per-session body proportion learning & rigid-limb constraint solver
-│   ├── arm_surgery.py          # Post-MediaPipe arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)
-│   ├── body_mask.py            # Pure geometric anatomical silhouette mask & 2D Kinect joint projection
-│   ├── calibration.py          # Metric 3-tier SkeletonCalibrator, CameraSpaceX/YTracker & SlotSnap
-│   ├── player_reid.py          # Long-Term Identity Memory (Anti-Swap Re-ID), plausibility & Pose NMS
-│   ├── player_slot.py          # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
-│   ├── pose_filters.py         # Kinematic filters (HandAnchorFilter, dt-compensated AdaptiveSmoother) + calibration re-exports
-│   ├── person_lock.py          # Modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
-│   ├── gesture_detector.py     # Raised-arm ENTER gesture detector (1P & 2P)
-│   ├── gpu_accelerator.py      # Experimental GPU Acceleration (OpenCL UMat, Auto-Benchmark Guard, MediaPipe GPU probe & GPUPoseBackend hook)
-│   ├── model_manager.py        # Persistent %APPDATA%\models manager (strict SHA-256 + on-demand download)
 │   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones
+│   ├── phone_controller.py     # HTTPS/WSS Phone Controller server (iOS/Android IMU -> PS Move ZCM2)
 │   ├── qr_encoder.py           # Pure-Python ISO/IEC 18004 QR Code encoder
 │   ├── tls_manager.py          # Per-installation RSA-2048 & X.509v3 TLS certificate manager
 │   ├── psmove_shared_memory.py # Windows shared memory IPC driver (Local\LegacyPSMoveState, PSM1 128B) & ZCM2 encoder
 │   ├── ds4_controller.py       # Native Bluetooth/USB HID DualShock 4 driver (6-axis IMU -> PS Move ZCM2 + Light Bar sync)
 │   ├── telemetry_benchmark.py  # Comparative telemetry benchmark utilities (CSV parser & cross-correlation)
 │   ├── kinect_emulator.py      # In-memory Kinect & PlayStation Move emulator & Game Process Monitor (x86/x64)
-│   ├── tracking_session.py     # Tracking loop orchestrator and hotkeys
-│   ├── tracking_overlay.py     # Skeleton, HUD, and silhouette renderer
-│   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDP1, JDP2, JMI1/2, JXC1)
+│   ├── tracking_session.py     # Tracking loop orchestrator (wires MediaPipePoseBackend into SkalitzTracker) and hotkeys
+│   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDB2, JDP1, JDP2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry
 │   ├── update_checker.py       # Asynchronous GitHub Stable/Latest release checker & asset metadata extractor (stdlib only)
 │   ├── auto_updater.py         # In-app auto-updater (SHA-256 verification, Zip-Slip guard, atomic onefile/onedir swap & relaunch)

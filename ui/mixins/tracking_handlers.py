@@ -33,7 +33,8 @@ class UITrackingHandlersMixin:
 
         def _warm_worker():
             try:
-                import sensor.pose_tracker  # noqa: F401
+                import pose_backends.mediapipe.backend  # noqa: F401
+                import skalitz.engine.tracker  # noqa: F401
             except Exception:
                 pass
 
@@ -48,7 +49,7 @@ class UITrackingHandlersMixin:
         if getattr(self, "_is_closing", False):
             return
         try:
-            from sensor.model_manager import ModelManager
+            from pose_backends.mediapipe.model_manager import ModelManager
             norm = ModelManager.normalize_variant(variant)
         except Exception:
             return
@@ -67,7 +68,7 @@ class UITrackingHandlersMixin:
 
         def _dl_worker():
             try:
-                from sensor.model_manager import ModelManager
+                from pose_backends.mediapipe.model_manager import ModelManager
                 if ModelManager.is_model_ready(norm):
                     return
                 _safe_emit(norm, 0, "downloading")

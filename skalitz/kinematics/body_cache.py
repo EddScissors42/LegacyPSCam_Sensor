@@ -988,8 +988,12 @@ class SessionBodyCache:
     def get_session_snapshot_path(logs_dir: Optional[Path] = None) -> Path:
         """Returns the single rotating ephemeral disk cache path (`<logs_dir>/body_cache_session.json`)."""
         if logs_dir is None:
-            from sensor.config_manager import get_logs_dir
-            logs_dir = get_logs_dir()
+            import os
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                logs_dir = Path(appdata) / "LegacyPSCam_Sensor" / "logs"
+            else:
+                logs_dir = Path.home() / ".legacy_pscam_sensor" / "logs"
         return Path(logs_dir) / "body_cache_session.json"
 
     @classmethod

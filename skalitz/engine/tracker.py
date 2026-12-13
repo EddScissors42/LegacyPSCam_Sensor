@@ -1,39 +1,29 @@
 """
-Pose Tracking Engine for Legacy PSCam Sensor.
-Uses MediaPipe Pose Tasks API with custom Hand Anchor Filtering,
-Adaptive Dynamic EMA Smoothing, Height Normalization, 20-joint Kinect v1 mapping,
-and Multi-Player (1P/2P) Long-Term Identity Memory (Anti-Swap Re-ID).
+Skalitz Tracking Engine — Core Pose Tracker Orchestrator.
+
+100% backend-agnostic (zero `mediapipe`, zero `PySide6`, zero Win32 imports):
+consumes neutral `RawPoseDetection` outputs from any injected `PoseBackend`
+(e.g., `pose_backends.mediapipe.MediaPipePoseBackend`, or future ONNX/DirectML/CoreML)
+and runs Hand Anchor Filtering, Adaptive Dynamic EMA Smoothing, Height Normalization,
+Durango 25-joint / Kinect 20-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re-ID.
 """
 from __future__ import annotations
 
-import sys
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 import numpy as np
 import cv2
 
-# Lightweight matplotlib mock for MediaPipe drawing_utils when excluded in binary
-if "matplotlib" not in sys.modules:
-    import types
-
-    _m = types.ModuleType("matplotlib")
-    _plt = types.ModuleType("matplotlib.pyplot")
-    _m.pyplot = _plt
-    sys.modules["matplotlib"] = _m
-    sys.modules["matplotlib.pyplot"] = _plt
-
-import mediapipe as mp
-from mediapipe.tasks import python
-from mediapipe.tasks.python import vision
-
-from sensor.body_mask import (
+from skalitz.logging_bridge import log_throttled
+from skalitz.types import PoseBackend, RawPoseDetection
+from skalitz.vision.body_mask import (
     MORPH_KERNEL_SMALL,
     MORPH_KERNEL_LARGE,
     extract_joints_2d,
     build_body_mask as _build_body_mask_geom,
 )
-from sensor.pose_filters import (
+from skalitz.kinematics.pose_filters import (
     NOSE, LEFT_EYE_INNER, LEFT_EYE, LEFT_EYE_OUTER,
     RIGHT_EYE_INNER, RIGHT_EYE, RIGHT_EYE_OUTER,
     LEFT_EAR, RIGHT_EAR, MOUTH_LEFT, MOUTH_RIGHT,
@@ -49,19 +39,19 @@ from sensor.pose_filters import (
     apply_camera_space_translation, apply_camera_space_y_translation,
     apply_slot_snap,
 )
-from sensor.stereo_matcher import (
+from skalitz.vision.stereo_matcher import (
     StereoDepthEngine,
     STEREO_MODE_DISABLED,
     STEREO_MODE_SPARSE_METRIC,
     STEREO_MODE_FULL_DEPTH,
     PS4_STEREO_BASELINE_M,
 )
-from sensor.person_lock import (
+from skalitz.vision.person_lock import (
     InertialCoastingFilter,
     DancerIdentityLock,
     PersonLockController,
 )
-from sensor.player_slot import (
+from skalitz.engine.player_slot import (
     PlayerFrame,
     MultiPoseFrame,
     PlayerSlotState,
@@ -71,22 +61,8 @@ from sensor.player_slot import (
     explain_plausibility_rejection,
     suppress_duplicate_poses,
 )
-from sensor.player_reid import StaticBackgroundRejector
-from sensor.session_logger import get_session_logger
-from sensor.model_manager import ModelManager, MODEL_FILENAMES
-from sensor.gpu_accelerator import get_gpu_accelerator
-
-
-def _resolve_model_path(model_variant: str = "full", auto_download: bool = True) -> Path:
-    """
-    Resolves the MediaPipe Pose Landmarker Full AI `.task` file using ModelManager:
-    checks `%APPDATA%\\LegacyPSCam_Sensor\\models`, bundled `_MEIPASS/models`,
-    and local `models/`, downloading Full AI on demand if missing.
-    """
-    return ModelManager.ensure_model(model_variant, auto_download=auto_download)
-
-
-DEFAULT_MODEL_PATH = ModelManager.locate_model("full") or ModelManager.get_cached_model_path("full")
+from skalitz.vision.player_reid import StaticBackgroundRejector
+from skalitz.engine.gpu_accelerator import get_gpu_accelerator
 
 
 class _RemappedLandmark:
@@ -112,9 +88,9 @@ class _RemappedSegMask:
         return self._arr
 
 
-class PoseTracker:
+class SkalitzTracker:
     """
-    High-level Pose Tracking Engine wrapping MediaPipe Pose Tasks API,
+    High-level Backend-Agnostic Pose Tracking Engine,
     supporting 1 or 2 simultaneous players with per-slot kinematic filters
     and long-term visual re-identification across crossovers and waltz turns.
     """
@@ -141,12 +117,13 @@ class PoseTracker:
         cfg=None,
         model_variant=None,
         max_players=None,
+        backend: Optional[PoseBackend] = None,
     ):
         self.cfg = dict(cfg) if cfg else {}
-        self.model_variant = ModelManager.normalize_variant(model_variant or self.cfg.get("pose_model", "full"))
-        self.model_path = Path(model_path) if model_path else _resolve_model_path(self.model_variant)
-        if not self.model_path.exists():
-            raise FileNotFoundError(f"Modelo do MediaPipe não encontrado: {self.model_path}")
+        self.model_variant = str(model_variant or self.cfg.get("pose_model", "full")).strip().lower()
+        if self.model_variant not in ("full",):
+            self.model_variant = "full"
+        self.model_path = Path(model_path) if model_path else None
 
         raw_mp = max_players if max_players is not None else self.cfg.get("max_players", 1)
         self.max_players = max(1, min(2, int(raw_mp)))
@@ -161,6 +138,8 @@ class PoseTracker:
         self._fixed_infer_max_w: int = self.INFER_MAX_W
         self._apply_quality_settings(self.cfg)
 
+        self._injected_backend = backend is not None
+        self.backend: Optional[PoseBackend] = backend
         self.detector = None
         self._init_detector()
 
@@ -267,79 +246,35 @@ class PoseTracker:
         self.slots[0].last_norm_landmarks = val
 
     def _init_detector(self):
-        if self.max_players >= 2:
-            # 2-Player mode: more forgiving detection/presence/tracking thresholds so two
-            # side-by-side dancers standing further back (smaller in frame) or overlapping arms
-            # stay locked simultaneously without alternating dropouts; num_poses=3 (2 + 1 spare).
-            det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
-            pres_c = max(0.25, min(0.45, det_c * 0.72))
-            track_c = max(0.20, min(0.38, det_c * 0.58))
-            detector_num_poses = 3
-        else:
-            # 1-Player mode: strict 0.50/0.50/0.50 detection/presence/tracking floor (matching
-            # LegacyLab Controller's CameraPose) prevents low-confidence melted arm tracking during
-            # fast X-crosses/deep squats and forces crisp re-detection instead of drifting.
-            det_c = max(0.50, min(0.72, float(self.detection_confidence)))
-            pres_c = max(0.50, min(0.68, det_c))
-            track_c = max(0.50, min(0.65, det_c))
-            detector_num_poses = 1
         use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "fast")
-
-        gpu_acc = get_gpu_accelerator()
-        want_mp_gpu = bool(self.cfg.get("gpu_acceleration_enabled", False))
-        delegate_label = "CPU"
-        self.detector = None
-
-        if want_mp_gpu and hasattr(python.BaseOptions, "Delegate"):
-            try:
-                gpu_base = python.BaseOptions(
-                    model_asset_path=str(self.model_path),
-                    delegate=python.BaseOptions.Delegate.GPU,
+        if self.backend is not None:
+            if not self._injected_backend:
+                self.backend.reconfigure(
+                    max_players=self.max_players,
+                    detection_confidence=self.detection_confidence,
+                    use_segmentation=use_neural_seg,
+                    infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
+                    segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
+                    gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
                 )
-                gpu_opts = vision.PoseLandmarkerOptions(
-                    base_options=gpu_base,
-                    running_mode=vision.RunningMode.VIDEO,
-                    num_poses=detector_num_poses,
-                    min_pose_detection_confidence=det_c,
-                    min_pose_presence_confidence=pres_c,
-                    min_tracking_confidence=track_c,
-                    output_segmentation_masks=use_neural_seg,
-                )
-                self.detector = vision.PoseLandmarker.create_from_options(gpu_opts)
-                delegate_label = "GPU"
-                gpu_acc.record_mediapipe_probe(True, "MediaPipe GPU delegate active")
-            except Exception as exc:
-                first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else repr(exc)
-                reason = f"{type(exc).__name__}: {first_line[:160]}"
-                gpu_acc.record_mediapipe_probe(False, reason)
-                try:
-                    get_session_logger().log_event(
-                        "INFO",
-                        "GPU",
-                        f"MediaPipe GPU delegate unavailable; falling back cleanly to CPU (XNNPACK): {reason}",
-                    )
-                except Exception:
-                    pass
-                self.detector = None
+            self.detector = getattr(self.backend, "detector", self.backend)
+            return
 
-        if self.detector is None:
-            base_options = python.BaseOptions(model_asset_path=str(self.model_path))
-            options = vision.PoseLandmarkerOptions(
-                base_options=base_options,
-                running_mode=vision.RunningMode.VIDEO,
-                num_poses=detector_num_poses,
-                min_pose_detection_confidence=det_c,
-                min_pose_presence_confidence=pres_c,
-                min_tracking_confidence=track_c,
-                output_segmentation_masks=use_neural_seg,
-            )
-            self.detector = vision.PoseLandmarker.create_from_options(options)
-        print(
-            f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
-            f"(model={self.model_path.name}, num_poses={detector_num_poses}, det={det_c:.2f}, "
-            f"pres={pres_c:.2f}, track={track_c:.2f}, infer={getattr(self, 'infer_quality_mode', 'auto')}, "
-            f"seg={getattr(self, 'segmentation_mode', 'accurate')})."
+        from pose_backends import create_pose_backend
+        self.backend = create_pose_backend(
+            self.cfg,
+            model_path=self.model_path,
+            model_variant=self.model_variant,
+            max_players=self.max_players,
+            detection_confidence=self.detection_confidence,
+            use_segmentation=use_neural_seg,
+            infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
+            segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
+            gpu_accelerator=get_gpu_accelerator(),
         )
+        if self.model_path is None and hasattr(self.backend, "model_path"):
+            self.model_path = self.backend.model_path
+        self.detector = getattr(self.backend, "detector", self.backend)
 
     def update_settings(
         self,
@@ -384,8 +319,18 @@ class PoseTracker:
             reinit_needed = True
 
         if reinit_needed:
-            self.close()
-            self._init_detector()
+            if self.backend is not None:
+                self.backend.reconfigure(
+                    max_players=self.max_players,
+                    detection_confidence=self.detection_confidence,
+                    use_segmentation=(getattr(self, "segmentation_mode", "accurate") != "fast"),
+                    infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
+                    segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
+                    gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+                )
+                self.detector = getattr(self.backend, "detector", self.backend)
+            else:
+                self._init_detector()
 
     def recalibrate(self):
         for slot in self.slots:
@@ -471,7 +416,7 @@ class PoseTracker:
                 self._adaptive_tier_idx += 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._slow_streak = 0
-                get_session_logger().log_throttled(
+                log_throttled(
                     f"adaptive_infer_down_{new_w}",
                     "INFO",
                     "TRACKING_1P",
@@ -486,7 +431,7 @@ class PoseTracker:
                 self._adaptive_tier_idx -= 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._fast_streak = 0
-                get_session_logger().log_throttled(
+                log_throttled(
                     f"adaptive_infer_up_{new_w}",
                     "INFO",
                     "TRACKING_1P",
@@ -808,10 +753,15 @@ class PoseTracker:
         roi_box: Optional[Tuple[float, float, float, float]] = None,
         acquiring: bool = False,
     ):
-        """Filters MediaPipe detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame)."""
-        world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
-        norm_list = list(result.pose_landmarks) if getattr(result, "pose_landmarks", None) else []
-        seg_list = list(result.segmentation_masks) if getattr(result, "segmentation_masks", None) else []
+        """Filters backend pose detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame)."""
+        if isinstance(result, list):
+            world_list = [d.world_landmarks for d in result]
+            norm_list = [d.norm_landmarks for d in result]
+            seg_list = [d.segmentation_mask for d in result]
+        else:
+            world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
+            norm_list = list(result.pose_landmarks) if getattr(result, "pose_landmarks", None) else []
+            seg_list = list(result.segmentation_masks) if getattr(result, "segmentation_masks", None) else []
 
         candidates = []
         raw_pose_count = min(len(world_list), len(norm_list))
@@ -835,7 +785,7 @@ class PoseTracker:
         if self.max_players >= 2 and len(candidates) > 1:
             candidates, nms_suppressed = suppress_duplicate_poses(candidates, max_players=self.max_players)
             if nms_suppressed > 0:
-                get_session_logger().log_throttled(
+                log_throttled(
                     "2p_nms_dup",
                     "INFO",
                     "TRACKING_2P",
@@ -848,7 +798,7 @@ class PoseTracker:
                 candidates, max_players=self.max_players
             )
             if static_suppressed > 0:
-                get_session_logger().log_throttled(
+                log_throttled(
                     "static_ghost_suppressed",
                     "INFO",
                     "TRACKING",
@@ -880,7 +830,7 @@ class PoseTracker:
                 if norm_list
                 else "empty"
             )
-            get_session_logger().log_throttled(
+            log_throttled(
                 "1p_plaus_reject",
                 "INFO",
                 "TRACKING_1P",
@@ -904,7 +854,7 @@ class PoseTracker:
             players_out[s_idx] = pf_miss
             if was_tracked_1p and pf_miss is None:
                 dt_ms = round((dt_infer or 0.0) * 1000.0, 1)
-                get_session_logger().log_throttled(
+                log_throttled(
                     "1p_drop",
                     "WARN",
                     "TRACKING_1P",
@@ -937,7 +887,7 @@ class PoseTracker:
             now=now_perf,
         )
         if self.associator.last_swap_audit_triggered:
-            get_session_logger().log_throttled(
+            log_throttled(
                 "2p_swap_audit",
                 "INFO",
                 "TRACKING_2P",
@@ -987,7 +937,7 @@ class PoseTracker:
                 )
                 players_out[s_idx] = pf_miss
                 if pf_miss is not None and pf_miss.coasting and is_crowded:
-                    get_session_logger().log_throttled(
+                    log_throttled(
                         f"2p_crowd_coast_p{s_idx + 1}",
                         "INFO",
                         "TRACKING_2P",
@@ -995,7 +945,7 @@ class PoseTracker:
                         interval_s=2.5,
                     )
                 elif was_active and pf_miss is None:
-                    get_session_logger().log_throttled(
+                    log_throttled(
                         f"2p_drop_p{s_idx + 1}",
                         "WARN",
                         "TRACKING_2P",
@@ -1019,14 +969,13 @@ class PoseTracker:
 
         t_infer_start = time.perf_counter()
         sample_bgr = self._prepare_inference_buffer(frame_bgr)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._infer_rgb)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
         active_slots = self.slots[: self.max_players]
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
 
         t_det_start = time.perf_counter()
-        result = self.detector.detect_for_video(mp_image, timestamp_ms)
+        result = self.backend.detect_video(self._infer_rgb, timestamp_ms) if self.backend is not None else []
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
         if capture_ts is not None:
             raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
@@ -1075,7 +1024,7 @@ class PoseTracker:
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:
-                get_session_logger().log_throttled(
+                log_throttled(
                     "1p_impostor_gate",
                     "INFO",
                     "TRACKING_1P",
@@ -1136,10 +1085,15 @@ class PoseTracker:
                 self.stereo_engine.close()
             except Exception:
                 pass
-        if self.detector:
+        if getattr(self, "backend", None) is not None:
             try:
-                self.detector.close()
+                self.backend.close()
             except Exception:
                 pass
-            self.detector = None
-            print("[TRACKER] MediaPipe Pose Landmarker terminated.")
+            self.backend = None
+        self.detector = None
+
+
+# Backwards-compatible canonical alias
+PoseTracker = SkalitzTracker
+

@@ -9,7 +9,7 @@ import math
 import cv2
 import numpy as np
 
-from sensor.pose_filters import (
+from skalitz.kinematics.pose_filters import (
     NOSE,
     LEFT_SHOULDER,
     RIGHT_SHOULDER,

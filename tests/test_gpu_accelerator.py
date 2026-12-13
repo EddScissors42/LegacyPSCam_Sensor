@@ -25,7 +25,7 @@ class TestGPUAccelerator(unittest.TestCase):
     """Tests GPUAccelerator hardware probe, Auto-Benchmark Guard, telemetry, and UI."""
 
     def test_probe_benchmark_guard_and_option_b_protocol(self):
-        from sensor.gpu_accelerator import (
+        from skalitz.engine.gpu_accelerator import (
             GPUAccelerator,
             GPUCapabilities,
             GPUPoseBackend,
@@ -95,7 +95,7 @@ class TestGPUAccelerator(unittest.TestCase):
         self.assertEqual(acc.caps.neural_backend, "onnx_directml")
 
     def test_preprocess_cpu_and_opencl_error_fallback(self):
-        from sensor.gpu_accelerator import GPUAccelerator
+        from skalitz.engine.gpu_accelerator import GPUAccelerator
 
         acc = GPUAccelerator()
         acc.configure(False, run_benchmark=False)
@@ -136,7 +136,7 @@ class TestGPUAccelerator(unittest.TestCase):
 
     def test_session_logger_gpu_diagnostics_and_csv_columns(self):
         from sensor.session_logger import SessionLogger, TELEMETRY_CSV_HEADER
-        from sensor.gpu_accelerator import GPUAccelerator
+        from skalitz.engine.gpu_accelerator import GPUAccelerator
 
         self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("gpu_backend,gpu_preproc_ms,infer_ms"))
 
@@ -180,8 +180,8 @@ class TestGPUAccelerator(unittest.TestCase):
 
     def test_pose_tracker_safe_mediapipe_gpu_probe_and_config_default(self):
         from sensor.config_manager import DEFAULT_CONFIG
-        from sensor.pose_tracker import PoseTracker
-        from sensor.gpu_accelerator import get_gpu_accelerator
+        from skalitz.engine.tracker import PoseTracker
+        from skalitz.engine.gpu_accelerator import get_gpu_accelerator
 
         self.assertIn("gpu_acceleration_enabled", DEFAULT_CONFIG)
         self.assertIs(DEFAULT_CONFIG["gpu_acceleration_enabled"], False)

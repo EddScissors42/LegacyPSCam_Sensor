@@ -12,13 +12,40 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/)
-├── tests/                      # Suíte modular unittest (tracking_math, controllers_and_cli, audit_fixes)
+├── tests/                      # Suíte modular unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── THIRD_PARTY_NOTICES.md      # Avisos de direitos autorais, licenças e separação de IP do firmware
 ├── driver/
 │   └── legacy_pscam_device.inf # Pacote INF associando o WinUSB.sys nativo da Microsoft à PS4 Camera
-├── sensor/                     # Pacote do Motor de Rastreamento e Visão Computacional
-│   ├── __init__.py             # Exports unificados da API do sensor
+├── skalitz/                    # Pacote Autônomo do Skalitz Tracking Engine (0 mediapipe, 0 PySide6/ui, 0 sensor, 0 Win32)
+│   ├── __init__.py             # API pública com PEP 562 lazy-loading (ENGINE_VERSION = "0.2.0")
+│   ├── types.py                # Contratos neutros: RawPoseDetection e protocolo PoseBackend
+│   ├── logging_bridge.py       # Ponte de logs injetável (set_logger_sink, log_event, log_throttled)
+│   ├── overlay.py              # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
+│   ├── engine/                 # Orquestração interna do motor de rastreamento
+│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (1P & 2P) recebendo PoseBackend injetado
+│   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e máscara indexada
+│   │   ├── async_pipeline.py   # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
+│   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
+│   ├── kinematics/             # Cinemática, calibração métrica e filtros anti-jitter
+│   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
+│   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker e SlotSnap
+│   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
+│   │   └── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
+│   └── vision/                 # Visão computacional, estéreo, Re-ID e gestos (puro, sem Win32)
+│       ├── body_mask.py        # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
+│       ├── stereo_matcher.py   # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
+│       ├── person_lock.py      # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
+│       ├── player_reid.py      # Memória de identidade anti-swap (AppearanceSignature, MultiPlayerAssociator), StaticBackgroundRejector e Pose NMS
+│       └── gesture_detector.py # FSM pura do gesto de braço levantado (ENTER em 1P e 2P, callbacks Win32 injetáveis)
+├── pose_backends/              # Camada Pluggável de Backends de Inferência de Pose
+│   ├── __init__.py             # Factory create_pose_backend()
+│   └── mediapipe/              # ÚNICO pacote autorizado a importar o SDK mediapipe
+│       ├── __init__.py         # Exports do backend MediaPipe
+│       ├── backend.py          # MediaPipePoseBackend (PoseLandmarker RunningMode.VIDEO -> RawPoseDetection)
+│       └── model_manager.py    # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
+├── sensor/                     # Camada de Hardware, IPC, Sessão e Rede (enxuta)
+│   ├── __init__.py             # Exports unificados da API (inclui re-exports PEP 562 de skalitz/ e pose_backends/)
 │   ├── session_logger.py       # Subsistema de log de sessão e telemetria de dança (CSV thread-safe e diagnóstico)
 │   ├── ps4_backend/            # Backend Próprio em Espaço de Usuário (WinUSB) para PlayStation 4 Camera
 │   │   ├── __init__.py         # Exports públicos do backend nativo
@@ -27,26 +54,14 @@ LegacyPSCam_Sensor/
 │   │   ├── firmware_manager.py # Cache, download HTTPS, validação SHA-1/SHA-256 e upload USB de 512B
 │   │   ├── usb_device.py       # Ciclo de vida USB (Interfaces 0 e 1, Probe/Commit UVC, Auto-Exposure)
 │   │   ├── frame_streamer.py   # Anel isócrono de 8 URBs (EP 0x81), depacketizer e demux de olhos
-│   │   └── driver_installer.py # Verificação PnP, instalação INF via pnputil + /scan-devices, libwdi wdi-simple e download sob demanda do Zadig
+│   │   └── driver_installer.py # Verificação PnP, assinatura local PKI + pnputil /scan-devices, wdi-simple e download sob demanda do Zadig
 │   ├── camera_manager.py       # Descoberta, máquina de estados PS4 Camera e fachada de re-export
 │   ├── camera_win32.py         # Interop Win32 ctypes (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32 e UAC)
+│   ├── gesture_win32.py        # Callbacks Win32 isolados para gesto de braço levantado (SendInput ENTER e detecção de janela/processo)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
 │   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
-│   ├── async_pipeline.py       # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker 5ª thread)
-│   ├── stereo_matcher.py       # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
-│   ├── pose_tracker.py         # Motor MediaPipe Pose (1P & 2P) e despacho por slot
-│   ├── body_cache.py           # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
-│   ├── arm_surgery.py          # Cirurgia de braços pós-MediaPipe (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
-│   ├── body_mask.py            # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
-│   ├── calibration.py          # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker e SlotSnap
-│   ├── model_manager.py        # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
-│   ├── player_reid.py          # Memória de identidade anti-swap (AppearanceSignature, LongTermIdentityProfile, MultiPlayerAssociator) e Pose NMS
-│   ├── player_slot.py          # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e compositor de máscara indexada
-│   ├── pose_filters.py         # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother) + re-exports de calibration.py
-│   ├── person_lock.py          # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
-│   ├── gesture_detector.py     # Reconhecimento de gesto de braço levantado (ENTER em 1P e 2P)
-│   ├── gpu_accelerator.py      # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard, probe MediaPipe GPU e hook GPUPoseBackend)
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi
+│   ├── phone_controller.py     # Servidor WebApp HTTPS/WSS para Phone Controller (IMU iOS/Android -> PS Move ZCM2)
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
 │   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
@@ -54,8 +69,7 @@ LegacyPSCam_Sensor/
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
 │   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
-│   ├── tracking_session.py     # Orquestrador da sessão 4-thread (preview OpenCV + hotkeys + ciclo de vida dos workers assíncronos)
-│   ├── tracking_overlay.py     # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
+│   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + preview OpenCV + hotkeys)
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, extração de assets & changelog)
 │   ├── auto_updater.py         # Motor de Auto-Update in-app (SHA-256 obrigatório, anti-Zip-Slip, swap atômico .bak + relançamento onefile/onedir)
 │   └── config_manager.py       # Gerenciamento de configurações e resolução de caminhos (%APPDATA% / logs / portable)
@@ -119,14 +133,19 @@ flowchart TD
         WEBCAM -->|BGR / DirectShow| CAM_MGR
     end
 
-    subgraph VISION_LAYER["Camada de IA e Cinemática (sensor/pose_tracker.py)"]
-        POSE_ENGINE["sensor.PoseTracker\n(MediaPipe PoseLandmarker)"]
+    subgraph BACKEND_LAYER["Camada de Inferência (pose_backends/mediapipe/)"]
+        MP_BACKEND["pose_backends.mediapipe.MediaPipePoseBackend\n(Único consumidor do SDK MediaPipe)"]
+        CAM_MGR -->|Frame BGR Bruto| MP_BACKEND
+    end
+
+    subgraph VISION_LAYER["Skalitz Tracking Engine (skalitz/)"]
+        POSE_ENGINE["skalitz.engine.SkalitzTracker\n(Backend-Agnostic via PoseBackend)"]
         ANCHOR["HandAnchorFilter\n(Extrapolação de Antebraço)"]
         SMOOTHER["AdaptiveSmoother\n(EMA Anti-Jitter Dinâmico)"]
         CALIBRATOR["SkeletonCalibrator\n(Inversão X + Normalização)"]
         MASK_GEN["build_body_mask\n(Segmentação Anatômica)"]
         
-        CAM_MGR -->|Frame BGR Bruto| POSE_ENGINE
+        MP_BACKEND -->|RawPoseDetection| POSE_ENGINE
         POSE_ENGINE --> ANCHOR
         ANCHOR --> SMOOTHER
         SMOOTHER --> CALIBRATOR
@@ -158,7 +177,7 @@ flowchart TD
 
     subgraph UI_LAYER["Camada de Apresentação (ui/ e assets/)"]
         GUI["ui.LegacySensorQtGUI\n(PySide6 / Qt 6 PlayStation Theme)"]
-        OVERLAY["sensor.TrackingOverlay\n(Silhueta, Contorno e HUD)"]
+        OVERLAY["skalitz.overlay.TrackingOverlay\n(Silhueta, Contorno e HUD)"]
         ASSETS["assets/icons/\n(Ícones Vetoriais)"]
         CAM_MGR -.->|Frame Espelhado| OVERLAY
         MASK_GEN -.->|Máscara Espelhada| OVERLAY
@@ -188,8 +207,9 @@ flowchart TD
 - **Negociação de Formatos (FourCC):** Identifica a PlayStation 4 Camera (`is_pscam=True`) e preserva o stream nativo em **YUY2 / NV12**, evitando a definição forçada de `'MJPG'` que corrompe a negociação com a câmera virtual do driver.
 - **Enumeração de Dispositivos:** Cruza os índices do OpenCV com a lista de dispositivos PnP do Windows via SetupAPI (`camera_win32.py`, ~3ms) com fallback WinRT/PowerShell para exibir nomes amigáveis na interface.
 
-### 4. `pose_tracker.py`, `body_mask.py` e `pose_filters.py` — Motor de Pose, Máscara Anatômica e Cinemática
-- **`PoseTracker`:** Inicializa e gerencia a rede neural `vision.PoseLandmarker` do Google MediaPipe no modo contínuo de vídeo (`RunningMode.VIDEO`), preservando as proporções nativas de aspecto da câmera e operando com limiares otimizados (`det_c <= 0.45`, `pres_c <= 0.35`) para garantir detecção contínua e sem perda de rastreamento.
+### 4. `skalitz/` & `pose_backends/mediapipe/` — Skalitz Tracking Engine e Backend de Pose Desacoplado
+- **Isolamento Estrito (Verificado via AST em `tests/test_skalitz_isolation.py`):** Todo o motor de rastreamento, cinemática, visão estéreo, Re-ID e overlay vive no pacote autônomo `skalitz/` com **zero dependências** de `mediapipe`, `PySide6`/`ui`, `sensor` ou `ctypes.windll`. Todo o código específico do Google MediaPipe (`PoseLandmarker`, `RunningMode.VIDEO`, resolução de arquivos `.task`) fica confinado exclusivamente em `pose_backends/mediapipe/`, injetado via protocolo `PoseBackend` (`skalitz/types.py`).
+- **`SkalitzTracker` (`skalitz/engine/tracker.py`, alias `PoseTracker`) & `MediaPipePoseBackend` (`pose_backends/mediapipe/backend.py`):** O backend MediaPipe executa a rede neural `vision.PoseLandmarker` em modo contínuo de vídeo (`RunningMode.VIDEO`) e converte a saída em `RawPoseDetection` (estruturas NumPy neutras), enquanto o `SkalitzTracker` orquestra o escalonamento adaptativo de resolução, despacho 1P/2P, Re-ID e cinemática.
 - **Pré-Downscaling In-Place & Adaptive Inference Width (`640 → 384 → 320px`):** Para streams HD como `1280x800` (PS4 Camera) ou `1920x1080` (Webcams Full HD), redimensiona in-place em buffers pré-alocados (`_infer_bgr` e `_infer_rgb`) antes de enviar ao MediaPipe, mantendo os quadros originais em resolução total para a triangulação estéreo sub-pixel (`StereoDepthEngine`). Em modo 1P sob alta carga real de CPU (`infer_ms_ema > 48 ms`, medindo estritamente o tempo de inferência do MediaPipe sem confundir taxa de chegada de câmeras Wi-Fi/low-light com gargalo de CPU), o escalonamento adaptativo reduz automaticamente o buffer de entrada (`640 → 384 → 320px`) e restaura com histerese quando a CPU alivia.
 - **Garantia de Monotonicidade:** Força que `timestamp_ms` seja estritamente incremental a cada frame (`timestamp_ms = max(now_ms, last_ms + 1)`), prevenindo quebras em 60 FPS estáveis.
 - **Sintetizador Independente de Membros Inferiores (Por Perna & Segmento):** Quando o jogador está diante de uma mesa ou executa chutes/giros com oclusão temporária de um único tornozelo, cada perna é avaliada de forma independente (mantendo a perna visível e joelhos visíveis intactos e sintetizando apenas o segmento oculto com confiança `0.35` / `INFERRED`, e quadris com confiança >= 0.48 / `TRACKED`).
@@ -210,7 +230,7 @@ flowchart TD
   4. Trata atalhos: `[C]` Recalibrar, `[O]` Rotacionar câmera, `[H]` Ciclar HUD, `[P]` Alternar modo Picture-in-Picture (Always-On-Top), `[Q/ESC]` Sair.
   5. Fecha e desaloca os recursos de forma limpa ao encerrar.
 
-### 6. `tracking_overlay.py` — Renderizador de HUD, Silhueta, Esqueleto e Efeitos Gamificados
+### 6. `skalitz/overlay.py` — Renderizador de HUD, Silhueta, Esqueleto e Efeitos Gamificados
 - **Responsabilidade:** 
   1. `draw_rounded_glass_pill`: Desenho ultra-otimizado (< 0.05ms) de cápsulas flutuantes translúcidas ("Glass Pills") com cantos arredondados e bordas anti-aliasing sobre ROIs restritos.
   2. `draw_player_silhouette`: Extrai os contornos da máscara anatômica `320x240`, escala os vértices para o frame de preview e renderiza a silhueta semitransparente ("sombrinha") com contorno neon duplo (glow suave colorido de 3px + linha branca nítida de 1px com `cv2.LINE_AA`).

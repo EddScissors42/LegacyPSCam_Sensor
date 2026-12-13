@@ -63,7 +63,7 @@ class TestControllersAndCLI(unittest.TestCase):
                 os.environ["LEGACY_PSCAM_PORTABLE"] = prev
 
     def test_sensor_lazy_exports_complete(self):
-        for submod in ("model_manager", "player_reid", "qr_encoder", "tls_manager", "psmove_shared_memory"):
+        for submod in ("gesture_win32", "phone_controller", "qr_encoder", "tls_manager", "psmove_shared_memory"):
             mod = getattr(sensor, submod)
             self.assertIsNotNone(mod)
         for sym in ("avg", "lerp", "suppress_duplicate_poses", "QRCodeGenerator", "SelfSignedTLSManager", "PSMoveSharedMemory"):

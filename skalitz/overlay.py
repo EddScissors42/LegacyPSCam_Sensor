@@ -13,7 +13,7 @@ import math
 import cv2
 import numpy as np
 from typing import Optional, List, Tuple, Dict, Any
-from sensor.pose_filters import KINECT_CONNECTIONS
+from skalitz.kinematics.pose_filters import KINECT_CONNECTIONS
 
 # Color Palette (BGR) — Player 1 (Refined Azure Blue) & Player 2 (Warm Amber Coral)
 COLOR_P1_SILHOUETTE = (255, 150, 30)   # Vibrant Blue (#1E96FF)

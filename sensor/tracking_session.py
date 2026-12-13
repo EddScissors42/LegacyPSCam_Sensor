@@ -15,10 +15,15 @@ from typing import Tuple
 from sensor.camera_manager import LatestFrameCamera, CameraManager
 from sensor.kinect_shared_memory import get_kinect_bridge
 from sensor.config_manager import parse_preset
-from sensor.gesture_detector import (
+from skalitz.vision.gesture_detector import (
     ArmRaiseGestureDetector,
     check_arm_raised,
+)
+from skalitz.logging_bridge import set_logger_sink
+from sensor.gesture_win32 import (
     dispatch_enter_keystroke,
+    is_legacy_lab_running,
+    is_legacy_2018_foreground,
 )
 
 
@@ -326,7 +331,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # Enable Windows 1ms high-precision timer + disable Windows 11 EcoQoS background throttling
     set_high_resolution_timer(True)
     set_realtime_process_qos(True)
-    from sensor.async_pipeline import (
+    from skalitz.engine.async_pipeline import (
         AsyncBridgeImageWorker,
         AsyncGPUCameraWorker,
         AsyncPoseWorker,
@@ -362,7 +367,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         local_kinect_emulator.start()
 
     from sensor.session_logger import get_session_logger
-    from sensor.gpu_accelerator import get_gpu_accelerator
+    from skalitz.engine.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
     gpu_accel = get_gpu_accelerator()
     gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
@@ -434,9 +439,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             _cleanup_early()
             return False
 
-    # 3. Initialize Pose Tracker (lazy-imported so GUI startup & DS4 mode never wait on MediaPipe)
-    from sensor.pose_tracker import PoseTracker
-    from sensor.tracking_overlay import TrackingOverlay
+    # 3. Initialize Skalitz Pose Tracker (with injected logger sink & MediaPipe PoseBackend)
+    set_logger_sink(session_logger)
+    from skalitz.engine.tracker import PoseTracker
+    from skalitz.overlay import TrackingOverlay
 
     pose_model = "full"
 
@@ -484,13 +490,16 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         hold_seconds=float(config.get("arm_raise_hold_seconds", 2.0)),
         cooldown_seconds=2.5,
         auto_disable_on_legacy_lab=True,
+        legacy_lab_checker=is_legacy_lab_running,
         require_legacy_2018_foreground=True,
+        foreground_checker=is_legacy_2018_foreground,
+        keystroke_dispatcher=dispatch_enter_keystroke,
     )
 
     window_name = "Legacy PSCam Sensor"
     # The *render* canvas is independent of the camera (crisp HUD/text, never stretched), but the
     # *window* itself follows the camera image aspect so there are no black borders by default.
-    from sensor.tracking_overlay import compute_ui_canvas_size
+    from skalitz.overlay import compute_ui_canvas_size
     normal_win_size = fit_window_size(w, h)
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
     cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
@@ -514,7 +523,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     # Clear previous session's rotating body-cache disk snapshot (mirrors session_telemetry.csv lifecycle)
     try:
-        from sensor.body_cache import SessionBodyCache
+        from skalitz.kinematics.body_cache import SessionBodyCache
         SessionBodyCache.clear_session_snapshot()
     except Exception:
         pass
@@ -933,7 +942,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     from sensor.ds4_controller import get_ds4_controller
     from sensor.kinect_emulator import get_kinect_emulator
     from sensor.psmove_shared_memory import get_psmove_bridge
-    from sensor.tracking_overlay import TrackingOverlay
+    from skalitz.overlay import TrackingOverlay
 
     ds4 = get_ds4_controller()
     ds4.permissive_mode = bool(config.get("ds4_permissive_mode", True))
@@ -952,7 +961,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     local_emulator.enabled = True
     local_emulator.start()
     from sensor.session_logger import get_session_logger
-    from sensor.gpu_accelerator import get_gpu_accelerator
+    from skalitz.engine.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
     gpu_accel = get_gpu_accelerator()
     gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))

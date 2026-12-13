@@ -59,11 +59,11 @@ class TestAuditRegressionFixes(unittest.TestCase):
         """P0: PyInstaller spec must not strip Apache-2.0 NOTICE files and must list sensor.body_cache."""
         spec_text = (PROJECT_ROOT / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
         self.assertNotIn("'licenses/notice'", spec_text)
-        self.assertIn("'sensor.body_cache'", spec_text)
+        self.assertIn("'skalitz.kinematics.body_cache'", spec_text)
 
     def test_adaptive_smoother_confirms_two_frame_coherent_punch(self):
         """P1: 1-frame spike stays capped at 6 m/s, while a coherent 2nd-frame punch unlocks 7 m/s."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -90,8 +90,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_multiplayer_swap_kinematics_swaps_body_cache(self):
         """P1: Post-separation swap audit must also swap per-player SessionBodyCache."""
-        from sensor.player_slot import PlayerSlotState
-        from sensor.player_reid import MultiPlayerAssociator
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.vision.player_reid import MultiPlayerAssociator
 
         slot_a = PlayerSlotState(0)
         slot_b = PlayerSlotState(1)
@@ -103,7 +103,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_dancer_identity_lock_bounds_max_jump_and_handles_nan_hist(self):
         """P1: DancerIdentityLock must keep max_jump bounded and survive NaN histograms."""
-        from sensor.person_lock import DancerIdentityLock
+        from skalitz.vision.person_lock import DancerIdentityLock
 
         lock = DancerIdentityLock(cfg={
             "person_lock_enabled": True,
@@ -138,7 +138,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_stereo_identity_skips_remap_lut_and_avoids_half_pixel_bias(self):
         """P1: StereoCalibrator avoids 16 MB LUT on identity and triangulate_sparse_joints avoids +-0.5px bias."""
-        from sensor.stereo_matcher import StereoDepthEngine
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
 
         eng = StereoDepthEngine()
         eng.calibrator.update_resolution(640, 400)
@@ -171,7 +171,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_model_manager_rejects_truncated_pk_header_file(self):
         """P1: validate_model_file must reject a truncated file starting with PK\\x03\\x04 (not a valid ZIP)."""
-        from sensor.model_manager import ModelManager, MODEL_SPECS
+        from pose_backends.mediapipe.model_manager import ModelManager, MODEL_SPECS
 
         with tempfile.TemporaryDirectory() as td:
             bad_task = Path(td) / "pose_landmarker_full.task"
@@ -279,7 +279,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         """Legacy Lab energy stability: resting jitter & 1-frame monocular Z flips never burst into red MALUS."""
         import math
         import random
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _measure_accels(positions, dt_sec=1.0 / 32.0):
             s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
@@ -338,8 +338,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
     def test_empty_room_anti_object_acquisition_gate_and_temporal_confirmation(self):
         """Empty-room acquisition gate rejects bedsheets, spinning fans & non-human masks while locking real humans."""
         from types import SimpleNamespace
-        from sensor.player_reid import is_plausible_human_dancer, explain_plausibility_rejection
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.vision.player_reid import is_plausible_human_dancer, explain_plausibility_rejection
+        from skalitz.engine.player_slot import PlayerSlotState
 
         def _make_lm(sh_cx=0.50, sh_cy=0.32, sh_w=0.18, vis_face=0.92, vis_body=0.92, bbox_h=0.55):
             lms = [SimpleNamespace(x=sh_cx, y=sh_cy + 0.15, z=0.0, visibility=0.10, presence=0.10) for _ in range(33)]
@@ -438,7 +438,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
     def test_arm_anti_entanglement_xy_z_split_parallel_gradual_and_clean_claps(self):
         """Arm entanglement guard catches XY-collapsed Z-split, parallel forearms & gradual drift while preserving claps/X-cross."""
         import math
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         dt = 1.0 / 30.0
 
@@ -523,7 +523,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_arm_raise_gesture_auto_disabled_when_legacy_lab_running(self):
         """Arm-raise ENTER gesture is auto-suppressed when Legacy Lab runs and stays active for Legacy 2018."""
-        from sensor.gesture_detector import ArmRaiseGestureDetector, LEGACY_LAB_PROCESS_NAMES
+        from skalitz.vision.gesture_detector import ArmRaiseGestureDetector
+        from sensor.gesture_win32 import LEGACY_LAB_PROCESS_NAMES
 
         self.assertIn("legacy lab.exe", LEGACY_LAB_PROCESS_NAMES)
         self.assertIn("legacylab_offline.exe", LEGACY_LAB_PROCESS_NAMES)
@@ -566,7 +567,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertTrue(info1["triggered"])
 
         # Strict Legacy 2018 foreground whitelist: NEVER triggers into PowerShell/other apps
-        from sensor.gesture_detector import LEGACY_2018_PROCESS_NAMES
+        from sensor.gesture_win32 import LEGACY_2018_PROCESS_NAMES
 
         self.assertIn("legacy.exe", LEGACY_2018_PROCESS_NAMES)
         self.assertNotIn("powershell.exe", LEGACY_2018_PROCESS_NAMES)
@@ -593,7 +594,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
     def test_tracking_ui_canvas_is_independent_of_camera_resolution_and_orientation(self):
         """Preview UI renders on an independent window-aspect canvas; video is letterboxed, never stretched."""
         import numpy as np
-        from sensor.tracking_overlay import (
+        from skalitz.overlay import (
             TrackingOverlay,
             compute_letterbox_rect,
             compute_ui_canvas_size,
@@ -967,8 +968,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_pose_tracker_none_frame_returns_valid_multiposeframe(self):
         """Phase 1: PoseTracker.process_frame_multi(None) must return MultiPoseFrame without TypeError."""
-        from sensor.pose_tracker import PoseTracker
-        from sensor.player_slot import MultiPoseFrame
+        from skalitz.engine.tracker import PoseTracker
+        from skalitz.engine.player_slot import MultiPoseFrame
 
         tracker = PoseTracker.__new__(PoseTracker)
         res = tracker.process_frame_multi(None)
@@ -979,8 +980,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_reid_swap_slot_kinematics_swaps_wrist_flow_and_ik(self):
         """Phase 1: _swap_slot_kinematics must swap wrist_flow, arm_ik, leg offsets and stereo cache."""
-        from sensor.player_slot import PlayerSlotState
-        from sensor.player_reid import MultiPlayerAssociator
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.vision.player_reid import MultiPlayerAssociator
 
         s1 = PlayerSlotState(slot_index=0, cfg={})
         s2 = PlayerSlotState(slot_index=1, cfg={})
@@ -1214,8 +1215,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
     def test_calibration_module_reexports_and_scalar_precision(self):
         """Phase 3: sensor.calibration re-exports identically via pose_filters, is in .spec, and keeps float64."""
         import sensor
-        import sensor.calibration as cal
-        import sensor.pose_filters as pf
+        import skalitz.kinematics.calibration as cal
+        import skalitz.kinematics.pose_filters as pf
 
         for sym in (
             "SkeletonCalibrator",
@@ -1232,7 +1233,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertFalse(hasattr(sensor, "FaceFollowPTZ"))
 
         spec_txt = (Path(__file__).resolve().parent.parent / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
-        self.assertIn("'sensor.calibration'", spec_txt)
+        self.assertIn("'skalitz.kinematics.calibration'", spec_txt)
 
         # Scalar slot snap preserves full float64 precision (no float32 round-trip loss)
         precise_val = 0.123456789012
@@ -1268,7 +1269,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_stereo_engine_lazy_sgbm_init(self):
         """Phase 3: StereoDepthEngine initializes SGBM matchers lazily on first use."""
-        from sensor.stereo_matcher import StereoDepthEngine
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
 
         eng = StereoDepthEngine()
         self.assertIsNone(eng._sgbm)

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from sensor.pose_filters import (
+from skalitz.kinematics.pose_filters import (
     NOSE,
     LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW,
     LEFT_WRIST, RIGHT_WRIST,
@@ -30,7 +30,7 @@ from sensor.pose_filters import (
 )
 
 if TYPE_CHECKING:
-    from sensor.player_slot import PlayerSlotState
+    from skalitz.engine.player_slot import PlayerSlotState
 
 
 @dataclass

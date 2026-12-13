@@ -157,10 +157,10 @@ class ModelManager:
 
         # 4. Source tree paths (development / tests)
         if include_bundled:
-            sensor_dir = Path(__file__).resolve().parent
-            proj_root = sensor_dir.parent
+            backend_dir = Path(__file__).resolve().parent
+            proj_root = backend_dir.parent.parent
             candidates.append(proj_root / "models" / filename)
-            candidates.append(sensor_dir / "models" / filename)
+            candidates.append(proj_root / "sensor" / "models" / filename)
             candidates.append(proj_root / "assets" / "models" / filename)
 
         # Deduplicate while preserving order

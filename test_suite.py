@@ -31,13 +31,13 @@ from sensor.kinect_shared_memory import (
     KinectCoachXSharedMemory, COACHX_SHARED_NAME, COACHX_SHARED_SIZE, COACHX_MAGIC, COACHX_HEADER_FMT,
     KinectBridge
 )
-from sensor.pose_tracker import (
+from skalitz.engine.tracker import (
     PoseTracker, HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, apply_camera_space_translation, apply_slot_snap,
     avg, lerp
 )
 from sensor.camera_manager import CameraManager, FrameBusReader
-from sensor.tracking_overlay import TrackingOverlay
+from skalitz.overlay import TrackingOverlay
 from sensor.psmove_shared_memory import (
     PSMoveSharedMemory,
     PSMOVE_SHARED_SIZE,
@@ -476,7 +476,7 @@ def test_calibrator():
 def test_pose_tracker():
     print("[TEST] PoseTracker (high-frequency monotonic timestamps & body mask)...")
     import sensor
-    import sensor.calibration as _cal
+    import skalitz.kinematics.calibration as _cal
     assert not hasattr(sensor, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor"
     assert not hasattr(_cal, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor.calibration"
 
@@ -515,7 +515,7 @@ def test_pose_tracker():
     tracker.close()
 
     # Test ModelManager (AppData persistent cache, SHA-256 verification & atomic loopback download)
-    from sensor.model_manager import ModelManager
+    from pose_backends.mediapipe.model_manager import ModelManager
     from http.server import HTTPServer, BaseHTTPRequestHandler
     import tempfile
     import threading as _th
@@ -603,7 +603,7 @@ def test_overlay():
     assert np.any(frame[300, 220] > 0), "Active silhouette body region must be tinted"
 
     # Verify PlayerSlotState._build_exact_player_mask preserves real neural silhouette without anatomical bloat
-    from sensor.player_slot import PlayerSlotState
+    from skalitz.engine.player_slot import PlayerSlotState
     slot = PlayerSlotState(slot_index=0)
     # Synthetic 3D (480, 640, 1) neural mask: person ring + detached background blob far away
     seg_arr = np.zeros((480, 640, 1), dtype=np.float32)
@@ -744,8 +744,10 @@ def test_camera_manager():
 def test_project_structure():
     print("[TEST] Modular Project Structure (sensor/, ui/, assets/)...")
     assert (BASE_DIR / "sensor").is_dir(), "Directory sensor/ must exist"
-    assert (BASE_DIR / "sensor" / "pose_filters.py").exists(), "sensor/pose_filters.py must exist"
-    assert (BASE_DIR / "sensor" / "body_mask.py").exists(), "sensor/body_mask.py must exist"
+    assert (BASE_DIR / "skalitz").is_dir(), "Directory skalitz/ must exist"
+    assert (BASE_DIR / "pose_backends" / "mediapipe").is_dir(), "Directory pose_backends/mediapipe/ must exist"
+    assert (BASE_DIR / "skalitz" / "kinematics" / "pose_filters.py").exists(), "skalitz/kinematics/pose_filters.py must exist"
+    assert (BASE_DIR / "skalitz" / "vision" / "body_mask.py").exists(), "skalitz/vision/body_mask.py must exist"
     assert (BASE_DIR / "sensor" / "camera_win32.py").exists(), "sensor/camera_win32.py must exist"
     assert (BASE_DIR / "sensor" / "framebus_reader.py").exists(), "sensor/framebus_reader.py must exist"
     assert (BASE_DIR / "sensor" / "camera_capture.py").exists(), "sensor/camera_capture.py must exist"
@@ -796,9 +798,12 @@ def test_project_structure():
     assert hasattr(sensor, "InertialCoastingFilter")
     assert hasattr(sensor, "DancerIdentityLock")
     assert hasattr(sensor, "PersonLockController")
-    assert (BASE_DIR / "sensor" / "person_lock.py").exists(), "sensor/person_lock.py must exist"
-    assert (BASE_DIR / "sensor" / "player_reid.py").exists(), "sensor/player_reid.py must exist"
-    assert (BASE_DIR / "sensor" / "gesture_detector.py").exists(), "sensor/gesture_detector.py must exist"
+    assert (BASE_DIR / "skalitz" / "vision" / "person_lock.py").exists(), "skalitz/vision/person_lock.py must exist"
+    assert (BASE_DIR / "skalitz" / "vision" / "player_reid.py").exists(), "skalitz/vision/player_reid.py must exist"
+    assert (BASE_DIR / "skalitz" / "vision" / "gesture_detector.py").exists(), "skalitz/vision/gesture_detector.py must exist"
+    assert (BASE_DIR / "pose_backends" / "mediapipe" / "backend.py").exists(), "pose_backends/mediapipe/backend.py must exist"
+    assert (BASE_DIR / "pose_backends" / "mediapipe" / "model_manager.py").exists(), "pose_backends/mediapipe/model_manager.py must exist"
+    assert (BASE_DIR / "sensor" / "gesture_win32.py").exists(), "sensor/gesture_win32.py must exist"
     assert (BASE_DIR / "sensor" / "qr_encoder.py").exists(), "sensor/qr_encoder.py must exist"
     assert (BASE_DIR / "sensor" / "tls_manager.py").exists(), "sensor/tls_manager.py must exist"
     assert (BASE_DIR / "sensor" / "psmove_shared_memory.py").exists(), "sensor/psmove_shared_memory.py must exist"
@@ -992,7 +997,7 @@ def test_project_structure():
     assert assets.MODEL_POSE_PATH.exists(), "Canonical pose model path must exist via assets.MODEL_POSE_PATH"
     assert assets.MODEL_POSE_FULL_PATH.exists()
 
-    from sensor.pose_tracker import _resolve_model_path
+    from pose_backends.mediapipe.backend import resolve_mediapipe_model_path as _resolve_model_path
     assert _resolve_model_path("lite").name == "pose_landmarker_full.task"  # Legacy fallback to full
     assert _resolve_model_path("full").name == "pose_landmarker_full.task"
     assert _resolve_model_path("heavy").name == "pose_landmarker_full.task"  # Legacy fallback to full
@@ -1288,7 +1293,7 @@ def test_ps4_native_backend():
 
 def test_stereo_vision_engine():
     print("[TEST] Stereo Vision Engine (Rectification, Sparse 3D Triangulation, Dense Depth Mask)...")
-    from sensor.stereo_matcher import (
+    from skalitz.vision.stereo_matcher import (
         StereoCalibrator,
         StereoDepthEngine,
         STEREO_MODE_DISABLED,
@@ -1296,7 +1301,7 @@ def test_stereo_vision_engine():
         STEREO_MODE_FULL_DEPTH,
         PS4_STEREO_BASELINE_M,
     )
-    from sensor.pose_filters import SkeletonCalibrator
+    from skalitz.kinematics.pose_filters import SkeletonCalibrator
     from sensor.kinect_shared_memory import NEUTRAL_POSE
 
     # 1. Optical Constants & Factory Geometry
@@ -1827,7 +1832,7 @@ def test_session_logger():
 
 def test_person_lock_subsystem():
     print("[TEST] Modular Person Lock-In Subsystem (Inertial Coasting & Identity Lock)...")
-    from sensor.person_lock import InertialCoastingFilter, DancerIdentityLock, PersonLockController
+    from skalitz.vision.person_lock import InertialCoastingFilter, DancerIdentityLock, PersonLockController
 
     # 1. Test InertialCoastingFilter (Kinematic Dead Reckoning & Smooth Re-entry)
     coasting = InertialCoastingFilter(cfg={
@@ -1942,8 +1947,8 @@ def test_person_lock_subsystem():
 
     # Phase 1 Regression A: PlayerSlotState.reset_transient() must preserve DancerIdentityLock
     # so the 18-frame impostor gate works even when inertial_coasting_enabled=False
-    from sensor.player_slot import PlayerSlotState
-    from sensor.pose_tracker import PoseTracker
+    from skalitz.engine.player_slot import PlayerSlotState
+    from skalitz.engine.tracker import PoseTracker
     slot_lock_test = PlayerSlotState(
         slot_index=0,
         cfg={"person_lock_enabled": True, "dancer_lock_enabled": True, "inertial_coasting_enabled": False},
@@ -2058,7 +2063,7 @@ def test_person_lock_subsystem():
 
 def test_arm_raise_gesture():
     print("[TEST] Arm Raise Gesture Recognition & State Machine...")
-    from sensor.gesture_detector import check_arm_raised, ArmRaiseGestureDetector
+    from skalitz.vision.gesture_detector import check_arm_raised, ArmRaiseGestureDetector
 
     neutral = [(320, 240, 0.9)] * 20
     neutral[3] = (320, 100, 0.9)  # Head
@@ -2398,7 +2403,7 @@ def test_multi_player_tracking():
         IMAGE_HEADER_FMT,
         NEUTRAL_POSE,
     )
-    from sensor.player_slot import (
+    from skalitz.engine.player_slot import (
         PlayerFrame,
         MultiPoseFrame,
         PlayerSlotState,
@@ -2417,12 +2422,12 @@ def test_multi_player_tracking():
     assert _sig.lower_v_hist is None and _sig.torso_hs_hist is not None
     _cx2, _cy2, _sw2, _bb2, _sig2 = extract_detection_features(None, upper_only_lms)
     assert _sig2.body_height >= 0.20 and _sig2.contrast_ratio == 1.0
-    from sensor.tracking_overlay import (
+    from skalitz.overlay import (
         TrackingOverlay,
         COLOR_P1_SILHOUETTE,
         COLOR_P2_SILHOUETTE,
     )
-    from sensor.gesture_detector import ArmRaiseGestureDetector
+    from skalitz.vision.gesture_detector import ArmRaiseGestureDetector
 
     # 1. Verify Singleton KinectBridge & 2-Player JDP2 / JMI2 binary contract
     b1 = get_kinect_bridge()
@@ -2614,7 +2619,7 @@ def test_multi_player_tracking():
 
     # 3.2 Verify 2P Arm-Overlap Resilience: Pose NMS, Single-Shoulder Occlusion, 3-Candidate Matching,
     # Score-Order Anti-Swap, Overlap Extended Coasting (650 ms), and Anti-Swallow Silhouette Isolation
-    from sensor.player_slot import suppress_duplicate_poses, extract_detection_features
+    from skalitz.engine.player_slot import suppress_duplicate_poses, extract_detection_features
 
     # (a) Single-shoulder occlusion during arm-on-P2 contact must pass plausibility & feature extraction
     occluded_p1 = make_person_lms(0.30)

@@ -14,7 +14,7 @@ from typing import Optional
 import numpy as np
 import cv2
 
-from sensor.calibration import (
+from skalitz.kinematics.calibration import (
     cutoff_alpha as _cal_cutoff_alpha,
     dt_adjusted_alpha as _cal_dt_adjusted_alpha,
     SkeletonCalibrator,

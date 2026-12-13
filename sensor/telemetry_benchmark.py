@@ -437,7 +437,7 @@ def evaluate_smoother_on_scenario(
     kinematic health metrics (`still_jitter_mm`, `max_accel_g`, `p95_accel_g`,
     `false_spike_count`, `snap_lag_ms`, `stop_overshoot_mm`, `passed`).
     """
-    from sensor.pose_filters import AdaptiveSmoother
+    from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
     kw = dict(smoother_kwargs or {})
     sm = AdaptiveSmoother(**kw)

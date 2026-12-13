@@ -14,9 +14,10 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from sensor.pose_filters import AdaptiveSmoother
-from sensor.gesture_detector import ArmRaiseGestureDetector
-from sensor import player_reid, player_slot
+from skalitz.kinematics.pose_filters import AdaptiveSmoother
+from skalitz.vision.gesture_detector import ArmRaiseGestureDetector
+from skalitz.vision import player_reid
+from skalitz.engine import player_slot
 
 
 class _LM:
@@ -147,7 +148,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_body_mask_extraction_and_desk_framing(self):
         import numpy as np
-        from sensor import body_mask, pose_tracker
+        from skalitz.vision import body_mask
+        from skalitz.engine import tracker as pose_tracker
 
         # PoseTracker staticmethod must point directly to sensor.body_mask.extract_joints_2d
         self.assertIs(pose_tracker.PoseTracker._extract_joints_2d, body_mask.extract_joints_2d)
@@ -246,7 +248,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertFalse(ok_flat)
 
     def test_pose_tracker_adaptive_infer_width_hysteresis(self):
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.engine.tracker import PoseTracker
 
         pt = PoseTracker.__new__(PoseTracker)
         pt.max_players = 1
@@ -277,7 +279,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(w, 640)
 
     def test_pose_tracker_quality_settings_modes(self):
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.engine.tracker import PoseTracker
 
         pt = PoseTracker.__new__(PoseTracker)
         pt.segmentation_mode = "accurate"
@@ -304,7 +306,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(pt._fixed_infer_max_w, 640)
 
     def test_calibrator_stereo_z_persistence_and_scale_clamp(self):
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0})
         # Narrow sideways Tier 3 pose (raw_height = 0.42m) MUST clamp scale <= 1.42 (no 3.7m giant hands)
@@ -385,7 +387,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreater(out_fast[11][0] - 0.25, 0.20 * 0.88)
 
     def test_skeleton_calibrator_zero_limb_stereo_popping_and_scale_refinement(self):
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0})
         joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
@@ -423,7 +425,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_hand_anchor_anatomical_stretch_and_backward_fold_guard(self):
         import math
-        from sensor.pose_filters import HandAnchorFilter
+        from skalitz.kinematics.pose_filters import HandAnchorFilter
 
         haf = HandAnchorFilter(hand_length=0.12)
         joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
@@ -442,7 +444,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(out_fold[11][1], out_fold[10][1], "Backward-folded hand must pull toward forearm direction")
 
     def test_slot_snap_c0_continuous_across_deadzone(self):
-        from sensor.pose_filters import apply_slot_snap
+        from skalitz.kinematics.pose_filters import apply_slot_snap
 
         cfg = {"slot_snap_enabled": True, "slot_snap_gain": 1.30, "slot_snap_deadzone": 0.06}
         below = [(0.0599, 1.0, 2.0, 0.95)] * 20
@@ -452,7 +454,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(abs(out_above[0][0] - out_below[0][0]), 0.001, "Slot snap must be continuous across deadzone")
 
     def test_camera_space_y_tracker_squat_jump_and_desk_stability(self):
-        from sensor.pose_filters import CameraSpaceYTracker, apply_camera_space_y_translation
+        from skalitz.kinematics.pose_filters import CameraSpaceYTracker, apply_camera_space_y_translation
 
         tracker_y = CameraSpaceYTracker(cfg={"camera_y_bounce_tracking": True})
         standing = _make_standing_pose(0.50)
@@ -488,8 +490,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_player_slot_palm_center_and_per_leg_independent_synthesis(self):
         import numpy as np
-        from sensor.body_mask import extract_joints_2d, build_body_mask
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.vision.body_mask import extract_joints_2d, build_body_mask
+        from skalitz.engine.player_slot import PlayerSlotState
 
         slot = PlayerSlotState(slot_index=0, cfg={"person_lock_enabled": False})
         norm = _make_standing_pose(0.50)
@@ -592,7 +594,7 @@ class TestTrackingMath(unittest.TestCase):
             self.assertEqual((ax_f, ay_f, az_f), (10, -20, 15))
 
     def test_adaptive_smoother_slow_precise_ramp_and_22fps_jitter_suppression(self):
-        from sensor.pose_filters import CameraSpaceXTracker
+        from skalitz.kinematics.pose_filters import CameraSpaceXTracker
 
         # 1) Stationary held pose with +-2.5 cm alternating jitter at 22 FPS (dt=45ms, reproducing t=324s telemetry):
         #    One-Euro filtered derivative must cancel alternating noise and cut jitter amplitude by > 60%.
@@ -744,7 +746,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_frontal_z_energy_factor_preservation_and_calm_torso_depth(self):
         import math
         import statistics
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         # 1) SkeletonCalibrator damps torso Z breathing (0.72x) while preserving full limb depth_gain (0.78)
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 0.78})
@@ -780,8 +782,8 @@ class TestTrackingMath(unittest.TestCase):
     def test_session_body_cache_passive_learning_rigid_limb_and_ephemeral_reset(self):
         import math
         import time
-        from sensor.body_cache import SessionBodyCache
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.engine.player_slot import PlayerSlotState
 
         cache = SessionBodyCache()
         # Clean standing pose in Kinect meters:
@@ -858,8 +860,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_soft_stereo_depth_fusion_frontal_thrust_lean_and_plain_wall_rejection(self):
         import numpy as np
-        from sensor.pose_filters import SkeletonCalibrator
-        from sensor.stereo_matcher import StereoDepthEngine
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
 
         # 1) Plain untextured wall patch must be rejected by StereoDepthEngine texture gate
         eng = StereoDepthEngine()
@@ -905,8 +907,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_monocular_room_z_pythagorean_z_recovery_and_low_light_gamma(self):
         import numpy as np
-        from sensor.body_cache import SessionBodyCache
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.engine.tracker import PoseTracker
 
         cache = SessionBodyCache()
         # 1) Apparent-scale monocular room Z: stepping closer (+20% torso scale) decreases Z smoothly
@@ -958,7 +960,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertEqual(int(bright[0, 0, 1]), 140, "Well-lit frame must remain untouched")
 
         # 4) Spatial Debug Overlay ([D] key) renders gloves, EnergyFactor bar & radar cleanly
-        from sensor.tracking_overlay import TrackingOverlay
+        from skalitz.overlay import TrackingOverlay
         ov = TrackingOverlay(show_hud=True)
         self.assertFalse(ov.debug_overlay)
         self.assertTrue(ov.toggle_debug())
@@ -983,7 +985,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_camera_pitch_floor_plane_leveling(self):
         import math
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         # Simulate a TV-mounted camera tilted 12 deg downward: standing vertical body appears tilted
         # toward camera in Z (shoulders closer than ankles/hips)
@@ -1084,7 +1086,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_spin_occlusion_inferred_and_leg_guards(self):
         import math
-        from sensor.body_cache import SessionBodyCache
+        from skalitz.kinematics.body_cache import SessionBodyCache
 
         # 1) Side-profile 360-spin: far-side wrist behind torso with low conf must demote to INFERRED (<=0.30)
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
@@ -1119,7 +1121,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(out_k[13][2], 2.15, f"Hyperextended knee Z must be pulled forward, got {out_k[13][2]:.3f}")
 
     def test_camera_y_tracker_floor_seated_and_occluded_hips(self):
-        from sensor.pose_filters import CameraSpaceYTracker
+        from skalitz.kinematics.pose_filters import CameraSpaceYTracker
 
         class _LM:
             def __init__(self, x, y, visibility=0.95):
@@ -1156,7 +1158,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLess(dy_occ, -0.60, f"Occluded hips on floor must NOT levitate back to standing, got {dy_occ:.2f}m")
 
     def test_pinhole_room_unprojection_scales_with_fov_and_distance(self):
-        from sensor.pose_filters import CameraSpaceXTracker, CameraSpaceYTracker
+        from skalitz.kinematics.pose_filters import CameraSpaceXTracker, CameraSpaceYTracker
 
         class _LM:
             def __init__(self, x, y, visibility=0.95):
@@ -1195,7 +1197,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_dynamic_body_roi_crop_and_full_frame_remap(self):
         import numpy as np
-        from sensor.pose_tracker import PoseTracker, _RemappedLandmark
+        from skalitz.engine.tracker import PoseTracker, _RemappedLandmark
 
         class _MockSlot:
             def __init__(self, lms):
@@ -1247,8 +1249,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_learned_hand_length_and_percussive_fist_to_palm_punch(self):
         import math
-        from sensor.body_cache import SessionBodyCache
-        from sensor.pose_filters import HandAnchorFilter, AdaptiveSmoother
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.pose_filters import HandAnchorFilter, AdaptiveSmoother
 
         # 1) SessionBodyCache learns personal 8.2cm palm-center length and prevents 2cm collapse / 16cm stretch
         cache = SessionBodyCache()
@@ -1298,8 +1300,8 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreaterEqual(ratio, 0.80, f"Percussive fist-into-palm punch attenuated too much: {ratio:.2f}")
 
     def test_floor_sweep_bend_plausibility_and_close_to_body_head_waist_swap(self):
-        from sensor.player_reid import is_plausible_human_dancer
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.vision.player_reid import is_plausible_human_dancer
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         class _LM:
             def __init__(self, x, y, visibility=0.90, presence=0.90):
@@ -1337,8 +1339,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_frontal_hammer_flex_scissor_kicks_and_hybrid_z_recovery(self):
         import math
-        from sensor.body_cache import SessionBodyCache
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         # 1) Hybrid Z-recovery skips arms actively corrected by stereo (skip_z_recovery_joints={10})
         #    while rescuing occluded arms not corrected by stereo!
@@ -1382,7 +1384,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_arm_anti_entanglement_prevents_back_arm_theft_and_unswaps(self):
         import math
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -1461,7 +1463,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreater(out_px[6][0], 350, f"2D preview Left wrist must stay separated on left side: px={out_px[6][0]}")
 
     def test_center_to_side_two_arm_sweeps_and_staccato_braking(self):
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _pose(el_l, wr_l, el_r, wr_r, conf=0.95):
             j = [(0.0, 1.0, 2.0, conf) for _ in range(20)]
@@ -1521,8 +1523,8 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_coherent_rhythmic_taps_and_continuous_online_learning(self):
         import math
-        from sensor.body_cache import SessionBodyCache
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         # 1) 2-frame coherent rhythmic velocity: repeated 3 Hz rhythmic punch/tap (9cm amp, ~1.7 m/s peak,
         #    above the 0.85 m/s slow-move band) must retain >= 80% amplitude across beats 2..6,
@@ -1596,7 +1598,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_floor_plane_lock_jump_takeoff_and_baseline_stability(self):
         """Floor-Plane Lock captures full athletic jumps (>0.35m) via ankle takeoff without baseline drift."""
         from types import SimpleNamespace
-        from sensor.pose_filters import CameraSpaceYTracker
+        from skalitz.kinematics.pose_filters import CameraSpaceYTracker
 
         def _make_norm(sh_y, hip_y, ank_y):
             lms = [SimpleNamespace(x=0.5, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
@@ -1667,7 +1669,7 @@ class TestTrackingMath(unittest.TestCase):
         """Body-ROI backlight LUT brightens dark dancer against bright window while staying no-op in balanced light."""
         from types import SimpleNamespace
         import numpy as np
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.engine.tracker import PoseTracker
 
         tracker = PoseTracker.__new__(PoseTracker)
         tracker.max_players = 1
@@ -1742,9 +1744,9 @@ class TestTrackingMath(unittest.TestCase):
         """PS4 Camera exclusives: cached depth-gated mask, occluded arm rescue, stereo auto-pitch, and 60 FPS lead."""
         from types import SimpleNamespace
         import numpy as np
-        from sensor.stereo_matcher import StereoDepthEngine
-        from sensor.player_slot import PlayerSlotState
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         # 1) Velocity-Lead activates ONLY on PS4 Camera @ >= 50 FPS (0 ms on webcam / phone_cam)
         slot_ps4 = PlayerSlotState(0, cfg={"camera_mode": "pscam", "pscam_preset": "1280x800 @ 60 FPS"})
@@ -1824,7 +1826,7 @@ class TestTrackingMath(unittest.TestCase):
         """Surgery 1: Forward-backward PyrLK optical flow un-swaps Left<->Right wrists and assists low-conf blur."""
         from types import SimpleNamespace
         import numpy as np
-        from sensor.arm_surgery import WristOpticalFlowTracker
+        from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker
 
         rng = np.random.default_rng(7)
         # Create textured 240x320 frames so PyrLK tracks distinct wrist patches reliably
@@ -1880,8 +1882,8 @@ class TestTrackingMath(unittest.TestCase):
     def test_arm_surgery_two_bone_ik_fixes_broken_and_flipped_elbow_only(self):
         """Surgery 2: 2-Bone Arm IK fixes flipped/collapsed elbows preserving Wrist, leaves healthy elbows untouched."""
         import math
-        from sensor.body_cache import SessionBodyCache
-        from sensor.arm_surgery import ArmTwoBoneIKSolver
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.arm_surgery import ArmTwoBoneIKSolver
 
         cache = SessionBodyCache()
         # Teach upper_arm = 0.30m and forearm = 0.26m (right arm bent downward-outward)
@@ -1927,7 +1929,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_debug_overlay_renders_spatial_guides_without_face_ptz(self):
         """Debug overlay ([D]) renders spatial guides cleanly after Auto-Frame FaceFollowPTZ removal."""
         import numpy as np
-        from sensor.tracking_overlay import TrackingOverlay
+        from skalitz.overlay import TrackingOverlay
 
         ov = TrackingOverlay(show_hud=True)
         ov.debug_overlay = True
@@ -1944,8 +1946,8 @@ class TestTrackingMath(unittest.TestCase):
         import math
         from types import SimpleNamespace
         import numpy as np
-        from sensor.pose_tracker import PoseTracker
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.engine.tracker import PoseTracker
+        from skalitz.engine.player_slot import PlayerSlotState
 
         # 1) Physical XY coherent acceleration ceiling (~12.7g = 125 m/s^2) blocks 35g snaps while preserving real 8g punches
         dt = 1.0 / 30.0
@@ -2071,8 +2073,8 @@ class TestTrackingMath(unittest.TestCase):
         import math
         import tempfile
         from pathlib import Path
-        from sensor.body_cache import SessionBodyCache
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
         from sensor.config_manager import DEFAULT_CONFIG
 
         self.assertEqual(DEFAULT_CONFIG["pose_model"], "full")
@@ -2165,7 +2167,7 @@ class TestTrackingMath(unittest.TestCase):
         import math
         from types import SimpleNamespace
         import numpy as np
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.engine.player_slot import PlayerSlotState
 
         # 1) Smooth slow hand sweep (0.35 m/s): C1 stillness blend must produce smooth velocity (|dv|/v < 0.35)
         dt = 1.0 / 30.0
@@ -2263,7 +2265,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_coupled_elbow_wrist_forearm_tether_on_circular_wheel(self):
         """Fast circular arm wheels keep forearm rigidly near learned length (no 22->35cm rubber-band)."""
         import math
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -2303,7 +2305,7 @@ class TestTrackingMath(unittest.TestCase):
         """WristOpticalFlowTracker skips PyrLK on clean separated wrists and lazily materializes luma on risk."""
         import numpy as np
         import cv2
-        from sensor.arm_surgery import WristOpticalFlowTracker
+        from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker
 
         class _LM:
             def __init__(self, x, y, v=0.95):
@@ -2434,7 +2436,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_shoulder_frame_rotates_entangled_arm_with_torso_yaw(self):
         """Entangled rear arm anchored in local torso/shoulder frame rotates smoothly with torso yaw."""
         import math
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _make_pose(yaw_rad=0.0, left_entangled=False):
             j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
@@ -2484,7 +2486,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_rear_arm_occlusion_anchor_holds_and_releases_cleanly(self):
         """Isolated rear-arm occlusion (far from other arm) anchors to shoulder, resists chest clip, and unlocks in 2 clean frames."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _base(wl_pos, wl_conf, el_pos, el_conf, sh_shift_x=0.0):
             j = [(sh_shift_x, 1.0, 2.0, 0.95) for _ in range(20)]
@@ -2533,7 +2535,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_rear_arm_occlusion_never_triggers_on_visible_arms(self):
         """Visible fast swings and frontal poses (conf >= 0.65) never activate rear-arm occlusion anchor."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother(base_alpha=0.70, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -2555,7 +2557,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_stereo_adaptive_wrist_patch_and_lr_consistency(self):
         """Adaptive 19x19 fallback recovers smooth-center wrists, while L<->R consistency rejects false background locks."""
         import numpy as np
-        from sensor.stereo_matcher import StereoDepthEngine
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
 
         h, w = 400, 640
         rng = np.random.RandomState(7)
@@ -2591,7 +2593,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_stereo_limb_z_bias_persists_across_plain_shirt_and_express_ticks(self):
         """Continuous Stereo->Mono Z bias activates across alternating full/express ticks and survives plain-shirt misses."""
-        from sensor.pose_filters import SkeletonCalibrator
+        from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         cal = SkeletonCalibrator(target_height_m=1.75)
         joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
@@ -2631,7 +2633,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_express_wrist_stereo_runs_on_cadenced_load_ticks(self):
         """Under load (infer_ms_ema > 26ms), odd stereo ticks still triangulate wrists {6, 10} while skipping torso/SGBM."""
         import numpy as np
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.engine.player_slot import PlayerSlotState
 
         class _LM:
             def __init__(self, x, y, z=0.0, v=0.95):
@@ -2697,7 +2699,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_thumbs_swim_frontal_cross_body_arms_never_freeze(self):
         """Frontal cross-body digging/swimming (Thumbs swim_l/swim_r) must NEVER be frozen by _guard_arm_entanglement."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -2728,7 +2730,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_arm_crossover_depth_layers_prevents_fusion_during_digging(self):
         """During frontal digging/churning overlap, Front Layer stays free and Back Layer coasts in its own Z layer."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _make_dig(lx, ly, lz, rx, ry, rz, lconf=0.85, rconf=0.92):
             j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
@@ -2788,7 +2790,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_arm_crossover_depth_layers_ignores_static_claps(self):
         """Static/slow symmetric claps in front of chest do not trigger crossover layer coasting."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
@@ -2810,7 +2812,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_stationary_xy_monocular_z_flip_is_clamped_without_hurting_jabs(self):
         """Stationary-XY +55cm monocular Z-inversion (Thumbs verseclicend/swim_end) is damped cleanly."""
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 25.0  # 25 FPS worst-case (40ms)
@@ -2842,7 +2844,7 @@ class TestTrackingMath(unittest.TestCase):
         """Holding a clean frontal A-Pose for ~0.9s locks all core bones (100%) and Skin vs Shirt HSV signature."""
         import numpy as np
         import cv2
-        from sensor.body_cache import SessionBodyCache
+        from skalitz.kinematics.body_cache import SessionBodyCache
 
         class _LM:
             def __init__(self, x, y, v=0.95):
@@ -2899,7 +2901,7 @@ class TestTrackingMath(unittest.TestCase):
         """BodyAppearanceSignature flags wrist slipped onto shirt pixels and recovers nearby skin hand centroid."""
         import numpy as np
         import cv2
-        from sensor.body_cache import BodyAppearanceSignature
+        from skalitz.kinematics.body_cache import BodyAppearanceSignature
 
         class _LM:
             def __init__(self, x, y, v=0.95):
@@ -2939,7 +2941,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_apose_lock_never_triggers_during_active_dancing(self):
         """Fast moving arms during dancing never falsely engage A-Pose Auto-Lock."""
-        from sensor.body_cache import SessionBodyCache
+        from skalitz.kinematics.body_cache import SessionBodyCache
 
         cache = SessionBodyCache()
         dt = 1.0 / 30.0
@@ -2962,7 +2964,7 @@ class TestTrackingMath(unittest.TestCase):
         """Post-A-Pose appearance revalidation gently adapts to lighting shifts while rejecting sudden glitches."""
         import numpy as np
         import cv2
-        from sensor.body_cache import BodyAppearanceSignature
+        from skalitz.kinematics.body_cache import BodyAppearanceSignature
 
         class _LM:
             def __init__(self, x, y, v=0.95):
@@ -3049,8 +3051,8 @@ class TestTrackingMath(unittest.TestCase):
     def test_capture_ts_dt_and_gold_move_ascent_and_apose_forearm_tether(self):
         """Real capture_ts prevents 60Hz/34Hz aliasing, Gold Move ascent stays crisp, and A-Pose forearm tether resists collapse."""
         import math
-        from sensor.pose_filters import CameraSpaceYTracker
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.kinematics.pose_filters import CameraSpaceYTracker
+        from skalitz.engine.tracker import PoseTracker
 
         # 1) _next_monotonic_timestamp uses real capture_ts deltas (16.7ms / 33.3ms) instead of inference wall-clock
         dummy = object.__new__(PoseTracker)
@@ -3148,7 +3150,7 @@ class TestTrackingMath(unittest.TestCase):
             BODY25_HEADER_FMT,
             expand_joints20_to_body25,
         )
-        from sensor.player_slot import build_durango_body25
+        from skalitz.engine.player_slot import build_durango_body25
 
         class _LM:
             def __init__(self, x, y, z, v=0.95):

@@ -13,7 +13,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from sensor.pose_filters import (
+from skalitz.logging_bridge import log_throttled
+from skalitz.kinematics.pose_filters import (
     NOSE, LEFT_EAR, RIGHT_EAR,
     LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW,
     LEFT_WRIST, RIGHT_WRIST, LEFT_PINKY, RIGHT_PINKY, LEFT_INDEX, RIGHT_INDEX,
@@ -24,11 +25,11 @@ from sensor.pose_filters import (
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
 )
-from sensor.person_lock import PersonLockController
-from sensor.body_cache import SessionBodyCache
-from sensor.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
-from sensor.stereo_matcher import STEREO_MODE_DISABLED
-from sensor.player_reid import (
+from skalitz.vision.person_lock import PersonLockController
+from skalitz.kinematics.body_cache import SessionBodyCache
+from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
+from skalitz.vision.stereo_matcher import STEREO_MODE_DISABLED
+from skalitz.vision.player_reid import (
     AppearanceSignature,
     _compare_hist_01,
     compute_signature_similarity,
@@ -425,9 +426,13 @@ class PlayerSlotState:
         if str(cfg.get("camera_mode", "")).strip().lower() != "pscam":
             return 0.0
         preset = str(cfg.get("pscam_preset", "1280x800 @ 60 FPS"))
+        fps = 60
         try:
-            from sensor.config_manager import parse_preset
-            _, _, fps = parse_preset(preset)
+            if "@" in preset:
+                fps_tok = preset.split("@", 1)[1].strip().split()[0]
+                fps = int(round(float(fps_tok)))
+            elif "_target_fps" in cfg:
+                fps = int(round(float(cfg["_target_fps"])))
         except Exception:
             fps = 60
         if fps < 50:
@@ -988,29 +993,21 @@ class PlayerSlotState:
         self.body_cache.observe(kinect_space, norm_lm)
         self.body_cache.observe_a_pose(kinect_space, norm_lm, frame_bgr=flow_src, dt=dt_infer)
         if self.body_cache.just_locked_a_pose:
-            try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().log_throttled(
-                    f"apose_lock_p{self.slot_index + 1}",
-                    "INFO",
-                    "TRACKING",
-                    f"P{self.slot_index + 1} A-Pose Auto-Lock engaged (10 bones locked, skin_shirt_ready={self.body_cache.appearance.skin_shirt_ready}).",
-                    interval_s=5.0,
-                )
-            except Exception:
-                pass
+            log_throttled(
+                f"apose_lock_p{self.slot_index + 1}",
+                "INFO",
+                "TRACKING",
+                f"P{self.slot_index + 1} A-Pose Auto-Lock engaged (10 bones locked, skin_shirt_ready={self.body_cache.appearance.skin_shirt_ready}).",
+                interval_s=5.0,
+            )
         if self.body_cache.last_switch_detected:
-            try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().log_throttled(
-                    f"body_cache_switch_p{self.slot_index + 1}",
-                    "INFO",
-                    "TRACKING",
-                    f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — SessionBodyCache reset.",
-                    interval_s=5.0,
-                )
-            except Exception:
-                pass
+            log_throttled(
+                f"body_cache_switch_p{self.slot_index + 1}",
+                "INFO",
+                "TRACKING",
+                f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — SessionBodyCache reset.",
+                interval_s=5.0,
+            )
         stereo_active_arms = {
             j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
             if abs(corr) >= 0.015

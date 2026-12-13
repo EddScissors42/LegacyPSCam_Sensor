@@ -673,7 +673,7 @@ class LegacySensorQtGUI(
             ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
             ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
             ("card_phone_cam", "Phone Camera", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
-            ("card_phone_ctrl", "Phone Controller", "iPhone or Android Motion", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
+            ("card_phone_ctrl", "Phone Controller", "TEST", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
         ]
         for attr, title, sub, pix_a, pix_i, mode_key in nav_specs:
             card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
@@ -797,7 +797,7 @@ class LegacySensorQtGUI(
 
         def _worker():
             try:
-                from sensor.gpu_accelerator import get_gpu_accelerator
+                from skalitz.engine.gpu_accelerator import get_gpu_accelerator
                 acc = get_gpu_accelerator()
                 acc.configure(enabled, run_benchmark=run_benchmark)
                 tone, text = acc.get_ui_status_summary()

@@ -18,23 +18,23 @@ except Exception:
     pass
 
 from .camera_manager import CameraManager, LatestFrameCamera, FrameBusReader
-from .pose_filters import (
+from skalitz.kinematics.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother,
     KINECT_CONNECTIONS, avg, lerp
 )
-from .calibration import (
+from skalitz.kinematics.calibration import (
     SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
 )
-from .person_lock import (
+from skalitz.vision.person_lock import (
     InertialCoastingFilter,
     DancerIdentityLock,
     PersonLockController,
 )
-from .body_cache import SessionBodyCache
-from .arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
-from .player_slot import (
+from skalitz.kinematics.body_cache import SessionBodyCache
+from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
+from skalitz.engine.player_slot import (
     AppearanceSignature,
     LongTermIdentityProfile,
     PlayerFrame,
@@ -44,11 +44,11 @@ from .player_slot import (
     compose_player_index_mask,
     suppress_duplicate_poses,
 )
-from .gesture_detector import (
+from skalitz.vision.gesture_detector import (
     ArmRaiseGestureDetector,
     check_arm_raised,
-    dispatch_enter_keystroke,
 )
+from .gesture_win32 import dispatch_enter_keystroke
 from .kinect_shared_memory import (
     KinectBridge, KinectSharedMemory, KinectMultiPoseSharedMemory, KinectImageSharedMemory, KinectCoachXSharedMemory,
     get_kinect_bridge, close_kinect_bridge,
@@ -66,25 +66,26 @@ import importlib
 
 # Lazy-loaded symbols (PEP 562) to keep cold startup fast (<100ms)
 _LAZY_SYMBOL_MAP = {
-    # Heavy AI / Tracking
-    "PoseTracker": (".pose_tracker", "PoseTracker"),
-    "build_body_mask": (".body_mask", "build_body_mask"),
-    "extract_joints_2d": (".body_mask", "extract_joints_2d"),
-    "ModelManager": (".model_manager", "ModelManager"),
-    "MODEL_SPECS": (".model_manager", "MODEL_SPECS"),
+    # Heavy AI / Tracking (delegated to skalitz/ and pose_backends/mediapipe/)
+    "PoseTracker": ("skalitz.engine.tracker", "PoseTracker"),
+    "SkalitzTracker": ("skalitz.engine.tracker", "SkalitzTracker"),
+    "build_body_mask": ("skalitz.vision.body_mask", "build_body_mask"),
+    "extract_joints_2d": ("skalitz.vision.body_mask", "extract_joints_2d"),
+    "ModelManager": ("pose_backends.mediapipe.model_manager", "ModelManager"),
+    "MODEL_SPECS": ("pose_backends.mediapipe.model_manager", "MODEL_SPECS"),
     "run_tracking_session": (".tracking_session", "run_tracking_session"),
     "run_phone_controller_session": (".tracking_session", "run_phone_controller_session"),
     "PhoneControllerServer": (".phone_controller", "PhoneControllerServer"),
     "get_phone_controller_server": (".phone_controller", "get_phone_controller_server"),
     "phone_imu_to_psmove_counts": (".phone_controller", "phone_imu_to_psmove_counts"),
-    "TrackingOverlay": (".tracking_overlay", "TrackingOverlay"),
-    "StereoCalibrator": (".stereo_matcher", "StereoCalibrator"),
-    "StereoDepthEngine": (".stereo_matcher", "StereoDepthEngine"),
-    "STEREO_MODE_DISABLED": (".stereo_matcher", "STEREO_MODE_DISABLED"),
-    "STEREO_MODE_SPARSE_METRIC": (".stereo_matcher", "STEREO_MODE_SPARSE_METRIC"),
-    "STEREO_MODE_FULL_DEPTH": (".stereo_matcher", "STEREO_MODE_FULL_DEPTH"),
-    "STEREO_MODES": (".stereo_matcher", "STEREO_MODES"),
-    "PS4_STEREO_BASELINE_M": (".stereo_matcher", "PS4_STEREO_BASELINE_M"),
+    "TrackingOverlay": ("skalitz.overlay", "TrackingOverlay"),
+    "StereoCalibrator": ("skalitz.vision.stereo_matcher", "StereoCalibrator"),
+    "StereoDepthEngine": ("skalitz.vision.stereo_matcher", "StereoDepthEngine"),
+    "STEREO_MODE_DISABLED": ("skalitz.vision.stereo_matcher", "STEREO_MODE_DISABLED"),
+    "STEREO_MODE_SPARSE_METRIC": ("skalitz.vision.stereo_matcher", "STEREO_MODE_SPARSE_METRIC"),
+    "STEREO_MODE_FULL_DEPTH": ("skalitz.vision.stereo_matcher", "STEREO_MODE_FULL_DEPTH"),
+    "STEREO_MODES": ("skalitz.vision.stereo_matcher", "STEREO_MODES"),
+    "PS4_STEREO_BASELINE_M": ("skalitz.vision.stereo_matcher", "PS4_STEREO_BASELINE_M"),
     # PS4 Backend
     "PS4CameraBackend": (".ps4_backend", "PS4CameraBackend"),
     "PS4UsbDevice": (".ps4_backend", "PS4UsbDevice"),
@@ -122,16 +123,16 @@ _LAZY_SYMBOL_MAP = {
     "parse_telemetry_csv": (".telemetry_benchmark", "parse_telemetry_csv"),
     "compare_telemetries": (".telemetry_benchmark", "compare_telemetries"),
     "find_available_benchmarks": (".telemetry_benchmark", "find_available_benchmarks"),
-    "GPUAccelerator": (".gpu_accelerator", "GPUAccelerator"),
-    "GPUCapabilities": (".gpu_accelerator", "GPUCapabilities"),
-    "GPUPoseBackend": (".gpu_accelerator", "GPUPoseBackend"),
-    "get_gpu_accelerator": (".gpu_accelerator", "get_gpu_accelerator"),
-    "compute_optimal_opencv_threads": (".async_pipeline", "compute_optimal_opencv_threads"),
-    "RenderPacket": (".async_pipeline", "RenderPacket"),
-    "GPUCameraPacket": (".async_pipeline", "GPUCameraPacket"),
-    "AsyncGPUCameraWorker": (".async_pipeline", "AsyncGPUCameraWorker"),
-    "AsyncBridgeImageWorker": (".async_pipeline", "AsyncBridgeImageWorker"),
-    "AsyncPoseWorker": (".async_pipeline", "AsyncPoseWorker"),
+    "GPUAccelerator": ("skalitz.engine.gpu_accelerator", "GPUAccelerator"),
+    "GPUCapabilities": ("skalitz.engine.gpu_accelerator", "GPUCapabilities"),
+    "GPUPoseBackend": ("skalitz.engine.gpu_accelerator", "GPUPoseBackend"),
+    "get_gpu_accelerator": ("skalitz.engine.gpu_accelerator", "get_gpu_accelerator"),
+    "compute_optimal_opencv_threads": ("skalitz.engine.async_pipeline", "compute_optimal_opencv_threads"),
+    "RenderPacket": ("skalitz.engine.async_pipeline", "RenderPacket"),
+    "GPUCameraPacket": ("skalitz.engine.async_pipeline", "GPUCameraPacket"),
+    "AsyncGPUCameraWorker": ("skalitz.engine.async_pipeline", "AsyncGPUCameraWorker"),
+    "AsyncBridgeImageWorker": ("skalitz.engine.async_pipeline", "AsyncBridgeImageWorker"),
+    "AsyncPoseWorker": ("skalitz.engine.async_pipeline", "AsyncPoseWorker"),
     "StagedUpdate": (".auto_updater", "StagedUpdate"),
     "UpdateCancelledError": (".auto_updater", "UpdateCancelledError"),
     "detect_install_mode": (".auto_updater", "detect_install_mode"),
@@ -140,25 +141,19 @@ _LAZY_SYMBOL_MAP = {
 }
 
 _LAZY_SUBMODULES = {
-    "pose_tracker",
-    "body_mask",
     "camera_capture",
     "camera_win32",
     "framebus_reader",
-    "model_manager",
-    "player_reid",
+    "gesture_win32",
     "tracking_session",
-    "tracking_overlay",
-    "stereo_matcher",
     "ps4_backend",
     "phone_camera",
+    "phone_controller",
     "qr_encoder",
     "tls_manager",
     "psmove_shared_memory",
     "ds4_controller",
     "telemetry_benchmark",
-    "gpu_accelerator",
-    "async_pipeline",
     "auto_updater",
 }
 

@@ -73,7 +73,7 @@ def _make_neutral_j20():
 
 class TestAsyncSGBMWorker(unittest.TestCase):
     def test_async_sgbm_worker_offloads_refreshes_and_closes_cleanly(self):
-        from sensor.stereo_matcher import StereoDepthEngine
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
 
         eng = StereoDepthEngine()
         try:
@@ -100,7 +100,7 @@ class TestAsyncSGBMWorker(unittest.TestCase):
 
 class TestDurangoPalmRollAndHandState(unittest.TestCase):
     def test_palm_roll_rotates_hand_quaternion(self):
-        from sensor.player_slot import build_durango_body25
+        from skalitz.engine.player_slot import build_durango_body25
 
         j20 = _make_neutral_j20()
         # Flat palm facing forward vs palm rolled 90 deg around forearm axis
@@ -127,7 +127,7 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
         self.assertGreater(angle_deg, 30.0, f"Expected substantial palm roll change, got {angle_deg:.1f} deg")
 
     def test_hand_state_open_closed_lasso_and_unknown(self):
-        from sensor.player_slot import build_durango_body25
+        from skalitz.engine.player_slot import build_durango_body25
 
         j20 = _make_neutral_j20()
         # Open (long index & pinky)
@@ -155,7 +155,7 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
 
 class TestUniversalPhaseLead(unittest.TestCase):
     def test_30fps_universal_phase_lead_advances_smooth_ramp_without_stop_overshoot(self):
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
         from sensor.telemetry_benchmark import _make_kinematic_pose
 
         dt = 1.0 / 30.0
@@ -189,7 +189,7 @@ class TestUniversalPhaseLead(unittest.TestCase):
 
 class TestStaticBackgroundRejector(unittest.TestCase):
     def test_suppresses_frozen_secondary_ghost_but_never_drops_sole_p1(self):
-        from sensor.player_reid import StaticBackgroundRejector
+        from skalitz.vision.player_reid import StaticBackgroundRejector
 
         rej = StaticBackgroundRejector({"static_ghost_filter_enabled": True, "static_ghost_lock_s": 1.5})
 
@@ -217,7 +217,7 @@ class TestStaticBackgroundRejector(unittest.TestCase):
             self.assertEqual(sup, 0)
 
     def test_exclusion_zones_reject_immediately(self):
-        from sensor.player_reid import StaticBackgroundRejector
+        from skalitz.vision.player_reid import StaticBackgroundRejector
 
         rej = StaticBackgroundRejector({
             "static_ghost_filter_enabled": True,
@@ -231,7 +231,7 @@ class TestStaticBackgroundRejector(unittest.TestCase):
 
     def test_2p_two_standing_players_never_alternately_suppress_each_other(self):
         """Regression: two standing players in 2P mode must never drop each other when scores fluctuate."""
-        from sensor.player_reid import StaticBackgroundRejector
+        from skalitz.vision.player_reid import StaticBackgroundRejector
 
         rej = StaticBackgroundRejector({"static_ghost_filter_enabled": True, "static_ghost_lock_s": 1.5})
         for k in range(45):
@@ -249,8 +249,8 @@ class TestStaticBackgroundRejector(unittest.TestCase):
 
     def test_2p_single_detection_never_stolen_by_inactive_distant_slot(self):
         """Regression: an inactive/dropped distant slot with similar clothing must not steal an active slot's detection."""
-        from sensor.player_reid import MultiPlayerAssociator
-        from sensor.player_slot import PlayerSlotState
+        from skalitz.vision.player_reid import MultiPlayerAssociator
+        from skalitz.engine.player_slot import PlayerSlotState
 
         slots = [PlayerSlotState(slot_index=0), PlayerSlotState(slot_index=1)]
         assoc = MultiPlayerAssociator(max_players=2)
@@ -302,8 +302,8 @@ class TestFixedRoomMemory(unittest.TestCase):
             self.assertAlmostEqual(entry["floor_y_norm"], 0.89, places=3)
 
     def test_calibrator_and_body_cache_seed_and_readapt_on_camera_move(self):
-        from sensor.body_cache import SessionBodyCache
-        from sensor.calibration import SkeletonCalibrator
+        from skalitz.kinematics.body_cache import SessionBodyCache
+        from skalitz.kinematics.calibration import SkeletonCalibrator
 
         cfg = {
             "room_memory_enabled": True,
@@ -378,7 +378,7 @@ class TestOfflineKinematicRegression(unittest.TestCase):
 
 class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
     def test_draw_skeleton_with_neck_and_hand_details(self):
-        from sensor.tracking_overlay import TrackingOverlay
+        from skalitz.overlay import TrackingOverlay
 
         ov = TrackingOverlay(show_hud=True)
         canvas = np.zeros((480, 640, 3), dtype=np.uint8)

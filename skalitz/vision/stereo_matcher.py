@@ -178,7 +178,7 @@ class StereoCalibrator:
             return left_frame, right_frame
         self._ensure_remap_maps(w, h)
 
-        from sensor.gpu_accelerator import get_gpu_accelerator
+        from skalitz.engine.gpu_accelerator import get_gpu_accelerator
         gpu_acc = get_gpu_accelerator()
         rect_left = gpu_acc.remap_stereo(left_frame, self._map_l_x, self._map_l_y, cache_key="stereo_left", interpolation=cv2.INTER_LINEAR)
         rect_right = gpu_acc.remap_stereo(right_frame, self._map_r_x, self._map_r_y, cache_key="stereo_right", interpolation=cv2.INTER_LINEAR)

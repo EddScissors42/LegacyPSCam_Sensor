@@ -48,7 +48,7 @@ class _FakeMultiRes:
 
 class TestAsyncMultiCorePipeline(unittest.TestCase):
     def test_compute_optimal_opencv_threads(self):
-        from sensor.async_pipeline import compute_optimal_opencv_threads
+        from skalitz.engine.async_pipeline import compute_optimal_opencv_threads
 
         self.assertEqual(compute_optimal_opencv_threads(2), 2)
         self.assertEqual(compute_optimal_opencv_threads(4), 2)
@@ -106,7 +106,7 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
             bridge.close()
 
     def test_async_gpu_camera_worker_eco_cap_and_contention_guard(self):
-        from sensor.async_pipeline import AsyncGPUCameraWorker
+        from skalitz.engine.async_pipeline import AsyncGPUCameraWorker
 
         mock_bgra = np.full((480, 640, 4), 50, dtype=np.uint8)
         sim_ms = {"val": 1.8}
@@ -162,7 +162,7 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
         self.assertIsNone(worker._thread)
 
     def test_async_bridge_image_worker_latest_only_and_stop(self):
-        from sensor.async_pipeline import AsyncBridgeImageWorker
+        from skalitz.engine.async_pipeline import AsyncBridgeImageWorker
 
         gate = threading.Event()
         calls = []
@@ -196,7 +196,7 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
         self.assertIsNone(worker._thread)
 
     def test_async_pose_worker_decoupled_execution_and_recalibrate(self):
-        from sensor.async_pipeline import AsyncBridgeImageWorker, AsyncPoseWorker
+        from skalitz.engine.async_pipeline import AsyncBridgeImageWorker, AsyncPoseWorker
 
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         frame_counter = {"n": 0}
@@ -335,7 +335,7 @@ class TestWebcamCaptureResilience(unittest.TestCase):
             self.assertFalse(cam.wait_for_new_frame(timeout=0.05))
 
     def test_pose_tracker_30fps_adaptive_width_floor_and_thresholds(self):
-        from sensor.pose_tracker import PoseTracker
+        from skalitz.engine.tracker import PoseTracker
 
         pt = PoseTracker.__new__(PoseTracker)
         pt._adaptive_infer_enabled = True
@@ -378,7 +378,7 @@ class TestWebcamCaptureResilience(unittest.TestCase):
         self.assertEqual(pt_ps4._ADAPTIVE_WIDTH_TIERS[pt_ps4._adaptive_tier_idx], 384)
 
     def test_adaptive_smoother_reacquire_soft_blend_suppresses_teleport(self):
-        from sensor.pose_filters import AdaptiveSmoother
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother()
         pose_a = [(0.0, 0.0, 2.0, 0.9)] * 20

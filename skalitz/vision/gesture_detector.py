@@ -1,152 +1,14 @@
 """
-Gesture Detection Subsystem for Legacy PSCam Sensor.
-Provides real-time body gesture recognition (such as holding an arm raised)
-to trigger game actions (such as sending an ENTER keystroke).
-Supports both 1-Player and 2-Player modes (any active player raising an arm triggers ENTER).
+Skalitz Tracking Engine — Pure Gesture Detection State Machine.
+
+OS-agnostic body gesture recognition (e.g. holding an arm raised in 1P/2P mode)
+with injectable platform callbacks (`keystroke_dispatcher`, `legacy_lab_checker`,
+`foreground_checker`) so `skalitz/` has zero Win32 / `ctypes.windll` dependencies.
 """
-import os
 import time
-import threading
-import ctypes
 from typing import Callable, List, Tuple, Optional, Dict, Any
 
-# Exact executable names for Just Dance Legacy Lab (64-bit) which has built-in arm-raise ENTER.
-# Kept strictly separate from Legacy 2018 (`legacy.exe`, `justdance2017.exe`, etc.) and launchers
-# (`legacylab-launcher.exe`).
-LEGACY_LAB_PROCESS_NAMES = frozenset({
-    "legacy lab.exe",
-    "legacylab.exe",
-    "legacylab_offline.exe",
-    "legacy lab offline.exe",
-    "legacylaboffline.exe",
-})
-
-# Exact executable names for Just Dance Legacy 2018 (32-bit) that actually need virtual ENTER.
-# Used as a strict foreground-window whitelist so arm-raise ENTER NEVER types into PowerShell,
-# VS Code, browsers, Desktop, or Legacy Lab.
-LEGACY_2018_PROCESS_NAMES = frozenset({
-    "legacy.exe",
-    "justdance.exe",
-    "justdance2017.exe",
-    "justdance2018.exe",
-    "jdlegacy.exe",
-})
-
-
-def get_foreground_process_name() -> str:
-    """
-    Fast (< 0.1 ms) Win32 lookup of the lowercase executable filename (e.g. 'legacy.exe')
-    owning the currently focused foreground window. Returns '' on failure or non-Windows.
-    """
-    if os.name != "nt":
-        return ""
-    try:
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return ""
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
-            return ""
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if not h_proc:
-            return ""
-        try:
-            buf_len = wintypes.DWORD(512)
-            buf = ctypes.create_unicode_buffer(buf_len.value)
-            if k32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len)):
-                return os.path.basename(buf.value).strip().lower()
-        finally:
-            k32.CloseHandle(h_proc)
-    except Exception:
-        return ""
-    return ""
-
-
-def is_legacy_2018_foreground() -> bool:
-    """Returns True ONLY when a Just Dance Legacy 2018 game window is currently focused."""
-    exe = get_foreground_process_name()
-    return bool(exe and exe in LEGACY_2018_PROCESS_NAMES)
-
-
-if os.name == "nt":
-    from ctypes import wintypes as _wintypes
-
-    class _PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", _wintypes.DWORD),
-            ("cntUsage", _wintypes.DWORD),
-            ("th32ProcessID", _wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_void_p),
-            ("th32ModuleID", _wintypes.DWORD),
-            ("cntThreads", _wintypes.DWORD),
-            ("th32ParentProcessID", _wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", _wintypes.DWORD),
-            ("szExeFile", _wintypes.WCHAR * 260),
-        ]
-else:
-    _PROCESSENTRY32W = None
-
-
-def is_legacy_lab_running() -> bool:
-    """
-    Fast (< 1 ms) Win32 Toolhelp32 exact-name check for whether Just Dance Legacy Lab is running.
-    Returns False on non-Windows platforms or if only Legacy 2018 / launchers are running.
-    """
-    if os.name != "nt" or _PROCESSENTRY32W is None:
-        return False
-    try:
-        TH32CS_SNAPPROCESS = 0x00000002
-        k32 = ctypes.windll.kernel32
-        h_snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-        invalid = ctypes.c_void_p(-1).value
-        if not h_snap or h_snap == -1 or h_snap == invalid:
-            return False
-        pe = _PROCESSENTRY32W()
-        pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
-        try:
-            if k32.Process32FirstW(h_snap, ctypes.byref(pe)):
-                while True:
-                    exe_name = pe.szExeFile.strip().lower()
-                    if exe_name in LEGACY_LAB_PROCESS_NAMES:
-                        return True
-                    if not k32.Process32NextW(h_snap, ctypes.byref(pe)):
-                        break
-        finally:
-            k32.CloseHandle(h_snap)
-    except Exception:
-        return False
-    return False
-
-
-def dispatch_enter_keystroke(dry_run: bool = False):
-    """
-    Simulates a physical Enter key press via Windows keybd_event in a non-blocking thread.
-    VK_RETURN = 0x0D, SCAN_RETURN = 0x1C.
-    When dry_run=True (e.g. automated tests), skips injecting OS keystrokes into the active window.
-    """
-    if dry_run:
-        return
-
-    def _worker():
-        try:
-            VK_RETURN = 0x0D
-            SCAN_RETURN = 0x1C
-            KEYEVENTF_KEYUP = 0x0002
-            ctypes.windll.user32.keybd_event(VK_RETURN, SCAN_RETURN, 0, 0)
-            time.sleep(0.04)
-            ctypes.windll.user32.keybd_event(VK_RETURN, SCAN_RETURN, KEYEVENTF_KEYUP, 0)
-            print("[GESTURE] Virtual ENTER keystroke dispatched to active window.")
-        except Exception as e:
-            print(f"[WARN] Failed to dispatch Enter key: {e}")
-
-    threading.Thread(target=_worker, daemon=True, name="GestureEnterKeyThread").start()
+from skalitz.logging_bridge import log_event
 
 
 def check_arm_raised(px_joints: Optional[List[Tuple[float, float, float]]]) -> bool:
@@ -216,6 +78,7 @@ class ArmRaiseGestureDetector:
         require_legacy_2018_foreground: bool = False,
         foreground_check_interval: float = 0.25,
         foreground_checker: Optional[Callable[[], bool]] = None,
+        keystroke_dispatcher: Optional[Callable[[], None]] = None,
     ):
         self.enabled = bool(enabled)
         self.hold_seconds = max(0.5, float(hold_seconds))
@@ -223,12 +86,13 @@ class ArmRaiseGestureDetector:
         self.dispatch_keystroke = bool(dispatch_keystroke)
         self.auto_disable_on_legacy_lab = bool(auto_disable_on_legacy_lab)
         self._legacy_lab_check_interval = max(0.25, float(legacy_lab_check_interval))
-        self._legacy_lab_checker = legacy_lab_checker or is_legacy_lab_running
+        self._legacy_lab_checker = legacy_lab_checker or (lambda: False)
         self._last_lab_check_time: float = -1e9
         self._legacy_lab_active: bool = False
         self.require_legacy_2018_foreground = bool(require_legacy_2018_foreground)
         self._fg_check_interval = max(0.10, float(foreground_check_interval))
-        self._fg_checker = foreground_checker or is_legacy_2018_foreground
+        self._fg_checker = foreground_checker or (lambda: True)
+        self._keystroke_dispatcher = keystroke_dispatcher
         self._last_fg_check_time: float = -1e9
         self._legacy_2018_focused: bool = False
 
@@ -373,19 +237,16 @@ class ArmRaiseGestureDetector:
                     just_triggered = True
                     self.last_trigger_time = now
 
-                    if self.dispatch_keystroke:
-                        dispatch_enter_keystroke()
+                    if self.dispatch_keystroke and self._keystroke_dispatcher is not None:
+                        self._keystroke_dispatcher()
 
                     p_label = f"P{raising_player + 1}"
                     print(f"\n[GESTURE] >>> {p_label} ARM RAISED >= {self.hold_seconds:.1f}s: ENTER COMMAND DISPATCHED! <<<\n")
-                    try:
-                        from sensor.session_logger import get_session_logger
-                        get_session_logger().log(
-                            "GESTURE",
-                            f"{p_label} arm raised hold >= {self.hold_seconds:.1f}s: ENTER command dispatched.",
-                        )
-                    except Exception:
-                        pass
+                    log_event(
+                        "INFO",
+                        "GESTURE",
+                        f"{p_label} arm raised hold >= {self.hold_seconds:.1f}s: ENTER command dispatched.",
+                    )
         else:
             self.start_time = None
             self.triggered = False
