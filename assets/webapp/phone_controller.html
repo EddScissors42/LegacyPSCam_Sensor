@@ -616,8 +616,6 @@
   let permissionPending = false;
   let wakeLock = null;
   let wakeLockPending = false;
-  let noSleepVideo = null;
-  let noSleepStream = null;
   let inSong = false;
   let hintDismissed = false;
   let beatTimer = null;
@@ -695,51 +693,80 @@
     } catch (_) {}
   }
 
-  function startNoSleepVideoFallback() {
-    if (noSleepVideo && !noSleepVideo.paused) return;
+  const NOSLEEP_MP4_B64 = "__NOSLEEP_MP4_B64__";
+  let noSleepVideo = null;
+  let noSleepActive = false;
+
+  function ensureNoSleepVideoElement() {
+    if (noSleepVideo) return noSleepVideo;
+    if (!NOSLEEP_MP4_B64 || NOSLEEP_MP4_B64.indexOf("__NOSLEEP") === 0) return null;
     try {
-      if (!noSleepVideo) {
-        const canvas = document.createElement("canvas");
-        canvas.width = 2;
-        canvas.height = 2;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.fillStyle = "#000000";
-          ctx.fillRect(0, 0, 2, 2);
+      const vid = document.createElement("video");
+      vid.setAttribute("playsinline", "");
+      vid.setAttribute("webkit-playsinline", "");
+      vid.setAttribute("muted", "");
+      vid.setAttribute("loop", "");
+      vid.setAttribute("preload", "auto");
+      vid.muted = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      vid.src = "data:video/mp4;base64," + NOSLEEP_MP4_B64;
+      // Keep inside viewport with tiny non-zero opacity so iOS WebKit occlusion tracker never pauses it
+      vid.style.cssText = "position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:1;";
+      vid.addEventListener("timeupdate", () => {
+        if (vid.currentTime > 3.2) {
+          try { vid.currentTime = 0.05; } catch (_) {}
         }
-        if (typeof canvas.captureStream !== "function") return;
-        noSleepStream = canvas.captureStream(1);
-        const vid = document.createElement("video");
-        vid.setAttribute("playsinline", "");
-        vid.setAttribute("webkit-playsinline", "");
-        vid.muted = true;
-        vid.loop = true;
-        vid.playsInline = true;
-        vid.srcObject = noSleepStream;
-        vid.style.cssText = "position:fixed;width:1px;height:1px;opacity:0.001;pointer-events:none;left:-10px;top:-10px;";
-        document.body.appendChild(vid);
-        noSleepVideo = vid;
+      });
+      vid.addEventListener("ended", () => {
+        try {
+          vid.currentTime = 0;
+          const p = vid.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        } catch (_) {}
+      });
+      document.body.appendChild(vid);
+      noSleepVideo = vid;
+      return vid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function startNoSleepVideoFallback() {
+    const vid = ensureNoSleepVideoElement();
+    if (!vid) return;
+    if (!vid.paused) {
+      noSleepActive = true;
+      return;
+    }
+    try {
+      const p = vid.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => { noSleepActive = true; }).catch(() => {});
+      } else {
+        noSleepActive = true;
       }
-      const p = noSleepVideo.play();
-      if (p && typeof p.catch === "function") p.catch(() => {});
     } catch (_) {}
   }
 
   function stopNoSleepVideoFallback() {
+    noSleepActive = false;
     if (noSleepVideo) {
       try { noSleepVideo.pause(); } catch (_) {}
-      try { noSleepVideo.srcObject = null; } catch (_) {}
+      try { noSleepVideo.removeAttribute("src"); noSleepVideo.load(); } catch (_) {}
       try { noSleepVideo.remove(); } catch (_) {}
       noSleepVideo = null;
-    }
-    if (noSleepStream) {
-      try { noSleepStream.getTracks().forEach((tr) => tr.stop()); } catch (_) {}
-      noSleepStream = null;
     }
   }
 
   async function requestWakeLock() {
     if (document.visibilityState !== "visible") return;
+    // On iOS Safari, navigator.wakeLock alone often lets the screen dim when idle;
+    // always run the silent H.264 inline MP4 loop alongside Wake Lock on iOS!
+    if (isIOS) {
+      startNoSleepVideoFallback();
+    }
     if (wakeLock || wakeLockPending) return;
     if ("wakeLock" in navigator && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
       wakeLockPending = true;
@@ -963,14 +990,16 @@
   }
 
   function onFirstUserGesture() {
-    if (!wakeLock) {
+    if (!wakeLock || (isIOS && !noSleepActive)) {
       requestWakeLock();
     }
     if (!sensorsRunning) {
       requestMotionSensors(true);
     }
   }
+  document.addEventListener("touchstart", onFirstUserGesture, { passive: true });
   document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
+  document.addEventListener("click", onFirstUserGesture, { passive: true });
   sensorBanner.addEventListener("click", () => {
     requestWakeLock();
     requestMotionSensors(true);
@@ -1202,6 +1231,7 @@
   window.addEventListener("beforeunload", cleanupSession);
 
   connectWS();
+  ensureNoSleepVideoElement();
   requestMotionSensors(false);
 })();
 </script>

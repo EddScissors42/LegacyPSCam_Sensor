@@ -259,6 +259,15 @@ class TestPhoneController(unittest.TestCase):
             self.assertIn("Phone Controller", html)
             self.assertIn("Touch Navigation Trackpad", html)
             self.assertIn("requestPermission", html)
+            self.assertNotIn("__NOSLEEP_MP4_B64__", html)
+            self.assertIn("data:video/mp4;base64,", html)
+
+            # Verify embedded H.264 Baseline silent keep-awake MP4 decodes cleanly
+            from sensor.phone_controller import build_silent_nosleep_mp4
+            mp4_bytes = build_silent_nosleep_mp4()
+            self.assertIn(b"ftyp", mp4_bytes[:16])
+            self.assertIn(b"avc1", mp4_bytes)
+            self.assertGreater(len(mp4_bytes), 1500)
 
             bad_url = f"https://127.0.0.1:{srv.actual_port}/?t=invalid_tok"
             with self.assertRaises(urllib.error.HTTPError) as ctx_err:

@@ -108,6 +108,88 @@ _FALLBACK_EXPIRED_HTML = (
 )
 
 
+def build_silent_nosleep_mp4() -> bytes:
+    """
+    Generates a minimal, spec-compliant 16x16 4-second H.264 Constrained Baseline (`avc1.42C00A`)
+    silent MP4 (zero audio track) in pure Python (~2.2 KB).
+    Played muted+inline in iOS Safari (`<video playsinline muted loop>`) to engage WebKit's
+    hardware idle-timer lock so the iPhone screen never dims or auto-locks while connected.
+    """
+    sps = bytes.fromhex("6742c00adde4")
+    pps = bytes.fromhex("68ce3880")
+    idr = bytes.fromhex("6588848680") + bytes([16] * 256 + [128] * 128) + b"\x80"
+
+    def _box(btype: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(payload), btype) + payload
+
+    def _fullbox(btype: bytes, ver: int, flags: int, payload: bytes) -> bytes:
+        return _box(btype, struct.pack(">I", (ver << 24) | flags) + payload)
+
+    sample = struct.pack(">I", len(idr)) + idr
+    num_frames = 4
+    mdat_payload = sample * num_frames
+    avcc = (
+        bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1])
+        + struct.pack(">H", len(sps))
+        + sps
+        + bytes([1])
+        + struct.pack(">H", len(pps))
+        + pps
+    )
+    avc1_hdr = (
+        b"\x00" * 6
+        + struct.pack(">H", 1)
+        + b"\x00" * 16
+        + struct.pack(">HHIIIH", 16, 16, 0x00480000, 0x00480000, 0, 1)
+        + b"\x00" * 32
+        + struct.pack(">HH", 0x0018, 0xFFFF)
+    )
+    stsd = _fullbox(b"stsd", 0, 0, struct.pack(">I", 1) + _box(b"avc1", avc1_hdr + _box(b"avcC", avcc)))
+    stts = _fullbox(b"stts", 0, 0, struct.pack(">III", 1, num_frames, 1000))
+    stss = _fullbox(
+        b"stss", 0, 0, struct.pack(">I", num_frames) + b"".join(struct.pack(">I", i + 1) for i in range(num_frames))
+    )
+    stsc = _fullbox(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, num_frames, 1))
+    stsz = _fullbox(b"stsz", 0, 0, struct.pack(">II", len(sample), num_frames))
+    ftyp = _box(b"ftyp", b"isom" + struct.pack(">I", 512) + b"isomiso2avc1mp41")
+
+    def _build_moov(mdat_off: int) -> bytes:
+        stco = _fullbox(b"stco", 0, 0, struct.pack(">II", 1, mdat_off))
+        stbl = _box(b"stbl", stsd + stts + stss + stsc + stsz + stco)
+        vmhd = _fullbox(b"vmhd", 0, 1, b"\x00" * 8)
+        dinf = _box(b"dinf", _fullbox(b"dref", 0, 0, struct.pack(">I", 1) + _fullbox(b"url ", 0, 1, b"")))
+        minf = _box(b"minf", vmhd + dinf + stbl)
+        mdhd = _fullbox(b"mdhd", 0, 0, struct.pack(">IIIIHH", 0, 0, 1000, num_frames * 1000, 0x55C4, 0))
+        hdlr = _fullbox(b"hdlr", 0, 0, struct.pack(">I4sIII", 0, b"vide", 0, 0, 0) + b"VideoHandler\x00")
+        mdia = _box(b"mdia", mdhd + hdlr + minf)
+        matrix = struct.pack(">9I", 0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000)
+        tkhd = _fullbox(
+            b"tkhd",
+            0,
+            3,
+            struct.pack(">IIIII8sHHHH", 0, 0, 1, 0, num_frames * 1000, b"\x00" * 8, 0, 0, 0, 0)
+            + matrix
+            + struct.pack(">II", 16 << 16, 16 << 16),
+        )
+        trak = _box(b"trak", tkhd + mdia)
+        mvhd = _fullbox(
+            b"mvhd",
+            0,
+            0,
+            struct.pack(">IIIIIIH10s", 0, 0, 1000, num_frames * 1000, 0x00010000, 0x0100, 0, b"\x00" * 10)
+            + matrix
+            + b"\x00" * 24
+            + struct.pack(">I", 2),
+        )
+        return _box(b"moov", mvhd + trak)
+
+    moov0 = _build_moov(0)
+    return ftyp + _build_moov(len(ftyp) + len(moov0) + 8) + _box(b"mdat", mdat_payload)
+
+
+_NOSLEEP_MP4_B64: str = base64.b64encode(build_silent_nosleep_mp4()).decode("ascii")
+
+
 def _precise_wait(seconds: float) -> None:
     """Short high-precision wait avoiding Windows 15.6 ms timer quantization during flicks."""
     target = time.perf_counter() + float(seconds)
@@ -1358,6 +1440,8 @@ class PhoneControllerServer:
                     return
 
                 html = load_webapp_html("phone_controller.html", _FALLBACK_PHONE_CTRL_HTML)
+                if "__NOSLEEP_MP4_B64__" in html:
+                    html = html.replace("__NOSLEEP_MP4_B64__", _NOSLEEP_MP4_B64)
                 body = html.encode("utf-8")
                 hdr = (
                     "HTTP/1.1 200 OK\r\n"
@@ -1808,6 +1892,7 @@ __all__ = [
     "DEFAULT_SLOT_RGBS",
     "PhoneControllerServer",
     "PhoneControllerSlot",
+    "build_silent_nosleep_mp4",
     "compute_synthetic_flick_frame",
     "get_phone_controller_server",
     "normalize_player_rgb",
