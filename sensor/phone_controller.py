@@ -40,6 +40,8 @@ from sensor.psmove_shared_memory import (
     PSMOVE_BTN_CIRCLE,
     PSMOVE_BTN_CROSS,
     PSMOVE_BTN_MOVE,
+    PSMOVE_BTN_PS,
+    PSMOVE_BTN_SELECT,
     PSMOVE_BTN_SQUARE,
     PSMOVE_BTN_START,
     PSMOVE_BTN_TRIANGLE,
@@ -73,6 +75,9 @@ _NATIVE_ACTION_BUTTON_MASKS: Dict[str, int] = {
     "square": PSMOVE_BTN_SQUARE,
     "start": PSMOVE_BTN_START,
     "pause": PSMOVE_BTN_START,
+    "ps_select": PSMOVE_BTN_SELECT,
+    "share": PSMOVE_BTN_SELECT,
+    "ps": PSMOVE_BTN_PS,
 }
 _VALID_NAV_ACTIONS = _FLICK_DIRECTIONS | frozenset(_NATIVE_ACTION_BUTTON_MASKS.keys())
 

@@ -50,6 +50,8 @@ class TestPhoneController(unittest.TestCase):
             PSMOVE_BTN_CIRCLE,
             PSMOVE_BTN_CROSS,
             PSMOVE_BTN_MOVE,
+            PSMOVE_BTN_PS,
+            PSMOVE_BTN_SELECT,
             PSMOVE_BTN_SQUARE,
             PSMOVE_BTN_START,
             PSMOVE_BTN_TRIANGLE,
@@ -164,6 +166,8 @@ class TestPhoneController(unittest.TestCase):
                     "filters": PSMOVE_BTN_TRIANGLE,
                     "friends": PSMOVE_BTN_SQUARE,
                     "start": PSMOVE_BTN_START,
+                    "ps_select": PSMOVE_BTN_SELECT,
+                    "ps": PSMOVE_BTN_PS,
                 }
                 for act, bit in expected_bits.items():
                     recorded_writes.clear()
@@ -200,6 +204,8 @@ class TestPhoneController(unittest.TestCase):
             "gesturestart",
             't: "nav"',
             'k: "select"',
+            'data-nav="ps_select"',
+            'data-nav="ps"',
             'data-nav="start"',
             'data-nav="filters"',
             'data-nav="friends"',
@@ -217,9 +223,13 @@ class TestPhoneController(unittest.TestCase):
         for shared_token in ("body.dark", "--ps-blue", "applyTheme", "Legacy PSCam"):
             self.assertIn(shared_token, cam_html)
             self.assertIn(shared_token, html)
-        # Back button must be positioned on the far right of the action dock
+        # System bar (Select / PS / Start) sits above touchpad; Back (Circle) sits on far right below
+        self.assertLess(html.index('data-nav="ps_select"'), html.index('data-nav="ps"'))
+        self.assertLess(html.index('data-nav="ps"'), html.index('data-nav="start"'))
+        self.assertLess(html.index('data-nav="start"'), html.index('id="touchPad"'))
         self.assertGreater(html.index('data-nav="back"'), html.index('data-nav="friends"'))
-        self.assertGreater(html.index('data-nav="friends"'), html.index('data-nav="start"'))
+        self.assertNotIn(">Filters<", html)
+        self.assertNotIn(">Friends<", html)
         for forbidden in (
             "pointerleave",
             "HOLD T",
