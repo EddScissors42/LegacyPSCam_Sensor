@@ -72,7 +72,10 @@ PSMOVE_BTN_PS       = 0x00010000  # byte[3] bit 0
 PSMOVE_BTN_MOVE     = 0x40000000  # byte[4] bit 6 (Move center button)
 PSMOVE_BTN_TRIGGER  = 0x80000000  # byte[4] bit 7 (T trigger digital)
 
-_SENSOR_FMT = "<IIIIQIBBHhhhhhh20s"
+# Optional flags in `reserved0` (uint16) of Sensor->Game header
+PSMOVE_FLAG_HIDE_DS4 = 0x0001  # Instruct LegacyMove.dll to hide physical DS4 from game DirectInput/HID
+
+_SENSOR_FMT = "<IIIIQIBBHhhhhhhHH16s"
 _FEEDBACK_FMT = "<IIBBBBIII40s"
 _SEQ_OFFSET = 8
 _FEEDBACK_OFFSET = 64
@@ -189,6 +192,49 @@ def ds4_to_psmove_imu(
     return acc_counts, gyro_counts
 
 
+def compute_psmove_flick_counts(
+    direction: str,
+    progress: float,
+    angle_rad: float = 0.48,
+    dur_s: float = 0.048,
+) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
+    """
+    Computes physically consistent ZCM2 16-bit (accel_counts, gyro_counts) for a synthetic
+    `Hold T + Flick` menu step at normalized progress `u` in [0, 1].
+    Shared by both Phone Controller (touchpad swipe) and DualShock 4 (D-Pad navigation).
+    """
+    u = max(0.0, min(1.0, float(progress)))
+    dur = max(0.01, float(dur_s))
+    omega_peak = (math.pi * 0.5) * float(angle_rad) / dur
+    d = str(direction).strip().lower()
+    sign = 1.0 if d in ("up", "left") else -1.0
+    omega = sign * omega_peak * math.sin(math.pi * u)
+    theta = sign * float(angle_rad) * 0.5 * (1.0 - math.cos(math.pi * u))
+
+    if d in ("up", "down"):
+        ax, ay, az = 0.0, math.cos(theta), -math.sin(theta)
+        gx, gy, gz = omega, 0.0, 0.0
+    elif d in ("left", "right"):
+        ax, ay, az = math.sin(theta), math.cos(theta), 0.0
+        gx, gy, gz = 0.0, 0.0, omega
+    else:
+        ax, ay, az = 0.0, 1.0, 0.0
+        gx, gy, gz = 0.0, 0.0, 0.0
+
+    return (
+        (
+            _clamp_i16(ax * PSMOVE_ACCEL_COUNTS_PER_G),
+            _clamp_i16(ay * PSMOVE_ACCEL_COUNTS_PER_G),
+            _clamp_i16(az * PSMOVE_ACCEL_COUNTS_PER_G),
+        ),
+        (
+            _clamp_i16(gx * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+            _clamp_i16(gy * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+            _clamp_i16(gz * PSMOVE_GYRO_COUNTS_PER_RAD_S),
+        ),
+    )
+
+
 def encode_zcm2_input_report(
     accel_counts: Tuple[int, int, int],
     gyro_counts: Tuple[int, int, int],
@@ -239,6 +285,9 @@ class PSMoveSharedMemory:
         buttons_mask: int = 0,
         trigger_analog: int = 0,
         battery_code: int = 5,
+        flags: int = 0,
+        hide_vid: int = 0,
+        hide_pid: int = 0,
     ) -> None:
         with self._lock:
             if self.shm is None:
@@ -267,14 +316,16 @@ class PSMoveSharedMemory:
                 buttons_mask & 0xFFFFFFFF,
                 trig,
                 batt,
-                0,
+                int(flags) & 0xFFFF,
                 max(-32767, min(32767, int(ax))),
                 max(-32767, min(32767, int(ay))),
                 max(-32767, min(32767, int(az))),
                 max(-32767, min(32767, int(gx))),
                 max(-32767, min(32767, int(gy))),
                 max(-32767, min(32767, int(gz))),
-                b"\x00" * 20,
+                int(hide_vid) & 0xFFFF,
+                int(hide_pid) & 0xFFFF,
+                b"\x00" * 16,
             )
             seq_odd_bytes = struct.pack("<I", seq_odd)
             seq_even_bytes = struct.pack("<I", seq_even)
@@ -303,7 +354,7 @@ class PSMoveSharedMemory:
             raw = bytes(self.shm[0:64])
         (
             magic, version, seq, active, ts_ms, buttons_mask, trig, batt,
-            _res0, ax, ay, az, gx, gy, gz, _res1,
+            flags, ax, ay, az, gx, gy, gz, hide_vid, hide_pid, _res1,
         ) = struct.unpack(_SENSOR_FMT, raw)
         return {
             "magic": magic,
@@ -314,6 +365,9 @@ class PSMoveSharedMemory:
             "buttons_mask": buttons_mask,
             "trigger_analog": trig,
             "battery_code": batt,
+            "flags": flags,
+            "hide_vid": hide_vid,
+            "hide_pid": hide_pid,
             "accel_counts": (ax, ay, az),
             "gyro_counts": (gx, gy, gz),
         }

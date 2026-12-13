@@ -20,6 +20,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 import math
 import os
+import re
 import struct
 import threading
 import time
@@ -28,7 +29,11 @@ import zlib
 
 from sensor.psmove_shared_memory import (
     DS4_GYRO_LSB_PER_RAD_S,
+    PSMOVE_ACCEL_COUNTS_PER_G,
+    PSMOVE_BTN_TRIGGER,
+    PSMOVE_FLAG_HIDE_DS4,
     buttons_dict_to_psmove_mask,
+    compute_psmove_flick_counts,
     ds4_to_psmove_imu,
     encode_psmove_battery,
     get_psmove_bridge,
@@ -501,6 +506,100 @@ class DS4State:
     psmove_game_connected: bool = False
     psmove_sphere_rgb: Tuple[int, int, int] = (0, 67, 156)
     psmove_rumble: int = 0
+
+
+_VID_RE = re.compile(r"vid[_&](?:0002)?([0-9a-f]{4})", re.IGNORECASE)
+_PID_RE = re.compile(r"pid[_&]([0-9a-f]{4})", re.IGNORECASE)
+
+
+def extract_vid_pid_from_path(device_path: Optional[str]) -> Tuple[int, int]:
+    """Extracts integer (vid, pid) from a Windows USB or Bluetooth HID device path."""
+    if not device_path:
+        return 0, 0
+    m_v = _VID_RE.search(device_path)
+    m_p = _PID_RE.search(device_path)
+    if not m_v or not m_p:
+        return 0, 0
+    try:
+        return int(m_v.group(1), 16), int(m_p.group(1), 16)
+    except ValueError:
+        return 0, 0
+
+
+class DS4DpadFlickController:
+    """
+    Translates DualShock 4 D-Pad presses into calibrated pure PS Move ZCM2 synthetic
+    `Hold T + Flick` impulses (identical to Phone Controller touchpad navigation), with
+    smooth auto-repeat while a D-Pad direction is held.
+    """
+
+    PRE_HOLD_S: float = 0.010
+    SWEEP_S: float = 0.048
+    POST_IDLE_S: float = 0.020
+    TOTAL_S: float = PRE_HOLD_S + SWEEP_S + POST_IDLE_S
+    REPEAT_DELAY_S: float = 0.260
+    REPEAT_INTERVAL_S: float = 0.175
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._held_dir: Optional[str] = None
+        self._next_repeat_t: float = 0.0
+        self._flick_dir: Optional[str] = None
+        self._flick_start_t: float = 0.0
+
+    @staticmethod
+    def extract_dpad_dir(buttons: Dict[str, bool]) -> Optional[str]:
+        if buttons.get("dpad_up"):
+            return "up"
+        if buttons.get("dpad_down"):
+            return "down"
+        if buttons.get("dpad_left"):
+            return "left"
+        if buttons.get("dpad_right"):
+            return "right"
+        return None
+
+    def update(
+        self,
+        dpad_dir: Optional[str],
+        now_s: float,
+    ) -> Optional[Tuple[Tuple[int, int, int], Tuple[int, int, int], int, int]]:
+        """
+        Advances the D-Pad flick state machine at timestamp `now_s`.
+        Returns `(accel_counts, gyro_counts, override_btn_mask, override_trigger)` while a
+        synthetic flick pulse is active, or `None` when live DS4 IMU should pass through.
+        """
+        if dpad_dir != self._held_dir:
+            self._held_dir = dpad_dir
+            if dpad_dir is not None:
+                self._flick_dir = dpad_dir
+                self._flick_start_t = now_s
+                self._next_repeat_t = now_s + self.REPEAT_DELAY_S
+        elif dpad_dir is not None and self._flick_dir is None and now_s >= self._next_repeat_t:
+            self._flick_dir = dpad_dir
+            self._flick_start_t = now_s
+            self._next_repeat_t = now_s + self.REPEAT_INTERVAL_S
+
+        if self._flick_dir is None:
+            return None
+
+        el = now_s - self._flick_start_t
+        if el >= self.TOTAL_S:
+            self._flick_dir = None
+            return None
+
+        neutral_acc = (0, int(round(PSMOVE_ACCEL_COUNTS_PER_G)), 0)
+        if el < self.PRE_HOLD_S:
+            return neutral_acc, (0, 0, 0), PSMOVE_BTN_TRIGGER, 255
+        if el < (self.PRE_HOLD_S + self.SWEEP_S):
+            u = (el - self.PRE_HOLD_S) / self.SWEEP_S
+            acc_c, gyro_c = compute_psmove_flick_counts(
+                self._flick_dir, u, angle_rad=0.48, dur_s=self.SWEEP_S
+            )
+            return acc_c, gyro_c, PSMOVE_BTN_TRIGGER, 255
+        return neutral_acc, (0, 0, 0), 0, 0
 
 
 class DS4Controller:
@@ -1189,8 +1288,10 @@ class DS4Controller:
         gyro_bias_samples: List[Tuple[int, int, int]] = []
         gyro_bias_locked = False
 
-        # Anti-aliasing filter (35 Hz LPF) for 500+ Hz DS4 -> 100 Hz PS Move ZCM2 bridge
+        # Anti-aliasing filter (35 Hz LPF) & D-Pad -> synthetic PS Move flick navigator
         imu_lpf = DS4ImuAntiAliasFilter(cutoff_hz=35.0)
+        dpad_flick = DS4DpadFlickController()
+        conn_vid, conn_pid = extract_vid_pid_from_path(self._device_path)
         last_psmove_pub = 0.0
         last_psmove_btn_mask = -1
         last_psmove_trig = -1
@@ -1407,44 +1508,68 @@ class DS4Controller:
             batt_level = min(100, (batt_byte & 0x0F) * 10)
             is_charging = bool(batt_byte & 0x10)
 
-            # Stream anti-aliased 6-axis IMU + buttons to PlayStation Move ZCM2 Shared Memory
+            # Stream anti-aliased 6-axis IMU + full native PS Move buttons + D-Pad flicks to Shared Memory
             if self._psmove_streaming:
                 filt_accel, filt_gyro = imu_lpf.update(
                     (raw_ax, raw_ay, raw_az),
                     (gx_rad, gy_rad, gz_rad),
                     now,
                 )
-                btn_mask = buttons_dict_to_psmove_mask(
-                    curr_buttons,
-                    trigger_analog=trigger_val,
-                    include_menu_face_buttons=self.psmove_legacy2018_buttons,
-                )
+                dpad_dir = dpad_flick.extract_dpad_dir(curr_buttons)
+                flick_override = dpad_flick.update(dpad_dir, now)
                 batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
-                # Publish at 200 Hz (2x oversampled vs LegacyMove's 100 Hz pacer) OR immediately
-                # on any button/trigger/battery edge for 0 ms input latency and lower seqlock contention.
-                state_edge = (
-                    btn_mask != last_psmove_btn_mask
-                    or abs(trigger_val - last_psmove_trig) >= 4
-                    or batt_code != last_psmove_batt
-                )
-                if state_edge or (now - last_psmove_pub) >= 0.005:
+
+                if flick_override is not None:
+                    f_acc, f_gyro, f_btn, f_trig = flick_override
                     last_psmove_pub = now
-                    last_psmove_btn_mask = btn_mask
-                    last_psmove_trig = trigger_val
+                    last_psmove_btn_mask = f_btn
+                    last_psmove_trig = f_trig
                     last_psmove_batt = batt_code
-                    acc_counts, gyro_counts = ds4_to_psmove_imu(
-                        filt_accel,
-                        filt_gyro,
-                        grip=self.psmove_grip,
-                    )
                     psmove_bridge.write_state(
                         active=True,
-                        accel_counts=acc_counts,
-                        gyro_counts=gyro_counts,
-                        buttons_mask=btn_mask,
-                        trigger_analog=trigger_val,
+                        accel_counts=f_acc,
+                        gyro_counts=f_gyro,
+                        buttons_mask=f_btn,
+                        trigger_analog=f_trig,
                         battery_code=batt_code,
+                        flags=PSMOVE_FLAG_HIDE_DS4,
+                        hide_vid=conn_vid,
+                        hide_pid=conn_pid,
                     )
+                else:
+                    # Physical DS4 is hidden from game DirectInput/HID via PSMOVE_FLAG_HIDE_DS4,
+                    # so full native PS Move face/system buttons are safely enabled with zero double-firing.
+                    btn_mask = buttons_dict_to_psmove_mask(
+                        curr_buttons,
+                        trigger_analog=trigger_val,
+                        include_menu_face_buttons=True,
+                    )
+                    state_edge = (
+                        btn_mask != last_psmove_btn_mask
+                        or abs(trigger_val - last_psmove_trig) >= 4
+                        or batt_code != last_psmove_batt
+                    )
+                    if state_edge or (now - last_psmove_pub) >= 0.005:
+                        last_psmove_pub = now
+                        last_psmove_btn_mask = btn_mask
+                        last_psmove_trig = trigger_val
+                        last_psmove_batt = batt_code
+                        acc_counts, gyro_counts = ds4_to_psmove_imu(
+                            filt_accel,
+                            filt_gyro,
+                            grip=self.psmove_grip,
+                        )
+                        psmove_bridge.write_state(
+                            active=True,
+                            accel_counts=acc_counts,
+                            gyro_counts=gyro_counts,
+                            buttons_mask=btn_mask,
+                            trigger_analog=trigger_val,
+                            battery_code=batt_code,
+                            flags=PSMOVE_FLAG_HIDE_DS4,
+                            hide_vid=conn_vid,
+                            hide_pid=conn_pid,
+                        )
 
                 # Poll Game -> Sensor feedback (~30 Hz) to sync PS Move sphere RGB & rumble to DS4
                 if (now - last_fb_poll) >= 0.033:

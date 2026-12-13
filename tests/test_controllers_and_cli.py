@@ -297,6 +297,62 @@ class TestControllersAndCLI(unittest.TestCase):
             self.assertTrue(fake_cam.released, "take_prewarmed_camera() did not wait for closer thread to finish")
             cam_ctrl.set_closing(True)
 
+    def test_ds4_dpad_synthetic_flick_and_physical_ds4_hide_flag(self):
+        from sensor.ds4_controller import DS4DpadFlickController, extract_vid_pid_from_path
+        from sensor.psmove_shared_memory import (
+            PSMOVE_BTN_TRIGGER,
+            PSMOVE_FLAG_HIDE_DS4,
+            PSMoveSharedMemory,
+        )
+
+        # USB & Bluetooth HID VID/PID parsing
+        self.assertEqual(
+            extract_vid_pid_from_path(r"\\?\hid#vid_054c&pid_09cc#8&1234#{4d1e55b2}"),
+            (0x054C, 0x09CC),
+        )
+        self.assertEqual(
+            extract_vid_pid_from_path(r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&05c4#9"),
+            (0x054C, 0x05C4),
+        )
+        self.assertEqual(extract_vid_pid_from_path(""), (0, 0))
+
+        # D-Pad synthetic Hold-T + Flick state machine (press -> sweep -> release -> auto-repeat)
+        ctrl = DS4DpadFlickController()
+        self.assertIsNone(ctrl.update(None, 0.0))
+        pre = ctrl.update("up", 1.000)
+        self.assertIsNotNone(pre)
+        self.assertEqual(pre[2], PSMOVE_BTN_TRIGGER)
+        self.assertEqual(pre[3], 255)
+        mid = ctrl.update("up", 1.034)
+        self.assertIsNotNone(mid)
+        self.assertGreater(mid[1][0], 3000)  # +gx upward pitch flick
+        post = ctrl.update("up", 1.065)
+        self.assertIsNotNone(post)
+        self.assertEqual(post[2], 0)
+        self.assertEqual(post[3], 0)
+        self.assertIsNone(ctrl.update("up", 1.100))
+        # Holding D-Pad triggers smooth auto-repeat at >= 0.26s
+        rep = ctrl.update("up", 1.270)
+        self.assertIsNotNone(rep)
+        self.assertEqual(rep[2], PSMOVE_BTN_TRIGGER)
+
+        # VerifyPSM1 128B shared memory carries PSMOVE_FLAG_HIDE_DS4 + exact hide_vid/hide_pid
+        shm = PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_DS4Hide_{os.getpid()}")
+        try:
+            shm.write_state(
+                active=True,
+                flags=PSMOVE_FLAG_HIDE_DS4,
+                hide_vid=0x054C,
+                hide_pid=0x09CC,
+            )
+            st = shm.read_sensor_state()
+            self.assertTrue(st["active"])
+            self.assertEqual(st["flags"], PSMOVE_FLAG_HIDE_DS4)
+            self.assertEqual(st["hide_vid"], 0x054C)
+            self.assertEqual(st["hide_pid"], 0x09CC)
+        finally:
+            shm.close()
+
 
 if __name__ == "__main__":
     unittest.main()

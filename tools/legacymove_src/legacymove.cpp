@@ -67,14 +67,16 @@ struct PSMoveSharedState {
     uint32_t buttons_mask;     // Packed bytes[1..4] button flags (little-endian)
     uint8_t  trigger_analog;   // 0..255 analog trigger
     uint8_t  battery_code;     // 0..5 bars, 0xEE charging, 0xEF full
-    uint16_t reserved0;
+    uint16_t flags;            // Bit 0 (0x0001): hide physical DS4 from game DirectInput/HID
     int16_t  accel_x;          // ZCM2 raw counts (4400 = 1.0 G)
     int16_t  accel_y;
     int16_t  accel_z;
     int16_t  gyro_x;           // ZCM2 raw counts (1015 = 1.0 rad/s)
     int16_t  gyro_y;
     int16_t  gyro_z;
-    uint8_t  reserved1[20];    // Pad Sensor->Game section to 64 bytes
+    uint16_t hide_vid;         // Connected physical DS4 VID to hide when flags & 0x0001
+    uint16_t hide_pid;         // Connected physical DS4 PID to hide when flags & 0x0001
+    uint8_t  reserved1[16];    // Pad Sensor->Game section to 64 bytes
 
     // --- Game -> Sensor Feedback (64 bytes, written exclusively by LegacyMove) ---
     uint32_t fb_seq;           // Incremented on output report / connect / disconnect
@@ -231,12 +233,20 @@ using Fn_HidD_SetNumInputBuffers = BOOLEAN(WINAPI*)(HANDLE, ULONG);
 using Fn_HidD_GetSerialNumberString = BOOLEAN(WINAPI*)(HANDLE, void*, ULONG);
 using Fn_HidD_GetFeature = BOOLEAN(WINAPI*)(HANDLE, void*, ULONG);
 
+static constexpr uint16_t kFlagHidePhysicalDs4 = 0x0001u;
+static constexpr USHORT kDs4PidV1     = 0x05C4u;
+static constexpr USHORT kDs4PidV2     = 0x09CCu;
+static constexpr USHORT kDs4PidDongle = 0x0BA0u;
+
 using Fn_CreateFileW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 using Fn_ReadFile = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 using Fn_WriteFile = BOOL(WINAPI*)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
 using Fn_GetOverlappedResult = BOOL(WINAPI*)(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);
 using Fn_CancelIoEx = BOOL(WINAPI*)(HANDLE, LPOVERLAPPED);
 using Fn_CloseHandle = BOOL(WINAPI*)(HANDLE);
+using Fn_DirectInput8Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, const GUID&, LPVOID*, LPVOID);
+using Fn_Di8EnumCallback = BOOL(CALLBACK*)(const void*, LPVOID);
+using Fn_Di8EnumDevices = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, Fn_Di8EnumCallback, LPVOID, DWORD);
 
 static Fn_SetupDiGetClassDevsW             g_origSetupDiGetClassDevsW = nullptr;
 static Fn_SetupDiEnumDeviceInterfaces      g_origSetupDiEnumDeviceInterfaces = nullptr;
@@ -258,6 +268,8 @@ static Fn_WriteFile                        g_origWriteFile = nullptr;
 static Fn_GetOverlappedResult              g_origGetOverlappedResult = nullptr;
 static Fn_CancelIoEx                       g_origCancelIoEx = nullptr;
 static Fn_CloseHandle                      g_origCloseHandle = nullptr;
+static Fn_DirectInput8Create               g_origDirectInput8Create = nullptr;
+static Fn_Di8EnumDevices                   g_origDi8EnumDevices = nullptr;
 
 // ============================================================================
 // Global State & Shared Memory Access
@@ -458,6 +470,130 @@ static bool IsVirtualMoveActive(int playerSlot) {
     PSMoveSharedState snap = {};
     if (!ReadSharedSnapshot(playerSlot, &snap)) return false;
     return snap.active != 0u;
+}
+
+static bool ShouldHidePhysicalDs4(uint16_t vid, uint16_t pid) {
+    PSMoveSharedState snap = {};
+    if (!ReadSharedSnapshot(0, &snap)) return false;
+    if (snap.active == 0u || (snap.flags & kFlagHidePhysicalDs4) == 0u) return false;
+    if (vid == kSonyVid && (pid == kDs4PidV1 || pid == kDs4PidV2 || pid == kDs4PidDongle)) {
+        return true;
+    }
+    if (snap.hide_vid != 0u && snap.hide_pid != 0u && vid == snap.hide_vid && pid == snap.hide_pid) {
+        return true;
+    }
+    return false;
+}
+
+static bool ParseHex4(const wchar_t* s, uint16_t* outVal) {
+    if (!s || !outVal) return false;
+    uint16_t v = 0;
+    for (int i = 0; i < 4; ++i) {
+        wchar_t c = s[i];
+        uint16_t d = 0;
+        if (c >= L'0' && c <= L'9') d = (uint16_t)(c - L'0');
+        else if (c >= L'a' && c <= L'f') d = (uint16_t)(c - L'a' + 10);
+        else if (c >= L'A' && c <= L'F') d = (uint16_t)(c - L'A' + 10);
+        else return false;
+        v = (uint16_t)((v << 4) | d);
+    }
+    *outVal = v;
+    return true;
+}
+
+static bool ExtractVidPidFromHidPath(const wchar_t* path, uint16_t* outVid, uint16_t* outPid) {
+    if (!path || !outVid || !outPid) return false;
+    bool gotVid = false, gotPid = false;
+    uint16_t vid = 0, pid = 0;
+    for (const wchar_t* p = path; *p != 0; ++p) {
+        wchar_t c0 = (p[0] >= L'A' && p[0] <= L'Z') ? (wchar_t)(p[0] + 32) : p[0];
+        wchar_t c1 = (p[1] >= L'A' && p[1] <= L'Z') ? (wchar_t)(p[1] + 32) : p[1];
+        wchar_t c2 = (p[2] >= L'A' && p[2] <= L'Z') ? (wchar_t)(p[2] + 32) : p[2];
+        if (!gotVid && c0 == L'v' && c1 == L'i' && c2 == L'd' && (p[3] == L'_' || p[3] == L'&')) {
+            const wchar_t* q = p + 4;
+            // Bluetooth HID paths sometimes format VID as vid&0002054c
+            if (q[0] == L'0' && q[1] == L'0' && q[2] == L'0' && q[3] == L'2') {
+                uint16_t tmp = 0;
+                if (ParseHex4(q + 4, &tmp)) {
+                    vid = tmp;
+                    gotVid = true;
+                }
+            }
+            if (!gotVid && ParseHex4(q, &vid)) {
+                gotVid = true;
+            }
+        } else if (!gotPid && c0 == L'p' && c1 == L'i' && c2 == L'd' && (p[3] == L'_' || p[3] == L'&')) {
+            if (ParseHex4(p + 4, &pid)) {
+                gotPid = true;
+            }
+        }
+        if (gotVid && gotPid) {
+            *outVid = vid;
+            *outPid = pid;
+            return true;
+        }
+    }
+    return false;
+}
+
+struct Di8EnumFilterCtx {
+    Fn_Di8EnumCallback origCb;
+    LPVOID             origRef;
+};
+
+static BOOL CALLBACK Hook_Di8_EnumCallback(const void* lpddi, LPVOID pvRef) {
+    auto* ctx = reinterpret_cast<Di8EnumFilterCtx*>(pvRef);
+    if (!ctx || !ctx->origCb) return 0;
+    if (lpddi != nullptr) {
+        // DIDEVICEINSTANCEA/W: offset 20 is guidProduct.Data1 == (PID << 16) | VID
+        uint32_t data1 = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(lpddi) + 20);
+        uint16_t vid = (uint16_t)(data1 & 0xFFFFu);
+        uint16_t pid = (uint16_t)((data1 >> 16) & 0xFFFFu);
+        if (ShouldHidePhysicalDs4(vid, pid)) {
+            return 1; // DIENUM_CONTINUE — skip physical DS4 so game sees only virtual PS Move
+        }
+    }
+    return ctx->origCb(lpddi, ctx->origRef);
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_Di8_EnumDevices(
+    void* pThis,
+    DWORD dwDevType,
+    Fn_Di8EnumCallback lpCallback,
+    LPVOID pvRef,
+    DWORD dwFlags
+) {
+    if (!g_origDi8EnumDevices) return E_FAIL;
+    if (!lpCallback) {
+        return g_origDi8EnumDevices(pThis, dwDevType, lpCallback, pvRef, dwFlags);
+    }
+    Di8EnumFilterCtx ctx = { lpCallback, pvRef };
+    return g_origDi8EnumDevices(pThis, dwDevType, &Hook_Di8_EnumCallback, &ctx, dwFlags);
+}
+
+static HRESULT WINAPI Hook_DirectInput8Create(
+    HINSTANCE hinst,
+    DWORD dwVersion,
+    const GUID& riidltf,
+    LPVOID* ppvOut,
+    LPVOID punkOuter
+) {
+    if (!g_origDirectInput8Create) return E_FAIL;
+    HRESULT hr = g_origDirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter);
+    if (SUCCEEDED(hr) && ppvOut != nullptr && *ppvOut != nullptr) {
+        // Patch IDirectInput8::EnumDevices (vtable index 4, identical for ANSI/Unicode x86/x64)
+        void** vtable = *reinterpret_cast<void***>(*ppvOut);
+        if (vtable != nullptr && vtable[4] != reinterpret_cast<void*>(&Hook_Di8_EnumDevices)) {
+            DWORD oldProt = 0;
+            if (VirtualProtect(&vtable[4], sizeof(void*), PAGE_READWRITE, &oldProt)) {
+                g_origDi8EnumDevices = reinterpret_cast<Fn_Di8EnumDevices>(vtable[4]);
+                MemoryBarrier();
+                InterlockedExchangePointer(&vtable[4], reinterpret_cast<void*>(&Hook_Di8_EnumDevices));
+                VirtualProtect(&vtable[4], sizeof(void*), oldProt, &oldProt);
+            }
+        }
+    }
+    return hr;
 }
 
 static volatile LONG g_activeVirtCount = 0;
@@ -1068,6 +1204,15 @@ static HANDLE WINAPI Hook_CreateFileW(
         return hToken;
     }
 
+    // When DS4-as-PSMove mode requests hiding the physical DS4, block direct HID opens too
+    if (lpFileName != nullptr) {
+        uint16_t fVid = 0, fPid = 0;
+        if (ExtractVidPidFromHidPath(lpFileName, &fVid, &fPid) && ShouldHidePhysicalDs4(fVid, fPid)) {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
     return g_origCreateFileW(
         lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes,
         dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile
@@ -1411,6 +1556,7 @@ static IatHookEntry g_hooks[] = {
     { "kernel32.dll", "GetOverlappedResult",              (void*)&Hook_GetOverlappedResult,              (void**)&g_origGetOverlappedResult },
     { "kernel32.dll", "CancelIoEx",                       (void*)&Hook_CancelIoEx,                       (void**)&g_origCancelIoEx },
     { "kernel32.dll", "CloseHandle",                      (void*)&Hook_CloseHandle,                      (void**)&g_origCloseHandle },
+    { "dinput8.dll",  "DirectInput8Create",               (void*)&Hook_DirectInput8Create,               (void**)&g_origDirectInput8Create },
 };
 
 static LONG InstallHostIatHooks() {
