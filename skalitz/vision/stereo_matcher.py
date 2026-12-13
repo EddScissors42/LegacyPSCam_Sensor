@@ -233,6 +233,8 @@ class StereoDepthEngine:
         self._supports_slot_index = True
         # Clean un-occluded arm patch memory keyed by (slot_index, joint_id) for 2P-safe arm rescue
         self._arm_patch_cache: Dict[Any, Tuple[np.ndarray, float]] = {}
+        # Velocity-guided disparity prior cache keyed by (slot_index, joint_id): (disp_px, vel_disp_px_s, ts)
+        self._disp_prior_cache: Dict[Any, Tuple[float, float, float]] = {}
 
     def _get_sgbm(self):
         if self._sgbm is None:
@@ -270,6 +272,7 @@ class StereoDepthEngine:
         """Resets the learned vertical epipolar offset, arm template cache, and depth mask cache."""
         self.vertical_offset_px = 0.0
         self._arm_patch_cache.clear()
+        self._disp_prior_cache.clear()
         with self._bg_lock:
             self._bg_mask_cache = None
             self._bg_depth_cache = None
@@ -442,8 +445,24 @@ class StereoDepthEngine:
             corr = cv2.matchTemplate(search_strip, patch, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, max_loc = cv2.minMaxLoc(corr)
 
+            # Velocity-Guided Disparity Prior (PS4 Reworked enhancement):
+            # During fast arm punches where motion blur lowers NCC slightly (0.38..0.50),
+            # verify consistency against the velocity-extrapolated disparity before dropping to mono Z.
+            prior_key = (int(slot_index), j_id)
+            now_tri = time.perf_counter()
             if max_val < 0.50:
-                continue
+                prior_ok = False
+                if is_arm_joint and max_val >= 0.38 and prior_key in self._disp_prior_cache:
+                    prev_d, prev_vd, prev_ts = self._disp_prior_cache[prior_key]
+                    dt_p = now_tri - prev_ts
+                    if 0.004 <= dt_p <= 0.12:
+                        pred_d = prev_d + max(-40.0, min(40.0, prev_vd * dt_p))
+                        cand_u_s = float(u_s_start + max_loc[0] + eff_p_sz)
+                        cand_d = (float(u_p) - cand_u_s) if is_left_primary else (cand_u_s - float(u_p))
+                        if abs(cand_d - pred_d) <= 6.5:
+                            prior_ok = True
+                if not prior_ok:
+                    continue
 
             mx, my = max_loc[0], max_loc[1]
 
@@ -540,6 +559,19 @@ class StereoDepthEngine:
             y_m = -((float(v_p_f) - cy) * z_m) / fy
 
             results[j_id] = (x_m, y_m, z_m, float(conf) * float(max_val))
+            # Update velocity-guided disparity prior for next frame
+            prev_prior = self._disp_prior_cache.get(prior_key)
+            if prev_prior is not None:
+                pd0, pv0, pt0 = prev_prior
+                dt_u = now_tri - pt0
+                if 0.004 <= dt_u <= 0.25:
+                    inst_v = (disparity - pd0) / dt_u
+                    sm_v = 0.65 * pv0 + 0.35 * max(-240.0, min(240.0, inst_v))
+                    self._disp_prior_cache[prior_key] = (float(disparity), float(sm_v), now_tri)
+                else:
+                    self._disp_prior_cache[prior_key] = (float(disparity), 0.0, now_tri)
+            else:
+                self._disp_prior_cache[prior_key] = (float(disparity), 0.0, now_tri)
             # Cache clean, high-confidence arm patch before any occlusion occurs
             if (
                 is_arm_joint
@@ -557,6 +589,39 @@ class StereoDepthEngine:
             self.vertical_offset_px = 0.85 * self.vertical_offset_px + 0.15 * clamped_dy
 
         return results
+
+    def extract_depth_foreground_mask(
+        self,
+        target_w: int = 320,
+        target_h: int = 240,
+        ref_z_m: float = 2.0,
+        *,
+        z_margin_m: float = 0.65,
+        pixelated_grid: Optional[Tuple[int, int]] = None,
+    ) -> Optional[np.ndarray]:
+        """
+        Extracts a real PS4 Camera stereo foreground mask from the cached async SGBM depth map
+        around `ref_z_m` (used by PlayStation Camera — Reworked when the neural backend emits
+        no segmentation tensor). Optionally renders directly at `pixelated_grid` (e.g. 80x60)
+        upscaled with INTER_NEAREST for retro PS Camera aesthetics.
+        """
+        with self._bg_lock:
+            depth_map = self._bg_depth_cache
+        if depth_map is None or depth_map.size == 0:
+            return None
+        z_lo = max(0.55, float(ref_z_m) - float(z_margin_m))
+        z_hi = min(4.5, float(ref_z_m) + float(z_margin_m))
+        fg = np.where((depth_map >= z_lo) & (depth_map <= z_hi), np.uint8(255), np.uint8(0))
+        if int(np.count_nonzero(fg)) < 25:
+            return None
+        if pixelated_grid is not None:
+            gw, gh = int(pixelated_grid[0]), int(pixelated_grid[1])
+            low = cv2.resize(fg, (gw, gh), interpolation=cv2.INTER_AREA)
+            low_bin = np.where(low >= 96, np.uint8(255), np.uint8(0))
+            return cv2.resize(low_bin, (int(target_w), int(target_h)), interpolation=cv2.INTER_NEAREST)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, self._morph_kernel_3x3)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, self._morph_kernel_3x3)
+        return cv2.resize(fg, (int(target_w), int(target_h)), interpolation=cv2.INTER_LINEAR)
 
     @staticmethod
     def _warp_disp_left_to_right(disp: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:

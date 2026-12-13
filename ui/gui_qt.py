@@ -248,6 +248,7 @@ class LegacySensorQtGUI(
     phone_server_ready_signal = Signal(bool)
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
+    pscam_reworked_status_signal = Signal(str, str)
     ps4_driver_progress_signal = Signal(int, str)
     manual_update_check_signal = Signal(object)
 
@@ -342,6 +343,7 @@ class LegacySensorQtGUI(
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
+        self.pscam_reworked_status_signal.connect(self._on_pscam_reworked_status_ready)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
@@ -613,8 +615,10 @@ class LegacySensorQtGUI(
             font_body=self.font_body,
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+            pscam_reworked_enabled=bool(self.cfg.get("pscam_reworked_enabled", False)),
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
+            on_pscam_reworked_toggled=self._on_pscam_reworked_toggled,
             on_back=self._close_experimental_page,
         )
         self.root_stack.addWidget(self.experimental_page)
@@ -789,6 +793,7 @@ class LegacySensorQtGUI(
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(2)
         self._refresh_gpu_status_async(run_benchmark=bool(self.cfg.get("gpu_acceleration_enabled", False)))
+        self._refresh_pscam_reworked_status_async()
 
     def _close_experimental_page(self) -> None:
         """Slides back from Experimental to the main application view."""
@@ -850,6 +855,47 @@ class LegacySensorQtGUI(
     def _on_gpu_status_ready(self, tone: str, text: str) -> None:
         if hasattr(self, "experimental_page"):
             self.experimental_page.set_gpu_status(tone, text)
+
+    def _on_pscam_reworked_toggled(self, enabled: bool) -> None:
+        """Persists Experimental PlayStation Camera — Reworked toggle and probes GPU engine off-thread."""
+        val = bool(enabled)
+        self.cfg["pscam_reworked_enabled"] = val
+        self._save_settings()
+        self._refresh_pscam_reworked_status_async()
+
+    def _refresh_pscam_reworked_status_async(self) -> None:
+        """Probes DirectML / OpenCL FP16 GPU backend and local ONNX cache off the Qt main thread."""
+        import threading
+        enabled = bool(self.cfg.get("pscam_reworked_enabled", False))
+
+        def _worker():
+            try:
+                from pose_backends.onnx_dml.runtime import probe_directml_environment
+                info = probe_directml_environment()
+                cache_note = "Models ready" if info.models_cached else "Downloads ~47 MB on first PS4 session"
+                if not enabled:
+                    tone = "neutral"
+                    text = f"Disabled • Detected: {info.provider_label}"
+                elif info.ready_for_gpu:
+                    tone = "ok"
+                    text = f"Active for PS4 Camera • {info.provider_label} • {cache_note}"
+                else:
+                    tone = "warn"
+                    text = f"No DirectML/OpenCL GPU found • Falls back to MediaPipe ({cache_note})"
+            except Exception as exc:
+                tone, text = "warn", f"Probe error: {exc}"
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.pscam_reworked_status_signal.emit(tone, text)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True, name="PSCamReworkedProbe").start()
+
+    @Slot(str, str)
+    def _on_pscam_reworked_status_ready(self, tone: str, text: str) -> None:
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_pscam_reworked_status(tone, text)
 
     def _apply_theme(self, dark_mode: bool) -> None:
         """Refreshes palette, QSS, icons, title bar, and all child views for Light/Dark Mode."""

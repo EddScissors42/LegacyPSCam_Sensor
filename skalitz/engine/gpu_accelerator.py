@@ -155,6 +155,13 @@ class GPUAccelerator:
         with self._lock:
             return self._custom_neural_backend
 
+    def record_neural_backend(self, backend_id: str, detail: str = "") -> None:
+        """Records the active neural inference backend (e.g. 'onnx_directml', 'onnx_opencl_fp16')."""
+        with self._lock:
+            self.caps.neural_backend = str(backend_id or "mediapipe_cpu")
+            if detail:
+                self.caps.mp_gpu_reason = str(detail)
+
     # ------------------------------------------------------------------
     # Hardware Discovery & Auto-Benchmark Guard
     # ------------------------------------------------------------------

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from typing import Optional
 import cv2
 
 from .framebus_reader import FrameBusReader
@@ -77,6 +78,11 @@ class LatestFrameCamera:
         self.latest_capture_ts = None
         self.last_read_capture_ts = None
         self.latest_hardware_pts = 0
+        # OV580 Hardware PTS Cadence Lock (auto-calibrated 32-bit UVC clock -> jitter-free capture_ts)
+        self._pts_prev_raw: Optional[int] = None
+        self._pts_ticks_per_sec: Optional[float] = None
+        self._pts_locked_ts: Optional[float] = None
+        self._pts_cal_samples: list[tuple[int, float]] = []
         self.frame_seq = 0
         self.last_consumed_seq = 0
         self.actual_w = target_w
@@ -445,6 +451,8 @@ class LatestFrameCamera:
             if secondary_mono is not None:
                 secondary_mono = self._apply_orientation(secondary_mono)
             cap_ts = float(hw_cap_perf) if (hw_cap_perf is not None and hw_cap_perf > 0.0) else time.perf_counter()
+            if self.is_pscam and int(hw_pts) > 0:
+                cap_ts = self._apply_hw_pts_cadence_lock(int(hw_pts), cap_ts)
             self._consecutive_read_failures = 0
             self._last_good_frame_ts = cap_ts
 
@@ -470,6 +478,56 @@ class LatestFrameCamera:
             # Low-CPU standby throttling while pre-warming in menu (< 0.4% CPU)
             if prewarming:
                 self._wake_event.wait(0.08)
+
+    def _apply_hw_pts_cadence_lock(self, hw_pts: int, host_perf: float) -> float:
+        """
+        Stabilizes PS4 Camera capture timestamps using the OV580 32-bit hardware PTS clock.
+        Auto-calibrates the UVC clock rate against `perf_counter()` over the first 8 frames
+        and softly phase-locks within +-20 ms of host time so USB scheduling jitter never
+        corrupts velocity/energy derivatives in 60 FPS dance tracking.
+        """
+        pts32 = int(hw_pts) & 0xFFFFFFFF
+        prev = self._pts_prev_raw
+        self._pts_prev_raw = pts32
+
+        if prev is None or self._pts_locked_ts is None:
+            self._pts_locked_ts = host_perf
+            self._pts_cal_samples = [(pts32, host_perf)]
+            return host_perf
+
+        delta_ticks = (pts32 - prev) & 0xFFFFFFFF
+        # Reject wrap-around / discontinuity (> ~1.0s jump or duplicate PTS)
+        if delta_ticks == 0 or delta_ticks > 0x7FFFFFFF:
+            self._pts_locked_ts = host_perf
+            return host_perf
+
+        if self._pts_ticks_per_sec is None:
+            self._pts_cal_samples.append((pts32, host_perf))
+            if len(self._pts_cal_samples) >= 8:
+                p0, t0 = self._pts_cal_samples[0]
+                dt_cal = host_perf - t0
+                dp_cal = (pts32 - p0) & 0xFFFFFFFF
+                if dt_cal >= 0.08 and 0 < dp_cal < 0x7FFFFFFF:
+                    rate = float(dp_cal) / dt_cal
+                    if 1_000.0 <= rate <= 120_000_000.0:
+                        self._pts_ticks_per_sec = rate
+            self._pts_locked_ts = host_perf
+            return host_perf
+
+        hw_dt = float(delta_ticks) / self._pts_ticks_per_sec
+        if not (0.002 <= hw_dt <= 0.25):
+            self._pts_locked_ts = host_perf
+            return host_perf
+
+        predicted = self._pts_locked_ts + hw_dt
+        err = host_perf - predicted
+        if abs(err) > 0.025:
+            # Hard re-lock after pause/stall
+            self._pts_locked_ts = host_perf
+        else:
+            # Gentle 5% PLL drift correction
+            self._pts_locked_ts = predicted + 0.05 * err
+        return self._pts_locked_ts
 
     def wait_for_new_frame(self, timeout: float = 0.015) -> bool:
         """

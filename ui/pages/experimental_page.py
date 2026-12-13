@@ -34,8 +34,10 @@ class ExperimentalPage(QWidget):
         font_body: str = "Segoe UI",
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
+        pscam_reworked_enabled: bool = False,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
+        on_pscam_reworked_toggled: Optional[Callable[[bool], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent)
@@ -44,18 +46,26 @@ class ExperimentalPage(QWidget):
         self.font_body = font_body
         self._on_dark_mode_toggled = on_dark_mode_toggled
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
+        self._on_pscam_reworked_toggled = on_pscam_reworked_toggled
         self._on_back = on_back
         self._gpu_status_tone: str = "neutral"
+        self._pscam_reworked_status_tone: str = "neutral"
         self._exp_theme_widgets = []
 
         self.setObjectName("experimentalPage")
         self._build_ui(
             dark_mode_enabled=bool(dark_mode_enabled),
             gpu_accel_enabled=bool(gpu_accel_enabled),
+            pscam_reworked_enabled=bool(pscam_reworked_enabled),
         )
         self.refresh_theme()
 
-    def _build_ui(self, dark_mode_enabled: bool = False, gpu_accel_enabled: bool = False) -> None:
+    def _build_ui(
+        self,
+        dark_mode_enabled: bool = False,
+        gpu_accel_enabled: bool = False,
+        pscam_reworked_enabled: bool = False,
+    ) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 22, 28, 18)
         outer.setSpacing(12)
@@ -187,11 +197,44 @@ class ExperimentalPage(QWidget):
 
         gpu_status_wrap = QWidget(self.perf_card)
         gpu_status_lay = QHBoxLayout(gpu_status_wrap)
-        gpu_status_lay.setContentsMargins(16, 2, 16, 0)
+        gpu_status_lay.setContentsMargins(16, 2, 16, 10)
         self.lbl_gpu_status = QLabel("Detecting GPU hardware...", gpu_status_wrap)
         self.lbl_gpu_status.setWordWrap(True)
         gpu_status_lay.addWidget(self.lbl_gpu_status, stretch=1)
         perf_layout.addWidget(gpu_status_wrap)
+
+        # Hairline divider separating GPU Assist from PlayStation Camera — Reworked
+        div_reworked_wrap = QHBoxLayout()
+        div_reworked_wrap.setContentsMargins(16, 0, 16, 0)
+        self.perf_reworked_divider = QFrame(self.perf_card)
+        self.perf_reworked_divider.setFixedHeight(1)
+        div_reworked_wrap.addWidget(self.perf_reworked_divider)
+        perf_layout.addLayout(div_reworked_wrap)
+
+        # Row 2 — PlayStation Camera — Reworked (GPU DirectML / OpenCL + RTMPose + Stereo Boost)
+        row_pscam_reworked = SettingRow(
+            "PlayStation Camera — Reworked",
+            "Runs a new GPU pose model (DirectML / OpenCL) with enhanced stereo tracking — PlayStation Camera only",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.perf_card,
+        )
+        self.chk_pscam_reworked = ToggleSwitch("", row_pscam_reworked)
+        self.chk_pscam_reworked.setChecked(pscam_reworked_enabled)
+        self.chk_pscam_reworked.toggled.connect(self._handle_pscam_reworked_toggled)
+        row_pscam_reworked.control_layout.addWidget(self.chk_pscam_reworked)
+        self.pscam_reworked_block = row_pscam_reworked
+        self._exp_theme_widgets.extend([row_pscam_reworked, self.chk_pscam_reworked])
+        perf_layout.addWidget(row_pscam_reworked)
+
+        reworked_status_wrap = QWidget(self.perf_card)
+        reworked_status_lay = QHBoxLayout(reworked_status_wrap)
+        reworked_status_lay.setContentsMargins(16, 2, 16, 0)
+        self.lbl_pscam_reworked_status = QLabel("Checking GPU backend...", reworked_status_wrap)
+        self.lbl_pscam_reworked_status.setWordWrap(True)
+        reworked_status_lay.addWidget(self.lbl_pscam_reworked_status, stretch=1)
+        perf_layout.addWidget(reworked_status_wrap)
 
         col.addWidget(self.perf_card)
 
@@ -224,6 +267,10 @@ class ExperimentalPage(QWidget):
         if self._on_gpu_accel_toggled is not None:
             self._on_gpu_accel_toggled(bool(checked))
 
+    def _handle_pscam_reworked_toggled(self, checked: bool) -> None:
+        if self._on_pscam_reworked_toggled is not None:
+            self._on_pscam_reworked_toggled(bool(checked))
+
     def set_dark_mode_checked(self, checked: bool) -> None:
         """Synchronizes toggle state without re-emitting toggle callback."""
         prev = self.chk_dark_mode.blockSignals(True)
@@ -236,25 +283,44 @@ class ExperimentalPage(QWidget):
         self.chk_gpu_accel.setChecked(bool(checked))
         self.chk_gpu_accel.blockSignals(prev)
 
+    def set_pscam_reworked_checked(self, checked: bool) -> None:
+        """Synchronizes PlayStation Camera — Reworked toggle without re-emitting callback."""
+        prev = self.chk_pscam_reworked.blockSignals(True)
+        self.chk_pscam_reworked.setChecked(bool(checked))
+        self.chk_pscam_reworked.blockSignals(prev)
+
     def set_gpu_status(self, tone: str, text: str) -> None:
         """Updates the live GPU hardware & backend status pill inside the GPU Assist card."""
         self._gpu_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
         self.lbl_gpu_status.setText(str(text))
-        self._style_gpu_status_pill()
+        self._style_status_pill(self.lbl_gpu_status, self._gpu_status_tone)
 
-    def _style_gpu_status_pill(self) -> None:
-        tone = getattr(self, "_gpu_status_tone", "neutral")
+    def set_pscam_reworked_status(self, tone: str, text: str) -> None:
+        """Updates the live PlayStation Camera — Reworked status pill."""
+        self._pscam_reworked_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
+        self.lbl_pscam_reworked_status.setText(str(text))
+        self._style_status_pill(self.lbl_pscam_reworked_status, self._pscam_reworked_status_tone)
+
+    def _style_status_pill(self, label: QLabel, tone: str) -> None:
         if tone == "ok":
             bg, fg, bdr = PALETTE["status_ok_bg"], PALETTE["status_ok"], PALETTE["status_ok_border"]
         elif tone == "warn":
             bg, fg, bdr = PALETTE["status_warn_bg"], PALETTE["status_warn"], PALETTE["status_warn_border"]
         else:
             bg, fg, bdr = PALETTE["input_bg"], PALETTE["text_muted"], PALETTE["border_subtle"]
-        self.lbl_gpu_status.setStyleSheet(
+        label.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
             f"color: {fg}; background-color: {bg}; border: 1px solid {bdr}; "
             f"border-radius: 8px; padding: 6px 10px;"
         )
+
+    def _style_gpu_status_pill(self) -> None:
+        self._style_status_pill(self.lbl_gpu_status, getattr(self, "_gpu_status_tone", "neutral"))
+        if hasattr(self, "lbl_pscam_reworked_status"):
+            self._style_status_pill(
+                self.lbl_pscam_reworked_status,
+                getattr(self, "_pscam_reworked_status_tone", "neutral"),
+            )
 
     def refresh_theme(self) -> None:
         """Refreshes all colors and child components from the active PALETTE."""
@@ -300,6 +366,8 @@ class ExperimentalPage(QWidget):
         )
         for widget in getattr(self, "_exp_theme_widgets", []):
             widget.refresh_theme()
+        if hasattr(self, "perf_reworked_divider"):
+            self.perf_reworked_divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
         self._style_gpu_status_pill()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"

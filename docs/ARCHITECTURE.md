@@ -41,11 +41,16 @@ LegacyPSCam_Sensor/
 │       ├── player_reid.py      # Memória de identidade anti-swap (AppearanceSignature, MultiPlayerAssociator), StaticBackgroundRejector e Pose NMS
 │       └── gesture_detector.py # FSM pura do gesto de braço levantado (ENTER em 1P e 2P, callbacks Win32 injetáveis)
 ├── pose_backends/              # Camada Pluggável de Backends de Inferência de Pose
-│   ├── __init__.py             # Factory create_pose_backend()
-│   └── mediapipe/              # ÚNICO pacote autorizado a importar o SDK mediapipe
-│       ├── __init__.py         # Exports do backend MediaPipe
-│       ├── backend.py          # MediaPipePoseBackend (PoseLandmarker RunningMode.VIDEO -> RawPoseDetection)
-│       └── model_manager.py    # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
+│   ├── __init__.py             # Factory create_pose_backend() (MediaPipe padrão + onnx_dml experimental exclusivo PS4)
+│   ├── mediapipe/              # ÚNICO pacote autorizado a importar o SDK mediapipe
+│   │   ├── __init__.py         # Exports do backend MediaPipe
+│   │   ├── backend.py          # MediaPipePoseBackend (PoseLandmarker RunningMode.VIDEO -> RawPoseDetection)
+│   │   └── model_manager.py    # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
+│   └── onnx_dml/               # Backend GPU Experimental "PlayStation Camera — Reworked" (DirectML + OpenCL FP16)
+│       ├── __init__.py         # Exports do backend GPU ONNX
+│       ├── runtime.py          # OnnxGPUSession (DmlExecutionProvider -> OpenCV DNN OpenCL FP16) & probe de hardware
+│       ├── model_manager.py    # Download sob demanda de RTMPose-m Halpe-26 & YOLOX-tiny em %APPDATA%\models\pscam_reworked
+│       └── backend.py          # OnnxDirectMLPoseBackend (SimCC sub-pixel, Halpe-26 -> 33 landmarks, temporal bbox 0 ms)
 ├── sensor/                     # Camada de Hardware, IPC, Sessão e Rede (enxuta)
 │   ├── __init__.py             # Exports unificados da API (inclui re-exports PEP 562 de skalitz/ e pose_backends/)
 │   ├── session_logger.py       # Subsistema de log de sessão e telemetria de dança (CSV thread-safe e diagnóstico)

@@ -1200,6 +1200,7 @@ class PlayerSlotState:
 
         # 6. Build 320x240 player silhouette mask (or defer until after pose-first IPC publish)
         mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
+        cz_for_mask = float(snapped[0][2]) if len(snapped) > 0 else 2.0
         if defer_mask:
             self._deferred_mask_args = (
                 seg_mask_obj,
@@ -1211,6 +1212,8 @@ class PlayerSlotState:
                 is_crowded,
                 stereo_bg_mask,
                 segmentation_mode,
+                stereo_engine,
+                cz_for_mask,
             )
             body_mask = None
         else:
@@ -1225,6 +1228,8 @@ class PlayerSlotState:
                 is_crowded=is_crowded,
                 stereo_bg_mask=stereo_bg_mask,
                 segmentation_mode=segmentation_mode,
+                stereo_engine=stereo_engine,
+                ref_z_m=cz_for_mask,
             )
 
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
@@ -1291,6 +1296,8 @@ class PlayerSlotState:
             is_crowded,
             stereo_bg_mask,
             segmentation_mode,
+            stereo_engine,
+            cz_for_mask,
         ) = args
         body_mask = self._build_player_mask(
             seg_mask_obj=seg_mask_obj,
@@ -1302,6 +1309,8 @@ class PlayerSlotState:
             is_crowded=is_crowded,
             stereo_bg_mask=stereo_bg_mask,
             segmentation_mode=segmentation_mode,
+            stereo_engine=stereo_engine,
+            ref_z_m=cz_for_mask,
         )
         pf.body_mask = body_mask
         if body_mask is not None:
@@ -1324,9 +1333,37 @@ class PlayerSlotState:
         is_crowded: bool = False,
         stereo_bg_mask: Optional[np.ndarray] = None,
         segmentation_mode: str = "accurate",
+        stereo_engine: Any = None,
+        ref_z_m: float = 2.0,
     ) -> np.ndarray:
-        """Dispatches between ultra-light retro pixelated Fast silhouette and full-detail Accurate cutout."""
-        if str(segmentation_mode).strip().lower() == "fast":
+        """Dispatches between ultra-light retro pixelated Fast silhouette, PS4 stereo depth mask, and full-detail Accurate cutout."""
+        is_fast = str(segmentation_mode).strip().lower() == "fast"
+
+        # When running PlayStation Camera — Reworked (RTMPose without a neural seg tensor),
+        # use the real PS4 Camera stereo depth map constrained to a generous body envelope.
+        if seg_mask_obj is None and stereo_engine is not None and hasattr(stereo_engine, "extract_depth_foreground_mask"):
+            try:
+                fg = stereo_engine.extract_depth_foreground_mask(
+                    target_w=mw,
+                    target_h=mh,
+                    ref_z_m=ref_z_m,
+                    pixelated_grid=(self.FAST_MASK_W, self.FAST_MASK_H) if is_fast else None,
+                )
+                if fg is not None and norm_lm is not None:
+                    anat = build_body_mask_fn(norm_lm, mw, mh)
+                    if anat is not None:
+                        env = cv2.dilate(anat, self._ELLIPSE_15X15, iterations=2)
+                        combined = cv2.bitwise_and(fg, env)
+                        if int(np.count_nonzero(combined)) >= 80:
+                            if is_fast:
+                                low = cv2.resize(combined, (self.FAST_MASK_W, self.FAST_MASK_H), interpolation=cv2.INTER_AREA)
+                                low_b = np.where(low >= 96, np.uint8(255), np.uint8(0))
+                                return cv2.resize(low_b, (mw, mh), interpolation=cv2.INTER_NEAREST)
+                            return combined
+            except Exception:
+                pass
+
+        if is_fast:
             return self._build_fast_pixelated_mask(
                 seg_mask_obj=seg_mask_obj,
                 norm_lm=norm_lm,

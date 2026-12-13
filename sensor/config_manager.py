@@ -75,6 +75,7 @@ DEFAULT_CONFIG = {
     "room_calibration_cache": {},
     "dark_mode": False,
     "gpu_acceleration_enabled": False,
+    "pscam_reworked_enabled": False,
 }
 
 PRESETS_PSCAM = [
