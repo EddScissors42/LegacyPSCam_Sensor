@@ -13,9 +13,9 @@
     --ps-blue-hover: #004296;
     --ps-blue-tint: #EDF4FF;
     --ps-blue-border: #BFDBFE;
-    --orb-r: 0;
-    --orb-g: 82;
-    --orb-b: 180;
+    --player-r: 0;
+    --player-g: 112;
+    --player-b: 209;
     --bg: #F5F5F7;
     --card: #FFFFFF;
     --card-subtle: #FAFAFC;
@@ -35,7 +35,7 @@
     --err-fg: #DC2626;
     --err-bg: #FEE2E2;
     --err-bd: #FECACA;
-    --pad-dot: rgba(29, 29, 31, 0.08);
+    --pad-dot: rgba(29, 29, 31, 0.075);
     --key-pressed-bg: #EDF4FF;
     --key-pressed-bd: #0052B4;
     --key-pressed-fg: #0052B4;
@@ -66,7 +66,7 @@
     --err-fg: #F87171;
     --err-bg: rgba(220, 38, 38, 0.18);
     --err-bd: rgba(248, 113, 113, 0.34);
-    --pad-dot: rgba(242, 244, 248, 0.07);
+    --pad-dot: rgba(242, 244, 248, 0.065);
     --key-pressed-bg: #1A2B47;
     --key-pressed-bd: #3B82F6;
     --key-pressed-fg: #8AB8FF;
@@ -92,7 +92,7 @@
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
     -webkit-text-size-adjust: 100%;
-    transition: background-color 0.2s ease, color 0.2s ease;
+    transition: background-color 0.22s ease, color 0.22s ease;
   }
 
   .shell {
@@ -101,7 +101,7 @@
     height: 100dvh;
     max-width: 480px;
     margin: 0 auto;
-    padding: max(14px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)) 16px;
+    padding: max(14px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom)) 16px;
     gap: 12px;
   }
 
@@ -139,7 +139,7 @@
     gap: 7px;
     flex-shrink: 0;
   }
-  .pill {
+  .conn-pill {
     font-size: 11px;
     font-weight: 700;
     padding: 5px 10px;
@@ -149,25 +149,32 @@
     color: var(--muted);
     white-space: nowrap;
   }
-  .pill.ok { color: var(--ok-fg); border-color: var(--ok-bd); background: var(--ok-bg); }
-  .pill.warn { color: var(--warn-fg); border-color: var(--warn-bd); background: var(--warn-bg); }
-  .pill.err { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); }
+  .conn-pill.ok { color: var(--ok-fg); border-color: var(--ok-bd); background: var(--ok-bg); }
+  .conn-pill.warn { color: var(--warn-fg); border-color: var(--warn-bd); background: var(--warn-bg); }
+  .conn-pill.err { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); }
 
-  .lock-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+  .pair-chip {
     padding: 5px 11px;
     border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    background: var(--card);
-    color: var(--text);
+    border: 1px solid var(--ps-blue-border);
+    background: var(--ps-blue-tint);
+    color: var(--ps-blue);
     font-size: 11px;
     font-weight: 700;
     cursor: pointer;
-    box-shadow: var(--shadow-card);
+    flex-shrink: 0;
+    transition: transform 0.06s ease, background-color 0.08s ease, opacity 0.2s ease;
   }
-  .lock-chip:active { transform: scale(0.96); }
+  .pair-chip.btn-pressed {
+    transform: scale(0.95);
+    background: var(--ps-blue);
+    color: #FFFFFF;
+    border-color: var(--ps-blue);
+  }
+  body.dance-locked .pair-chip {
+    opacity: 0;
+    pointer-events: none;
+  }
 
   /* Non-blocking Inline Motion Permission Banner (iOS Safari only, auto-hides once granted) */
   .sensor-banner {
@@ -196,87 +203,67 @@
     flex-shrink: 0;
   }
 
-  /* Compact Motion Status Card */
-  .status-card {
+  /* Ready-to-Dance Player-Colored Pill (replaces PS Move sphere) */
+  .ready-pill {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    padding: 12px 14px;
-    border-radius: 16px;
+    padding: 12px 16px;
+    border-radius: 999px;
     background: var(--card);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-card);
+    border: 2px solid rgb(var(--player-r), var(--player-g), var(--player-b));
+    box-shadow:
+      0 0 0 3px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
+      var(--shadow-card);
+    transition: border-color 0.18s ease, box-shadow 0.14s ease, transform 0.12s ease;
   }
-  .hero-sphere-wrap {
-    position: relative;
-    width: 42px;
-    height: 42px;
-    flex-shrink: 0;
+  .ready-pill.beat-pulse {
+    box-shadow:
+      0 0 0 6px rgba(var(--player-r), var(--player-g), var(--player-b), 0.24),
+      0 4px 18px rgba(var(--player-r), var(--player-g), var(--player-b), 0.28);
+  }
+  .ready-left {
     display: flex;
     align-items: center;
-    justify-content: center;
-  }
-  .hero-sphere-ring {
-    position: absolute;
-    inset: -3px;
-    border-radius: 50%;
-    border: 2px solid rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.40);
-    transform: scale(1);
-    transition: transform 0.08s linear;
-  }
-  .hero-sphere {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 30% 28%, rgba(255,255,255,0.72), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 52%, rgba(0,0,0,0.22) 100%);
-    box-shadow: 0 2px 12px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55);
-    border: 2px solid rgba(255, 255, 255, 0.85);
-  }
-  .hero-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    gap: 10px;
     min-width: 0;
-    flex: 1;
   }
-  .hero-title {
-    font-size: 13px;
+  .player-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: rgb(var(--player-r), var(--player-g), var(--player-b));
+    box-shadow: 0 0 8px rgba(var(--player-r), var(--player-g), var(--player-b), 0.75);
+    transition: transform 0.12s ease;
+  }
+  .ready-pill.beat-pulse .player-dot {
+    transform: scale(1.32);
+  }
+  .ready-title {
+    font-size: 13.5px;
     font-weight: 700;
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .hero-sub {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-  .pair-btn {
-    padding: 8px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--ps-blue-border);
-    background: var(--ps-blue-tint);
-    color: var(--ps-blue);
+  .ready-hz {
     font-size: 11.5px;
-    font-weight: 700;
-    cursor: pointer;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
     flex-shrink: 0;
-    transition: transform 0.06s ease, background-color 0.08s ease;
-  }
-  .pair-btn.btn-pressed {
-    transform: scale(0.95);
-    background: var(--ps-blue);
-    color: #FFFFFF;
-    border-color: var(--ps-blue);
+    font-variant-numeric: tabular-nums;
   }
 
-  /* Swipe Trackpad Surface (Swipe = Arrows, Tap = Enter) */
+  /* Clean Minimal Swipe Trackpad Surface (Swipe = PS Move Flick, Tap = Select) */
   .touchpad {
     position: relative;
     flex: 1;
-    min-height: 220px;
-    border-radius: 22px;
+    min-height: 240px;
+    border-radius: 24px;
     background:
       radial-gradient(var(--pad-dot) 1.2px, transparent 1.2px) 0 0 / 22px 22px,
       var(--card);
@@ -287,26 +274,38 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: border-color 0.12s ease, background-color 0.12s ease;
+    transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
   }
   .touchpad.active {
-    border-color: var(--ps-blue-border);
+    border-color: rgba(var(--player-r), var(--player-g), var(--player-b), 0.72);
   }
+  body.dance-locked .touchpad {
+    pointer-events: none;
+    cursor: default;
+    border-color: rgba(var(--player-r), var(--player-g), var(--player-b), 0.45);
+    background:
+      radial-gradient(circle at 50% 50%, rgba(var(--player-r), var(--player-g), var(--player-b), 0.10), transparent 68%),
+      var(--card-subtle);
+  }
+
   .pad-chev {
     position: absolute;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     color: var(--dim);
-    opacity: 0.45;
+    opacity: 0.36;
     pointer-events: none;
-    transition: transform 0.1s ease, color 0.1s ease, opacity 0.1s ease;
+    transition: transform 0.1s ease, color 0.1s ease, opacity 0.25s ease;
+  }
+  body.dance-locked .pad-chev {
+    opacity: 0;
   }
   .pad-chev svg {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     stroke: currentColor;
     fill: none;
-    stroke-width: 2.4;
+    stroke-width: 2.3;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
@@ -316,101 +315,68 @@
   .pad-chev.right { right: 14px; top: 50%; transform: translateY(-50%); }
 
   .pad-chev.flash {
-    color: var(--ps-blue);
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
     opacity: 1;
   }
-  .pad-chev.up.flash    { transform: translateX(-50%) translateY(-4px) scale(1.18); }
-  .pad-chev.down.flash  { transform: translateX(-50%) translateY(4px) scale(1.18); }
-  .pad-chev.left.flash  { transform: translateY(-50%) translateX(-4px) scale(1.18); }
-  .pad-chev.right.flash { transform: translateY(-50%) translateX(4px) scale(1.18); }
+  .pad-chev.up.flash    { transform: translateX(-50%) translateY(-4px) scale(1.2); }
+  .pad-chev.down.flash  { transform: translateX(-50%) translateY(4px) scale(1.2); }
+  .pad-chev.left.flash  { transform: translateY(-50%) translateX(-4px) scale(1.2); }
+  .pad-chev.right.flash { transform: translateY(-50%) translateX(4px) scale(1.2); }
 
-  .pad-center-hint {
+  /* Initial Onboarding Hint (fades out slowly once user clicks/taps) */
+  .pad-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 32px;
+    text-align: center;
+    pointer-events: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.1px;
+    color: var(--muted);
+    opacity: 0.86;
+    transition: opacity 0.85s ease;
+  }
+  .pad-hint.dismissed,
+  body.dance-locked .pad-hint {
+    opacity: 0;
+  }
+
+  /* Auto Dance Lock State Indicator inside locked Touchpad */
+  .pad-lock-state {
+    position: absolute;
+    inset: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    pointer-events: none;
-    text-align: center;
-    padding: 0 24px;
-  }
-  .enter-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 10px 18px;
-    border-radius: 14px;
-    background: var(--ps-blue-tint);
-    border: 1px solid var(--ps-blue-border);
-    color: var(--ps-blue);
-    font-size: 14px;
-    font-weight: 800;
-    transition: transform 0.08s ease, background-color 0.08s ease, color 0.08s ease;
-  }
-  .enter-badge svg {
-    width: 18px;
-    height: 18px;
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .enter-badge.flash {
-    transform: scale(0.93);
-    background: var(--ps-blue);
-    color: #FFFFFF;
-    border-color: var(--ps-blue);
-  }
-  .pad-caption {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--dim);
-  }
-
-  /* Touch Ripple */
-  .pad-ripple {
-    position: absolute;
-    width: 84px;
-    height: 84px;
-    margin-left: -42px;
-    margin-top: -42px;
-    border-radius: 50%;
-    background: rgba(0, 82, 180, 0.22);
-    pointer-events: none;
-    transform: scale(0.2);
-    opacity: 0.9;
-    animation: padRipple 0.32s ease-out forwards;
-  }
-  body.dark .pad-ripple {
-    background: rgba(59, 130, 246, 0.30);
-  }
-  @keyframes padRipple {
-    to { transform: scale(1.9); opacity: 0; }
-  }
-
-  /* Legacy Lab In-Game Keycaps Row (Backspace, Shift) */
-  .keys-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+    justify-content: center;
     gap: 10px;
-    min-height: 76px;
+    padding: 24px;
+    text-align: center;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.96);
+    transition: opacity 0.28s ease, transform 0.28s ease;
   }
-  .keycap-btn {
-    border-radius: 16px;
-    border: 1px solid var(--border-strong);
-    background: var(--card);
-    color: var(--text);
+  body.dance-locked .pad-lock-state {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .pad-lock-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
     display: flex;
-    flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 9px;
-    padding: 14px 12px;
-    cursor: pointer;
-    box-shadow: var(--shadow-key);
-    transition: transform 0.06s ease, background-color 0.08s ease, border-color 0.08s ease;
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.14);
+    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.42);
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
   }
-  .keycap-btn svg {
+  .pad-lock-icon svg {
     width: 22px;
     height: 22px;
     stroke: currentColor;
@@ -418,67 +384,115 @@
     stroke-width: 2.2;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+  .pad-lock-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .pad-lock-sub {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    max-width: 230px;
+    line-height: 1.4;
+  }
+
+  /* Touch Ripple (tinted in player color) */
+  .pad-ripple {
+    position: absolute;
+    width: 86px;
+    height: 86px;
+    margin-left: -43px;
+    margin-top: -43px;
+    border-radius: 50%;
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.26);
+    pointer-events: none;
+    transform: scale(0.2);
+    opacity: 0.92;
+    animation: padRipple 0.34s ease-out forwards;
+  }
+  @keyframes padRipple {
+    to { transform: scale(1.95); opacity: 0; }
+  }
+
+  /* Native PS Move Action Dock (Back / Filters / Friends / Start) */
+  .action-dock {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 9px;
+    min-height: 74px;
+    transition: all 0.2s ease;
+  }
+  .act-btn {
+    border-radius: 16px;
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 11px 6px;
+    cursor: pointer;
+    box-shadow: var(--shadow-key);
+    transition: transform 0.06s ease, background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+  }
+  .act-btn svg {
+    width: 21px;
+    height: 21px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
     pointer-events: none;
   }
-  .keycap-label {
-    font-size: 13.5px;
+  .act-label {
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.1px;
   }
-  .keycap-btn.btn-pressed {
-    transform: scale(0.95);
+  .act-btn.btn-back svg    { color: #EF4444; }
+  .act-btn.btn-filters svg { color: #10B981; }
+  .act-btn.btn-friends svg { color: #EC4899; }
+  .act-btn.btn-start svg   { color: var(--ps-blue); }
+
+  .act-btn.btn-pressed {
+    transform: scale(0.94);
     background: var(--key-pressed-bg);
     border-color: var(--key-pressed-bd);
     color: var(--key-pressed-fg);
   }
+  .act-btn.btn-pressed svg {
+    color: var(--key-pressed-fg);
+  }
 
-  /* OLED-Friendly Dance Lock Overlay (Hold 0.6s to Unlock) */
-  .lock-overlay {
-    position: fixed;
-    inset: 0;
-    background: radial-gradient(circle at 50% 38%, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.22), #04060A 68%);
-    color: #F4F7FC;
+  /* Auto Dance Lock: hide menu buttons, expand sole Start/Pause button full width */
+  body.dance-locked .action-dock {
+    grid-template-columns: 1fr;
+  }
+  body.dance-locked .act-btn:not(.btn-start) {
     display: none;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 18px;
-    z-index: 99;
-    padding: 28px 24px;
-    text-align: center;
   }
-  .lock-overlay.active { display: flex; }
-  .lock-orb {
-    width: 112px;
-    height: 112px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 30% 26%, rgba(255,255,255,0.65), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 48%, rgba(0,0,0,0.3) 100%);
-    box-shadow: 0 0 60px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.85);
-    border: 3px solid rgba(255, 255, 255, 0.82);
+  body.dance-locked .act-btn.btn-start {
+    flex-direction: row;
+    gap: 10px;
+    padding: 16px 20px;
+    border-color: rgba(var(--player-r), var(--player-g), var(--player-b), 0.55);
+    background: var(--card);
+    box-shadow:
+      0 0 0 2px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
+      var(--shadow-key);
   }
-  .unlock-btn {
-    position: relative;
-    overflow: hidden;
-    padding: 15px 30px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    background: rgba(255, 255, 255, 0.08);
-    color: #F4F7FC;
-    font-size: 14px;
-    font-weight: 700;
-    min-width: 230px;
+  body.dance-locked .act-btn.btn-start svg {
+    width: 22px;
+    height: 22px;
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
   }
-  .unlock-fill {
-    position: absolute;
-    inset: 0;
-    width: 0%;
-    background: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55);
-    pointer-events: none;
-    transition: width 0.05s linear;
-  }
-  .unlock-label {
-    position: relative;
-    z-index: 1;
+  body.dance-locked .act-btn.btn-start .act-label {
+    font-size: 15px;
   }
 </style>
 </head>
@@ -490,8 +504,8 @@
       <div class="brand-sub">Phone Controller</div>
     </div>
     <div class="top-actions">
-      <button class="lock-chip" id="btnDanceLock">Lock</button>
-      <div class="pill warn" id="statusPill">Connecting...</div>
+      <button class="pair-chip" data-btn="r1">Pair Move</button>
+      <div class="conn-pill warn" id="connPill">Connecting...</div>
     </div>
   </div>
 
@@ -500,16 +514,12 @@
     <span class="sensor-banner-cta">Allow</span>
   </div>
 
-  <div class="status-card" id="statusCard">
-    <div class="hero-sphere-wrap">
-      <div class="hero-sphere-ring" id="heroRing"></div>
-      <div class="hero-sphere"></div>
+  <div class="ready-pill" id="readyPill">
+    <div class="ready-left">
+      <div class="player-dot" id="playerDot"></div>
+      <div class="ready-title" id="readyTitle">Ready to Dance</div>
     </div>
-    <div class="hero-meta">
-      <div class="hero-title" id="heroHint">Ready for Just Dance</div>
-      <div class="hero-sub" id="imuStats">Starting 6-Axis Motion...</div>
-    </div>
-    <button class="pair-btn" data-btn="r1">Pair Move</button>
+    <div class="ready-hz" id="imuStats">Starting Motion...</div>
   </div>
 
   <div class="touchpad" id="touchPad" role="application" aria-label="Touch Navigation Trackpad">
@@ -518,36 +528,35 @@
     <div class="pad-chev left" id="chevLeft"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg></div>
     <div class="pad-chev right" id="chevRight"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg></div>
 
-    <div class="pad-center-hint">
-      <div class="enter-badge" id="enterBadge">
-        <svg viewBox="0 0 24 24"><polyline points="9 10 4 15 9 20"></polyline><path d="M20 4v7a4 4 0 0 1-4 4H4"></path></svg>
-        <span>Enter</span>
+    <div class="pad-hint" id="padHint">Swipe to navigate, click to select</div>
+
+    <div class="pad-lock-state" aria-live="polite">
+      <div class="pad-lock-icon">
+        <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
       </div>
-      <div class="pad-caption">Swipe to navigate • Tap to Enter</div>
+      <div class="pad-lock-title">Screen Locked While Dancing</div>
+      <div class="pad-lock-sub">Controls unlock automatically when you pause or finish the song.</div>
     </div>
   </div>
 
-  <div class="keys-row" role="group" aria-label="Action Keys">
-    <button class="keycap-btn" data-key="backspace" aria-label="Backspace">
-      <svg viewBox="0 0 24 24"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path><line x1="18" y1="9" x2="12" y2="15"></line><line x1="12" y1="9" x2="18" y2="15"></line></svg>
-      <span class="keycap-label">Backspace</span>
+  <div class="action-dock" role="group" aria-label="PS Move Action Buttons">
+    <button class="act-btn btn-back" data-nav="back" aria-label="Back">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle></svg>
+      <span class="act-label">Back</span>
     </button>
-    <button class="keycap-btn" data-key="shift" aria-label="Shift">
-      <svg viewBox="0 0 24 24"><path d="M12 4l8 9h-5v7H9v-7H4l8-9z"></path></svg>
-      <span class="keycap-label">Shift</span>
+    <button class="act-btn btn-filters" data-nav="filters" aria-label="Filters">
+      <svg viewBox="0 0 24 24"><polygon points="12 4.5 20.5 19 3.5 19"></polygon></svg>
+      <span class="act-label">Filters</span>
+    </button>
+    <button class="act-btn btn-friends" data-nav="friends" aria-label="Friends">
+      <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>
+      <span class="act-label">Friends</span>
+    </button>
+    <button class="act-btn btn-start" data-nav="start" id="btnStart" aria-label="Start / Pause">
+      <svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"></rect><rect x="14" y="4.5" width="4" height="15" rx="1.2"></rect></svg>
+      <span class="act-label" id="startLabel">Start</span>
     </button>
   </div>
-</div>
-
-<div class="lock-overlay" id="lockOverlay">
-  <div class="lock-orb"></div>
-  <div style="font-size:20px;font-weight:700;letter-spacing:-0.2px;">Dance Lock Active</div>
-  <div style="font-size:13px;color:#9CA6BA;max-width:260px;line-height:1.45;">Buttons are locked so you can grip your phone firmly while dancing.</div>
-  <div style="font-size:12px;color:#4ADE80;font-weight:600;" id="lockHz">Streaming Motion...</div>
-  <button class="unlock-btn" id="btnUnlock">
-    <div class="unlock-fill" id="unlockFill"></div>
-    <span class="unlock-label">Hold to Unlock Buttons</span>
-  </button>
 </div>
 
 <script>
@@ -581,19 +590,15 @@
   const isAndroid = /Android/i.test(ua);
   const platform = isIOS ? "ios" : (isAndroid ? "android" : "other");
 
-  const statusPill = document.getElementById("statusPill");
+  const connPill = document.getElementById("connPill");
   const sensorBanner = document.getElementById("sensorBanner");
   const sensorBannerText = document.getElementById("sensorBannerText");
-  const heroHint = document.getElementById("heroHint");
-  const heroRing = document.getElementById("heroRing");
+  const readyPill = document.getElementById("readyPill");
+  const readyTitle = document.getElementById("readyTitle");
   const imuStats = document.getElementById("imuStats");
-  const btnDanceLock = document.getElementById("btnDanceLock");
-  const lockOverlay = document.getElementById("lockOverlay");
-  const btnUnlock = document.getElementById("btnUnlock");
-  const unlockFill = document.getElementById("unlockFill");
-  const lockHz = document.getElementById("lockHz");
   const touchPad = document.getElementById("touchPad");
-  const enterBadge = document.getElementById("enterBadge");
+  const padHint = document.getElementById("padHint");
+  const startLabel = document.getElementById("startLabel");
   const chevEls = {
     up: document.getElementById("chevUp"),
     down: document.getElementById("chevDown"),
@@ -610,11 +615,13 @@
   let sensorsRunning = false;
   let permissionPending = false;
   let wakeLock = null;
+  let inSong = false;
+  let hintDismissed = false;
+  let beatTimer = null;
   let pktCount = 0;
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
-  let lastRingT = 0;
 
   function applyTheme(isDark) {
     document.body.classList.toggle("dark", Boolean(isDark));
@@ -622,19 +629,49 @@
     if (meta) meta.setAttribute("content", isDark ? "black-translucent" : "default");
   }
 
-  function setOrbColor(r, g, b) {
+  function setPlayerColor(r, g, b) {
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return;
     const cr = Math.max(0, Math.min(255, Math.round(r)));
     const cg = Math.max(0, Math.min(255, Math.round(g)));
     const cb = Math.max(0, Math.min(255, Math.round(b)));
-    document.documentElement.style.setProperty("--orb-r", String(cr));
-    document.documentElement.style.setProperty("--orb-g", String(cg));
-    document.documentElement.style.setProperty("--orb-b", String(cb));
+    document.documentElement.style.setProperty("--player-r", String(cr));
+    document.documentElement.style.setProperty("--player-g", String(cg));
+    document.documentElement.style.setProperty("--player-b", String(cb));
   }
 
-  function setStatus(text, cls) {
-    statusPill.textContent = text;
-    statusPill.className = "pill " + (cls || "");
+  function triggerBeatPulse() {
+    readyPill.classList.add("beat-pulse");
+    if (beatTimer) clearTimeout(beatTimer);
+    beatTimer = setTimeout(() => {
+      readyPill.classList.remove("beat-pulse");
+      beatTimer = null;
+    }, 140);
+  }
+
+  function setSongLocked(locked) {
+    const next = Boolean(locked);
+    if (next === inSong) return;
+    inSong = next;
+    document.body.classList.toggle("dance-locked", inSong);
+    readyTitle.textContent = inSong ? "Dancing • Auto-Locked" : "Ready to Dance";
+    startLabel.textContent = inSong ? "Pause Song" : "Start";
+    if (inSong) {
+      releaseAllButtons();
+      tapHaptic(18);
+    } else {
+      tapHaptic(12);
+    }
+  }
+
+  function dismissPadHint() {
+    if (hintDismissed) return;
+    hintDismissed = true;
+    padHint.classList.add("dismissed");
+  }
+
+  function setConnStatus(text, cls) {
+    connPill.textContent = text;
+    connPill.className = "conn-pill " + (cls || "");
   }
 
   function tapHaptic(ms) {
@@ -684,7 +721,7 @@
 
     sock.onopen = async () => {
       if (myGen !== wsGen) return;
-      setStatus("Connected", "ok");
+      setConnStatus("Connected", "ok");
       let batt = 100, charging = false;
       try {
         if (navigator.getBattery) {
@@ -711,8 +748,14 @@
         if (typeof msg.dark_mode === "boolean") {
           applyTheme(msg.dark_mode);
         }
+        if (typeof msg.in_song === "boolean") {
+          setSongLocked(msg.in_song);
+        }
         if ((msg.cmd === "feedback" || msg.cmd === "welcome") && typeof msg.r === "number") {
-          setOrbColor(msg.r, msg.g, msg.b);
+          setPlayerColor(msg.r, msg.g, msg.b);
+        }
+        if (msg.cmd === "feedback" && msg.beat) {
+          triggerBeatPulse();
         }
         if (msg.cmd === "feedback" && msg.rumble >= 45 && navigator.vibrate) {
           const now = performance.now();
@@ -733,11 +776,11 @@
           clearInterval(keepaliveTimer);
           keepaliveTimer = null;
         }
-        setStatus("Session Expired", "err");
-        heroHint.textContent = "Session expired — rescan QR Code on PC";
+        setConnStatus("Session Expired", "err");
+        readyTitle.textContent = "Rescan QR Code on PC";
         return;
       }
-      setStatus("Reconnecting...", "warn");
+      setConnStatus("Reconnecting...", "warn");
       scheduleReconnect(1500);
     };
     sock.onerror = () => {
@@ -779,21 +822,12 @@
       b: buttons
     });
 
-    if (now - lastRingT >= 65) {
-      lastRingT = now;
-      const dynG = Math.abs(Math.sqrt(ax * ax + ay * ay + az * az) - 1.0);
-      const scale = Math.min(1.26, 1.0 + dynG * 0.15);
-      heroRing.style.transform = "scale(" + scale.toFixed(2) + ")";
-    }
-
     pktCount++;
     if (now - lastHzT >= 600) {
       const hz = Math.round((pktCount * 1000) / (now - lastHzT));
       pktCount = 0;
       lastHzT = now;
-      const txt = "6-Axis Motion • " + hz + " Hz";
-      imuStats.textContent = txt;
-      lockHz.textContent = txt;
+      imuStats.textContent = hz + " Hz";
     }
   }
 
@@ -802,7 +836,7 @@
     window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
     sensorsRunning = true;
     sensorBanner.classList.remove("visible");
-    imuStats.textContent = "6-Axis Motion Active";
+    imuStats.textContent = "Motion Active";
     requestWakeLock();
   }
 
@@ -840,45 +874,7 @@
   document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
   sensorBanner.addEventListener("click", () => requestMotionSensors(true));
 
-  // Dance Lock & Hold-to-Unlock (600 ms)
-  btnDanceLock.addEventListener("click", () => {
-    tapHaptic(18);
-    lockOverlay.classList.add("active");
-  });
-
-  let unlockRaf = null;
-  let unlockStart = 0;
-  function cancelUnlock() {
-    if (unlockRaf) {
-      cancelAnimationFrame(unlockRaf);
-      unlockRaf = null;
-    }
-    unlockStart = 0;
-    unlockFill.style.width = "0%";
-  }
-  function tickUnlock(ts) {
-    if (!unlockStart) return;
-    const pct = Math.min(100, ((ts - unlockStart) / 600) * 100);
-    unlockFill.style.width = pct.toFixed(1) + "%";
-    if (pct >= 100) {
-      cancelUnlock();
-      tapHaptic(22);
-      lockOverlay.classList.remove("active");
-      return;
-    }
-    unlockRaf = requestAnimationFrame(tickUnlock);
-  }
-  btnUnlock.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault();
-    try { btnUnlock.setPointerCapture(ev.pointerId); } catch (_) {}
-    unlockStart = performance.now();
-    unlockRaf = requestAnimationFrame(tickUnlock);
-  });
-  btnUnlock.addEventListener("pointerup", cancelUnlock);
-  btnUnlock.addEventListener("pointercancel", cancelUnlock);
-  btnUnlock.addEventListener("lostpointercapture", cancelUnlock);
-
-  // Swipe Trackpad (Swipe = up/down/left/right with continuous drag steps; Tap = enter)
+  // Pure PS Move Swipe Trackpad (Swipe = Hold-T + Flick; Tap = Cross/Move Select)
   let padPointerId = null;
   let padStartX = 0;
   let padStartY = 0;
@@ -887,7 +883,7 @@
   let padStartT = 0;
   let padSwiped = false;
   const SWIPE_FIRST_PX = 30;
-  const SWIPE_STEP_PX = 42;
+  const SWIPE_STEP_PX = 44;
   const TAP_MAX_MOVE_PX = 14;
   const TAP_MAX_MS = 340;
 
@@ -904,12 +900,13 @@
     rip.style.left = (clientX - rect.left) + "px";
     rip.style.top = (clientY - rect.top) + "px";
     touchPad.appendChild(rip);
-    setTimeout(() => rip.remove(), 340);
+    setTimeout(() => rip.remove(), 360);
   }
 
   touchPad.addEventListener("pointerdown", (ev) => {
     ev.preventDefault();
-    if (padPointerId !== null) return;
+    if (inSong || padPointerId !== null) return;
+    dismissPadHint();
     padPointerId = ev.pointerId;
     try { touchPad.setPointerCapture(ev.pointerId); } catch (_) {}
     padStartX = padAnchorX = ev.clientX;
@@ -922,6 +919,7 @@
   touchPad.addEventListener("pointermove", (ev) => {
     if (ev.pointerId !== padPointerId) return;
     ev.preventDefault();
+    if (inSong) return;
     const dx = ev.clientX - padAnchorX;
     const dy = ev.clientY - padAnchorY;
     const thresh = padSwiped ? SWIPE_STEP_PX : SWIPE_FIRST_PX;
@@ -933,8 +931,8 @@
       padAnchorX = ev.clientX;
       padAnchorY = ev.clientY;
       tapHaptic(10);
-      flashEl(chevEls[dir], 140);
-      wsSend({ t: "key", k: dir });
+      flashEl(chevEls[dir], 150);
+      wsSend({ t: "nav", k: dir });
     }
   });
 
@@ -945,22 +943,22 @@
     const totalMove = Math.hypot(ev.clientX - padStartX, ev.clientY - padStartY);
     const elapsed = performance.now() - padStartT;
     padPointerId = null;
-    if (!cancelled && !padSwiped && totalMove <= TAP_MAX_MOVE_PX && elapsed <= TAP_MAX_MS) {
+    if (!inSong && !cancelled && !padSwiped && totalMove <= TAP_MAX_MOVE_PX && elapsed <= TAP_MAX_MS) {
       tapHaptic(14);
       spawnRipple(ev.clientX, ev.clientY);
-      flashEl(enterBadge, 150);
-      wsSend({ t: "key", k: "enter" });
+      wsSend({ t: "nav", k: "select" });
     }
   }
   touchPad.addEventListener("pointerup", (ev) => finishTouchPad(ev, false));
   touchPad.addEventListener("pointercancel", (ev) => finishTouchPad(ev, true));
   touchPad.addEventListener("lostpointercapture", (ev) => finishTouchPad(ev, true));
 
-  // PS Move HID button binding (Pair Move = r1)
+  // Direct PS Move HID button binding (Pair Move = r1)
   document.querySelectorAll("[data-btn]").forEach((el) => {
     const key = el.getAttribute("data-btn");
     const press = (ev) => {
       ev.preventDefault();
+      if (inSong) return;
       try { el.setPointerCapture(ev.pointerId); } catch (_) {}
       if (!buttons[key]) {
         buttons[key] = true;
@@ -983,15 +981,16 @@
     el.addEventListener("lostpointercapture", release);
   });
 
-  // Legacy Lab Action Keycaps (Backspace, Shift)
-  document.querySelectorAll("[data-key]").forEach((el) => {
-    const k = el.getAttribute("data-key");
+  // Native PS Move Action Dock Buttons (Back=Circle, Filters=Triangle, Friends=Square, Start=Start)
+  document.querySelectorAll("[data-nav]").forEach((el) => {
+    const act = el.getAttribute("data-nav");
     const press = (ev) => {
       ev.preventDefault();
+      if (inSong && act !== "start") return;
       try { el.setPointerCapture(ev.pointerId); } catch (_) {}
       el.classList.add("btn-pressed");
-      tapHaptic(12);
-      wsSend({ t: "key", k: k });
+      tapHaptic(14);
+      wsSend({ t: "nav", k: act });
     };
     const release = (ev) => {
       ev.preventDefault();
@@ -1023,6 +1022,7 @@
     releaseAllButtons();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
+    if (beatTimer) { clearTimeout(beatTimer); beatTimer = null; }
     if (sensorsRunning) {
       window.removeEventListener("devicemotion", onDeviceMotion);
       sensorsRunning = false;

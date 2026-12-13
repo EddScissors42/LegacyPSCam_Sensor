@@ -120,9 +120,9 @@ def buttons_dict_to_psmove_mask(
         if b.get("share"):
             mask |= PSMOVE_BTN_SELECT
     if include_menu_face_buttons:
-        if b.get("share"):
+        if b.get("share") or b.get("select"):
             mask |= PSMOVE_BTN_SELECT
-        if b.get("options"):
+        if b.get("options") or b.get("start"):
             mask |= PSMOVE_BTN_START
         if b.get("triangle"):
             mask |= PSMOVE_BTN_TRIANGLE

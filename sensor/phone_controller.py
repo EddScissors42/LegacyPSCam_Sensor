@@ -17,6 +17,7 @@ Architecture:
 from __future__ import annotations
 
 import base64
+from collections import deque
 import hashlib
 import json
 import math
@@ -26,12 +27,19 @@ import ssl
 import struct
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from sensor.phone_camera import PhoneCameraServer, load_webapp_html
 from sensor.psmove_shared_memory import (
     PSMOVE_ACCEL_COUNTS_PER_G,
+    PSMOVE_BTN_CIRCLE,
+    PSMOVE_BTN_CROSS,
+    PSMOVE_BTN_MOVE,
+    PSMOVE_BTN_SQUARE,
+    PSMOVE_BTN_START,
+    PSMOVE_BTN_TRIANGLE,
+    PSMOVE_BTN_TRIGGER,
     PSMOVE_GYRO_COUNTS_PER_RAD_S,
     PSMoveSharedMemory,
     buttons_dict_to_psmove_mask,
@@ -46,7 +54,29 @@ _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 _VALID_CONTROLLER_BUTTONS = frozenset(
     ("r1", "r2", "cross", "circle", "triangle", "square", "share", "options", "ps", "select", "start", "l1")
 )
-_VALID_NAV_KEYS = frozenset(("up", "down", "left", "right", "enter", "backspace", "shift"))
+_FLICK_DIRECTIONS = frozenset(("up", "down", "left", "right"))
+_NATIVE_ACTION_BUTTON_MASKS: Dict[str, int] = {
+    "select": PSMOVE_BTN_CROSS | PSMOVE_BTN_MOVE,
+    "enter": PSMOVE_BTN_CROSS | PSMOVE_BTN_MOVE,
+    "back": PSMOVE_BTN_CIRCLE,
+    "backspace": PSMOVE_BTN_CIRCLE,
+    "filters": PSMOVE_BTN_TRIANGLE,
+    "shift": PSMOVE_BTN_TRIANGLE,
+    "triangle": PSMOVE_BTN_TRIANGLE,
+    "friends": PSMOVE_BTN_SQUARE,
+    "square": PSMOVE_BTN_SQUARE,
+    "start": PSMOVE_BTN_START,
+    "pause": PSMOVE_BTN_START,
+}
+_VALID_NAV_ACTIONS = _FLICK_DIRECTIONS | frozenset(_NATIVE_ACTION_BUTTON_MASKS.keys())
+
+# Empirically calibrated 1-step synthetic PS Move ZCM2 Hold-T + Flick parameters
+_FLICK_PRE_HOLD_S = 0.015
+_FLICK_SWEEP_S = 0.070
+_FLICK_ANGLE_RAD = 0.48
+_FLICK_POST_IDLE_S = 0.035
+_ACTION_TAP_HOLD_S = 0.110
+_ACTION_TAP_IDLE_S = 0.025
 
 _FALLBACK_PHONE_CTRL_HTML = (
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -125,6 +155,149 @@ def phone_imu_to_psmove_counts(
     return acc_counts, gyro_counts
 
 
+def compute_synthetic_flick_frame(
+    direction: str,
+    progress: float,
+    angle_rad: float = _FLICK_ANGLE_RAD,
+    dur_s: float = _FLICK_SWEEP_S,
+) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """
+    Computes a physically consistent 3D (accel_g, gyro_rad_s) sample for a pure PS Move ZCM2
+    synthetic `Hold T + Flick` menu navigation impulse at normalized progress `u` in [0, 1].
+
+    Empirically verified axes for Just Dance PC (Legacy Lab & Legacy 2018):
+      - up    : +gx pitch (ay = cos(theta), az = -sin(theta))
+      - down  : -gx pitch (ay = cos(theta), az = +sin(theta))
+      - left  : +gz roll  (ax = +sin(theta), ay = cos(theta))
+      - right : -gz roll  (ax = -sin(theta), ay = cos(theta))
+    """
+    u = max(0.0, min(1.0, float(progress)))
+    dur = max(0.01, float(dur_s))
+    omega_peak = (math.pi * 0.5) * float(angle_rad) / dur
+    d = str(direction).strip().lower()
+
+    sign = 1.0 if d in ("up", "left") else -1.0
+    omega = sign * omega_peak * math.sin(math.pi * u)
+    theta = sign * float(angle_rad) * 0.5 * (1.0 - math.cos(math.pi * u))
+
+    if d in ("up", "down"):
+        return (0.0, math.cos(theta), -math.sin(theta)), (omega, 0.0, 0.0)
+    if d in ("left", "right"):
+        return (math.sin(theta), math.cos(theta), 0.0), (0.0, 0.0, omega)
+    return (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)
+
+
+def normalize_player_rgb(
+    rgb: Tuple[int, int, int],
+    fallback: Tuple[int, int, int] = (0, 112, 209),
+) -> Tuple[int, int, int]:
+    """
+    Normalizes a dimmed PS Move sphere RGB color (e.g. menu 25% `(63, 45, 0)` or beat-low 10%
+    `(25, 18, 0)`) to full-brightness player hue `(255, 180, 0)` for crisp UI outlines.
+    """
+    r = max(0, min(255, int(rgb[0])))
+    g = max(0, min(255, int(rgb[1])))
+    b = max(0, min(255, int(rgb[2])))
+    peak = max(r, g, b)
+    if peak < 12:
+        return fallback
+    scale = 255.0 / float(peak)
+    return (
+        min(255, int(round(r * scale))),
+        min(255, int(round(g * scale))),
+        min(255, int(round(b * scale))),
+    )
+
+
+class _SongBeatDetector:
+    """
+    Detects active song playback in Just Dance PC purely from the PS Move sphere RGB feedback
+    channel (`Local\\LegacyPSMoveState`).
+
+    Observed hardware/game contract in Legacy Lab:
+      - Menu / Pause / Results: static dim player color (~25% brightness, e.g. `(63, 45, 0)`).
+      - Active song playback: rhythmic BPM LED flashing alternating between ~100% brightness
+        (e.g. `(255, 180, 0)` for ~120 ms) and ~10% brightness (`(25, 18, 0)`) on every beat.
+      - Song pause/exit: returns immediately to static ~25% menu brightness.
+    """
+
+    DEFAULT_PLAYER_RGB: Tuple[int, int, int] = (0, 112, 209)
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.in_song: bool = False
+        self.player_rgb: Tuple[int, int, int] = self.DEFAULT_PLAYER_RGB
+        self._last_lum: int = -1
+        self._min_since_peak: int = 255
+        self._last_change_t: float = 0.0
+        self._last_beat_t: float = 0.0
+        self._consec_beats: int = 0
+
+    def update(
+        self,
+        rgb: Tuple[int, int, int],
+        now_s: float,
+    ) -> Tuple[bool, bool, Tuple[int, int, int]]:
+        """
+        Feeds a new `(r, g, b)` sample at timestamp `now_s`.
+        Returns `(in_song, beat_hit, normalized_player_rgb)`.
+        """
+        r = max(0, min(255, int(rgb[0])))
+        g = max(0, min(255, int(rgb[1])))
+        b = max(0, min(255, int(rgb[2])))
+        lum = max(r, g, b)
+        if lum >= 12:
+            self.player_rgb = normalize_player_rgb((r, g, b), fallback=self.player_rgb)
+
+        if self._last_lum < 0:
+            self._last_lum = lum
+            self._min_since_peak = lum
+            self._last_change_t = now_s
+            return self.in_song, False, self.player_rgb
+
+        if abs(lum - self._last_lum) >= 6:
+            self._last_change_t = now_s
+        self._last_lum = lum
+
+        if lum < self._min_since_peak:
+            self._min_since_peak = lum
+
+        beat_hit = False
+        if (
+            lum >= 145
+            and (lum - self._min_since_peak) >= 85
+            and (self._last_beat_t <= 0.0 or (now_s - self._last_beat_t) >= 0.18)
+        ):
+            beat_hit = True
+            dt = (now_s - self._last_beat_t) if self._last_beat_t > 0.0 else 0.0
+            if 0.20 <= dt <= 1.55:
+                self._consec_beats += 1
+            else:
+                self._consec_beats = 1
+            self._last_beat_t = now_s
+            self._min_since_peak = lum
+            if self._consec_beats >= 2:
+                self.in_song = True
+
+        if self.in_song:
+            since_beat = now_s - self._last_beat_t
+            since_change = now_s - self._last_change_t
+            # Fast unlock when LED jumps back to static ~25% menu level (e.g. pressing Pause)
+            if 38 <= lum <= 135 and since_change >= 0.65 and since_beat >= 0.65:
+                self.in_song = False
+                self._consec_beats = 0
+            # Fallback unlock when no beat flash arrives for 1.65s (song ended / faded out)
+            elif since_beat >= 1.65:
+                self.in_song = False
+                self._consec_beats = 0
+        elif self._last_beat_t > 0.0 and (now_s - self._last_beat_t) >= 1.65:
+            self._consec_beats = 0
+
+        return self.in_song, beat_hit, self.player_rgb
+
+
 class _PhoneIMULowPass:
     """Lightweight 1st-order anti-aliasing low-pass filter (~22 Hz) for phone 6-axis IMU."""
 
@@ -186,11 +359,15 @@ class PhoneControllerServer:
         self._server_sock: Optional[socket.socket] = None
         self._accept_thread: Optional[threading.Thread] = None
         self._feedback_thread: Optional[threading.Thread] = None
+        self._macro_thread: Optional[threading.Thread] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.RLock()
         self._ws_send_lock = threading.Lock()
         self._conn_sem = threading.Semaphore(8)
         self._auth_fail_log: Dict[str, List[float]] = {}
+        self._macro_queue: Deque[str] = deque(maxlen=4)
+        self._macro_event = threading.Event()
+        self._macro_active: bool = False
 
         # Pairing & connection state
         self.session_token: str = secrets.token_urlsafe(12)
@@ -229,7 +406,9 @@ class PhoneControllerServer:
         # PlayStation Move ZCM2 Shared Memory bridge (active during controller session)
         self._psmove_streaming: bool = False
         self._psmove_shm: Optional[PSMoveSharedMemory] = None
-        self._last_feedback_rgb: Tuple[int, int, int] = (0, 67, 156)
+        self._beat_detector = _SongBeatDetector()
+        self.in_song: bool = False
+        self._last_feedback_rgb: Tuple[int, int, int] = _SongBeatDetector.DEFAULT_PLAYER_RGB
         self._last_feedback_rumble: int = 0
 
     # --- LAN & Firewall helpers (reused from PhoneCameraServer) ---
@@ -339,34 +518,191 @@ class PhoneControllerServer:
             self._gyro_bias = [0.0, 0.0, 0.0]
             self._gyro_bias_samples.clear()
             self._gyro_bias_locked = False
+            self._beat_detector.reset()
+            self.in_song = False
+            self._macro_queue.clear()
+            self._macro_active = False
         if self._feedback_thread is None or not self._feedback_thread.is_alive():
             self._feedback_thread = threading.Thread(
                 target=self._feedback_poll_loop, daemon=True, name="PhoneCtrlFeedbackThread"
             )
             self._feedback_thread.start()
-        self.send_command({"cmd": "session", "active": True})
+        if self._macro_thread is None or not self._macro_thread.is_alive():
+            self._macro_thread = threading.Thread(
+                target=self._macro_worker_loop, daemon=True, name="PhoneCtrlMacroThread"
+            )
+            self._macro_thread.start()
+        self.send_command({"cmd": "session", "active": True, "in_song": False})
         return True
 
     def stop_psmove_streaming(self) -> None:
         """Stops streaming to Local\\LegacyPSMoveState and marks controller disconnected."""
         with self._lock:
             self._psmove_streaming = False
+            self.in_song = False
+            self._macro_queue.clear()
+            self._macro_active = False
             shm = self._psmove_shm
+        self._macro_event.set()
         if shm is not None:
             try:
                 shm.write_inactive()
             except Exception:
                 pass
-        self.send_command({"cmd": "session", "active": False})
+        self.send_command({"cmd": "session", "active": False, "in_song": False})
+
+    def _enqueue_psmove_action(self, action: str) -> bool:
+        """Queues a pure native PS Move ZCM2 flick or button macro (zero keyboard injection)."""
+        act = str(action or "").strip().lower()
+        if act not in _VALID_NAV_ACTIONS:
+            return False
+        with self._lock:
+            if not self._psmove_streaming or self._psmove_shm is None:
+                return False
+            self._macro_queue.append(act)
+            if self._macro_thread is None or not self._macro_thread.is_alive():
+                self._macro_thread = threading.Thread(
+                    target=self._macro_worker_loop, daemon=True, name="PhoneCtrlMacroThread"
+                )
+                self._macro_thread.start()
+        self._macro_event.set()
+        return True
+
+    def _execute_psmove_action(self, action: str) -> None:
+        """Executes one native PS Move synthetic Hold-T+Flick or button tap directly into SHM."""
+        with self._lock:
+            shm = self._psmove_shm
+            streaming = self._psmove_streaming
+            batt_code = encode_psmove_battery(self.battery_pct, is_charging=self.is_charging)
+            sens = self.sensitivity
+        if not streaming or shm is None:
+            return
+
+        with self._lock:
+            self._macro_active = True
+        try:
+            if action in _FLICK_DIRECTIONS:
+                # Phase 1: Press T still in upright neutral pose (15 ms)
+                neutral_acc = (0, int(round(PSMOVE_ACCEL_COUNTS_PER_G)), 0)
+                t_end = time.perf_counter() + _FLICK_PRE_HOLD_S
+                while self._psmove_streaming and time.perf_counter() < t_end:
+                    shm.write_state(
+                        active=True,
+                        accel_counts=neutral_acc,
+                        gyro_counts=(0, 0, 0),
+                        buttons_mask=PSMOVE_BTN_TRIGGER,
+                        trigger_analog=255,
+                        battery_code=batt_code,
+                    )
+                    time.sleep(0.008)
+
+                # Phase 2: Clean 70 ms half-sine flick (accel + gyro consistent) with T held
+                t0 = time.perf_counter()
+                while self._psmove_streaming:
+                    el = time.perf_counter() - t0
+                    if el >= _FLICK_SWEEP_S:
+                        break
+                    acc_g, gyro_r = compute_synthetic_flick_frame(
+                        action, el / _FLICK_SWEEP_S, angle_rad=_FLICK_ANGLE_RAD, dur_s=_FLICK_SWEEP_S
+                    )
+                    acc_c, gyro_c = phone_imu_to_psmove_counts(acc_g, gyro_r, sensitivity=1.0)
+                    shm.write_state(
+                        active=True,
+                        accel_counts=acc_c,
+                        gyro_counts=gyro_c,
+                        buttons_mask=PSMOVE_BTN_TRIGGER,
+                        trigger_analog=255,
+                        battery_code=batt_code,
+                    )
+                    time.sleep(0.008)
+
+                # Phase 3: Instant T release + brief neutral rest so queued swipes never merge
+                t_end = time.perf_counter() + _FLICK_POST_IDLE_S
+                while self._psmove_streaming and time.perf_counter() < t_end:
+                    shm.write_state(
+                        active=True,
+                        accel_counts=neutral_acc,
+                        gyro_counts=(0, 0, 0),
+                        buttons_mask=0,
+                        trigger_analog=0,
+                        battery_code=batt_code,
+                    )
+                    time.sleep(0.008)
+                return
+
+            btn_bit = _NATIVE_ACTION_BUTTON_MASKS.get(action, 0)
+            if btn_bit:
+                t_end = time.perf_counter() + _ACTION_TAP_HOLD_S
+                while self._psmove_streaming and time.perf_counter() < t_end:
+                    with self._lock:
+                        filt_accel = self.latest_accel_g
+                        filt_gyro = self.latest_gyro_rad_s
+                        base_btns = dict(self.latest_buttons)
+                        trig = self.latest_trigger
+                    acc_c, gyro_c = phone_imu_to_psmove_counts(filt_accel, filt_gyro, sensitivity=sens)
+                    base_mask = buttons_dict_to_psmove_mask(
+                        base_btns, trigger_analog=trig, include_menu_face_buttons=True
+                    )
+                    shm.write_state(
+                        active=True,
+                        accel_counts=acc_c,
+                        gyro_counts=gyro_c,
+                        buttons_mask=base_mask | btn_bit,
+                        trigger_analog=trig,
+                        battery_code=batt_code,
+                    )
+                    time.sleep(0.01)
+
+                t_end = time.perf_counter() + _ACTION_TAP_IDLE_S
+                while self._psmove_streaming and time.perf_counter() < t_end:
+                    with self._lock:
+                        filt_accel = self.latest_accel_g
+                        filt_gyro = self.latest_gyro_rad_s
+                        base_btns = dict(self.latest_buttons)
+                        trig = self.latest_trigger
+                    acc_c, gyro_c = phone_imu_to_psmove_counts(filt_accel, filt_gyro, sensitivity=sens)
+                    base_mask = buttons_dict_to_psmove_mask(
+                        base_btns, trigger_analog=trig, include_menu_face_buttons=True
+                    )
+                    shm.write_state(
+                        active=True,
+                        accel_counts=acc_c,
+                        gyro_counts=gyro_c,
+                        buttons_mask=base_mask,
+                        trigger_analog=trig,
+                        battery_code=batt_code,
+                    )
+                    time.sleep(0.01)
+        finally:
+            with self._lock:
+                self._macro_active = False
+
+    def _macro_worker_loop(self) -> None:
+        """Executes queued native PS Move flicks and button taps sequentially without IMU races."""
+        while self._psmove_streaming:
+            act: Optional[str] = None
+            with self._lock:
+                if self._macro_queue:
+                    act = self._macro_queue.popleft()
+                else:
+                    self._macro_event.clear()
+            if act is None:
+                self._macro_event.wait(timeout=0.25)
+                continue
+            try:
+                self._execute_psmove_action(act)
+            except Exception:
+                pass
 
     def _feedback_poll_loop(self) -> None:
         """
-        Polls Just Dance RGB Player Color & Gold Move rumble from PSMoveSharedMemory (~20 Hz)
-        and keeps `Local\\LegacyPSMoveState` fresh during brief Wi-Fi hiccups or idle sensor
-        pauses (up to 2.5 s reconnect grace) so LegacyMove.dll never blinks/disconnects the controller.
+        Polls Just Dance RGB Player Color, BPM song-beat state, & Gold Move rumble from
+        PSMoveSharedMemory (~50 Hz) and keeps `Local\\LegacyPSMoveState` fresh during brief
+        Wi-Fi hiccups or idle sensor pauses (up to 2.5 s reconnect grace).
         """
         last_sent_rgb = (-1, -1, -1)
         last_sent_rumble = -1
+        last_sent_in_song: Optional[bool] = None
         last_push_t = 0.0
         while self.running and self._psmove_streaming:
             try:
@@ -384,52 +720,66 @@ class PhoneControllerServer:
                     batt = self.battery_pct
                     chg = self.is_charging
                     sync_fb = self.sync_feedback
+                    macro_busy = self._macro_active
 
                 if shm is not None:
                     # Keep PS Move ZCM2 alive during brief Wi-Fi jitter or idle Safari devicemotion pauses
                     recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
-                    if connected or recently_active:
-                        if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
-                            acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                                filt_accel, filt_gyro, sensitivity=sens
-                            )
-                            btn_mask = buttons_dict_to_psmove_mask(
-                                btns, trigger_analog=trig, include_menu_face_buttons=True
-                            )
-                            batt_code = encode_psmove_battery(batt, is_charging=chg)
-                            shm.write_state(
-                                active=True,
-                                accel_counts=acc_counts,
-                                gyro_counts=gyro_counts,
-                                buttons_mask=btn_mask,
-                                trigger_analog=trig,
-                                battery_code=batt_code,
-                            )
-                    elif last_pkt > 0.0 and (now - last_pkt) > 2.5:
-                        shm.write_inactive()
+                    if not macro_busy:
+                        if connected or recently_active:
+                            if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
+                                acc_counts, gyro_counts = phone_imu_to_psmove_counts(
+                                    filt_accel, filt_gyro, sensitivity=sens
+                                )
+                                btn_mask = buttons_dict_to_psmove_mask(
+                                    btns, trigger_analog=trig, include_menu_face_buttons=True
+                                )
+                                batt_code = encode_psmove_battery(batt, is_charging=chg)
+                                shm.write_state(
+                                    active=True,
+                                    accel_counts=acc_counts,
+                                    gyro_counts=gyro_counts,
+                                    buttons_mask=btn_mask,
+                                    trigger_analog=trig,
+                                    battery_code=batt_code,
+                                )
+                        elif last_pkt > 0.0 and (now - last_pkt) > 2.5:
+                            shm.write_inactive()
 
-                    if connected and sync_fb:
-                        fb = shm.read_feedback()
-                        rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
-                        rumble = int(fb.get("rumble", 0))
-                        if rgb == (0, 0, 0):
-                            rgb = (0, 67, 156)  # Default PlayStation Blue
-                        if rgb != last_sent_rgb or abs(rumble - last_sent_rumble) >= 20 or (now - last_push_t) >= 2.0:
-                            self._last_feedback_rgb = rgb
-                            self._last_feedback_rumble = rumble
-                            last_sent_rgb = rgb
+                    fb = shm.read_feedback()
+                    raw_rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
+                    rumble = int(fb.get("rumble", 0))
+                    in_song, beat_hit, player_rgb = self._beat_detector.update(raw_rgb, now)
+                    with self._lock:
+                        self.in_song = in_song
+                        self._last_feedback_rgb = player_rgb
+                        self._last_feedback_rumble = rumble
+
+                    if connected:
+                        if last_sent_in_song is None or in_song != last_sent_in_song:
+                            last_sent_in_song = in_song
+                            self.send_command({"cmd": "song_state", "in_song": bool(in_song)})
+
+                        if sync_fb and (
+                            player_rgb != last_sent_rgb
+                            or beat_hit
+                            or abs(rumble - last_sent_rumble) >= 20
+                            or (now - last_push_t) >= 2.0
+                        ):
+                            last_sent_rgb = player_rgb
                             last_sent_rumble = rumble
                             last_push_t = now
                             self.send_command({
                                 "cmd": "feedback",
-                                "r": rgb[0],
-                                "g": rgb[1],
-                                "b": rgb[2],
+                                "r": player_rgb[0],
+                                "g": player_rgb[1],
+                                "b": player_rgb[2],
                                 "rumble": rumble,
+                                "beat": bool(beat_hit),
                             })
             except Exception:
                 pass
-            time.sleep(0.05)
+            time.sleep(0.02)
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -462,6 +812,7 @@ class PhoneControllerServer:
                 "tls": self._ssl_ctx is not None,
                 "rgb": self._last_feedback_rgb,
                 "rumble": self._last_feedback_rumble,
+                "in_song": self.in_song,
                 "total_packets": self.total_packets,
             }
 
@@ -521,6 +872,10 @@ class PhoneControllerServer:
         if fb_thread is not None and fb_thread.is_alive():
             fb_thread.join(timeout=1.5)
         self._feedback_thread = None
+        macro_thread = self._macro_thread
+        if macro_thread is not None and macro_thread.is_alive():
+            macro_thread.join(timeout=1.0)
+        self._macro_thread = None
         with self._lock:
             sock = self._client_sock
             self._client_sock = None
@@ -819,10 +1174,11 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
-        # Send initial session state, theme & color immediately
+        # Send initial session state, song lock state, theme & player color immediately
         self.send_command({
             "cmd": "welcome",
             "session_active": self._psmove_streaming,
+            "in_song": bool(self.in_song),
             "dark_mode": bool(self.dark_mode),
             "r": self._last_feedback_rgb[0],
             "g": self._last_feedback_rgb[1],
@@ -1010,8 +1366,9 @@ class PhoneControllerServer:
                 sens = self.sensitivity
                 batt = self.battery_pct
                 chg = self.is_charging
+                macro_busy = self._macro_active
 
-            if streaming and shm is not None:
+            if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                     filt_accel, filt_gyro, sensitivity=sens
                 )
@@ -1031,21 +1388,17 @@ class PhoneControllerServer:
                 )
             return
 
-        if mtype == "key":
-            # Menu D-Pad & Legacy Lab keycap navigation (up, down, left, right, enter, backspace, shift)
-            key_name = str(msg.get("k") or "").strip().lower()
-            if key_name not in _VALID_NAV_KEYS:
+        if mtype in ("nav", "key"):
+            # Pure PS Move ZCM2 navigation & actions (synthetic Hold-T+Flick & native buttons, zero keyboard)
+            act_name = str(msg.get("k") or "").strip().lower()
+            if act_name not in _VALID_NAV_ACTIONS:
                 return
             now_key = time.perf_counter()
             with self._lock:
                 if (now_key - self._last_nav_key_ts) < 0.04:
                     return
                 self._last_nav_key_ts = now_key
-            try:
-                from sensor.gesture_win32 import dispatch_keystroke
-                dispatch_keystroke(key_name, require_game_focus=True)
-            except Exception:
-                pass
+            self._enqueue_psmove_action(act_name)
             return
 
         if mtype == "btn":
@@ -1069,7 +1422,8 @@ class PhoneControllerServer:
                 sens = self.sensitivity
                 batt = self.battery_pct
                 chg = self.is_charging
-            if streaming and shm is not None:
+                macro_busy = self._macro_active
+            if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                     filt_accel, filt_gyro, sensitivity=sens
                 )
@@ -1101,6 +1455,8 @@ def get_phone_controller_server(port: int = 8444) -> PhoneControllerServer:
 
 __all__ = [
     "PhoneControllerServer",
+    "compute_synthetic_flick_frame",
     "get_phone_controller_server",
+    "normalize_player_rgb",
     "phone_imu_to_psmove_counts",
 ]

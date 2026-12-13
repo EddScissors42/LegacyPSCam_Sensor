@@ -37,42 +37,156 @@ class TestPhoneController(unittest.TestCase):
         self.assertEqual(gyro_hi[0], 32767)
         self.assertEqual(gyro_hi[1], -32767)
 
-    def test_dpad_and_legacy_lab_keycaps_and_theme_sync(self):
+    def test_pure_psmove_navigation_flicks_buttons_and_beat_detector(self):
+        import math
         from unittest.mock import patch
-        from sensor.phone_controller import PhoneControllerServer
+        from sensor.phone_controller import (
+            PhoneControllerServer,
+            _SongBeatDetector,
+            compute_synthetic_flick_frame,
+            normalize_player_rgb,
+        )
+        from sensor.psmove_shared_memory import (
+            PSMOVE_BTN_CIRCLE,
+            PSMOVE_BTN_CROSS,
+            PSMOVE_BTN_MOVE,
+            PSMOVE_BTN_SQUARE,
+            PSMOVE_BTN_START,
+            PSMOVE_BTN_TRIANGLE,
+            PSMOVE_BTN_TRIGGER,
+            PSMoveSharedMemory,
+        )
 
+        # 1. Verify physically consistent 3D synthetic Hold-T + Flick axes
+        acc_up, gyro_up = compute_synthetic_flick_frame("up", 0.5)
+        acc_dn, gyro_dn = compute_synthetic_flick_frame("down", 0.5)
+        acc_lt, gyro_lt = compute_synthetic_flick_frame("left", 0.5)
+        acc_rt, gyro_rt = compute_synthetic_flick_frame("right", 0.5)
+        self.assertGreater(gyro_up[0], 4.0)
+        self.assertLess(acc_up[2], -0.1)
+        self.assertLess(gyro_dn[0], -4.0)
+        self.assertGreater(acc_dn[2], 0.1)
+        self.assertGreater(gyro_lt[2], 4.0)
+        self.assertGreater(acc_lt[0], 0.1)
+        self.assertLess(gyro_rt[2], -4.0)
+        self.assertLess(acc_rt[0], -0.1)
+        for acc in (acc_up, acc_dn, acc_lt, acc_rt):
+            self.assertAlmostEqual(math.sqrt(acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2), 1.0, places=5)
+
+        # 2. Verify BPM LED Song Beat Detector (menu static -> BPM flash auto-lock -> pause fast unlock)
+        self.assertEqual(normalize_player_rgb((63, 45, 0)), (255, 182, 0))
+        det = _SongBeatDetector()
+        in_song, beat, rgb = det.update((63, 45, 0), 0.0)
+        self.assertFalse(in_song)
+        self.assertFalse(beat)
+        self.assertEqual(rgb, (255, 182, 0))
+        # Static menu stays unlocked
+        for t in (1.0, 2.0, 3.0):
+            in_song, beat, _ = det.update((63, 45, 0), t)
+            self.assertFalse(in_song)
+            self.assertFalse(beat)
+        # First beat flash (100% -> 10%): beat_hit=True, waits for 2nd beat to prevent false positives
+        in_song, beat, _ = det.update((255, 180, 0), 4.94)
+        self.assertTrue(beat)
+        self.assertFalse(in_song)
+        det.update((25, 18, 0), 5.07)
+        # Second beat flash (~125 BPM, +480 ms) -> Auto Dance Lock engages
+        in_song, beat, rgb = det.update((255, 180, 0), 5.42)
+        self.assertTrue(beat)
+        self.assertTrue(in_song)
+        self.assertEqual(rgb, (255, 180, 0))
+        det.update((25, 18, 0), 5.55)
+        # Pause song: LED jumps to static menu 25% brightness -> fast unlock at >= 0.65s
+        in_song, _, _ = det.update((63, 45, 0), 5.70)
+        self.assertTrue(in_song)
+        in_song, _, _ = det.update((63, 45, 0), 6.40)
+        self.assertFalse(in_song)
+
+        # 3. Verify PhoneControllerServer executes pure PS Move actions with ZERO Win32 keyboard calls
         srv = PhoneControllerServer(port=0)
         srv.set_dark_mode(True)
         self.assertTrue(srv.dark_mode)
 
-        dispatched = []
-        with patch("sensor.gesture_win32.dispatch_keystroke", side_effect=lambda k, **kw: dispatched.append(k) or True):
-            for key_name in ("up", "down", "left", "right", "enter", "backspace", "shift"):
-                srv._last_nav_key_ts = 0.0
-                srv._process_client_message({"t": "key", "k": key_name})
-            # Unknown / non-whitelisted keys must be rejected
-            srv._last_nav_key_ts = 0.0
-            srv._process_client_message({"t": "key", "k": "escape"})
-            srv._last_nav_key_ts = 0.0
-            srv._process_client_message({"t": "key", "k": "__evil__"})
-        self.assertEqual(dispatched, ["up", "down", "left", "right", "enter", "backspace", "shift"])
+        shm = PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_NavTest_{os.getpid()}")
+        try:
+            srv._psmove_shm = shm
+            srv._psmove_streaming = True
 
-        # Redesigned WebApp must have swipe touchpad (tap=Enter), zoom lock, Backspace/Shift keycaps,
-        # no Hold-T, no face buttons, no blocking Enable Sensors splash screen, and preserve setPointerCapture
+            recorded_writes = []
+            orig_write = shm.write_state
+
+            def _spy_write(*args, **kwargs):
+                recorded_writes.append(kwargs)
+                return orig_write(*args, **kwargs)
+
+            with patch.object(shm, "write_state", side_effect=_spy_write), patch(
+                "sensor.gesture_win32.dispatch_keystroke",
+                side_effect=AssertionError("Keyboard dispatch must NOT be used by Phone Controller"),
+            ):
+                srv._execute_psmove_action("up")
+                self.assertTrue(
+                    any(
+                        (w.get("buttons_mask", 0) & PSMOVE_BTN_TRIGGER)
+                        and w.get("trigger_analog") == 255
+                        and w.get("gyro_counts", (0, 0, 0))[0] > 3000
+                        for w in recorded_writes
+                    )
+                )
+
+                expected_bits = {
+                    "select": PSMOVE_BTN_CROSS | PSMOVE_BTN_MOVE,
+                    "back": PSMOVE_BTN_CIRCLE,
+                    "filters": PSMOVE_BTN_TRIANGLE,
+                    "friends": PSMOVE_BTN_SQUARE,
+                    "start": PSMOVE_BTN_START,
+                }
+                for act, bit in expected_bits.items():
+                    recorded_writes.clear()
+                    srv._execute_psmove_action(act)
+                    self.assertTrue(
+                        any((w.get("buttons_mask", 0) & bit) == bit for w in recorded_writes),
+                        f"Expected native PS Move bit {hex(bit)} for action '{act}'",
+                    )
+
+                # Unknown / non-whitelisted actions must be rejected cleanly
+                self.assertFalse(srv._enqueue_psmove_action("escape"))
+                self.assertFalse(srv._enqueue_psmove_action("__evil__"))
+        finally:
+            srv._psmove_streaming = False
+            shm.close()
+
+        # 4. Redesigned WebApp assertions: player-colored ready pill, no sphere orb, no center Enter badge,
+        # auto dance lock with sole Start/Pause button, initial fading hint, zoom lock, setPointerCapture
         html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
         html = html_path.read_text(encoding="utf-8")
         for needle in (
             'id="touchPad"',
+            'id="readyPill"',
+            'id="padHint"',
+            "Swipe to navigate, click to select",
             "gesturestart",
-            'k: "enter"',
-            'data-key="backspace"',
-            'data-key="shift"',
+            't: "nav"',
+            'k: "select"',
+            'data-nav="back"',
+            'data-nav="filters"',
+            'data-nav="friends"',
+            'data-nav="start"',
+            "setSongLocked",
             "Pair Move",
             "setPointerCapture",
             "applyTheme",
         ):
             self.assertIn(needle, html)
-        for forbidden in ("pointerleave", "HOLD T", "TRIANGLE", "SQUARE", "id=\"permCard\"", "id=\"btnEnable\""):
+        for forbidden in (
+            "pointerleave",
+            "HOLD T",
+            "hero-sphere",
+            "lock-orb",
+            "enter-badge",
+            "btnDanceLock",
+            'id="permCard"',
+            'id="btnEnable"',
+        ):
             self.assertNotIn(forbidden, html)
 
     def test_phone_controller_server_https_webapp_and_psmove_shm_roundtrip(self):
