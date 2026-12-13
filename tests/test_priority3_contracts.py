@@ -164,6 +164,49 @@ class TestPriority3Contracts(unittest.TestCase):
         self.assertIn("'skalitz.kinematics.landmarks'", spec_text)
         self.assertIn("'skalitz.kinematics.arm_guards'", spec_text)
 
+    def test_phone_ctrl_start_button_visible_and_enabled_when_connected(self):
+        import os
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from sensor.config_manager import ConfigManager
+        from ui.controllers.app_controller import SensorAppController
+        from ui.gui_qt import LegacySensorQtGUI
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_mgr = ConfigManager(config_path=Path(tmpdir) / "cfg.json")
+            cfg_mgr.config["phone_cam_port"] = 0
+            cfg_mgr.config["phone_ctrl_port"] = 0
+            cfg_mgr.config["camera_mode"] = "phone_ctrl"
+            ctrl = SensorAppController(cfg_mgr)
+            gui = LegacySensorQtGUI(auto_discover=False, controller=ctrl)
+            try:
+                gui.cfg["camera_mode"] = "phone_ctrl"
+                mock_status = {
+                    "connected": True,
+                    "sensors_active": True,
+                    "running": True,
+                    "streaming": False,
+                    "device_name": "iPhone",
+                    "client_ip": "192.168.1.50",
+                    "hz": 60.0,
+                    "battery": 85,
+                    "is_charging": False,
+                    "accel_g": (0.0, 1.0, 0.0),
+                    "total_g": 1.0,
+                    "buttons": [],
+                    "rgb": (0, 67, 156),
+                }
+                with patch.object(gui.controller.devices, "get_phone_ctrl_status", return_value=mock_status):
+                    self.assertTrue(gui.is_device_ready_for_tracking("phone_ctrl"))
+                    gui._update_start_button_state()
+                    self.assertFalse(gui.btn_start.isHidden())
+                    self.assertTrue(gui.btn_start.isEnabled())
+                    self.assertEqual(gui.btn_start.text(), "START PHONE CONTROLLER")
+            finally:
+                gui.close()
+
 
 if __name__ == "__main__":
     unittest.main()

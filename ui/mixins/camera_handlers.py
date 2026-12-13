@@ -42,8 +42,7 @@ class UICameraHandlersMixin:
             return (getattr(self, "_current_pscam_state", "DISCONNECTED") == "READY")
         elif m == "phone_ctrl":
             try:
-                srv = self._get_phone_ctrl_server()
-                st = srv.get_status()
+                st = self.controller.devices.get_phone_ctrl_status()
                 return bool(st.get("connected", False) and st.get("sensors_active", False))
             except Exception:
                 return False
@@ -100,7 +99,7 @@ class UICameraHandlersMixin:
                 self.btn_start.setToolTip("DualShock 4 not connected. Connect via USB cable or pair via Bluetooth.")
         elif mode == "phone_ctrl":
             try:
-                pctrl_connected = bool(self._get_phone_ctrl_server().get_status().get("connected", False))
+                pctrl_connected = bool(self.controller.devices.get_phone_ctrl_status().get("connected", False))
             except Exception:
                 pctrl_connected = False
             self.btn_start.setText("START PHONE CONTROLLER")
