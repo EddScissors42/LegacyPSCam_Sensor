@@ -165,7 +165,7 @@ class TestPhoneController(unittest.TestCase):
         from ui.gui_qt import LegacySensorQtGUI
 
         prev_appdata = os.environ.get("APPDATA")
-        with tempfile.TemporaryDirectory(prefix="legacy_pctrl_qt_") as tmp_appdata:
+        with tempfile.TemporaryDirectory(prefix="legacy_pctrl_qt_", ignore_cleanup_errors=True) as tmp_appdata:
             os.environ["APPDATA"] = tmp_appdata
             app_dir = Path(tmp_appdata) / "LegacyPSCam_Sensor"
             app_dir.mkdir(parents=True, exist_ok=True)

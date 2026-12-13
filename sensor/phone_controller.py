@@ -261,7 +261,7 @@ class PhoneControllerServer:
         with self._lock:
             self.selected_ip = cleaned if cleaned else None
         active_ip = self.get_active_ip()
-        if self.running and active_ip and active_ip not in self._tls_san_ips:
+        if self.running and active_ip and not active_ip.endswith(".local") and active_ip not in self._tls_san_ips:
             self._rebuild_ssl_context(active_ip)
         return active_ip
 

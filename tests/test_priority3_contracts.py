@@ -207,6 +207,43 @@ class TestPriority3Contracts(unittest.TestCase):
             finally:
                 gui.close()
 
+    def test_tls_manager_reuses_persisted_cert_and_includes_mdns_san(self):
+        from unittest.mock import patch
+        import sensor.tls_manager as tm
+        from sensor.phone_camera import PhoneCameraServer
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tls_dir = Path(tmpdir)
+            with patch.object(tm, "_get_tls_storage_dir", return_value=tls_dir):
+                tm.SelfSignedTLSManager.create_ssl_context(
+                    "192.168.1.42", extra_ips=["192.168.1.42"], service_name="test_reuse"
+                )
+                cert_path = tls_dir / "test_reuse_cert.pem"
+                first_pem = cert_path.read_text(encoding="ascii")
+
+                # Second call with same IPs must reuse the exact same persisted cert (same serial)
+                tm.SelfSignedTLSManager.create_ssl_context(
+                    "192.168.1.42", extra_ips=["192.168.1.42"], service_name="test_reuse"
+                )
+                second_pem = cert_path.read_text(encoding="ascii")
+                self.assertEqual(first_pem, second_pem)
+
+                # Adding a new LAN IP must regenerate the certificate
+                tm.SelfSignedTLSManager.create_ssl_context(
+                    "192.168.1.42", extra_ips=["10.0.0.5"], service_name="test_reuse"
+                )
+                third_pem = cert_path.read_text(encoding="ascii")
+                self.assertNotEqual(first_pem, third_pem)
+
+        mdns_host = tm.SelfSignedTLSManager.get_local_mdns_hostname()
+        if mdns_host:
+            cert_pem, _ = tm.SelfSignedTLSManager.build_self_signed_pem("192.168.1.42")
+            import base64
+            der = base64.b64decode("".join(line for line in cert_pem.splitlines() if not line.startswith("---")))
+            self.assertIn(mdns_host.encode("ascii"), der)
+            lan_list = PhoneCameraServer.list_local_lan_ips()
+            self.assertTrue(any(item["ip"] == mdns_host for item in lan_list))
+
 
 if __name__ == "__main__":
     unittest.main()

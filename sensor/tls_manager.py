@@ -13,8 +13,10 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import ipaddress
+import json
 import math
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -34,7 +36,7 @@ def _build_small_primes(limit: int = 1500) -> Tuple[int, ...]:
 
 
 _SMALL_PRIMES: Tuple[int, ...] = _build_small_primes(1500)
-_RSA_KEY_LOCK = threading.Lock()
+_RSA_KEY_LOCK = threading.RLock()
 _CACHED_RSA_KEY: Optional[Tuple[int, int, int, int, int, int, int, int]] = None
 
 
@@ -306,12 +308,56 @@ def _get_or_create_installation_rsa_key() -> Tuple[int, int, int, int, int, int,
 
 class SelfSignedTLSManager:
     """
-    Generates a per-installation RSA-2048 Private Key & X.509v3 Self-Signed Certificate
-    with the current PC's LAN IPv4 addresses in SubjectAltName (SAN) using pure Python.
+    Generates and caches a per-installation RSA-2048 Private Key & X.509v3 Self-Signed
+    Certificate with the PC's LAN IPv4 addresses and mDNS `<hostname>.local` in
+    SubjectAltName (SAN) using pure Python. Reuses the persisted certificate across
+    restarts while SANs and validity remain current so iOS Safari does not invalidate
+    cached certificate trust exceptions.
     """
 
     @staticmethod
+    def get_local_mdns_hostname() -> Optional[str]:
+        """Returns the sanitized local mDNS hostname (e.g. `my-pc.local`) for iOS Safari SAN/pairing."""
+        try:
+            raw = socket.gethostname().strip().lower()
+        except Exception:
+            return None
+        if not raw:
+            return None
+        base = raw.split(".", 1)[0]
+        clean = re.sub(r"[^a-z0-9-]", "-", base).strip("-")[:63]
+        if not clean or clean == "localhost":
+            return None
+        return f"{clean}.local"
+
+    @classmethod
+    def _collect_san_targets(
+        cls, lan_ip: str = "127.0.0.1", extra_ips: Optional[Iterable[str]] = None
+    ) -> Tuple[List[str], List[str]]:
+        """Returns `(sorted_unique_ipv4s, sorted_unique_dns_names)` for SAN encoding and cache keys."""
+        unique_ips: List[str] = []
+        candidates = [lan_ip]
+        if extra_ips:
+            candidates.extend(extra_ips)
+        for cand_ip in candidates:
+            ip_str = str(cand_ip or "").strip()
+            if not ip_str or ip_str == "127.0.0.1" or ip_str in unique_ips:
+                continue
+            try:
+                ipaddress.IPv4Address(ip_str)
+                unique_ips.append(ip_str)
+            except Exception:
+                pass
+
+        dns_names = ["localhost"]
+        mdns_host = cls.get_local_mdns_hostname()
+        if mdns_host and mdns_host not in dns_names:
+            dns_names.append(mdns_host)
+        return sorted(unique_ips), sorted(dns_names)
+
+    @classmethod
     def build_self_signed_pem(
+        cls,
         lan_ip: str = "127.0.0.1",
         extra_ips: Optional[Iterable[str]] = None,
         validity_days: int = 365,
@@ -337,25 +383,12 @@ class SelfSignedTLSManager:
         pub_key_der = _asn1_seq(_asn1_int(n), _asn1_int(e))
         spki = _asn1_seq(alg_rsa, _asn1_bitstring(pub_key_der))
 
-        # SubjectAltName: DNS:localhost, IP:127.0.0.1, plus all unique local LAN IPv4 addresses
-        san_items = [
-            _asn1_tag(0x82, b"localhost"),
-            _asn1_tag(0x87, socket.inet_aton("127.0.0.1")),
-        ]
-        unique_ips: List[str] = []
-        candidates = [lan_ip]
-        if extra_ips:
-            candidates.extend(extra_ips)
-        for cand_ip in candidates:
-            ip_str = str(cand_ip or "").strip()
-            if not ip_str or ip_str == "127.0.0.1" or ip_str in unique_ips:
-                continue
-            try:
-                ip_bytes = ipaddress.IPv4Address(ip_str).packed
-                san_items.append(_asn1_tag(0x87, ip_bytes))
-                unique_ips.append(ip_str)
-            except Exception:
-                pass
+        # SubjectAltName: DNS:localhost, DNS:<hostname>.local, IP:127.0.0.1, plus all unique local LAN IPv4s
+        unique_ips, dns_names = cls._collect_san_targets(lan_ip, extra_ips=extra_ips)
+        san_items = [_asn1_tag(0x82, name.encode("ascii")) for name in dns_names]
+        san_items.append(_asn1_tag(0x87, socket.inet_aton("127.0.0.1")))
+        for ip_str in unique_ips:
+            san_items.append(_asn1_tag(0x87, ipaddress.IPv4Address(ip_str).packed))
 
         san_ext = _asn1_seq(
             _asn1_oid((2, 5, 29, 17)),
@@ -414,17 +447,58 @@ class SelfSignedTLSManager:
         extra_ips: Optional[Iterable[str]] = None,
         service_name: str = "phone_cam",
     ) -> ssl.SSLContext:
-        cert_pem, key_pem = cls.build_self_signed_pem(lan_ip, extra_ips=extra_ips)
         tls_dir = _get_tls_storage_dir()
         safe_svc = "".join(c for c in str(service_name or "phone_cam") if c.isalnum() or c in ("_", "-")) or "phone_cam"
         cert_path = tls_dir / f"{safe_svc}_cert.pem"
         key_path = tls_dir / f"{safe_svc}_key.pem"
+        meta_path = tls_dir / f"{safe_svc}_meta.json"
+
+        target_ips, target_dns = cls._collect_san_targets(lan_ip, extra_ips=extra_ips)
+
         with _RSA_KEY_LOCK:
-            _atomic_write_text(cert_path, cert_pem)
-            _atomic_write_text(key_path, key_pem)
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            params = _get_or_create_installation_rsa_key()
+            cur_key_pem = _encode_pkcs1_rsa_pem(params)
+            cur_key_sha = hashlib.sha256(cur_key_pem.encode("ascii")).hexdigest()
+
+            reused = False
+            if cert_path.is_file() and key_path.is_file() and meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    exp_dt = datetime.fromisoformat(str(meta.get("expires_utc", "")))
+                    min_valid = datetime.now(timezone.utc) + timedelta(days=30)
+                    if (
+                        meta.get("key_sha256") == cur_key_sha
+                        and set(target_ips).issubset(set(meta.get("ips", [])))
+                        and set(target_dns).issubset(set(meta.get("dns", [])))
+                        and exp_dt > min_valid
+                    ):
+                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                        ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+                        reused = True
+                except Exception:
+                    reused = False
+
+            if not reused:
+                cert_pem, key_pem = cls.build_self_signed_pem(lan_ip, extra_ips=extra_ips)
+                _atomic_write_text(cert_path, cert_pem)
+                _atomic_write_text(key_path, key_pem)
+                meta_payload = json.dumps(
+                    {
+                        "ips": target_ips,
+                        "dns": target_dns,
+                        "key_sha256": cur_key_sha,
+                        "expires_utc": (datetime.now(timezone.utc) + timedelta(days=365)).isoformat(),
+                    },
+                    indent=2,
+                )
+                try:
+                    _atomic_write_text(meta_path, meta_payload)
+                except Exception:
+                    pass
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
         return ctx
 
 

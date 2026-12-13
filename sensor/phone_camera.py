@@ -446,6 +446,21 @@ class PhoneCameraServer:
                 "has_gateway": False,
                 "score": -999,
             })
+        else:
+            mdns_host = SelfSignedTLSManager.get_local_mdns_hostname()
+            if mdns_host and not any(item["ip"] == mdns_host for item in ranked):
+                ranked.insert(
+                    1,
+                    {
+                        "ip": mdns_host,
+                        "name": "mDNS",
+                        "description": "Local Bonjour/mDNS hostname",
+                        "label": f"{mdns_host} — Local Hostname (iPhone Safari)",
+                        "is_virtual": False,
+                        "has_gateway": True,
+                        "score": ranked[0]["score"] - 1,
+                    },
+                )
         return ranked
 
     @classmethod
@@ -594,8 +609,8 @@ class PhoneCameraServer:
         with self._lock:
             self.selected_ip = cleaned if cleaned else None
         active_ip = self.get_active_ip()
-        # Ensure the TLS certificate SubjectAltName covers the newly chosen IP
-        if self.running and active_ip and active_ip not in self._tls_san_ips:
+        # Ensure the TLS certificate SubjectAltName covers the newly chosen IP (mDNS .local is always included)
+        if self.running and active_ip and not active_ip.endswith(".local") and active_ip not in self._tls_san_ips:
             self._rebuild_ssl_context(active_ip)
         return active_ip
 
