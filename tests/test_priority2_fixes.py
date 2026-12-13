@@ -269,5 +269,280 @@ class TestPriority2Block2BUpdaterAndDriver(unittest.TestCase):
             self.assertIn("SHA-256", msg)
 
 
+class TestPriority2Block2CEngineConcurrency(unittest.TestCase):
+    def test_stereo_arm_patch_cache_isolated_by_slot_index(self):
+        import numpy as np
+        from skalitz.vision.stereo_matcher import StereoDepthEngine
+
+        eng = StereoDepthEngine()
+        patch_p0 = np.full((13, 13), 50, dtype=np.uint8)
+        patch_p1 = np.full((13, 13), 200, dtype=np.uint8)
+        now = time.perf_counter()
+        eng._arm_patch_cache[(0, 6)] = (patch_p0, now)
+        eng._arm_patch_cache[(1, 6)] = (patch_p1, now)
+
+        self.assertEqual(int(eng._arm_patch_cache[(0, 6)][0][0, 0]), 50)
+        self.assertEqual(int(eng._arm_patch_cache[(1, 6)][0][0, 0]), 200)
+        self.assertTrue(hasattr(eng, "_sgbm_lock"))
+
+        # Concurrent dense depth mask calls must not raise or corrupt SGBM state
+        img = np.random.randint(0, 255, (200, 320), dtype=np.uint8)
+        errors = []
+
+        def _worker():
+            try:
+                for _ in range(3):
+                    m = eng.compute_dense_depth_mask(img, img, target_w=160, target_h=120)
+                    self.assertEqual(m.shape, (120, 160))
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
+        self.assertEqual(errors, [])
+
+    def test_gpu_accelerator_remap_fallback_disables_after_three_errors(self):
+        import numpy as np
+        from skalitz.engine.gpu_accelerator import GPUAccelerator
+
+        acc = GPUAccelerator()
+        acc.caps.active_backend = "opencl"
+        frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        map1 = np.zeros((16, 16), dtype=np.float32)
+        map2 = np.zeros((16, 16), dtype=np.float32)
+
+        with mock.patch("skalitz.engine.gpu_accelerator.cv2.UMat", side_effect=RuntimeError("mock ocl fail")):
+            for _ in range(3):
+                out = acc.remap_stereo(frame, map1, map2, cache_key="test")
+                self.assertEqual(out.shape, frame.shape)
+
+        self.assertEqual(acc.fallback_count, 3)
+        self.assertEqual(acc.caps.active_backend, "cpu_fallback")
+
+    def test_async_bridge_image_worker_no_black_frame_on_gpu_expiry(self):
+        import numpy as np
+        from skalitz.engine.async_pipeline import AsyncBridgeImageWorker
+
+        written = []
+
+        class _FakeBridge:
+            def write_image_only(self, frame_bgr, mask, **kwargs):
+                written.append((frame_bgr, kwargs.get("precomputed_bgra")))
+
+        class _ExpiringGPUAux:
+            def __init__(self):
+                self.calls = 0
+
+            def has_ready_bgra(self):
+                return True  # Old buggy path would trust this!
+
+            def consume_ready_bgra(self):
+                self.calls += 1
+                return None  # Expired right at consume time!
+
+        bridge = _FakeBridge()
+        gpu_aux = _ExpiringGPUAux()
+        worker = AsyncBridgeImageWorker(bridge, gpu_aux_worker=gpu_aux)
+        worker.start()
+        try:
+            frame = np.full((32, 32, 3), 200, dtype=np.uint8)
+            mask = np.full((32, 32), 1, dtype=np.uint8)
+            worker.submit(frame, mask, tracked=True, tracked_mask=1, skip_bgra=False)
+            deadline = time.monotonic() + 2.0
+            while not written and time.monotonic() < deadline:
+                time.sleep(0.01)
+        finally:
+            worker.stop()
+
+        self.assertEqual(len(written), 1)
+        got_frame, got_bgra = written[0]
+        self.assertTrue(
+            got_frame is not None or got_bgra is not None,
+            "Both frame_bgr and precomputed_bgra were None (TOCTOU black frame!)",
+        )
+
+    def test_adaptive_smoother_explicit_dt_triggers_reacquire_guard(self):
+        from skalitz.kinematics.pose_filters import AdaptiveSmoother
+        from sensor.kinect_shared_memory import NEUTRAL_POSE
+
+        sm = AdaptiveSmoother()
+        sm.apply(NEUTRAL_POSE, dt=1.0 / 30.0)
+        self.assertEqual(sm._reacquire_blend_rem, 0.0)
+        # Simulate a >=150ms tracking stall with explicit dt passed by PlayerSlotState
+        sm.apply(NEUTRAL_POSE, dt=0.22)
+        self.assertGreater(sm._reacquire_blend_rem, 0.0)
+
+    def test_ps4_frame_streamer_metadata_aligned_with_demuxed_seq(self):
+        import numpy as np
+        from sensor.ps4_backend.constants import DEFAULT_ISP_GEOMETRY
+        from sensor.ps4_backend.frame_streamer import PS4CameraBackend
+
+        backend = PS4CameraBackend.__new__(PS4CameraBackend)
+        backend.lock = threading.Lock()
+        backend.eye = "right"
+        backend._new_frame_event = threading.Event()
+        backend._raw_slots = [None, None, None]
+        backend._latest_raw_slot = None
+        backend._slot_readers = [0, 0, 0]
+        backend._latest_geom = None
+        backend._left_yuy2 = None
+        backend._right_yuy2 = None
+        backend._selected_bgr = None
+        backend._demuxed_seq = 0
+        backend._demuxed_pts = 0
+        backend._demuxed_ts_ms = 0
+        backend._demuxed_perf = 0.0
+        backend._bgr_seq = 0
+        backend._bgr_eye = "right"
+        backend._frame_seq = 0
+        backend._last_consumed_seq = 0
+        backend._hardware_pts = 0
+        backend._timestamp_ms = 0
+        backend._last_frame_perf = 0.0
+        backend._fps_counter = 0
+        backend._fps_t0 = time.perf_counter()
+        backend.measured_fps = 60.0
+
+        geom = DEFAULT_ISP_GEOMETRY
+        raw = np.zeros(geom.frame_bytes, dtype=np.uint8)
+        backend._publish_raw_frame(raw, geom, pts=1111)
+        self.assertTrue(backend._ensure_demuxed())
+        # Simulate frame 2 arriving before read_synced_pair reads demuxed frame 1
+        backend._hardware_pts = 2222
+        backend._frame_seq = 2
+        backend._demuxed_seq = 1
+        backend._demuxed_pts = 1111
+
+        with mock.patch.object(backend, "_ensure_demuxed", return_value=True):
+            res = backend.read_synced_pair()
+        self.assertIsNotNone(res)
+        _, _, pts, dseq, _ = res
+        self.assertEqual(dseq, 1)
+        self.assertEqual(pts, 1111)
+        # Must NOT skip frame 2 by advancing _last_consumed_seq to _frame_seq (2)
+        self.assertEqual(backend._last_consumed_seq, 1)
+
+
+class TestPriority2Block2DWin32AndLeaks(unittest.TestCase):
+    def test_ds4_physical_disconnect_closes_events_and_marks_psmove_inactive(self):
+        from sensor.ds4_controller import DS4Controller
+
+        ctrl = DS4Controller.__new__(DS4Controller)
+        ctrl._lock = threading.RLock()
+        ctrl._stop_event = threading.Event()  # NOT set -> unexpected physical disconnect
+        ctrl._handle = 101
+        ctrl._read_event = 202
+        ctrl._write_event = 303
+        ctrl.state = mock.MagicMock()
+        ctrl.is_usb = True
+        ctrl._run_worker_poll_loop = lambda: None
+
+        closed = []
+        fake_k32 = mock.MagicMock()
+        fake_k32.CloseHandle.side_effect = lambda h: closed.append(h)
+        fake_bridge = mock.MagicMock()
+
+        with mock.patch("sensor.ds4_controller._kernel32", fake_k32), \
+             mock.patch("sensor.ds4_controller.get_psmove_bridge", return_value=fake_bridge):
+            ctrl._worker_loop()
+
+        self.assertEqual(set(closed), {101, 202, 303})
+        self.assertIsNone(ctrl._handle)
+        self.assertIsNone(ctrl._read_event)
+        self.assertIsNone(ctrl._write_event)
+        fake_bridge.write_inactive.assert_called_once()
+
+    def test_app_controller_releases_staged_prewarmed_camera_on_abort_and_cleanup(self):
+        from ui.controllers.app_controller import SensorAppController
+
+        app_ctrl = SensorAppController.__new__(SensorAppController)
+        app_ctrl._staged_lock = threading.Lock()
+        app_ctrl._is_closing = False
+        app_ctrl.cfg = {"camera_mode": "webcam"}
+        app_ctrl.cfg_mgr = mock.MagicMock()
+        app_ctrl.camera = mock.MagicMock()
+        app_ctrl.camera.take_prewarmed_camera.return_value = None
+        app_ctrl.devices = mock.MagicMock()
+        app_ctrl.session = mock.MagicMock()
+        app_ctrl.session.is_tracking_active = False
+        app_ctrl.session.start_tracking.return_value = False
+
+        # 1. Aborted start_tracking releases prewarmed camera
+        cam1 = mock.MagicMock()
+        app_ctrl._staged_prewarmed_cam = cam1
+        self.assertFalse(app_ctrl.start_tracking())
+        cam1.release.assert_called_once()
+        self.assertIsNone(app_ctrl._staged_prewarmed_cam)
+
+        # 2. cleanup() releases staged camera
+        cam2 = mock.MagicMock()
+        app_ctrl._staged_prewarmed_cam = cam2
+        with mock.patch("sensor.session_logger.get_session_logger", return_value=mock.MagicMock()):
+            app_ctrl.cleanup()
+        cam2.release.assert_called_once()
+        self.assertIsNone(app_ctrl._staged_prewarmed_cam)
+
+    def test_session_logger_clears_orphaned_batch_and_preserves_shutdown_sentinel(self):
+        import queue
+        from sensor.session_logger import SessionLogger
+
+        lg = SessionLogger()
+        lg._telemetry_active = True
+        lg._telemetry_file = None
+        lg._telemetry_batch = ["stale_row_1\n"]
+        lg._telemetry_queue = queue.Queue()
+        lg._telemetry_queue.put_nowait("queued_row\n")
+        lg._telemetry_queue.put_nowait(None)  # Concurrent close() sentinel
+
+        with mock.patch.object(lg, "log_event"):
+            lg.stop_telemetry_tracking()
+
+        # Batch must be cleared even though file was None (no bleed into next session)
+        self.assertEqual(lg._telemetry_batch, [])
+        # Shutdown sentinel None must have been preserved back into queue
+        self.assertIsNone(lg._telemetry_queue.get_nowait())
+
+    def test_config_manager_backs_up_corrupt_json_and_saves_safely(self):
+        from sensor.config_manager import ConfigManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text("{ broken json !!!", encoding="utf-8")
+
+            mgr = ConfigManager(config_path=cfg_path)
+            backups = list(Path(tmp).glob("config.json.corrupt.*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), "{ broken json !!!")
+
+            # Concurrent room calibration updates + save must not raise RuntimeError
+            errors = []
+
+            def _updater():
+                try:
+                    for i in range(25):
+                        mgr.update_room_calibration(f"webcam:{i % 4}", pitch_deg=float(i % 5), floor_y_norm=0.85)
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _saver():
+                try:
+                    for _ in range(25):
+                        mgr.save()
+                except Exception as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=_updater)
+            t2 = threading.Thread(target=_saver)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

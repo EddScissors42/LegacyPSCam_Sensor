@@ -783,7 +783,8 @@ class KinectEmulatorDaemon:
                     # Strictly enforce 32-bit address space (< 4 GB) to reject 64-bit WoW64 modules
                     if mod_addr == 0 or mod_addr >= 0x100000000:
                         continue
-                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                        continue
                     fn = mod_buf.value.lower()
                     base_name = Path(fn).name
                     if base_name == "kernel32.dll" and ("system32" in fn or "syswow64" in fn):
@@ -867,7 +868,8 @@ class KinectEmulatorDaemon:
                             mod_addr = int(h_mods[i] or 0)
                             if mod_addr == 0 or mod_addr >= 0x100000000:
                                 continue
-                            self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                            if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                                continue
                             fn_base = os.path.basename(mod_buf.value).lower()
                             if fn_base == "legacy20.dll":
                                 proxy_base = mod_addr
@@ -1005,7 +1007,8 @@ class KinectEmulatorDaemon:
                     mod_addr = int(h_mods[i] or 0)
                     if mod_addr == 0:
                         continue
-                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                        continue
                     fn = mod_buf.value.lower()
                     base_name = Path(fn).name
                     if base_name == "kernel32.dll" and "system32" in fn:
@@ -1082,7 +1085,8 @@ class KinectEmulatorDaemon:
                             mod_addr = int(h_mods[i] or 0)
                             if mod_addr == 0:
                                 continue
-                            self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                            if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                                continue
                             if "legacy20_x64" in mod_buf.value.lower():
                                 proxy_base = mod_addr
                                 break
@@ -1203,7 +1207,8 @@ class KinectEmulatorDaemon:
                     mod_addr = int(h_mods[i] or 0)
                     if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
                         continue
-                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                        continue
                     fn = mod_buf.value.lower()
                     base_name = Path(fn).name
                     if base_name == "kernel32.dll":
@@ -1248,7 +1253,8 @@ class KinectEmulatorDaemon:
                 if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
                     continue
                 try:
-                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                        continue
                     if tag_token in mod_buf.value.lower():
                         with self._lock:
                             self.psmove_hooked = True
@@ -1312,7 +1318,8 @@ class KinectEmulatorDaemon:
                 if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
                     continue
                 try:
-                    self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512)
+                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                        continue
                     if tag_token in os.path.basename(mod_buf.value).lower():
                         module_loaded = True
                         break

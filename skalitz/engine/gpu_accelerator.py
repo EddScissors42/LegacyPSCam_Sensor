@@ -105,9 +105,9 @@ class GPUAccelerator:
         self._probed = False
         self._custom_neural_backend: Optional[GPUPoseBackend] = None
 
-        # Cached GPU-resident remap tables & gamma LUTs (avoid re-uploading per frame)
-        self._remap_cache: Dict[str, Tuple[int, int, Any, Any]] = {}
-        self._lut_umat_cache: Tuple[int, Any] = (0, None)
+        # Cached GPU-resident remap tables (strong refs prevent id() aliasing) & gamma LUTs (content-keyed)
+        self._remap_cache: Dict[str, Tuple[Any, Any, Any, Any]] = {}
+        self._lut_umat_cache: Tuple[Optional[bytes], Any] = (None, None)
 
         # Per-session runtime telemetry counters
         self.frames_gpu: int = 0
@@ -393,8 +393,9 @@ class GPUAccelerator:
                 self.caps.neural_backend = "mediapipe_cpu"
 
     def _clear_gpu_caches(self) -> None:
-        self._remap_cache.clear()
-        self._lut_umat_cache = (0, None)
+        with self._lock:
+            self._remap_cache.clear()
+            self._lut_umat_cache = (None, None)
 
     def reset_session_stats(self) -> None:
         """Resets per-session telemetry counters without invalidating hardware probe/benchmark cache."""
@@ -440,9 +441,22 @@ class GPUAccelerator:
         # Ultra-cheap strided luminance probe on the already-downloaded buffer (<0.02 ms)
         mean_luma = float(bgra_out[::16, ::16, :3].mean())
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self.aux_jobs_completed += 1
-        self.aux_ms_ema = elapsed_ms if self.aux_ms_ema <= 0.0 else (0.90 * self.aux_ms_ema + 0.10 * elapsed_ms)
+        with self._lock:
+            self.aux_jobs_completed += 1
+            self.aux_ms_ema = elapsed_ms if self.aux_ms_ema <= 0.0 else (0.90 * self.aux_ms_ema + 0.10 * elapsed_ms)
         return bgra_out, mean_luma, elapsed_ms
+
+    def _record_opencl_fallback(self, context: str, exc: Exception) -> None:
+        with self._lock:
+            self.fallback_count += 1
+            self._last_error = f"OpenCL {context} fallback: {exc}"
+            if self.fallback_count >= 3:
+                self.caps.active_backend = "cpu_fallback"
+                self.caps.status_reason = f"Runtime fallback after OpenCL error: {exc}"
+                try:
+                    cv2.ocl.setUseOpenCL(False)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     # Hot-Path Vision Operations (Fused OpenCL UMat <-> Fast CPU)
@@ -474,10 +488,12 @@ class GPUAccelerator:
                     u_work = cv2.resize(u_work, (target_w, target_h), interpolation=cv2.INTER_AREA)
                 u_rgb = cv2.cvtColor(u_work, cv2.COLOR_BGR2RGB)
                 if gamma_lut is not None:
-                    lut_id = id(gamma_lut)
-                    if self._lut_umat_cache[0] != lut_id or self._lut_umat_cache[1] is None:
-                        self._lut_umat_cache = (lut_id, cv2.UMat(gamma_lut))
-                    u_rgb = cv2.LUT(u_rgb, self._lut_umat_cache[1])
+                    lut_key = gamma_lut.tobytes()
+                    with self._lock:
+                        if self._lut_umat_cache[0] != lut_key or self._lut_umat_cache[1] is None:
+                            self._lut_umat_cache = (lut_key, cv2.UMat(gamma_lut))
+                        u_lut = self._lut_umat_cache[1]
+                    u_rgb = cv2.LUT(u_rgb, u_lut)
                 rgb_out = u_rgb.get()
                 if need_bgr and needs_resize:
                     bgr_out = u_work.get()
@@ -487,16 +503,7 @@ class GPUAccelerator:
                 self._record_preproc(elapsed_ms, used_gpu=True)
                 return bgr_out, rgb_out, elapsed_ms
             except Exception as exc:
-                with self._lock:
-                    self.fallback_count += 1
-                    self._last_error = f"OpenCL preprocess fallback: {exc}"
-                    if self.fallback_count >= 3:
-                        self.caps.active_backend = "cpu_fallback"
-                        self.caps.status_reason = f"Runtime fallback after OpenCL error: {exc}"
-                        try:
-                            cv2.ocl.setUseOpenCL(False)
-                        except Exception:
-                            pass
+                self._record_opencl_fallback("preprocess", exc)
 
         # Fast CPU path reusing preallocated buffers
         if needs_resize:
@@ -527,42 +534,45 @@ class GPUAccelerator:
         """Executes cv2.remap using cached OpenCL UMat maps when OpenCL is active, else CPU."""
         if self.is_opencl_active:
             try:
-                k1, k2 = id(map1), id(map2)
-                cached = self._remap_cache.get(cache_key)
-                if cached is None or cached[0] != k1 or cached[1] != k2:
-                    u_m1 = cv2.UMat(map1)
-                    u_m2 = cv2.UMat(map2)
-                    self._remap_cache[cache_key] = (k1, k2, u_m1, u_m2)
-                else:
-                    u_m1, u_m2 = cached[2], cached[3]
+                with self._lock:
+                    cached = self._remap_cache.get(cache_key)
+                    if cached is None or cached[0] is not map1 or cached[1] is not map2:
+                        u_m1 = cv2.UMat(map1)
+                        u_m2 = cv2.UMat(map2)
+                        self._remap_cache[cache_key] = (map1, map2, u_m1, u_m2)
+                    else:
+                        u_m1, u_m2 = cached[2], cached[3]
                 out = cv2.remap(cv2.UMat(frame), u_m1, u_m2, interpolation).get()
-                self.stereo_remap_gpu += 1
+                with self._lock:
+                    self.stereo_remap_gpu += 1
                 return out
             except Exception as exc:
-                self.fallback_count += 1
-                self._last_error = f"OpenCL remap fallback: {exc}"
-        self.stereo_remap_cpu += 1
+                self._record_opencl_fallback("remap", exc)
+        with self._lock:
+            self.stereo_remap_cpu += 1
         return cv2.remap(frame, map1, map2, interpolation)
 
     def _record_preproc(self, elapsed_ms: float, used_gpu: bool) -> None:
-        self.last_preproc_ms = float(elapsed_ms)
-        if self.preproc_ms_ema <= 0.0:
-            self.preproc_ms_ema = float(elapsed_ms)
-        else:
-            self.preproc_ms_ema = 0.90 * self.preproc_ms_ema + 0.10 * float(elapsed_ms)
-        if used_gpu:
-            self.frames_gpu += 1
-        else:
-            self.frames_cpu += 1
+        with self._lock:
+            self.last_preproc_ms = float(elapsed_ms)
+            if self.preproc_ms_ema <= 0.0:
+                self.preproc_ms_ema = float(elapsed_ms)
+            else:
+                self.preproc_ms_ema = 0.90 * self.preproc_ms_ema + 0.10 * float(elapsed_ms)
+            if used_gpu:
+                self.frames_gpu += 1
+            else:
+                self.frames_cpu += 1
 
     def record_inference_time(self, infer_ms: float) -> None:
         """Records pose neural inference duration (ms) for unified telemetry."""
         val = max(0.0, float(infer_ms))
-        self.last_infer_ms = val
-        if self.infer_ms_ema <= 0.0:
-            self.infer_ms_ema = val
-        else:
-            self.infer_ms_ema = 0.90 * self.infer_ms_ema + 0.10 * val
+        with self._lock:
+            self.last_infer_ms = val
+            if self.infer_ms_ema <= 0.0:
+                self.infer_ms_ema = val
+            else:
+                self.infer_ms_ema = 0.90 * self.infer_ms_ema + 0.10 * val
 
     # ------------------------------------------------------------------
     # Telemetry & UI Readouts

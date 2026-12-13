@@ -1243,13 +1243,17 @@ class AdaptiveSmoother:
             if self.last_time is not None:
                 raw_dt = now - self.last_time
                 if raw_dt >= 0.15:
-                    self._reacquire_blend_rem = max(self._reacquire_blend_rem, 0.10)
+                    self._reacquire_blend_rem = max(self._reacquire_blend_rem, self._reacquire_blend_total)
                 # If called in a tight synthetic burst (< 2ms), treat as reference tick
                 dt_sec = self.REF_DT if raw_dt < 0.002 else min(0.10, max(0.004, raw_dt))
             else:
                 dt_sec = self.REF_DT
         else:
-            dt_sec = min(0.10, max(0.004, float(dt)))
+            raw_explicit = float(dt)
+            wall_gap = (now - self.last_time) if self.last_time is not None else 0.0
+            if self.last_time is not None and max(raw_explicit, wall_gap) >= 0.15:
+                self._reacquire_blend_rem = max(self._reacquire_blend_rem, self._reacquire_blend_total)
+            dt_sec = min(0.10, max(0.004, raw_explicit))
         self.last_time = now
 
         # Track 360-degree spin phase & orthonormal torso/shoulder frame BEFORE arm guards

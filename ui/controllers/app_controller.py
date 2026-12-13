@@ -64,9 +64,21 @@ class SensorAppController(QObject):
         except Exception:
             pass
 
+    def release_staged_prewarmed_camera(self) -> None:
+        """Releases any staged pre-warmed camera handle not adopted by a tracking session."""
+        with self._staged_lock:
+            cam = self._staged_prewarmed_cam
+            self._staged_prewarmed_cam = None
+        if cam is not None:
+            try:
+                cam.release()
+            except Exception:
+                pass
+
     def set_camera_mode(self, mode: str):
-        """Switches device input mode (pscam, webcam, phone_cam, ds4) with warm-up coordination."""
+        """Switches device input mode (pscam, webcam, phone_cam, ds4, phone_ctrl) with warm-up coordination."""
         self.cfg["camera_mode"] = mode
+        self.release_staged_prewarmed_camera()
         if mode in ("pscam", "webcam"):
             self.camera.schedule_warmup(300)
         else:
@@ -235,6 +247,11 @@ class SensorAppController(QObject):
         )
         if not started:
             self.camera.set_tracking_active(False)
+            if prewarmed is not None:
+                try:
+                    prewarmed.release()
+                except Exception:
+                    pass
         return started
 
     def stop_tracking(self):
@@ -335,6 +352,7 @@ class SensorAppController(QObject):
     def cleanup(self):
         """Deterministic, graceful teardown of all application subsystems."""
         self._is_closing = True
+        self.release_staged_prewarmed_camera()
         self.camera.set_closing(True)
         self.camera.cancel_warmup(sync=True)
         self.session.cleanup()

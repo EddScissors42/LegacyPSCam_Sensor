@@ -39,8 +39,19 @@ def is_process_running_win32(name_substring: str) -> Optional[bool]:
                 ("szExeFile", ctypes.c_char * 260),
             ]
 
-        h_snapshot = ctypes.windll.kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-        if not h_snapshot or h_snapshot == -1:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = ctypes.wintypes.HANDLE
+        k32.Process32First.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32)]
+        k32.Process32First.restype = ctypes.wintypes.BOOL
+        k32.Process32Next.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32)]
+        k32.Process32Next.restype = ctypes.wintypes.BOOL
+        k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        k32.CloseHandle.restype = ctypes.wintypes.BOOL
+
+        invalid_handle = ctypes.c_void_p(-1).value
+        h_snapshot = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not h_snapshot or h_snapshot == -1 or h_snapshot == invalid_handle:
             return None
 
         pe = PROCESSENTRY32()
@@ -48,16 +59,16 @@ def is_process_running_win32(name_substring: str) -> Optional[bool]:
         needle = name_substring.lower()
         found = False
         try:
-            if ctypes.windll.kernel32.Process32First(h_snapshot, ctypes.byref(pe)):
+            if k32.Process32First(h_snapshot, ctypes.byref(pe)):
                 while True:
                     proc_name = pe.szExeFile.decode("utf-8", errors="ignore").lower()
                     if needle in proc_name:
                         found = True
                         break
-                    if not ctypes.windll.kernel32.Process32Next(h_snapshot, ctypes.byref(pe)):
+                    if not k32.Process32Next(h_snapshot, ctypes.byref(pe)):
                         break
         finally:
-            ctypes.windll.kernel32.CloseHandle(h_snapshot)
+            k32.CloseHandle(h_snapshot)
         return found
     except Exception:
         return None
@@ -74,16 +85,36 @@ def get_hardware_snapshot() -> tuple[str, ...]:
         import ctypes
         from ctypes import wintypes
 
-        cfgmgr = ctypes.windll.cfgmgr32
-        CM_GETIDLIST_FILTER_PRESENT = 0x00000100
-        buf_len = wintypes.ULONG(0)
-        res = cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(buf_len), None, CM_GETIDLIST_FILTER_PRESENT)
-        if res != 0 or buf_len.value == 0:
-            return ()
+        cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        cfgmgr.CM_Get_Device_ID_List_SizeW.argtypes = [
+            ctypes.POINTER(wintypes.ULONG),
+            wintypes.LPCWSTR,
+            wintypes.ULONG,
+        ]
+        cfgmgr.CM_Get_Device_ID_List_SizeW.restype = wintypes.DWORD
+        cfgmgr.CM_Get_Device_ID_ListW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+            wintypes.ULONG,
+        ]
+        cfgmgr.CM_Get_Device_ID_ListW.restype = wintypes.DWORD
 
-        buf = ctypes.create_unicode_buffer(buf_len.value)
-        res2 = cfgmgr.CM_Get_Device_ID_ListW(None, buf, buf_len.value, CM_GETIDLIST_FILTER_PRESENT)
-        if res2 != 0:
+        CM_GETIDLIST_FILTER_PRESENT = 0x00000100
+        CR_BUFFER_SMALL = 0x0000001A
+        buf_len = wintypes.ULONG(0)
+        buf = None
+        for _ in range(3):
+            res = cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(buf_len), None, CM_GETIDLIST_FILTER_PRESENT)
+            if res != 0 or buf_len.value == 0:
+                return ()
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            res2 = cfgmgr.CM_Get_Device_ID_ListW(None, buf, buf_len.value, CM_GETIDLIST_FILTER_PRESENT)
+            if res2 == 0:
+                break
+            if res2 != CR_BUFFER_SMALL:
+                return ()
+        else:
             return ()
 
         raw_bytes = ctypes.string_at(ctypes.byref(buf), buf_len.value * 2)
@@ -111,7 +142,7 @@ def get_windows_camera_names_win32() -> list[str]:
         import ctypes
         from ctypes import wintypes
 
-        setupapi = ctypes.windll.setupapi
+        setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
 
         class GUID(ctypes.Structure):
             _fields_ = [
@@ -224,8 +255,20 @@ def launch_elevated_win32(exe_path: Path) -> tuple[bool, str]:
         return False, "Failed to initialize PlayStation 4 Camera driver."
     try:
         import ctypes
+        from ctypes import wintypes
 
-        ret = ctypes.windll.shell32.ShellExecuteW(
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.ShellExecuteW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        shell32.ShellExecuteW.restype = ctypes.c_void_p
+
+        ret_ptr = shell32.ShellExecuteW(
             None,
             "runas",
             str(exe_path),
@@ -233,6 +276,7 @@ def launch_elevated_win32(exe_path: Path) -> tuple[bool, str]:
             str(exe_path.parent),
             1,
         )
+        ret = int(ret_ptr or 0)
         if ret > 32:
             time.sleep(1.0)
             return True, "PSCam4Win Tray started successfully!"

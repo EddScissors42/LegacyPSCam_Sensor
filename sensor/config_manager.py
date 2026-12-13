@@ -3,6 +3,7 @@ Configuration Manager for Legacy PSCam Sensor.
 Saves and loads user preferences to/from config.json.
 """
 import sys
+import copy
 import json
 import os
 import shutil
@@ -408,11 +409,22 @@ class ConfigManager:
                     with open(self.config_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                 sanitized = self._sanitize_loaded_config(data)
-                self.config.update(sanitized)
+                with self._io_lock:
+                    self.config.update(sanitized)
                 if isinstance(data, dict) and self._migrate_legacy_tracking_defaults(data):
                     self.save()
             except Exception as e:
                 print(f"[WARN] Failed to load config: {e}. Using defaults.")
+                try:
+                    import time as _time
+                    backup_path = self.config_path.with_name(
+                        f"{self.config_path.name}.corrupt.{int(_time.time())}.bak"
+                    )
+                    with self._io_lock:
+                        if self.config_path.exists():
+                            shutil.copy2(self.config_path, backup_path)
+                except Exception:
+                    pass
         return self.config
 
     def _migrate_legacy_tracking_defaults(self, loaded_data: dict) -> bool:
@@ -482,37 +494,38 @@ class ConfigManager:
         rk = room_key.strip()[:48]
         if not rk:
             return False
-        cache = self.config.get("room_calibration_cache")
-        if not isinstance(cache, dict):
-            cache = {}
-        entry = dict(cache.get(rk, {}))
-        changed = False
-        if pitch_deg is not None:
-            try:
-                p_val = float(pitch_deg)
-                if p_val == p_val and -25.0 <= p_val <= 25.0:
-                    entry["pitch_deg"] = round(p_val, 3)
-                    changed = True
-            except (TypeError, ValueError):
-                pass
-        if floor_y_norm is not None:
-            try:
-                f_val = float(floor_y_norm)
-                if f_val == f_val and 0.55 <= f_val <= 0.99:
-                    entry["floor_y_norm"] = round(f_val, 4)
-                    changed = True
-            except (TypeError, ValueError):
-                pass
-        if not changed:
-            return False
-        import time as _time
-        entry["updated_ts"] = round(_time.time(), 1)
-        cache[rk] = entry
-        # Cap stored room profiles to 16 most recent entries
-        if len(cache) > 16:
-            oldest_key = min(cache.keys(), key=lambda k: float(cache[k].get("updated_ts", 0.0)))
-            cache.pop(oldest_key, None)
-        self.config["room_calibration_cache"] = cache
+        with self._io_lock:
+            cache = self.config.get("room_calibration_cache")
+            if not isinstance(cache, dict):
+                cache = {}
+            entry = dict(cache.get(rk, {}))
+            changed = False
+            if pitch_deg is not None:
+                try:
+                    p_val = float(pitch_deg)
+                    if p_val == p_val and -25.0 <= p_val <= 25.0:
+                        entry["pitch_deg"] = round(p_val, 3)
+                        changed = True
+                except (TypeError, ValueError):
+                    pass
+            if floor_y_norm is not None:
+                try:
+                    f_val = float(floor_y_norm)
+                    if f_val == f_val and 0.55 <= f_val <= 0.99:
+                        entry["floor_y_norm"] = round(f_val, 4)
+                        changed = True
+                except (TypeError, ValueError):
+                    pass
+            if not changed:
+                return False
+            import time as _time
+            entry["updated_ts"] = round(_time.time(), 1)
+            cache[rk] = entry
+            # Cap stored room profiles to 16 most recent entries
+            if len(cache) > 16:
+                oldest_key = min(cache.keys(), key=lambda k: float(cache[k].get("updated_ts", 0.0)))
+                cache.pop(oldest_key, None)
+            self.config["room_calibration_cache"] = cache
         return bool(self.save())
 
     def save(self):
@@ -520,7 +533,7 @@ class ConfigManager:
             tmp_path = None
             try:
                 self.config_path.parent.mkdir(parents=True, exist_ok=True)
-                to_persist = dict(self.config)
+                to_persist = copy.deepcopy(self.config)
                 # Preserve original persisted values for keys that still hold transient CLI overrides
                 for key, override_val in self._cli_override_values.items():
                     if to_persist.get(key) == override_val and key in self._cli_original_values:

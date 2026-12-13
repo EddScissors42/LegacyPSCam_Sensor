@@ -503,9 +503,10 @@ class SessionLogger:
         if btn_override:
             btn = btn_override
         else:
-            btn = self.last_button_event
-            if btn:
-                self.last_button_event = ""
+            with self._lock:
+                btn = self.last_button_event
+                if btn:
+                    self.last_button_event = ""
 
         def _csv_esc(val: Any) -> str:
             s = str(val) if val is not None else ""
@@ -535,14 +536,17 @@ class SessionLogger:
 
     def _flush_telemetry_batch_locked(self) -> None:
         """Flushes pending rows in self._telemetry_batch to disk (caller must hold self._lock)."""
-        if self._telemetry_batch and self._telemetry_file and not self._telemetry_file.closed:
+        if not self._telemetry_batch:
+            return
+        if self._telemetry_file and not self._telemetry_file.closed:
             try:
                 self._telemetry_file.writelines(self._telemetry_batch)
                 self._telemetry_file.flush()
                 self._telemetry_samples_written += len(self._telemetry_batch)
             except OSError:
                 pass
-            self._telemetry_batch.clear()
+        # Always clear batch so orphaned rows never bleed into a subsequent session CSV
+        self._telemetry_batch.clear()
 
     def _telemetry_writer_loop(self) -> None:
         """Background worker thread draining the telemetry queue to disk without dropping rows on stop."""
@@ -582,13 +586,22 @@ class SessionLogger:
 
         # Drain any pending items in the queue directly into the shared batch under lock
         remaining: List[str] = []
+        saw_shutdown_sentinel = False
         while True:
             try:
                 item = self._telemetry_queue.get_nowait()
-                if item is not None:
+                if item is None:
+                    saw_shutdown_sentinel = True
+                else:
                     remaining.append(item)
             except queue.Empty:
                 break
+        if saw_shutdown_sentinel:
+            # Preserve concurrent close() shutdown sentinel so writer thread exits promptly
+            try:
+                self._telemetry_queue.put_nowait(None)
+            except queue.Full:
+                pass
 
         with self._lock:
             if remaining:

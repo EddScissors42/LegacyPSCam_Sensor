@@ -1133,19 +1133,29 @@ class DS4Controller:
         try:
             self._run_worker_poll_loop()
         finally:
+            unexpected_disconnect = False
             with self._lock:
-                # Close leaked handle if loop exited due to unexpected physical disconnect
-                if self._handle and not self._stop_event.is_set():
-                    try:
-                        _kernel32.CloseHandle(self._handle)
-                    except Exception:
-                        pass
-                    self._handle = None
+                # Close leaked handles if loop exited due to unexpected physical disconnect
+                if not self._stop_event.is_set():
+                    unexpected_disconnect = True
+                    for attr in ("_handle", "_read_event", "_write_event"):
+                        h = getattr(self, attr, None)
+                        if h:
+                            try:
+                                _kernel32.CloseHandle(h)
+                            except Exception:
+                                pass
+                            setattr(self, attr, None)
                 self.state.connected = False
                 self.state.is_usb = False
                 self.state.sample_rate_hz = 0.0
                 self.state.imu_frozen = False
                 self.is_usb = False
+            if unexpected_disconnect:
+                try:
+                    get_psmove_bridge().write_inactive()
+                except Exception:
+                    pass
 
     def _run_worker_poll_loop(self) -> None:
         buf_len = max(64, self._input_len)

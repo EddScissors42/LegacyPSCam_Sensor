@@ -309,10 +309,14 @@ class AsyncBridgeImageWorker:
         skip_bgra: bool = False,
     ) -> None:
         """Publishes the latest frame/mask pair for async IPC writing (overwrites stale unconsumed slot)."""
-        # Detach frame copy only when BGRA will actually be converted on CPU (skip copy if GPU aux already has fresh BGRA)
-        gpu_has_bgra = bool(self._gpu_aux_worker is not None and self._gpu_aux_worker.has_ready_bgra())
+        # Atomically claim GPU-precomputed BGRA at submit time (eliminates 85ms TOCTOU black-frame race);
+        # fall back to copying frame_bgr whenever no precomputed BGRA is ready right now.
+        precomp_bgra = None
+        if not skip_bgra and self._gpu_aux_worker is not None:
+            precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
+
         frame_payload = None
-        if frame_bgr is not None and not skip_bgra and not gpu_has_bgra:
+        if frame_bgr is not None and not skip_bgra and precomp_bgra is None:
             frame_payload = frame_bgr.copy()
         mask_payload = player_index_mask.copy() if player_index_mask is not None else None
 
@@ -321,7 +325,14 @@ class AsyncBridgeImageWorker:
                 return
             if self._pending is not None:
                 self.dropped_stale += 1
-            self._pending = (frame_payload, mask_payload, bool(tracked), int(tracked_mask), bool(skip_bgra))
+            self._pending = (
+                frame_payload,
+                precomp_bgra,
+                mask_payload,
+                bool(tracked),
+                int(tracked_mask),
+                bool(skip_bgra),
+            )
             self._cond.notify()
 
     def _loop(self) -> None:
@@ -337,11 +348,10 @@ class AsyncBridgeImageWorker:
             if job is None:
                 continue
 
-            frame_bgr, mask, tracked, tracked_mask, skip_bgra = job
+            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra = job
             t0 = time.perf_counter()
             try:
-                precomp_bgra = None
-                if not skip_bgra and self._gpu_aux_worker is not None:
+                if precomp_bgra is None and not skip_bgra and self._gpu_aux_worker is not None:
                     precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
                 if hasattr(self._bridge, "write_image_only"):

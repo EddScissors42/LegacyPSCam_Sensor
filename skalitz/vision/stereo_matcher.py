@@ -229,8 +229,10 @@ class StereoDepthEngine:
         self._bg_pending_job: Optional[tuple] = None
         self._bg_worker_thread: Optional[threading.Thread] = None
         self._bg_worker_completed: int = 0
-        # Clean un-occluded arm patch memory for dual-eye occluded arm rescue
-        self._arm_patch_cache: Dict[int, Tuple[np.ndarray, float]] = {}
+        self._sgbm_lock = threading.Lock()
+        self._supports_slot_index = True
+        # Clean un-occluded arm patch memory keyed by (slot_index, joint_id) for 2P-safe arm rescue
+        self._arm_patch_cache: Dict[Any, Tuple[np.ndarray, float]] = {}
 
     def _get_sgbm(self):
         if self._sgbm is None:
@@ -344,6 +346,7 @@ class StereoDepthEngine:
         patch_half_size: int = 6,
         vertical_tol_px: int = 4,
         primary_eye: str = "right",
+        slot_index: int = 0,
     ) -> Dict[int, Tuple[float, float, float, float]]:
         """
         Sub-Pixel Stereo Triangulator for MediaPipe Landmarks (Coarse 2D Epipolar Band + PyrLK Refinement).
@@ -545,7 +548,7 @@ class StereoDepthEngine:
                 and patch.shape == (p_sz * 2 + 1, p_sz * 2 + 1)
                 and float(patch.std()) >= 10.0
             ):
-                self._arm_patch_cache[j_id] = (patch.copy(), time.perf_counter())
+                self._arm_patch_cache[(int(slot_index), j_id)] = (patch.copy(), time.perf_counter())
 
         # Update dynamic epipolar vertical alignment offset (auto-calibrates lens tilt)
         if vertical_residuals:
@@ -587,6 +590,7 @@ class StereoDepthEngine:
         Runtime cost: ~2.5 ms on modern CPU, guaranteeing stable 60 FPS.
         """
         # Downscale to 320x200 for fast SGBM calculation
+        self.calibrator.update_resolution(rect_left.shape[1], rect_left.shape[0])
         inter_w, inter_h = 320, 200
         small_l = cv2.resize(rect_left, (inter_w, inter_h), interpolation=cv2.INTER_LINEAR)
         small_r = cv2.resize(rect_right, (inter_w, inter_h), interpolation=cv2.INTER_LINEAR)
@@ -594,8 +598,9 @@ class StereoDepthEngine:
         mono_l = small_l[:, :, 1] if small_l.ndim == 3 else small_l
         mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
-        # SGBM Disparity (scaled by 16 in OpenCV)
-        disp16 = self._get_sgbm().compute(mono_l, mono_r)
+        # SGBM Disparity (scaled by 16 in OpenCV) — serialized for thread safety
+        with self._sgbm_lock:
+            disp16 = self._get_sgbm().compute(mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         # Scale focal length to 320x200
@@ -644,6 +649,7 @@ class StereoDepthEngine:
         When align_to_right=True, projects coordinates into Right-Eye frame using Z-buffered disparity warping
         so closer foreground dancer pixels can never be overwritten by farther background clutter.
         """
+        self.calibrator.update_resolution(rect_left.shape[1], rect_left.shape[0])
         inter_w, inter_h = 320, 200
         small_l = cv2.resize(rect_left, (inter_w, inter_h), interpolation=cv2.INTER_LINEAR)
         small_r = cv2.resize(rect_right, (inter_w, inter_h), interpolation=cv2.INTER_LINEAR)
@@ -651,7 +657,8 @@ class StereoDepthEngine:
         mono_l = small_l[:, :, 1] if small_l.ndim == 3 else small_l
         mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
-        disp16 = self._get_sgbm().compute(mono_l, mono_r)
+        with self._sgbm_lock:
+            disp16 = self._get_sgbm().compute(mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
@@ -688,7 +695,8 @@ class StereoDepthEngine:
         align_to_right: bool,
     ) -> np.ndarray:
         """Computes a shared 160x100 metric depth map (meters, 0.0 = invalid) with Z-buffered alignment."""
-        disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
+        with self._sgbm_lock:
+            disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
         valid_disp = disp > 1.0
         if align_to_right:
@@ -771,6 +779,7 @@ class StereoDepthEngine:
             or (tick % step == 0)
         )
         if need_refresh:
+            self.calibrator.update_resolution(rect_left.shape[1], rect_left.shape[0])
             inter_w, inter_h = 160, 100
             small_l = cv2.resize(rect_left, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
             small_r = cv2.resize(rect_right, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
@@ -825,6 +834,7 @@ class StereoDepthEngine:
         z_window_m: float = 0.45,
         patch_half_size: int = 6,
         vertical_tol_px: int = 5,
+        slot_index: int = 0,
     ) -> Dict[int, Tuple[float, float, float, float]]:
         """
         Dual-Eye Occluded Arm Rescue (< 0.35 ms, runs ONLY when an elbow/wrist visibility dips in primary eye):
@@ -884,7 +894,9 @@ class StereoDepthEngine:
             # Prefer the last clean, un-occluded arm template from cache (avoids matching torso pixels
             # when the arm is already occluded behind the torso in the primary eye)
             using_cached_template = False
-            cached_entry = self._arm_patch_cache.get(j_id)
+            cached_entry = self._arm_patch_cache.get((int(slot_index), j_id))
+            if cached_entry is None and int(slot_index) == 0:
+                cached_entry = self._arm_patch_cache.get(j_id)
             if (
                 cached_entry is not None
                 and (now_perf - cached_entry[1]) <= 0.65

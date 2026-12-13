@@ -905,8 +905,13 @@ class PlayerSlotState:
                         if j_id in joints_2d_all
                     }
                     if joints_2d_wrists:
+                        slot_kw = {"slot_index": self.slot_index} if getattr(stereo_engine, "_supports_slot_index", False) else {}
                         stereo_depths = stereo_engine.triangulate_sparse_joints(
-                            rect_left_frame, rect_right_frame, joints_2d_wrists, primary_eye=primary_eye
+                            rect_left_frame,
+                            rect_right_frame,
+                            joints_2d_wrists,
+                            primary_eye=primary_eye,
+                            **slot_kw,
                         )
                 except Exception:
                     stereo_depths = None
@@ -927,8 +932,13 @@ class PlayerSlotState:
                         for j_id in self._STEREO_TORSO_JOINTS
                         if j_id in joints_2d_all
                     }
+                    slot_kw = {"slot_index": self.slot_index} if getattr(stereo_engine, "_supports_slot_index", False) else {}
                     stereo_depths = stereo_engine.triangulate_sparse_joints(
-                        rect_left_frame, rect_right_frame, joints_2d_torso, primary_eye=primary_eye
+                        rect_left_frame,
+                        rect_right_frame,
+                        joints_2d_torso,
+                        primary_eye=primary_eye,
+                        **slot_kw,
                     )
 
                     # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
@@ -955,6 +965,7 @@ class PlayerSlotState:
                                 stereo_depths or {},
                                 parent_z_m=est_player_z,
                                 primary_eye=primary_eye,
+                                **slot_kw,
                             )
                             if rescued_arms:
                                 if stereo_depths is None:

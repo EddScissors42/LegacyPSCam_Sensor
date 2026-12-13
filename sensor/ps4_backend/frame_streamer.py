@@ -133,6 +133,9 @@ class PS4CameraBackend:
         self._right_yuy2: Optional[np.ndarray] = None
         self._selected_bgr: Optional[np.ndarray] = None
         self._demuxed_seq: int = 0
+        self._demuxed_pts: int = 0
+        self._demuxed_ts_ms: int = 0
+        self._demuxed_perf: float = 0.0
         self._bgr_seq: int = 0
         self._bgr_eye: str = self.eye
         self._frame_seq: int = 0
@@ -254,6 +257,9 @@ class PS4CameraBackend:
                 return self._left_yuy2 is not None and self._right_yuy2 is not None
             self._slot_readers[slot_idx] += 1
             raw_buf = self._raw_slots[slot_idx]
+            frame_pts = self._hardware_pts
+            frame_ts_ms = self._timestamp_ms
+            frame_perf = self._last_frame_perf
 
         try:
             left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(raw_buf, geom)
@@ -266,6 +272,9 @@ class PS4CameraBackend:
                 self._left_yuy2 = left_yuy2
                 self._right_yuy2 = right_yuy2
                 self._demuxed_seq = seq
+                self._demuxed_pts = frame_pts
+                self._demuxed_ts_ms = frame_ts_ms
+                self._demuxed_perf = frame_perf
         return True
 
     def read_frame(self, only_new: bool = False) -> Optional[np.ndarray]:
@@ -291,7 +300,7 @@ class PS4CameraBackend:
                 and self._bgr_eye == active_eye
                 and self._selected_bgr is not None
             ):
-                self._last_consumed_seq = self._frame_seq
+                self._last_consumed_seq = dseq
                 return self._selected_bgr
             left_yuy2 = self._left_yuy2
             right_yuy2 = self._right_yuy2
@@ -305,7 +314,7 @@ class PS4CameraBackend:
                 self._selected_bgr = selected_bgr
                 self._bgr_seq = dseq
                 self._bgr_eye = active_eye
-            self._last_consumed_seq = self._frame_seq
+            self._last_consumed_seq = dseq
             return selected_bgr
 
     def wait_for_new_frame(self, timeout: float = 0.015) -> bool:
@@ -345,8 +354,8 @@ class PS4CameraBackend:
             right_yuy2 = self._right_yuy2
             if left_yuy2 is None or right_yuy2 is None:
                 return None
-            pts = self._hardware_pts
-            cap_perf = self._last_frame_perf
+            pts = self._demuxed_pts
+            cap_perf = self._demuxed_perf
             if active_eye == EYE_LEFT:
                 secondary_mono = np.ascontiguousarray(right_yuy2[:, :, 0])
             elif active_eye == EYE_RIGHT:
@@ -359,7 +368,7 @@ class PS4CameraBackend:
                 else None
             )
             if cached_bgr is not None:
-                self._last_consumed_seq = self._frame_seq
+                self._last_consumed_seq = dseq
                 return cached_bgr, secondary_mono, pts, dseq, cap_perf
 
         selected_bgr = self._compose_selected_bgr_unlocked(left_yuy2, right_yuy2, active_eye)
@@ -369,7 +378,7 @@ class PS4CameraBackend:
                 self._selected_bgr = selected_bgr
                 self._bgr_seq = dseq
                 self._bgr_eye = active_eye
-            self._last_consumed_seq = self._frame_seq
+            self._last_consumed_seq = dseq
             return selected_bgr, secondary_mono, pts, dseq, cap_perf
 
     def read_left_mono(self) -> Optional[np.ndarray]:
@@ -448,18 +457,19 @@ class PS4CameraBackend:
         with self.lock:
             if self._left_yuy2 is None or self._right_yuy2 is None:
                 return None
-            self._last_consumed_seq = self._frame_seq
+            dseq = self._demuxed_seq
+            self._last_consumed_seq = dseq
             left_copy = self._left_yuy2.copy()
             right_copy = self._right_yuy2.copy()
             active_eye = self.eye
             cached_bgr = (
                 self._selected_bgr
-                if (self._bgr_seq == self._demuxed_seq and self._bgr_eye == active_eye)
+                if (self._bgr_seq == dseq and self._bgr_eye == active_eye)
                 else None
             )
-            pts = self._hardware_pts
-            ts_ms = self._timestamp_ms
-            seq = self._frame_seq
+            pts = self._demuxed_pts
+            ts_ms = self._demuxed_ts_ms
+            seq = dseq
 
         if active_eye == EYE_RIGHT and cached_bgr is not None:
             right_bgr = cached_bgr
