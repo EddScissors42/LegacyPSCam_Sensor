@@ -71,12 +71,26 @@ _NATIVE_ACTION_BUTTON_MASKS: Dict[str, int] = {
 _VALID_NAV_ACTIONS = _FLICK_DIRECTIONS | frozenset(_NATIVE_ACTION_BUTTON_MASKS.keys())
 
 # Empirically calibrated 1-step synthetic PS Move ZCM2 Hold-T + Flick parameters
-_FLICK_PRE_HOLD_S = 0.015
-_FLICK_SWEEP_S = 0.070
+# Uses high-precision timing so Windows' 15.6 ms sleep quantum never stretches latency.
+_FLICK_PRE_HOLD_S = 0.010
+_FLICK_SWEEP_S = 0.048
 _FLICK_ANGLE_RAD = 0.48
-_FLICK_POST_IDLE_S = 0.035
-_ACTION_TAP_HOLD_S = 0.110
-_ACTION_TAP_IDLE_S = 0.025
+_FLICK_POST_IDLE_S = 0.020
+_ACTION_TAP_HOLD_S = 0.090
+_ACTION_TAP_IDLE_S = 0.020
+
+
+def _precise_wait(seconds: float) -> None:
+    """Short high-precision wait avoiding Windows 15.6 ms timer quantization during flicks."""
+    target = time.perf_counter() + float(seconds)
+    while True:
+        rem = target - time.perf_counter()
+        if rem <= 0.0:
+            return
+        if rem > 0.016:
+            time.sleep(0.001)
+        else:
+            time.sleep(0)
 
 _FALLBACK_PHONE_CTRL_HTML = (
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -365,7 +379,7 @@ class PhoneControllerServer:
         self._ws_send_lock = threading.Lock()
         self._conn_sem = threading.Semaphore(8)
         self._auth_fail_log: Dict[str, List[float]] = {}
-        self._macro_queue: Deque[str] = deque(maxlen=4)
+        self._macro_queue: Deque[str] = deque(maxlen=6)
         self._macro_event = threading.Event()
         self._macro_active: bool = False
 
@@ -582,7 +596,7 @@ class PhoneControllerServer:
             self._macro_active = True
         try:
             if action in _FLICK_DIRECTIONS:
-                # Phase 1: Press T still in upright neutral pose (15 ms)
+                # Phase 1: Press T still in upright neutral pose (10 ms = 1 HID report to latch reference)
                 neutral_acc = (0, int(round(PSMOVE_ACCEL_COUNTS_PER_G)), 0)
                 t_end = time.perf_counter() + _FLICK_PRE_HOLD_S
                 while self._psmove_streaming and time.perf_counter() < t_end:
@@ -594,9 +608,9 @@ class PhoneControllerServer:
                         trigger_analog=255,
                         battery_code=batt_code,
                     )
-                    time.sleep(0.008)
+                    _precise_wait(0.004)
 
-                # Phase 2: Clean 70 ms half-sine flick (accel + gyro consistent) with T held
+                # Phase 2: Fast 48 ms half-sine flick (accel + gyro consistent) with T held
                 t0 = time.perf_counter()
                 while self._psmove_streaming:
                     el = time.perf_counter() - t0
@@ -614,7 +628,7 @@ class PhoneControllerServer:
                         trigger_analog=255,
                         battery_code=batt_code,
                     )
-                    time.sleep(0.008)
+                    _precise_wait(0.004)
 
                 # Phase 3: Instant T release + brief neutral rest so queued swipes never merge
                 t_end = time.perf_counter() + _FLICK_POST_IDLE_S
@@ -627,7 +641,7 @@ class PhoneControllerServer:
                         trigger_analog=0,
                         battery_code=batt_code,
                     )
-                    time.sleep(0.008)
+                    _precise_wait(0.004)
                 return
 
             btn_bit = _NATIVE_ACTION_BUTTON_MASKS.get(action, 0)
@@ -651,7 +665,7 @@ class PhoneControllerServer:
                         trigger_analog=trig,
                         battery_code=batt_code,
                     )
-                    time.sleep(0.01)
+                    _precise_wait(0.006)
 
                 t_end = time.perf_counter() + _ACTION_TAP_IDLE_S
                 while self._psmove_streaming and time.perf_counter() < t_end:
@@ -672,7 +686,7 @@ class PhoneControllerServer:
                         trigger_analog=trig,
                         battery_code=batt_code,
                     )
-                    time.sleep(0.01)
+                    _precise_wait(0.006)
         finally:
             with self._lock:
                 self._macro_active = False
@@ -747,9 +761,24 @@ class PhoneControllerServer:
                             shm.write_inactive()
 
                     fb = shm.read_feedback()
-                    raw_rgb = (int(fb.get("led_r", 0)), int(fb.get("led_g", 0)), int(fb.get("led_b", 0)))
+                    led_rgb = fb.get("led_rgb")
+                    if isinstance(led_rgb, (tuple, list)) and len(led_rgb) == 3:
+                        raw_rgb = (int(led_rgb[0]), int(led_rgb[1]), int(led_rgb[2]))
+                    else:
+                        raw_rgb = (
+                            int(fb.get("led_r", 0)),
+                            int(fb.get("led_g", 0)),
+                            int(fb.get("led_b", 0)),
+                        )
                     rumble = int(fb.get("rumble", 0))
-                    in_song, beat_hit, player_rgb = self._beat_detector.update(raw_rgb, now)
+                    if fb.get("game_connected", False):
+                        in_song, beat_hit, player_rgb = self._beat_detector.update(raw_rgb, now)
+                    else:
+                        if self._beat_detector.in_song:
+                            self._beat_detector.reset()
+                        in_song = False
+                        beat_hit = False
+                        player_rgb = self._beat_detector.player_rgb
                     with self._lock:
                         self.in_song = in_song
                         self._last_feedback_rgb = player_rgb
@@ -779,7 +808,7 @@ class PhoneControllerServer:
                             })
             except Exception:
                 pass
-            time.sleep(0.02)
+            time.sleep(0.012)
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -1395,7 +1424,7 @@ class PhoneControllerServer:
                 return
             now_key = time.perf_counter()
             with self._lock:
-                if (now_key - self._last_nav_key_ts) < 0.04:
+                if (now_key - self._last_nav_key_ts) < 0.022:
                     return
                 self._last_nav_key_ts = now_key
             self._enqueue_psmove_action(act_name)

@@ -153,29 +153,6 @@
   .conn-pill.warn { color: var(--warn-fg); border-color: var(--warn-bd); background: var(--warn-bg); }
   .conn-pill.err { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); }
 
-  .pair-chip {
-    padding: 5px 11px;
-    border-radius: 999px;
-    border: 1px solid var(--ps-blue-border);
-    background: var(--ps-blue-tint);
-    color: var(--ps-blue);
-    font-size: 11px;
-    font-weight: 700;
-    cursor: pointer;
-    flex-shrink: 0;
-    transition: transform 0.06s ease, background-color 0.08s ease, opacity 0.2s ease;
-  }
-  .pair-chip.btn-pressed {
-    transform: scale(0.95);
-    background: var(--ps-blue);
-    color: #FFFFFF;
-    border-color: var(--ps-blue);
-  }
-  body.dance-locked .pair-chip {
-    opacity: 0;
-    pointer-events: none;
-  }
-
   /* Non-blocking Inline Motion Permission Banner (iOS Safari only, auto-hides once granted) */
   .sensor-banner {
     display: none;
@@ -504,7 +481,6 @@
       <div class="brand-sub">Phone Controller</div>
     </div>
     <div class="top-actions">
-      <button class="pair-chip" data-btn="r1">Pair Move</button>
       <div class="conn-pill warn" id="connPill">Connecting...</div>
     </div>
   </div>
@@ -540,9 +516,9 @@
   </div>
 
   <div class="action-dock" role="group" aria-label="PS Move Action Buttons">
-    <button class="act-btn btn-back" data-nav="back" aria-label="Back">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle></svg>
-      <span class="act-label">Back</span>
+    <button class="act-btn btn-start" data-nav="start" id="btnStart" aria-label="Start / Pause">
+      <svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"></rect><rect x="14" y="4.5" width="4" height="15" rx="1.2"></rect></svg>
+      <span class="act-label" id="startLabel">Start</span>
     </button>
     <button class="act-btn btn-filters" data-nav="filters" aria-label="Filters">
       <svg viewBox="0 0 24 24"><polygon points="12 4.5 20.5 19 3.5 19"></polygon></svg>
@@ -552,9 +528,9 @@
       <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>
       <span class="act-label">Friends</span>
     </button>
-    <button class="act-btn btn-start" data-nav="start" id="btnStart" aria-label="Start / Pause">
-      <svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"></rect><rect x="14" y="4.5" width="4" height="15" rx="1.2"></rect></svg>
-      <span class="act-label" id="startLabel">Start</span>
+    <button class="act-btn btn-back" data-nav="back" aria-label="Back">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle></svg>
+      <span class="act-label">Back</span>
     </button>
   </div>
 </div>
@@ -606,7 +582,7 @@
     right: document.getElementById("chevRight"),
   };
 
-  const buttons = { r1: false };
+  const buttons = {};
   let ws = null;
   let wsGen = 0;
   let reconnectTimer = null;
@@ -882,10 +858,10 @@
   let padAnchorY = 0;
   let padStartT = 0;
   let padSwiped = false;
-  const SWIPE_FIRST_PX = 30;
-  const SWIPE_STEP_PX = 44;
-  const TAP_MAX_MOVE_PX = 14;
-  const TAP_MAX_MS = 340;
+  const SWIPE_FIRST_PX = 16;
+  const SWIPE_STEP_PX = 34;
+  const TAP_MAX_MOVE_PX = 12;
+  const TAP_MAX_MS = 320;
 
   function flashEl(el, ms) {
     if (!el) return;
@@ -953,35 +929,7 @@
   touchPad.addEventListener("pointercancel", (ev) => finishTouchPad(ev, true));
   touchPad.addEventListener("lostpointercapture", (ev) => finishTouchPad(ev, true));
 
-  // Direct PS Move HID button binding (Pair Move = r1)
-  document.querySelectorAll("[data-btn]").forEach((el) => {
-    const key = el.getAttribute("data-btn");
-    const press = (ev) => {
-      ev.preventDefault();
-      if (inSong) return;
-      try { el.setPointerCapture(ev.pointerId); } catch (_) {}
-      if (!buttons[key]) {
-        buttons[key] = true;
-        el.classList.add("btn-pressed");
-        tapHaptic(14);
-        wsSend({ t: "btn", b: buttons });
-      }
-    };
-    const release = (ev) => {
-      ev.preventDefault();
-      if (buttons[key]) {
-        buttons[key] = false;
-        el.classList.remove("btn-pressed");
-        wsSend({ t: "btn", b: buttons });
-      }
-    };
-    el.addEventListener("pointerdown", press);
-    el.addEventListener("pointerup", release);
-    el.addEventListener("pointercancel", release);
-    el.addEventListener("lostpointercapture", release);
-  });
-
-  // Native PS Move Action Dock Buttons (Back=Circle, Filters=Triangle, Friends=Square, Start=Start)
+  // Native PS Move Action Dock Buttons (Start=Start, Filters=Triangle, Friends=Square, Back=Circle)
   document.querySelectorAll("[data-nav]").forEach((el) => {
     const act = el.getAttribute("data-nav");
     const press = (ev) => {

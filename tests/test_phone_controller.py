@@ -102,13 +102,38 @@ class TestPhoneController(unittest.TestCase):
         in_song, _, _ = det.update((63, 45, 0), 6.40)
         self.assertFalse(in_song)
 
-        # 3. Verify PhoneControllerServer executes pure PS Move actions with ZERO Win32 keyboard calls
+        # 3. Verify real PSMoveSharedMemory.read_feedback() led_rgb tuple triggers Auto Dance Lock
+        import time
         srv = PhoneControllerServer(port=0)
         srv.set_dark_mode(True)
         self.assertTrue(srv.dark_mode)
 
         shm = PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_NavTest_{os.getpid()}")
         try:
+            srv.running = True
+            srv.is_client_connected = True
+            sent_cmds = []
+            with patch.object(srv, "send_command", side_effect=lambda payload: sent_cmds.append(payload) or True):
+                srv.start_psmove_streaming(shm=shm)
+                shm.write_feedback_for_test(True, (63, 45, 0), fb_seq=2, output_reports=1)
+                time.sleep(0.06)
+                self.assertEqual(srv._last_feedback_rgb, (255, 182, 0))
+                self.assertFalse(srv.in_song)
+                # Simulate 2 consecutive BPM beat flashes (100% -> 10% -> 100%)
+                shm.write_feedback_for_test(True, (255, 180, 0), fb_seq=4, output_reports=2)
+                time.sleep(0.08)
+                shm.write_feedback_for_test(True, (25, 18, 0), fb_seq=6, output_reports=3)
+                time.sleep(0.22)
+                shm.write_feedback_for_test(True, (255, 180, 0), fb_seq=8, output_reports=4)
+                time.sleep(0.08)
+                self.assertTrue(srv.in_song, "BPM LED flashes via read_feedback()['led_rgb'] must trigger Auto Dance Lock")
+                self.assertTrue(
+                    any(c.get("cmd") == "song_state" and c.get("in_song") is True for c in sent_cmds),
+                    f"Expected song_state=True command, got: {sent_cmds}",
+                )
+                srv.stop_psmove_streaming()
+
+            # 4. Verify PhoneControllerServer executes pure PS Move actions with ZERO Win32 keyboard calls
             srv._psmove_shm = shm
             srv._psmove_streaming = True
 
@@ -152,11 +177,17 @@ class TestPhoneController(unittest.TestCase):
                 self.assertFalse(srv._enqueue_psmove_action("escape"))
                 self.assertFalse(srv._enqueue_psmove_action("__evil__"))
         finally:
+            srv.running = False
             srv._psmove_streaming = False
+            srv._macro_event.set()
+            if srv._feedback_thread is not None and srv._feedback_thread.is_alive():
+                srv._feedback_thread.join(timeout=1.0)
+            if srv._macro_thread is not None and srv._macro_thread.is_alive():
+                srv._macro_thread.join(timeout=1.0)
             shm.close()
 
-        # 4. Redesigned WebApp assertions: player-colored ready pill, no sphere orb, no center Enter badge,
-        # auto dance lock with sole Start/Pause button, initial fading hint, zoom lock, setPointerCapture
+        # 5. Redesigned WebApp assertions: player-colored ready pill, no sphere orb, no Pair Move,
+        # no center Enter badge, Back on the far right, auto dance lock, fading hint, zoom lock
         html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
         html = html_path.read_text(encoding="utf-8")
         for needle in (
@@ -167,19 +198,22 @@ class TestPhoneController(unittest.TestCase):
             "gesturestart",
             't: "nav"',
             'k: "select"',
-            'data-nav="back"',
+            'data-nav="start"',
             'data-nav="filters"',
             'data-nav="friends"',
-            'data-nav="start"',
+            'data-nav="back"',
             "setSongLocked",
-            "Pair Move",
             "setPointerCapture",
             "applyTheme",
         ):
             self.assertIn(needle, html)
+        # Back button must be positioned on the far right of the action dock
+        self.assertGreater(html.index('data-nav="back"'), html.index('data-nav="friends"'))
+        self.assertGreater(html.index('data-nav="friends"'), html.index('data-nav="start"'))
         for forbidden in (
             "pointerleave",
             "HOLD T",
+            "Pair Move",
             "hero-sphere",
             "lock-orb",
             "enter-badge",
