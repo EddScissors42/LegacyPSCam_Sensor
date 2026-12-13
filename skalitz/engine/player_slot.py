@@ -14,13 +14,34 @@ import cv2
 import numpy as np
 
 from skalitz.logging_bridge import log_throttled
+from skalitz.kinematics.landmarks import (
+    NOSE,
+    LEFT_EAR,
+    RIGHT_EAR,
+    LEFT_SHOULDER,
+    RIGHT_SHOULDER,
+    LEFT_ELBOW,
+    RIGHT_ELBOW,
+    LEFT_WRIST,
+    RIGHT_WRIST,
+    LEFT_PINKY,
+    RIGHT_PINKY,
+    LEFT_INDEX,
+    RIGHT_INDEX,
+    LEFT_THUMB,
+    RIGHT_THUMB,
+    LEFT_HIP,
+    RIGHT_HIP,
+    LEFT_KNEE,
+    RIGHT_KNEE,
+    LEFT_ANKLE,
+    RIGHT_ANKLE,
+    LEFT_FOOT_INDEX,
+    RIGHT_FOOT_INDEX,
+    avg,
+    lerp,
+)
 from skalitz.kinematics.pose_filters import (
-    NOSE, LEFT_EAR, RIGHT_EAR,
-    LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW,
-    LEFT_WRIST, RIGHT_WRIST, LEFT_PINKY, RIGHT_PINKY, LEFT_INDEX, RIGHT_INDEX,
-    LEFT_HIP, RIGHT_HIP, LEFT_KNEE, RIGHT_KNEE,
-    LEFT_ANKLE, RIGHT_ANKLE, LEFT_FOOT_INDEX, RIGHT_FOOT_INDEX,
-    avg, lerp,
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
@@ -42,10 +63,6 @@ from skalitz.vision.player_reid import (
     LongTermIdentityProfile,
     MultiPlayerAssociator,
 )
-
-# MediaPipe Pose thumb landmark indices (used for Kinect v2 / Durango 25-joint extraction & palm centroid)
-LEFT_THUMB = 21
-RIGHT_THUMB = 22
 
 # Kinect v2 (Durango) 25-joint parent hierarchy for canonical bone-aligned JointOrientations
 _DURANGO_BONE_PARENTS = {

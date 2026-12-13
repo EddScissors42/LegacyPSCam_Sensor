@@ -1097,38 +1097,13 @@ class LegacySensorQtGUI(
             self.timer_periodic.stop()
         if hasattr(self, "timer_device_readout") and self.timer_device_readout is not None:
             self.timer_device_readout.stop()
-        try:
-            from sensor.phone_controller import _GLOBAL_PHONE_CTRL_SERVER
-            if _GLOBAL_PHONE_CTRL_SERVER is not None and _GLOBAL_PHONE_CTRL_SERVER.running:
-                _GLOBAL_PHONE_CTRL_SERVER.stop()
-        except Exception:
-            pass
         self.controller.cleanup()
         event.accept()
 
 
 def main():
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LegacyPSCam")
-        except Exception:
-            pass
-    app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("LegacyPSCam")
-    app.setApplicationDisplayName("LegacyPSCam")
-    win_icon = ICON_APP_ICO_PATH if (ICON_APP_ICO_PATH and ICON_APP_ICO_PATH.exists()) else ICON_PSCAMERA_PATH
-    if win_icon and win_icon.exists():
-        app.setWindowIcon(QIcon(str(win_icon)))
-    window = LegacySensorQtGUI()
-    window.show()
-    try:
-        import pyi_splash  # type: ignore[import-not-found]
-        if pyi_splash.is_alive():
-            pyi_splash.close()
-    except Exception:
-        pass
-    sys.exit(app.exec())
+    from ui import launch_app
+    sys.exit(launch_app())
 
 
 if __name__ == "__main__":

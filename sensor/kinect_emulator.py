@@ -77,17 +77,6 @@ class _PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
-# Ordinals mapped by Legacy.exe for Kinect10.dll:
-# Ordinal 16: NuiShutdown
-# Ordinal 5:  NuiGetSensorCount
-# Ordinal 6:  NuiCreateSensorByIndex
-# Ordinal 21: NuiCreateSensorById
-# Ordinal 22: NuiSetDeviceStatusCallback
-# Ordinal 9:  NuiImageGetColorPixelCoordinatesFromDepthPixel
-# Ordinal 17: NuiSkeletonGetNextFrame
-# Ordinal 26: NuiSkeletonSetTrackedSkeletons
-KINECT_ORDINALS_ORDER = [16, 5, 6, 21, 22, 9, 17, 26]
-
 TARGET_PROCESS_NAMES = [
     "legacy.exe",
     "legacy lab.exe",
@@ -1340,8 +1329,11 @@ class KinectEmulatorDaemon:
         )
         return False
 
-    def _read_remote_pe32_header(self, h_proc, mod_base: int) -> Optional[bytes]:
-        """Reads and validates a 32-bit remote PE module's DOS + NT headers (returns 256-byte NT header)."""
+    # =========================================================================
+    # Unified PE32 / PE32+ Remote Introspection & Delay-Import Helpers
+    # =========================================================================
+    def _read_remote_pe_header(self, h_proc, mod_base: int, is_64bit: bool = False) -> Optional[bytes]:
+        """Reads and validates a 32-bit (PE32) or 64-bit (PE32+) remote module's DOS + NT headers."""
         dos_hdr = ctypes.create_string_buffer(64)
         if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base), dos_hdr, 64, None):
             return None
@@ -1351,13 +1343,15 @@ class KinectEmulatorDaemon:
         if e_lfanew == 0 or e_lfanew > 0x100000:
             return None
 
-        nt_hdr = ctypes.create_string_buffer(256)
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + e_lfanew), nt_hdr, 256, None):
+        nt_size = 264 if is_64bit else 256
+        nt_hdr = ctypes.create_string_buffer(nt_size)
+        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + e_lfanew), nt_hdr, nt_size, None):
             return None
         if nt_hdr.raw[:4] != b"PE\x00\x00":
             return None
         opt_magic = int.from_bytes(nt_hdr.raw[0x18:0x1A], "little")
-        if opt_magic != PE32_MAGIC:
+        expected_magic = PE32_PLUS_MAGIC if is_64bit else PE32_MAGIC
+        if opt_magic != expected_magic:
             return None
         return nt_hdr.raw
 
@@ -1368,7 +1362,7 @@ class KinectEmulatorDaemon:
         """
         if rva <= 0 or byte_len <= 0:
             return False
-        nt_raw = self._read_remote_pe32_header(h_proc, exe_base)
+        nt_raw = self._read_remote_pe_header(h_proc, exe_base, is_64bit=False)
         if nt_raw is None:
             return False
         size_of_image = int.from_bytes(nt_raw[0x50:0x54], "little")
@@ -1377,13 +1371,16 @@ class KinectEmulatorDaemon:
         probe = ctypes.create_string_buffer(byte_len)
         return bool(self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + rva), probe, byte_len, None))
 
-    def _find_remote_export(self, h_proc, mod_base: int, func_name: bytes) -> Optional[int]:
-        """Reads a 32-bit remote PE module's export directory to find an exported function address."""
-        nt_raw = self._read_remote_pe32_header(h_proc, mod_base)
+    def _find_remote_export_arch(
+        self, h_proc, mod_base: int, func_name: bytes, is_64bit: bool = False
+    ) -> Optional[int]:
+        """Reads a PE32/PE32+ remote module's export directory to find an exported function address."""
+        nt_raw = self._read_remote_pe_header(h_proc, mod_base, is_64bit=is_64bit)
         if nt_raw is None:
             return None
 
-        exp_dir_rva = int.from_bytes(nt_raw[0x78:0x7C], "little")
+        exp_off = 0x88 if is_64bit else 0x78
+        exp_dir_rva = int.from_bytes(nt_raw[exp_off:exp_off + 4], "little")
         if not exp_dir_rva:
             return None
 
@@ -1424,15 +1421,18 @@ class KinectEmulatorDaemon:
 
         return None
 
-    def _get_dll_exports(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
-        """Maps ordinal -> VA and export_name -> VA for 32-bit Legacy20.dll proxy."""
+    def _get_dll_exports_arch(
+        self, h_proc, mod_base: int, is_64bit: bool = False
+    ) -> Tuple[Dict[int, int], Dict[bytes, int]]:
+        """Maps ordinal -> VA and export_name -> VA for a PE32 or PE32+ proxy DLL."""
         by_ord: Dict[int, int] = {}
         by_name: Dict[bytes, int] = {}
-        nt_raw = self._read_remote_pe32_header(h_proc, mod_base)
+        nt_raw = self._read_remote_pe_header(h_proc, mod_base, is_64bit=is_64bit)
         if nt_raw is None:
             return by_ord, by_name
 
-        exp_dir_rva = int.from_bytes(nt_raw[0x78:0x7C], "little")
+        exp_off = 0x88 if is_64bit else 0x78
+        exp_dir_rva = int.from_bytes(nt_raw[exp_off:exp_off + 4], "little")
         if not exp_dir_rva:
             return by_ord, by_name
 
@@ -1476,18 +1476,16 @@ class KinectEmulatorDaemon:
 
         return by_ord, by_name
 
-    def _get_dll_exports_by_ordinal(self, h_proc, mod_base: int) -> Dict[int, int]:
-        """Maps ordinal -> remote virtual address for 32-bit Legacy20.dll proxy."""
-        by_ord, _ = self._get_dll_exports(h_proc, mod_base)
-        return by_ord
-
-    def _find_kinect_iat_descriptor(self, h_proc, exe_base: int) -> Tuple[Optional[int], Optional[int]]:
-        """Finds (OriginalFirstThunk, FirstThunk) RVAs for Kinect20.dll in 32-bit PE32 executable."""
-        nt_raw = self._read_remote_pe32_header(h_proc, exe_base)
+    def _find_kinect_iat_descriptor_arch(
+        self, h_proc, exe_base: int, is_64bit: bool = False
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """Finds (OriginalFirstThunk, FirstThunk) RVAs for Kinect20.dll in a PE32 or PE32+ executable."""
+        nt_raw = self._read_remote_pe_header(h_proc, exe_base, is_64bit=is_64bit)
         if nt_raw is None:
             return None, None
 
-        imp_dir_rva = int.from_bytes(nt_raw[0x80:0x84], "little")
+        imp_off = 0x90 if is_64bit else 0x80
+        imp_dir_rva = int.from_bytes(nt_raw[imp_off:imp_off + 4], "little")
         if not imp_dir_rva:
             return None, None
 
@@ -1515,16 +1513,17 @@ class KinectEmulatorDaemon:
 
         return None, None
 
-    def _find_kinect_delay_iat_descriptor(
-        self, h_proc, exe_base: int
+    def _find_kinect_delay_iat_descriptor_arch(
+        self, h_proc, exe_base: int, is_64bit: bool = False
     ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
-        """Finds Delay Import Table (rvaINT, rvaIAT, rvaHmod) for Kinect20.dll in 32-bit PE32 executable."""
-        nt_raw = self._read_remote_pe32_header(h_proc, exe_base)
+        """Finds Delay Import Table (rvaINT, rvaIAT, rvaHmod) for Kinect20.dll in a PE32 or PE32+ executable."""
+        nt_raw = self._read_remote_pe_header(h_proc, exe_base, is_64bit=is_64bit)
         if nt_raw is None:
             return None, None, None
 
-        # PE32 OptionalHeader starts at +0x18; DataDirectory[13] (Delay Import) is at +0x18 + 0x60 + 13*8 = +0xE0
-        delay_dir_rva = int.from_bytes(nt_raw[0xE0:0xE4], "little")
+        # DataDirectory[13] (Delay Import): NT +0xF0 for PE32+, NT +0xE0 for PE32
+        delay_off = 0xF0 if is_64bit else 0xE0
+        delay_dir_rva = int.from_bytes(nt_raw[delay_off:delay_off + 4], "little")
         if not delay_dir_rva:
             return None, None, None
 
@@ -1543,13 +1542,17 @@ class KinectEmulatorDaemon:
             iat_rva = int.from_bytes(desc_buf.raw[0x0C:0x10], "little")
             int_rva = int.from_bytes(desc_buf.raw[0x10:0x14], "little")
 
-            if (attrs & 1) == 0 and name_rva >= exe_base:
-                name_rva -= exe_base
-                hmod_rva = (hmod_rva - exe_base) if hmod_rva >= exe_base else hmod_rva
-                iat_rva = (iat_rva - exe_base) if iat_rva >= exe_base else iat_rva
-                int_rva = (int_rva - exe_base) if int_rva >= exe_base else int_rva
+            if is_64bit:
+                valid = bool((attrs & 1) and name_rva and iat_rva)
+            else:
+                if (attrs & 1) == 0 and name_rva >= exe_base:
+                    name_rva -= exe_base
+                    hmod_rva = (hmod_rva - exe_base) if hmod_rva >= exe_base else hmod_rva
+                    iat_rva = (iat_rva - exe_base) if iat_rva >= exe_base else iat_rva
+                    int_rva = (int_rva - exe_base) if int_rva >= exe_base else int_rva
+                valid = bool(name_rva)
 
-            if name_rva:
+            if valid:
                 name_buf = ctypes.create_string_buffer(32)
                 if self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva), name_buf, 32, None):
                     dll_name = name_buf.value.lower()
@@ -1560,10 +1563,81 @@ class KinectEmulatorDaemon:
 
         return None, None, None
 
-    def _find_kinect_iat_rva(self, h_proc, exe_base: int) -> Optional[int]:
-        """Finds FirstThunk RVA for Kinect20.dll in 32-bit game executable import directory."""
-        _, first_thunk = self._find_kinect_iat_descriptor(h_proc, exe_base)
-        return first_thunk
+    def _resolve_iat_via_ilt_arch(
+        self,
+        h_proc,
+        exe_base: int,
+        ilt_rva: int,
+        exports_by_ord: Dict[int, int],
+        exports_by_name: Dict[bytes, int],
+        is_64bit: bool = False,
+    ) -> List[int]:
+        """Walks a PE32 (4-byte) or PE32+ (8-byte) Import Lookup Table to resolve Kinect20 imports."""
+        resolved: List[int] = []
+        entry_size = 8 if is_64bit else 4
+        entry_buf = ctypes.c_uint64(0) if is_64bit else ctypes.c_uint32(0)
+        ord_mask = 0x8000000000000000 if is_64bit else 0x80000000
+        name_buf = ctypes.create_string_buffer(128)
+        for idx in range(64):
+            if not self._k32.ReadProcessMemory(
+                h_proc,
+                ctypes.c_void_p(exe_base + ilt_rva + idx * entry_size),
+                ctypes.byref(entry_buf),
+                entry_size,
+                None,
+            ):
+                return []
+            val = int(entry_buf.value)
+            if val == 0:
+                break
+            if val & ord_mask:
+                ord_num = val & 0xFFFF
+                fn_addr = exports_by_ord.get(ord_num)
+            else:
+                name_rva = (val & 0xFFFFFFFF) if is_64bit else val
+                # IMAGE_IMPORT_BY_NAME: 2-byte hint followed by null-terminated ASCII name
+                if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva + 2), name_buf, 128, None):
+                    return []
+                fn_addr = exports_by_name.get(name_buf.value)
+            if not fn_addr:
+                return []
+            resolved.append(fn_addr)
+        return resolved
+
+    # Thin architecture-specific wrappers preserving backwards compatibility
+    def _read_remote_pe32_header(self, h_proc, mod_base: int) -> Optional[bytes]:
+        return self._read_remote_pe_header(h_proc, mod_base, is_64bit=False)
+
+    def _read_remote_pe64_header(self, h_proc, mod_base: int) -> Optional[bytes]:
+        return self._read_remote_pe_header(h_proc, mod_base, is_64bit=True)
+
+    def _find_remote_export(self, h_proc, mod_base: int, func_name: bytes) -> Optional[int]:
+        return self._find_remote_export_arch(h_proc, mod_base, func_name, is_64bit=False)
+
+    def _find_remote_export_64(self, h_proc, mod_base: int, func_name: bytes) -> Optional[int]:
+        return self._find_remote_export_arch(h_proc, mod_base, func_name, is_64bit=True)
+
+    def _get_dll_exports(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
+        return self._get_dll_exports_arch(h_proc, mod_base, is_64bit=False)
+
+    def _get_dll_exports_64(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
+        return self._get_dll_exports_arch(h_proc, mod_base, is_64bit=True)
+
+    def _find_kinect_iat_descriptor(self, h_proc, exe_base: int) -> Tuple[Optional[int], Optional[int]]:
+        return self._find_kinect_iat_descriptor_arch(h_proc, exe_base, is_64bit=False)
+
+    def _find_kinect_iat_descriptor_64(self, h_proc, exe_base: int) -> Tuple[Optional[int], Optional[int]]:
+        return self._find_kinect_iat_descriptor_arch(h_proc, exe_base, is_64bit=True)
+
+    def _find_kinect_delay_iat_descriptor(
+        self, h_proc, exe_base: int
+    ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        return self._find_kinect_delay_iat_descriptor_arch(h_proc, exe_base, is_64bit=False)
+
+    def _find_kinect_delay_iat_descriptor_64(
+        self, h_proc, exe_base: int
+    ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        return self._find_kinect_delay_iat_descriptor_arch(h_proc, exe_base, is_64bit=True)
 
     def _resolve_iat_via_ilt(
         self,
@@ -1573,213 +1647,9 @@ class KinectEmulatorDaemon:
         exports_by_ord: Dict[int, int],
         exports_by_name: Dict[bytes, int],
     ) -> List[int]:
-        """Walks the 32-bit Import Lookup Table to match each Kinect20 import dynamically by ordinal or name."""
-        resolved: List[int] = []
-        entry_buf = ctypes.c_uint32(0)
-        name_buf = ctypes.create_string_buffer(128)
-        for idx in range(64):
-            if not self._k32.ReadProcessMemory(
-                h_proc, ctypes.c_void_p(exe_base + ilt_rva + idx * 4), ctypes.byref(entry_buf), 4, None
-            ):
-                return []
-            val = int(entry_buf.value)
-            if val == 0:
-                break
-            if val & 0x80000000:
-                ord_num = val & 0xFFFF
-                fn_addr = exports_by_ord.get(ord_num)
-            else:
-                # IMAGE_IMPORT_BY_NAME: 2-byte hint followed by null-terminated ASCII name
-                if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + val + 2), name_buf, 128, None):
-                    return []
-                fn_addr = exports_by_name.get(name_buf.value)
-            if not fn_addr:
-                return []
-            resolved.append(fn_addr)
-        return resolved
-
-    # =========================================================================
-    # PE32+ (64-bit) Remote Introspection & Delay-Import Helpers
-    # =========================================================================
-    def _read_remote_pe64_header(self, h_proc, mod_base: int) -> Optional[bytes]:
-        """Reads and validates a 64-bit (PE32+) remote module's DOS + NT headers (returns 264-byte NT header)."""
-        dos_hdr = ctypes.create_string_buffer(64)
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base), dos_hdr, 64, None):
-            return None
-        if dos_hdr.raw[:2] != b"MZ":
-            return None
-        e_lfanew = int.from_bytes(dos_hdr.raw[0x3C:0x40], "little")
-        if e_lfanew == 0 or e_lfanew > 0x100000:
-            return None
-
-        nt_hdr = ctypes.create_string_buffer(264)
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + e_lfanew), nt_hdr, 264, None):
-            return None
-        if nt_hdr.raw[:4] != b"PE\x00\x00":
-            return None
-        opt_magic = int.from_bytes(nt_hdr.raw[0x18:0x1A], "little")
-        if opt_magic != PE32_PLUS_MAGIC:
-            return None
-        return nt_hdr.raw
-
-    def _find_remote_export_64(self, h_proc, mod_base: int, func_name: bytes) -> Optional[int]:
-        """Finds an exported function virtual address in a remote 64-bit PE32+ module."""
-        nt_raw = self._read_remote_pe64_header(h_proc, mod_base)
-        if nt_raw is None:
-            return None
-        exp_dir_rva = int.from_bytes(nt_raw[0x88:0x8C], "little")
-        if not exp_dir_rva:
-            return None
-        exp_dir = ctypes.create_string_buffer(40)
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + exp_dir_rva), exp_dir, 40, None):
-            return None
-
-        num_funcs = int.from_bytes(exp_dir.raw[0x14:0x18], "little")
-        num_names = int.from_bytes(exp_dir.raw[0x18:0x1C], "little")
-        funcs_rva = int.from_bytes(exp_dir.raw[0x1C:0x20], "little")
-        names_rva = int.from_bytes(exp_dir.raw[0x20:0x24], "little")
-        ordinals_rva = int.from_bytes(exp_dir.raw[0x24:0x28], "little")
-
-        if num_funcs == 0 or num_funcs > 65536 or num_names == 0 or num_names > 65536:
-            return None
-        if not funcs_rva or not names_rva or not ordinals_rva:
-            return None
-
-        names_table = (ctypes.c_uint32 * num_names)()
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + names_rva), names_table, ctypes.sizeof(names_table), None):
-            return None
-        ord_table = (ctypes.c_uint16 * num_names)()
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + ordinals_rva), ord_table, ctypes.sizeof(ord_table), None):
-            return None
-        funcs_table = (ctypes.c_uint32 * num_funcs)()
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + funcs_rva), funcs_table, ctypes.sizeof(funcs_table), None):
-            return None
-
-        name_buf = ctypes.create_string_buffer(64)
-        for idx in range(num_names):
-            if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + names_table[idx]), name_buf, 64, None):
-                continue
-            if name_buf.value == func_name:
-                ord_idx = ord_table[idx]
-                if ord_idx < num_funcs and funcs_table[ord_idx] != 0:
-                    return mod_base + funcs_table[ord_idx]
-                return None
-        return None
-
-    def _get_dll_exports_64(self, h_proc, mod_base: int) -> Tuple[Dict[int, int], Dict[bytes, int]]:
-        """Maps ordinal -> VA and export_name -> VA for 64-bit Legacy20_x64.dll proxy."""
-        by_ord: Dict[int, int] = {}
-        by_name: Dict[bytes, int] = {}
-        nt_raw = self._read_remote_pe64_header(h_proc, mod_base)
-        if nt_raw is None:
-            return by_ord, by_name
-
-        exp_dir_rva = int.from_bytes(nt_raw[0x88:0x8C], "little")
-        if not exp_dir_rva:
-            return by_ord, by_name
-
-        exp_dir = ctypes.create_string_buffer(40)
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + exp_dir_rva), exp_dir, 40, None):
-            return by_ord, by_name
-
-        base_ordinal = int.from_bytes(exp_dir.raw[0x10:0x14], "little")
-        num_funcs = int.from_bytes(exp_dir.raw[0x14:0x18], "little")
-        num_names = int.from_bytes(exp_dir.raw[0x18:0x1C], "little")
-        funcs_rva = int.from_bytes(exp_dir.raw[0x1C:0x20], "little")
-        names_rva = int.from_bytes(exp_dir.raw[0x20:0x24], "little")
-        ords_rva = int.from_bytes(exp_dir.raw[0x24:0x28], "little")
-
-        if num_funcs == 0 or num_funcs > 4096 or not funcs_rva:
-            return by_ord, by_name
-
-        funcs_table = (ctypes.c_uint32 * num_funcs)()
-        if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + funcs_rva), funcs_table, ctypes.sizeof(funcs_table), None):
-            return by_ord, by_name
-
-        for i in range(num_funcs):
-            ord_num = base_ordinal + i
-            fn_rva = funcs_table[i]
-            if fn_rva != 0:
-                by_ord[ord_num] = mod_base + fn_rva
-
-        if 0 < num_names <= 4096 and names_rva and ords_rva:
-            names_table = (ctypes.c_uint32 * num_names)()
-            ord_table = (ctypes.c_uint16 * num_names)()
-            ok_n = self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + names_rva), names_table, ctypes.sizeof(names_table), None)
-            ok_o = self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + ords_rva), ord_table, ctypes.sizeof(ord_table), None)
-            if ok_n and ok_o:
-                name_buf = ctypes.create_string_buffer(128)
-                for idx in range(num_names):
-                    if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(mod_base + names_table[idx]), name_buf, 128, None):
-                        continue
-                    fn_idx = ord_table[idx]
-                    if fn_idx < num_funcs and funcs_table[fn_idx] != 0:
-                        by_name[name_buf.value] = mod_base + funcs_table[fn_idx]
-
-        return by_ord, by_name
-
-    def _find_kinect_iat_descriptor_64(self, h_proc, exe_base: int) -> Tuple[Optional[int], Optional[int]]:
-        """Finds standard Import Table (OriginalFirstThunk, FirstThunk) RVAs for Kinect20.dll in PE32+ executable."""
-        nt_raw = self._read_remote_pe64_header(h_proc, exe_base)
-        if nt_raw is None:
-            return None, None
-        imp_dir_rva = int.from_bytes(nt_raw[0x90:0x94], "little")
-        if not imp_dir_rva:
-            return None, None
-
-        desc_buf = ctypes.create_string_buffer(20)
-        curr_rva = imp_dir_rva
-        for _ in range(512):
-            if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + curr_rva), desc_buf, 20, None):
-                break
-            if desc_buf.raw == b"\x00" * 20:
-                break
-            orig_first_thunk = int.from_bytes(desc_buf.raw[0x00:0x04], "little")
-            name_rva = int.from_bytes(desc_buf.raw[0x0C:0x10], "little")
-            first_thunk = int.from_bytes(desc_buf.raw[0x10:0x14], "little")
-            if name_rva:
-                name_buf = ctypes.create_string_buffer(32)
-                if self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva), name_buf, 32, None):
-                    dll_name = name_buf.value.lower()
-                    if b"kinect20" in dll_name or b"legacy20" in dll_name:
-                        return (orig_first_thunk or None), (first_thunk or None)
-            curr_rva += 20
-        return None, None
-
-    def _find_kinect_delay_iat_descriptor_64(
-        self, h_proc, exe_base: int
-    ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
-        """
-        Finds Delay Import Table (rvaINT, rvaIAT, rvaHmod) for Kinect20.dll in 64-bit PE32+ executable
-        (DataDirectory[13] at NT header offset 0xF0).
-        """
-        nt_raw = self._read_remote_pe64_header(h_proc, exe_base)
-        if nt_raw is None:
-            return None, None, None
-        delay_dir_rva = int.from_bytes(nt_raw[0xF0:0xF4], "little")
-        if not delay_dir_rva:
-            return None, None, None
-
-        desc_buf = ctypes.create_string_buffer(32)
-        curr_rva = delay_dir_rva
-        for _ in range(256):
-            if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + curr_rva), desc_buf, 32, None):
-                break
-            if desc_buf.raw == b"\x00" * 32:
-                break
-            attrs = int.from_bytes(desc_buf.raw[0x00:0x04], "little")
-            name_rva = int.from_bytes(desc_buf.raw[0x04:0x08], "little")
-            hmod_rva = int.from_bytes(desc_buf.raw[0x08:0x0C], "little")
-            iat_rva = int.from_bytes(desc_buf.raw[0x0C:0x10], "little")
-            int_rva = int.from_bytes(desc_buf.raw[0x10:0x14], "little")
-            if (attrs & 1) and name_rva and iat_rva:
-                name_buf = ctypes.create_string_buffer(32)
-                if self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + name_rva), name_buf, 32, None):
-                    dll_name = name_buf.value.lower()
-                    if b"kinect20" in dll_name or b"legacy20" in dll_name:
-                        return (int_rva or None), iat_rva, (hmod_rva or None)
-            curr_rva += 32
-        return None, None, None
+        return self._resolve_iat_via_ilt_arch(
+            h_proc, exe_base, ilt_rva, exports_by_ord, exports_by_name, is_64bit=False
+        )
 
     def _resolve_iat_via_ilt_64(
         self,
@@ -1789,29 +1659,9 @@ class KinectEmulatorDaemon:
         exports_by_ord: Dict[int, int],
         exports_by_name: Dict[bytes, int],
     ) -> List[int]:
-        """Walks a 64-bit Import/Delay-Import Lookup Table (8-byte thunks) to match Kinect20 imports."""
-        resolved: List[int] = []
-        entry_buf = ctypes.c_uint64(0)
-        name_buf = ctypes.create_string_buffer(128)
-        for idx in range(64):
-            if not self._k32.ReadProcessMemory(
-                h_proc, ctypes.c_void_p(exe_base + ilt_rva + idx * 8), ctypes.byref(entry_buf), 8, None
-            ):
-                return []
-            val = int(entry_buf.value)
-            if val == 0:
-                break
-            if val & 0x8000000000000000:
-                ord_num = val & 0xFFFF
-                fn_addr = exports_by_ord.get(ord_num)
-            else:
-                if not self._k32.ReadProcessMemory(h_proc, ctypes.c_void_p(exe_base + (val & 0xFFFFFFFF) + 2), name_buf, 128, None):
-                    return []
-                fn_addr = exports_by_name.get(name_buf.value)
-            if not fn_addr:
-                return []
-            resolved.append(fn_addr)
-        return resolved
+        return self._resolve_iat_via_ilt_arch(
+            h_proc, exe_base, ilt_rva, exports_by_ord, exports_by_name, is_64bit=True
+        )
 
 
 _emulator_instance: Optional[KinectEmulatorDaemon] = None

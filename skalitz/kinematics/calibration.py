@@ -12,20 +12,14 @@ from typing import Optional
 
 import numpy as np
 
-# MediaPipe 33 Landmark Constants needed by calibration & camera-space trackers
-NOSE = 0
-LEFT_EAR = 7
-RIGHT_EAR = 8
-LEFT_SHOULDER = 11
-RIGHT_SHOULDER = 12
-LEFT_ELBOW = 13
-RIGHT_ELBOW = 14
-LEFT_WRIST = 15
-RIGHT_WRIST = 16
-LEFT_HIP = 23
-RIGHT_HIP = 24
-LEFT_ANKLE = 27
-RIGHT_ANKLE = 28
+from skalitz.kinematics.landmarks import (
+    LEFT_SHOULDER,
+    RIGHT_SHOULDER,
+    LEFT_HIP,
+    RIGHT_HIP,
+    LEFT_ANKLE,
+    RIGHT_ANKLE,
+)
 
 _REF_DT_30HZ = 1.0 / 30.0
 

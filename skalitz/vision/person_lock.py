@@ -16,20 +16,19 @@ from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 import cv2
 
-# MediaPipe Landmark Indices used for Torso & Body Envelope
-NOSE = 0
-LEFT_SHOULDER = 11
-RIGHT_SHOULDER = 12
-LEFT_ELBOW = 13
-RIGHT_ELBOW = 14
-LEFT_WRIST = 15
-RIGHT_WRIST = 16
-LEFT_HIP = 23
-RIGHT_HIP = 24
-LEFT_KNEE = 25
-RIGHT_KNEE = 26
-LEFT_ANKLE = 27
-RIGHT_ANKLE = 28
+from skalitz.kinematics.landmarks import (
+    NOSE,
+    LEFT_SHOULDER,
+    RIGHT_SHOULDER,
+    LEFT_ELBOW,
+    RIGHT_ELBOW,
+    LEFT_WRIST,
+    RIGHT_WRIST,
+    LEFT_HIP,
+    RIGHT_HIP,
+    LEFT_ANKLE,
+    RIGHT_ANKLE,
+)
 
 
 def _shift_mask_fast(mask: Optional[np.ndarray], dx_px: int, dy_px: int) -> Optional[np.ndarray]:

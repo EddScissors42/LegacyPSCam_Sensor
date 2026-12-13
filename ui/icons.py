@@ -748,15 +748,19 @@ def tint_rgba_image_pil(img_path: Path, color_rgb=(242, 244, 248)):
 def get_dropdown_arrow_url(arrow_path: Path, dark_mode: bool = False) -> str:
     """
     Returns a forward-slash file URL string for the combobox dropdown chevron.
-    In Dark Mode, creates/reuses a light-tinted PNG in the system temp directory so chevrons stay crisp.
+    In Dark Mode, creates/reuses a content-hashed light-tinted PNG in the system temp directory
+    so chevrons stay crisp and automatically invalidate when the source asset changes.
     """
     if not dark_mode or not arrow_path or not Path(arrow_path).is_file():
         return str(arrow_path).replace("\\", "/")
     try:
+        import hashlib
         import tempfile
-        out_path = Path(tempfile.gettempdir()) / "legacy_pscam_ui_arrow_down_dark.png"
+        src_path = Path(arrow_path)
+        digest = hashlib.sha256(src_path.read_bytes()).hexdigest()[:8]
+        out_path = Path(tempfile.gettempdir()) / f"legacy_pscam_ui_arrow_down_dark_{digest}.png"
         if not out_path.exists():
-            tinted = tint_rgba_image_pil(arrow_path, color_rgb=(176, 186, 206))
+            tinted = tint_rgba_image_pil(src_path, color_rgb=(176, 186, 206))
             if tinted is not None:
                 tinted.save(out_path, format="PNG")
         if out_path.exists():

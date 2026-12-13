@@ -34,6 +34,8 @@ class DeviceController:
         self._last_phone_cam_conn = None
         self._phone_start_lock = threading.Lock()
         self._phone_starting: bool = False
+        self._phone_ctrl_start_lock = threading.Lock()
+        self._phone_ctrl_starting: bool = False
 
     @property
     def is_connecting_ds4(self) -> bool:
@@ -188,6 +190,158 @@ class DeviceController:
             "streaming_active": srv.streaming_active,
         }
         return res
+
+    # =========================================================================
+    # PHONE CONTROLLER WEBAPP (WI-FI SMARTPHONE MOTION CONTROLLER -> PS MOVE ZCM2)
+    # =========================================================================
+    def get_phone_ctrl_server(self):
+        """Returns the singleton PhoneControllerServer configured with the saved port."""
+        from sensor.phone_controller import get_phone_controller_server
+        port = int(self.cfg.get("phone_ctrl_port", 8444))
+        return get_phone_controller_server(port=port)
+
+    def ensure_phone_ctrl_server_started(self):
+        """Starts the Phone Controller HTTPS/WSS server if not running and applies saved config."""
+        with self._phone_ctrl_start_lock:
+            srv = self.get_phone_ctrl_server()
+            srv.sensitivity = float(self.cfg.get("phone_ctrl_sensitivity", 1.0))
+            srv.sync_feedback = bool(self.cfg.get("phone_ctrl_sync_feedback", True))
+            if not srv.running:
+                srv.start()
+            return srv
+
+    def is_phone_ctrl_server_running(self) -> bool:
+        """Non-blocking check for whether the Phone Controller server is already running."""
+        if "sensor.phone_controller" not in sys.modules:
+            return False
+        try:
+            import sensor.phone_controller as _pc_mod
+            srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
+            return bool(srv is not None and srv.running)
+        except Exception:
+            return False
+
+    def start_phone_ctrl_server_async(self, callback: Optional[Callable[[bool], None]] = None) -> None:
+        """Starts the Phone Controller TLS/HTTPS server off the Qt main thread."""
+        with self._phone_ctrl_start_lock:
+            if self._phone_ctrl_starting:
+                return
+            self._phone_ctrl_starting = True
+
+        def _worker():
+            ok = False
+            try:
+                srv = self.ensure_phone_ctrl_server_started()
+                ok = bool(srv and srv.running)
+            except Exception:
+                ok = False
+            finally:
+                with self._phone_ctrl_start_lock:
+                    self._phone_ctrl_starting = False
+            if callback:
+                try:
+                    callback(ok)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True, name="PhoneCtrlStartThread").start()
+
+    def list_phone_ctrl_ips(self) -> Tuple[list, str]:
+        """Returns (ranked_interfaces, active_ip) for the Phone Controller QR selector."""
+        srv = self.get_phone_ctrl_server()
+        return srv.list_local_lan_ips(), srv.get_active_ip()
+
+    def set_phone_ctrl_ip(self, ip: str) -> str:
+        """Selects which local LAN IPv4 address should be used for Phone Controller QR pairing."""
+        srv = self.get_phone_ctrl_server()
+        return srv.set_preferred_ip(ip)
+
+    def render_phone_ctrl_qr_image(self, rotate_token: bool = False):
+        """Generates a 2x HiDPI PIL Image of the Phone Controller pairing QR code and its URL."""
+        import sensor
+        srv = self.get_phone_ctrl_server()
+        if not srv.running:
+            return None, ""
+        if rotate_token:
+            srv.regenerate_token()
+        url = srv.get_url()
+        try:
+            pil_qr = sensor.QRCodeGenerator.render_pil_image(
+                url,
+                box_size_px=150 * 2,
+                fg_color=(15, 23, 42, 255),
+                bg_color=(255, 255, 255, 255),
+                quiet_zone=2,
+            )
+            return pil_qr, url
+        except Exception as e:
+            print(f"[WARN] Failed to render Phone Controller QR Code: {e}")
+            return None, url
+
+    def get_phone_ctrl_firewall_status(self) -> Dict[str, Any]:
+        """Checks whether Windows Defender Firewall allows inbound TCP for Phone Controller."""
+        srv = self.get_phone_ctrl_server()
+        port = srv.actual_port if srv.running else int(self.cfg.get("phone_ctrl_port", 8444))
+        fw = dict(srv.check_windows_firewall_rule(port))
+        fw.setdefault("port", port)
+        return fw
+
+    def allow_phone_ctrl_firewall_async(self, callback: Optional[Callable[[bool, str], None]] = None) -> None:
+        """Adds the Windows Defender Firewall inbound rule for Phone Controller on a background thread."""
+        try:
+            srv = self.get_phone_ctrl_server()
+            port = srv.actual_port if srv.running else int(self.cfg.get("phone_ctrl_port", 8444))
+        except Exception:
+            port = int(self.cfg.get("phone_ctrl_port", 8444))
+
+        def _worker():
+            try:
+                from sensor.phone_controller import PhoneControllerServer
+                ok, msg = PhoneControllerServer.add_windows_firewall_rule(port)
+            except Exception as e:
+                ok, msg = False, str(e)
+            if callback:
+                try:
+                    callback(bool(ok), str(msg))
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True, name="PhoneCtrlFirewallThread").start()
+
+    def regenerate_phone_ctrl_token(self) -> bool:
+        """Rotates the Phone Controller session token if the server is running."""
+        srv = self.get_phone_ctrl_server()
+        if not srv.running:
+            return False
+        srv.regenerate_token()
+        return True
+
+    def set_phone_ctrl_sensitivity(self, sens: float) -> None:
+        self.cfg["phone_ctrl_sensitivity"] = float(sens)
+        try:
+            self.get_phone_ctrl_server().sensitivity = float(sens)
+        except Exception:
+            pass
+        self.cfg_mgr.save()
+
+    def set_phone_ctrl_sync_feedback(self, enabled: bool) -> None:
+        self.cfg["phone_ctrl_sync_feedback"] = bool(enabled)
+        try:
+            self.get_phone_ctrl_server().sync_feedback = bool(enabled)
+        except Exception:
+            pass
+        self.cfg_mgr.save()
+
+    def disconnect_phone_ctrl(self, rotate_token: bool = True) -> None:
+        srv = self.get_phone_ctrl_server()
+        srv.stop_psmove_streaming()
+        if rotate_token:
+            srv.regenerate_token()
+
+    def get_phone_ctrl_status(self) -> Dict[str, Any]:
+        """Returns live Phone Controller pairing, IMU, and PS Move streaming snapshot."""
+        srv = self.get_phone_ctrl_server()
+        return srv.get_status()
 
     # =========================================================================
     # DUALSHOCK 4 CONTROLLER
