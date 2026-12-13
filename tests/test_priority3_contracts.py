@@ -241,8 +241,9 @@ class TestPriority3Contracts(unittest.TestCase):
             import base64
             der = base64.b64decode("".join(line for line in cert_pem.splitlines() if not line.startswith("---")))
             self.assertIn(mdns_host.encode("ascii"), der)
+            # Dropdown must stay clean with real LAN IPs only (no extra .local option)
             lan_list = PhoneCameraServer.list_local_lan_ips()
-            self.assertTrue(any(item["ip"] == mdns_host for item in lan_list))
+            self.assertFalse(any(item["ip"].endswith(".local") for item in lan_list))
 
 
 if __name__ == "__main__":

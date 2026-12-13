@@ -4,23 +4,74 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Legacy PSCam — Phone Controller</title>
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Legacy PSCam Sensor — Phone Controller</title>
 <style>
   :root {
-    --ps-blue: #0070D1;
+    /* Apple-Inspired Crisp Light & PlayStation Blue (1:1 with PC ui/theme.py PALETTE_LIGHT) */
+    --ps-blue: #0052B4;
+    --ps-blue-hover: #004296;
+    --ps-blue-tint: #EDF4FF;
+    --ps-blue-border: #BFDBFE;
     --orb-r: 0;
-    --orb-g: 112;
-    --orb-b: 209;
-    --bg: #080B12;
-    --surface: #121724;
-    --surface-2: #182032;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --text: #F4F7FC;
-    --muted: #8E9BB5;
-    --dim: #5E6B84;
+    --orb-g: 82;
+    --orb-b: 180;
+    --bg: #F5F5F7;
+    --card: #FFFFFF;
+    --card-subtle: #FAFAFC;
+    --border: #E6E6EB;
+    --border-strong: #D2D2D7;
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --dim: #8E8E93;
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.045);
+    --shadow-key: 0 2px 6px rgba(0, 0, 0, 0.055), inset 0 -2px 0 rgba(0, 0, 0, 0.04);
+    --ok-fg: #16A34A;
+    --ok-bg: #DCFCE7;
+    --ok-bd: #BBF7D0;
+    --warn-fg: #D97706;
+    --warn-bg: #FFFBEB;
+    --warn-bd: #FDE68A;
+    --err-fg: #DC2626;
+    --err-bg: #FEE2E2;
+    --err-bd: #FECACA;
+    --dpad-well: #EFEFF4;
+    --key-pressed-bg: #EDF4FF;
+    --key-pressed-bd: #0052B4;
+    --key-pressed-fg: #0052B4;
   }
+
+  body.dark {
+    /* PlayStation Dark Obsidian & Luminous Blue (1:1 with PC ui/theme.py PALETTE_DARK) */
+    --ps-blue: #1A73E8;
+    --ps-blue-hover: #3384EC;
+    --ps-blue-tint: #1A2B47;
+    --ps-blue-border: #2E4F82;
+    --bg: #12151C;
+    --card: #1C212C;
+    --card-subtle: #181D27;
+    --border: #262E3E;
+    --border-strong: #343E52;
+    --text: #F2F4F8;
+    --muted: #9CA6BA;
+    --dim: #6E7A90;
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+    --shadow-key: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+    --ok-fg: #4ADE80;
+    --ok-bg: rgba(22, 163, 74, 0.16);
+    --ok-bd: rgba(74, 222, 128, 0.32);
+    --warn-fg: #FBBF24;
+    --warn-bg: rgba(217, 119, 6, 0.16);
+    --warn-bd: rgba(251, 191, 36, 0.32);
+    --err-fg: #F87171;
+    --err-bg: rgba(220, 38, 38, 0.18);
+    --err-bd: rgba(248, 113, 113, 0.34);
+    --dpad-well: #151922;
+    --key-pressed-bg: #1A2B47;
+    --key-pressed-bd: #3B82F6;
+    --key-pressed-fg: #8AB8FF;
+  }
+
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
@@ -28,6 +79,7 @@
     user-select: none;
     -webkit-touch-callout: none;
   }
+
   html, body {
     margin: 0;
     padding: 0;
@@ -38,22 +90,20 @@
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
     touch-action: none;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
 
   .shell {
     display: flex;
     flex-direction: column;
     height: 100dvh;
-    padding: max(12px, env(safe-area-inset-top)) 16px max(14px, env(safe-area-inset-bottom)) 16px;
-    gap: 10px;
-    background:
-      radial-gradient(ellipse 90% 42% at 50% -6%, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.34), transparent 72%),
-      radial-gradient(circle at 50% 100%, rgba(0, 67, 156, 0.12), transparent 55%),
-      var(--bg);
-    transition: background 0.3s ease;
+    max-width: 480px;
+    margin: 0 auto;
+    padding: max(14px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)) 16px;
+    gap: 12px;
   }
 
-  /* Header */
+  /* Header matching PC Sidebar Brand */
   .topbar {
     display: flex;
     align-items: center;
@@ -63,151 +113,102 @@
   }
   .brand {
     display: flex;
-    align-items: center;
-    gap: 9px;
+    flex-direction: column;
     min-width: 0;
   }
-  .brand-dot {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: rgb(var(--orb-r), var(--orb-g), var(--orb-b));
-    box-shadow: 0 0 14px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.95);
-    border: 1.5px solid rgba(255, 255, 255, 0.75);
-    flex-shrink: 0;
-    transition: background 0.2s, box-shadow 0.2s;
-  }
   .brand-title {
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: -0.25px;
-    white-space: nowrap;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.3px;
+    color: var(--ps-blue);
+    line-height: 1.1;
+  }
+  .brand-sub {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-top: 1px;
   }
   .top-actions {
     display: flex;
     align-items: center;
     gap: 7px;
+    flex-shrink: 0;
   }
   .pill {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     padding: 5px 10px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--card);
     border: 1px solid var(--border);
     color: var(--muted);
     white-space: nowrap;
-    backdrop-filter: blur(8px);
   }
-  .pill.ok { color: #4ADE80; border-color: rgba(74, 222, 128, 0.32); background: rgba(16, 46, 30, 0.72); }
-  .pill.warn { color: #FBBF24; border-color: rgba(251, 191, 36, 0.32); background: rgba(51, 38, 17, 0.72); }
+  .pill.ok { color: var(--ok-fg); border-color: var(--ok-bd); background: var(--ok-bg); }
+  .pill.warn { color: var(--warn-fg); border-color: var(--warn-bd); background: var(--warn-bg); }
+  .pill.err { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); }
 
   .lock-chip {
-    display: none;
+    display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 5px 11px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--card);
     color: var(--text);
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     cursor: pointer;
+    box-shadow: var(--shadow-card);
   }
-  .lock-chip.visible { display: inline-flex; }
   .lock-chip:active { transform: scale(0.96); }
 
-  /* Onboarding / Permission Card */
-  .perm-card {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    background: linear-gradient(180deg, rgba(24, 32, 50, 0.85), rgba(14, 19, 32, 0.92));
-    border: 1px solid var(--border-strong);
-    border-radius: 24px;
-    padding: 28px 22px;
-    gap: 16px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-  }
-  .perm-orb-wrap {
-    position: relative;
-    width: 84px;
-    height: 84px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .perm-orb-ring {
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    border: 2px solid rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.45);
-    animation: pulseRing 2.2s ease-out infinite;
-  }
-  @keyframes pulseRing {
-    0% { transform: scale(0.88); opacity: 0.9; }
-    100% { transform: scale(1.38); opacity: 0; }
-  }
-  .perm-orb {
-    width: 68px;
-    height: 68px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.6), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 45%, rgba(0,0,0,0.28) 100%);
-    box-shadow: 0 0 38px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.8);
-    border: 2.5px solid rgba(255, 255, 255, 0.78);
-  }
-  .perm-title { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.3px; }
-  .perm-sub { font-size: 13.5px; color: var(--muted); line-height: 1.5; margin: 0; max-width: 290px; }
-  .cta-btn {
-    width: 100%;
-    max-width: 290px;
-    padding: 16px 22px;
-    border-radius: 16px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: linear-gradient(135deg, #007AE6, #00439C);
-    color: #fff;
-    font-size: 15.5px;
-    font-weight: 700;
-    letter-spacing: -0.1px;
-    cursor: pointer;
-    box-shadow: 0 10px 28px rgba(0, 112, 209, 0.42);
-    transition: transform 0.08s ease;
-  }
-  .cta-btn:active { transform: scale(0.97); }
-
-  /* Main Controller Pad */
-  .pad {
-    flex: 1;
+  /* Non-blocking Inline Motion Permission Banner (iOS Safari only, auto-hides once granted) */
+  .sensor-banner {
     display: none;
-    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
     gap: 10px;
-    min-height: 0;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--ps-blue-tint);
+    border: 1px solid var(--ps-blue-border);
+    color: var(--ps-blue);
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
   }
-  .pad.active { display: flex; }
+  .sensor-banner.visible { display: flex; }
+  .sensor-banner:active { transform: scale(0.985); }
+  .sensor-banner-cta {
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--ps-blue);
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
 
-  /* Live PlayStation Move Orb Hero */
-  .orb-hero {
+  /* Compact Motion Status Card */
+  .status-card {
     display: flex;
     align-items: center;
-    gap: 14px;
-    padding: 12px 15px;
-    border-radius: 18px;
-    background: linear-gradient(145deg, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.16), rgba(18, 23, 36, 0.92));
-    border: 1px solid rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.32);
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
-  }
-  .orb-hero.nav-active {
-    border-color: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.9);
-    box-shadow: 0 0 26px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.35);
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-card);
   }
   .hero-sphere-wrap {
     position: relative;
-    width: 48px;
-    height: 48px;
+    width: 42px;
+    height: 42px;
     flex-shrink: 0;
     display: flex;
     align-items: center;
@@ -217,17 +218,17 @@
     position: absolute;
     inset: -3px;
     border-radius: 50%;
-    border: 2px solid rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55);
+    border: 2px solid rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.40);
     transform: scale(1);
-    transition: transform 0.08s linear, opacity 0.12s linear;
+    transition: transform 0.08s linear;
   }
   .hero-sphere {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
-    background: radial-gradient(circle at 30% 28%, rgba(255,255,255,0.68), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 48%, rgba(0,0,0,0.3) 100%);
-    box-shadow: 0 0 24px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.85);
-    border: 2px solid rgba(255, 255, 255, 0.75);
+    background: radial-gradient(circle at 30% 28%, rgba(255,255,255,0.72), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 52%, rgba(0,0,0,0.22) 100%);
+    box-shadow: 0 2px 12px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55);
+    border: 2px solid rgba(255, 255, 255, 0.85);
   }
   .hero-meta {
     display: flex;
@@ -236,7 +237,7 @@
     min-width: 0;
     flex: 1;
   }
-  .hero-hint {
+  .hero-title {
     font-size: 13px;
     font-weight: 700;
     color: var(--text);
@@ -246,103 +247,143 @@
   }
   .hero-sub {
     font-size: 11px;
-    color: var(--muted);
-  }
-
-  /* Primary Move & Hold-T Row */
-  .primary-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    flex: 1.25;
-    min-height: 98px;
-  }
-  .move-btn, .trig-btn {
-    border-radius: 22px;
-    border: 1.5px solid var(--border-strong);
-    background: linear-gradient(180deg, var(--surface-2), var(--surface));
-    color: var(--text);
-    font-size: 17px;
-    font-weight: 800;
-    letter-spacing: 0.3px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
-    transition: transform 0.06s ease, background 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease;
-  }
-  .move-btn small, .trig-btn small {
-    font-size: 11px;
     font-weight: 500;
     color: var(--muted);
-    letter-spacing: 0;
   }
-  .move-btn {
-    border-color: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.65);
-    background: linear-gradient(160deg, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.28), var(--surface) 75%);
+  .pair-btn {
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--ps-blue-border);
+    background: var(--ps-blue-tint);
+    color: var(--ps-blue);
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.06s ease, background-color 0.08s ease;
   }
-  .trig-btn {
-    border-color: rgba(148, 163, 184, 0.34);
-    background: linear-gradient(160deg, rgba(255, 255, 255, 0.09), var(--surface) 75%);
-  }
-  .btn-pressed {
-    transform: scale(0.955);
-    background: rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.62) !important;
-    border-color: rgba(255, 255, 255, 0.92) !important;
-    box-shadow: 0 0 28px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.55) !important;
+  .pair-btn.btn-pressed {
+    transform: scale(0.95);
+    background: var(--ps-blue);
+    color: #FFFFFF;
+    border-color: var(--ps-blue);
   }
 
-  /* PlayStation Face Buttons Grid */
-  .face-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    flex: 1.15;
-    min-height: 112px;
-  }
-  .face-btn {
-    border-radius: 18px;
-    border: 1px solid var(--border);
-    background: linear-gradient(180deg, rgba(26, 34, 52, 0.9), rgba(16, 21, 34, 0.95));
-    color: var(--text);
-    font-size: 23px;
-    font-weight: 700;
+  /* D-Pad Card (Hero Navigation Surface) */
+  .dpad-card {
+    flex: 1;
+    min-height: 220px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    transition: transform 0.06s ease, background 0.08s ease, border-color 0.08s ease;
-  }
-  .face-btn small {
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--muted);
-    letter-spacing: 0.45px;
-  }
-  .sym-cross { color: #60A5FA; text-shadow: 0 0 12px rgba(96, 165, 250, 0.45); }
-  .sym-circle { color: #F87171; text-shadow: 0 0 12px rgba(248, 113, 113, 0.45); }
-  .sym-triangle { color: #34D399; text-shadow: 0 0 12px rgba(52, 211, 153, 0.45); }
-  .sym-square { color: #F472B6; text-shadow: 0 0 12px rgba(244, 114, 182, 0.45); }
-
-  /* Compact System Row */
-  .sys-row {
-    display: grid;
-    grid-template-columns: 1fr 0.85fr 1fr;
-    gap: 8px;
-    height: 44px;
-  }
-  .sys-btn {
-    border-radius: 13px;
+    padding: 16px;
+    border-radius: 20px;
+    background: var(--card);
     border: 1px solid var(--border);
-    background: rgba(18, 23, 36, 0.88);
-    color: var(--muted);
-    font-size: 11px;
+    box-shadow: var(--shadow-card);
+  }
+  .dpad-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 10px;
+    width: min(252px, 68vw, 38dvh);
+    height: min(252px, 68vw, 38dvh);
+  }
+  .dpad-btn {
+    border-radius: 18px;
+    border: 1px solid var(--border-strong);
+    background: var(--card-subtle);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: var(--shadow-key);
+    transition: transform 0.05s ease, background-color 0.06s ease, border-color 0.06s ease, color 0.06s ease;
+  }
+  .dpad-btn svg {
+    width: 28px;
+    height: 28px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  .dpad-btn.btn-pressed {
+    transform: scale(0.93);
+    background: var(--key-pressed-bg);
+    border-color: var(--key-pressed-bd);
+    color: var(--key-pressed-fg);
+  }
+  .dpad-center {
+    border-radius: 50%;
+    background: var(--dpad-well);
+    border: 1px solid var(--border);
+    margin: 10px;
+  }
+  .dpad-up    { grid-column: 2; grid-row: 1; }
+  .dpad-left  { grid-column: 1; grid-row: 2; }
+  .dpad-mid   { grid-column: 2; grid-row: 2; }
+  .dpad-right { grid-column: 3; grid-row: 2; }
+  .dpad-down  { grid-column: 2; grid-row: 3; }
+
+  /* Legacy Lab In-Game Keycaps Row (Enter, Backspace, Shift) */
+  .keys-row {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr 1fr;
+    gap: 10px;
+    min-height: 82px;
+  }
+  .keycap-btn {
+    border-radius: 16px;
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 12px 8px;
+    cursor: pointer;
+    box-shadow: var(--shadow-key);
+    transition: transform 0.06s ease, background-color 0.08s ease, border-color 0.08s ease;
+  }
+  .keycap-btn svg {
+    width: 22px;
+    height: 22px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  .keycap-label {
+    font-size: 12.5px;
     font-weight: 700;
-    letter-spacing: 0.35px;
-    transition: transform 0.06s ease, background 0.08s ease;
+    letter-spacing: 0.1px;
+  }
+  .keycap-btn.primary {
+    background: var(--ps-blue);
+    border-color: var(--ps-blue);
+    color: #FFFFFF;
+    box-shadow: 0 4px 14px rgba(0, 82, 180, 0.28);
+  }
+  .keycap-btn.btn-pressed {
+    transform: scale(0.95);
+    background: var(--key-pressed-bg);
+    border-color: var(--key-pressed-bd);
+    color: var(--key-pressed-fg);
+  }
+  .keycap-btn.primary.btn-pressed {
+    background: var(--ps-blue-hover);
+    border-color: var(--ps-blue-hover);
+    color: #FFFFFF;
   }
 
   /* OLED-Friendly Dance Lock Overlay (Hold 0.6s to Unlock) */
@@ -350,6 +391,7 @@
     position: fixed;
     inset: 0;
     background: radial-gradient(circle at 50% 38%, rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.22), #04060A 68%);
+    color: #F4F7FC;
     display: none;
     flex-direction: column;
     align-items: center;
@@ -361,21 +403,21 @@
   }
   .lock-overlay.active { display: flex; }
   .lock-orb {
-    width: 118px;
-    height: 118px;
+    width: 112px;
+    height: 112px;
     border-radius: 50%;
     background: radial-gradient(circle at 30% 26%, rgba(255,255,255,0.65), rgb(var(--orb-r), var(--orb-g), var(--orb-b)) 48%, rgba(0,0,0,0.3) 100%);
-    box-shadow: 0 0 64px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.88);
-    border: 3.5px solid rgba(255, 255, 255, 0.8);
+    box-shadow: 0 0 60px rgba(var(--orb-r), var(--orb-g), var(--orb-b), 0.85);
+    border: 3px solid rgba(255, 255, 255, 0.82);
   }
   .unlock-btn {
     position: relative;
     overflow: hidden;
     padding: 15px 30px;
     border-radius: 999px;
-    border: 1px solid var(--border-strong);
+    border: 1px solid rgba(255, 255, 255, 0.22);
     background: rgba(255, 255, 255, 0.08);
-    color: var(--text);
+    color: #F4F7FC;
     font-size: 14px;
     font-weight: 700;
     min-width: 230px;
@@ -398,8 +440,8 @@
 <div class="shell">
   <div class="topbar">
     <div class="brand">
-      <div class="brand-dot" id="orbDot"></div>
-      <div class="brand-title">Phone Controller</div>
+      <div class="brand-title">Legacy PSCam</div>
+      <div class="brand-sub">Phone Controller</div>
     </div>
     <div class="top-actions">
       <button class="lock-chip" id="btnDanceLock">Lock</button>
@@ -407,55 +449,61 @@
     </div>
   </div>
 
-  <div class="perm-card" id="permCard">
-    <div class="perm-orb-wrap">
-      <div class="perm-orb-ring"></div>
-      <div class="perm-orb"></div>
-    </div>
-    <h1 class="perm-title">Ready to Dance</h1>
-    <p class="perm-sub" id="permDesc">
-      Hold your phone firmly in your right hand. Tap below to activate 6-axis motion sensors.
-    </p>
-    <button class="cta-btn" id="btnEnable">Enable Motion Sensors</button>
-    <div class="perm-sub" id="permHint" style="font-size: 11px; color: var(--dim);">Works directly in Safari &amp; Chrome — no app install required.</div>
+  <div class="sensor-banner" id="sensorBanner" role="button" tabindex="0">
+    <span id="sensorBannerText">Tap anywhere to allow Motion Sensors</span>
+    <span class="sensor-banner-cta">Allow</span>
   </div>
 
-  <div class="pad" id="controllerPad">
-    <div class="orb-hero" id="orbHero">
-      <div class="hero-sphere-wrap">
-        <div class="hero-sphere-ring" id="heroRing"></div>
-        <div class="hero-sphere"></div>
-      </div>
-      <div class="hero-meta">
-        <div class="hero-hint" id="heroHint">Hold T + Move Wrist for menus</div>
-        <div class="hero-sub" id="imuStats">6-Axis Motion Active • 0 Hz</div>
-      </div>
+  <div class="status-card" id="statusCard">
+    <div class="hero-sphere-wrap">
+      <div class="hero-sphere-ring" id="heroRing"></div>
+      <div class="hero-sphere"></div>
     </div>
+    <div class="hero-meta">
+      <div class="hero-title" id="heroHint">Ready for Just Dance</div>
+      <div class="hero-sub" id="imuStats">Starting 6-Axis Motion...</div>
+    </div>
+    <button class="pair-btn" data-btn="r1">Pair Move</button>
+  </div>
 
-    <div class="primary-row">
-      <button class="move-btn" data-btn="r1">MOVE<small>Confirm / Pair</small></button>
-      <button class="trig-btn" data-btn="r2">HOLD T<small>Menu Nav / Trigger</small></button>
+  <div class="dpad-card">
+    <div class="dpad-grid" role="group" aria-label="Directional Pad">
+      <button class="dpad-btn dpad-up" data-key="up" aria-label="Up">
+        <svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
+      </button>
+      <button class="dpad-btn dpad-left" data-key="left" aria-label="Left">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <div class="dpad-center dpad-mid" aria-hidden="true"></div>
+      <button class="dpad-btn dpad-right" data-key="right" aria-label="Right">
+        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+      <button class="dpad-btn dpad-down" data-key="down" aria-label="Down">
+        <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+      </button>
     </div>
+  </div>
 
-    <div class="face-grid">
-      <button class="face-btn" data-btn="triangle"><span class="sym-triangle">&#9651;</span><small>TRIANGLE</small></button>
-      <button class="face-btn" data-btn="circle"><span class="sym-circle">&#9711;</span><small>BACK</small></button>
-      <button class="face-btn" data-btn="square"><span class="sym-square">&#9633;</span><small>SQUARE</small></button>
-      <button class="face-btn" data-btn="cross"><span class="sym-cross">&#10005;</span><small>SELECT</small></button>
-    </div>
-
-    <div class="sys-row">
-      <button class="sys-btn" data-btn="share">SHARE</button>
-      <button class="sys-btn" data-btn="ps">PS</button>
-      <button class="sys-btn" data-btn="options">OPTIONS</button>
-    </div>
+  <div class="keys-row" role="group" aria-label="Action Keys">
+    <button class="keycap-btn primary" data-key="enter" aria-label="Enter">
+      <svg viewBox="0 0 24 24"><polyline points="9 10 4 15 9 20"></polyline><path d="M20 4v7a4 4 0 0 1-4 4H4"></path></svg>
+      <span class="keycap-label">Enter</span>
+    </button>
+    <button class="keycap-btn" data-key="backspace" aria-label="Backspace">
+      <svg viewBox="0 0 24 24"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path><line x1="18" y1="9" x2="12" y2="15"></line><line x1="12" y1="9" x2="18" y2="15"></line></svg>
+      <span class="keycap-label">Backspace</span>
+    </button>
+    <button class="keycap-btn" data-key="shift" aria-label="Shift">
+      <svg viewBox="0 0 24 24"><path d="M12 4l8 9h-5v7H9v-7H4l8-9z"></path></svg>
+      <span class="keycap-label">Shift</span>
+    </button>
   </div>
 </div>
 
 <div class="lock-overlay" id="lockOverlay">
   <div class="lock-orb"></div>
   <div style="font-size:20px;font-weight:700;letter-spacing:-0.2px;">Dance Lock Active</div>
-  <div style="font-size:13px;color:var(--muted);max-width:260px;line-height:1.45;">Buttons are locked so you can grip your phone firmly while dancing.</div>
+  <div style="font-size:13px;color:#9CA6BA;max-width:260px;line-height:1.45;">Buttons are locked so you can grip your phone firmly while dancing.</div>
   <div style="font-size:12px;color:#4ADE80;font-weight:600;" id="lockHz">Streaming Motion...</div>
   <button class="unlock-btn" id="btnUnlock">
     <div class="unlock-fill" id="unlockFill"></div>
@@ -478,37 +526,37 @@
   const platform = isIOS ? "ios" : (isAndroid ? "android" : "other");
 
   const statusPill = document.getElementById("statusPill");
-  const permCard = document.getElementById("permCard");
-  const controllerPad = document.getElementById("controllerPad");
-  const btnEnable = document.getElementById("btnEnable");
-  const permHint = document.getElementById("permHint");
-  const imuStats = document.getElementById("imuStats");
+  const sensorBanner = document.getElementById("sensorBanner");
+  const sensorBannerText = document.getElementById("sensorBannerText");
   const heroHint = document.getElementById("heroHint");
-  const orbHero = document.getElementById("orbHero");
   const heroRing = document.getElementById("heroRing");
-  const lockHz = document.getElementById("lockHz");
-  const lockOverlay = document.getElementById("lockOverlay");
+  const imuStats = document.getElementById("imuStats");
   const btnDanceLock = document.getElementById("btnDanceLock");
+  const lockOverlay = document.getElementById("lockOverlay");
   const btnUnlock = document.getElementById("btnUnlock");
   const unlockFill = document.getElementById("unlockFill");
+  const lockHz = document.getElementById("lockHz");
 
-  const buttons = {
-    r1: false, r2: false, cross: false, circle: false,
-    triangle: false, square: false, share: false, options: false, ps: false
-  };
-
+  const buttons = { r1: false };
   let ws = null;
   let wsGen = 0;
   let reconnectTimer = null;
   let keepaliveTimer = null;
   let sessionRevoked = false;
   let sensorsRunning = false;
+  let permissionPending = false;
   let wakeLock = null;
   let pktCount = 0;
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
   let lastRingT = 0;
+
+  function applyTheme(isDark) {
+    document.body.classList.toggle("dark", Boolean(isDark));
+    const meta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (meta) meta.setAttribute("content", isDark ? "black-translucent" : "default");
+  }
 
   function setOrbColor(r, g, b) {
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return;
@@ -596,6 +644,9 @@
       if (myGen !== wsGen) return;
       try {
         const msg = JSON.parse(ev.data);
+        if (typeof msg.dark_mode === "boolean") {
+          applyTheme(msg.dark_mode);
+        }
         if ((msg.cmd === "feedback" || msg.cmd === "welcome") && typeof msg.r === "number") {
           setOrbColor(msg.r, msg.g, msg.b);
         }
@@ -619,7 +670,7 @@
           keepaliveTimer = null;
         }
         setStatus("Session Expired", "err");
-        heroHint.textContent = "Session expired — rescan the QR Code on your PC";
+        heroHint.textContent = "Session expired — rescan QR Code on PC";
         return;
       }
       setStatus("Reconnecting...", "warn");
@@ -664,11 +715,10 @@
       b: buttons
     });
 
-    // Subtle live motion pulse on orb ring (~15 Hz visual update)
     if (now - lastRingT >= 65) {
       lastRingT = now;
       const dynG = Math.abs(Math.sqrt(ax * ax + ay * ay + az * az) - 1.0);
-      const scale = Math.min(1.28, 1.0 + dynG * 0.16);
+      const scale = Math.min(1.26, 1.0 + dynG * 0.15);
       heroRing.style.transform = "scale(" + scale.toFixed(2) + ")";
     }
 
@@ -677,40 +727,63 @@
       const hz = Math.round((pktCount * 1000) / (now - lastHzT));
       pktCount = 0;
       lastHzT = now;
-      const txt = "6-Axis Motion Active • " + hz + " Hz";
+      const txt = "6-Axis Motion • " + hz + " Hz";
       imuStats.textContent = txt;
       lockHz.textContent = txt;
     }
   }
 
-  async function enableSensors() {
+  function startMotionListener() {
     if (sensorsRunning) return;
+    window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
+    sensorsRunning = true;
+    sensorBanner.classList.remove("visible");
+    imuStats.textContent = "6-Axis Motion Active";
+    requestWakeLock();
+  }
+
+  async function requestMotionSensors(fromGesture) {
+    if (sensorsRunning || permissionPending) return;
+    const needsPerm = (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function");
+    if (!needsPerm) {
+      startMotionListener();
+      return;
+    }
+    permissionPending = true;
     try {
-      if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-        const res = await DeviceMotionEvent.requestPermission();
-        if (res !== "granted") {
-          permHint.textContent = "Motion permission was denied. Please reload and tap Allow.";
-          return;
-        }
+      const res = await DeviceMotionEvent.requestPermission();
+      if (res === "granted") {
+        startMotionListener();
+      } else {
+        sensorBannerText.textContent = "Motion permission denied — reload to allow";
+        sensorBanner.classList.add("visible");
       }
-      window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
-      sensorsRunning = true;
-      permCard.style.display = "none";
-      controllerPad.classList.add("active");
-      btnDanceLock.classList.add("visible");
-      requestWakeLock();
-    } catch (err) {
-      permHint.textContent = "Could not start motion sensors: " + (err && err.message ? err.message : err);
+    } catch (_) {
+      // iOS Safari requires a user tap gesture for requestPermission(); show compact banner & arm first tap
+      if (!fromGesture) {
+        sensorBannerText.textContent = "Tap anywhere to allow Motion Sensors";
+        sensorBanner.classList.add("visible");
+      }
+    } finally {
+      permissionPending = false;
     }
   }
 
-  btnEnable.addEventListener("click", enableSensors);
+  // Trigger iOS permission seamlessly on the very first touch anywhere on the controller
+  function onFirstUserGesture() {
+    if (!sensorsRunning) {
+      requestMotionSensors(true);
+    }
+  }
+  document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
+  sensorBanner.addEventListener("click", () => requestMotionSensors(true));
+
+  // Dance Lock & Hold-to-Unlock (600 ms)
   btnDanceLock.addEventListener("click", () => {
     tapHaptic(18);
     lockOverlay.classList.add("active");
   });
 
-  // Hold-to-unlock (600 ms) so gripping the phone tightly never accidentally unlocks during a song
   let unlockRaf = null;
   let unlockStart = 0;
   function cancelUnlock() {
@@ -743,47 +816,69 @@
   btnUnlock.addEventListener("pointercancel", cancelUnlock);
   btnUnlock.addEventListener("lostpointercapture", cancelUnlock);
 
-  // Multi-touch virtual controller buttons with setPointerCapture (prevents Hold-T drop when flicking wrist!)
+  // PS Move HID button binding (Pair Move = r1)
   document.querySelectorAll("[data-btn]").forEach((el) => {
     const key = el.getAttribute("data-btn");
-    const activePointers = new Set();
-
-    const updateNavIndicator = () => {
-      if (key === "r2") {
-        if (buttons.r2) {
-          orbHero.classList.add("nav-active");
-          heroHint.textContent = "HOLD T ACTIVE — Move wrist to navigate";
-        } else {
-          orbHero.classList.remove("nav-active");
-          heroHint.textContent = "Hold T + Move Wrist for menus";
-        }
-      }
-    };
-
     const press = (ev) => {
       ev.preventDefault();
       try { el.setPointerCapture(ev.pointerId); } catch (_) {}
-      activePointers.add(ev.pointerId);
       if (!buttons[key]) {
         buttons[key] = true;
         el.classList.add("btn-pressed");
         tapHaptic(14);
-        updateNavIndicator();
         wsSend({ t: "btn", b: buttons });
       }
     };
-
     const release = (ev) => {
       ev.preventDefault();
-      activePointers.delete(ev.pointerId);
-      if (activePointers.size === 0 && buttons[key]) {
+      if (buttons[key]) {
         buttons[key] = false;
         el.classList.remove("btn-pressed");
-        updateNavIndicator();
         wsSend({ t: "btn", b: buttons });
       }
     };
+    el.addEventListener("pointerdown", press);
+    el.addEventListener("pointerup", release);
+    el.addEventListener("pointercancel", release);
+    el.addEventListener("lostpointercapture", release);
+  });
 
+  // D-Pad (with hold auto-repeat) & Legacy Lab Keycaps (Enter, Backspace, Shift)
+  const repeatTimers = new Map();
+  function stopKeyRepeat(el) {
+    const t = repeatTimers.get(el);
+    if (t) {
+      clearTimeout(t.delay);
+      clearInterval(t.interval);
+      repeatTimers.delete(el);
+    }
+    el.classList.remove("btn-pressed");
+  }
+
+  const REPEATABLE_KEYS = new Set(["up", "down", "left", "right"]);
+  document.querySelectorAll("[data-key]").forEach((el) => {
+    const k = el.getAttribute("data-key");
+    const press = (ev) => {
+      ev.preventDefault();
+      try { el.setPointerCapture(ev.pointerId); } catch (_) {}
+      stopKeyRepeat(el);
+      el.classList.add("btn-pressed");
+      tapHaptic(12);
+      wsSend({ t: "key", k: k });
+      if (REPEATABLE_KEYS.has(k)) {
+        const entry = { delay: null, interval: null };
+        entry.delay = setTimeout(() => {
+          entry.interval = setInterval(() => {
+            wsSend({ t: "key", k: k });
+          }, 115);
+        }, 340);
+        repeatTimers.set(el, entry);
+      }
+    };
+    const release = (ev) => {
+      ev.preventDefault();
+      stopKeyRepeat(el);
+    };
     el.addEventListener("pointerdown", press);
     el.addEventListener("pointerup", release);
     el.addEventListener("pointercancel", release);
@@ -791,6 +886,7 @@
   });
 
   function releaseAllButtons() {
+    repeatTimers.forEach((_, el) => stopKeyRepeat(el));
     let anyHeld = false;
     Object.keys(buttons).forEach((k) => {
       if (buttons[k]) {
@@ -798,8 +894,7 @@
         anyHeld = true;
       }
     });
-    document.querySelectorAll("[data-btn].btn-pressed").forEach((el) => el.classList.remove("btn-pressed"));
-    orbHero.classList.remove("nav-active");
+    document.querySelectorAll(".btn-pressed").forEach((el) => el.classList.remove("btn-pressed"));
     if (anyHeld) {
       wsSend({ t: "btn", b: buttons });
     }
@@ -834,6 +929,7 @@
   window.addEventListener("beforeunload", cleanupSession);
 
   connectWS();
+  requestMotionSensors(false);
 })();
 </script>
 </body>

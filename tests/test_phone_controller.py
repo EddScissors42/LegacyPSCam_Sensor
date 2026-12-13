@@ -37,55 +37,45 @@ class TestPhoneController(unittest.TestCase):
         self.assertEqual(gyro_hi[0], 32767)
         self.assertEqual(gyro_hi[1], -32767)
 
-    def test_hold_t_tilt_compensation_and_pointer_capture(self):
-        import math
-        from sensor.phone_controller import PhoneControllerServer, phone_imu_to_psmove_counts
+    def test_dpad_and_legacy_lab_keycaps_and_theme_sync(self):
+        from unittest.mock import patch
+        from sensor.phone_controller import PhoneControllerServer
 
-        # Phone held tilted 60 deg face-up while reading screen: gravity = (0, 0.5, 0.866)
-        pitch = math.radians(60.0)
-        acc_rot, _ = phone_imu_to_psmove_counts(
-            (0.0, math.cos(pitch), math.sin(pitch)),
-            (0.0, 0.0, 0.0),
-            sensitivity=1.0,
-            tilt_pitch_rad=pitch,
-        )
-        # Properly rotated back into upright PS Move ZCM2 reference (+Y ~ 4400, Z ~ 0)
-        self.assertAlmostEqual(acc_rot[1], 4400, delta=10)
-        self.assertAlmostEqual(acc_rot[2], 0, delta=10)
-
-        # Flat Wii-Remote Hold-T pointing (90 deg): pointing left/right (gz) boosts into gy_move,
-        # pointing up/down (gx) boosts cleanly, and accidental wrist-roll (gy -> -gz_move) is suppressed.
-        flat_pitch = math.radians(90.0)
-        _, gyro_point_left = phone_imu_to_psmove_counts(
-            (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), sensitivity=1.0, tilt_pitch_rad=flat_pitch
-        )
-        _, gyro_wrist_roll = phone_imu_to_psmove_counts(
-            (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), sensitivity=1.0, tilt_pitch_rad=flat_pitch
-        )
-        self.assertGreater(gyro_point_left[1], 1600)   # 1.75x yaw boost for crisp left/right pointing
-        self.assertLess(abs(gyro_wrist_roll[2]), 350)  # 0.25x roll suppression against accidental wrist twist
-
-        # Verify server latches gravity baseline on Hold-T press and resets on release
         srv = PhoneControllerServer(port=0)
-        for _ in range(25):
-            srv._process_client_message({
-                "t": "imu", "ax": 0.0, "ay": 0.5, "az": 0.866,
-                "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"r2": False},
-            })
-        self.assertAlmostEqual(srv._menu_tilt_pitch_rad, 0.0)
-        srv._process_client_message({
-            "t": "imu", "ax": 0.0, "ay": 0.5, "az": 0.866,
-            "gx": 0.0, "gy": 0.0, "gz": 0.0, "b": {"r2": True},
-        })
-        self.assertGreater(srv._menu_tilt_pitch_rad, math.radians(35.0))
-        srv._process_client_message({"t": "btn", "b": {"r2": False}})
-        self.assertAlmostEqual(srv._menu_tilt_pitch_rad, 0.0)
+        srv.set_dark_mode(True)
+        self.assertTrue(srv.dark_mode)
 
-        # Mobile WebApp must use setPointerCapture and NEVER pointerleave (which drops Hold-T on flick)
+        dispatched = []
+        with patch("sensor.gesture_win32.dispatch_keystroke", side_effect=lambda k, **kw: dispatched.append(k) or True):
+            for key_name in ("up", "down", "left", "right", "enter", "backspace", "shift"):
+                srv._last_nav_key_ts = 0.0
+                srv._process_client_message({"t": "key", "k": key_name})
+            # Unknown / non-whitelisted keys must be rejected
+            srv._last_nav_key_ts = 0.0
+            srv._process_client_message({"t": "key", "k": "escape"})
+            srv._last_nav_key_ts = 0.0
+            srv._process_client_message({"t": "key", "k": "__evil__"})
+        self.assertEqual(dispatched, ["up", "down", "left", "right", "enter", "backspace", "shift"])
+
+        # Redesigned WebApp must have D-Pad + Enter/Backspace/Shift, no Hold-T, no face buttons,
+        # no blocking Enable Sensors splash screen, and preserve setPointerCapture (never pointerleave)
         html_path = BASE_DIR / "assets" / "webapp" / "phone_controller.html"
         html = html_path.read_text(encoding="utf-8")
-        self.assertIn("setPointerCapture", html)
-        self.assertNotIn("pointerleave", html)
+        for needle in (
+            'data-key="up"',
+            'data-key="down"',
+            'data-key="left"',
+            'data-key="right"',
+            'data-key="enter"',
+            'data-key="backspace"',
+            'data-key="shift"',
+            "Pair Move",
+            "setPointerCapture",
+            "applyTheme",
+        ):
+            self.assertIn(needle, html)
+        for forbidden in ("pointerleave", "HOLD T", "TRIANGLE", "SQUARE", "id=\"permCard\"", "id=\"btnEnable\""):
+            self.assertNotIn(forbidden, html)
 
     def test_phone_controller_server_https_webapp_and_psmove_shm_roundtrip(self):
         from sensor.phone_controller import PhoneControllerServer
@@ -111,7 +101,7 @@ class TestPhoneController(unittest.TestCase):
             with urllib.request.urlopen(valid_url, context=ctx, timeout=4.0) as resp:
                 html = resp.read().decode("utf-8")
             self.assertIn("Phone Controller", html)
-            self.assertIn("Enable Motion Sensors", html)
+            self.assertIn("Directional Pad", html)
             self.assertIn("requestPermission", html)
 
             bad_url = f"https://127.0.0.1:{srv.actual_port}/?t=invalid_tok"

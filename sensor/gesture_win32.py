@@ -66,6 +66,12 @@ def is_legacy_2018_foreground() -> bool:
     return bool(exe and exe in LEGACY_2018_PROCESS_NAMES)
 
 
+def is_just_dance_foreground() -> bool:
+    """Returns True when either Just Dance Legacy Lab or Legacy 2018 is currently focused."""
+    exe = get_foreground_process_name()
+    return bool(exe and (exe in LEGACY_LAB_PROCESS_NAMES or exe in LEGACY_2018_PROCESS_NAMES))
+
+
 if os.name == "nt":
     from ctypes import wintypes as _wintypes
 
@@ -114,6 +120,56 @@ def is_legacy_lab_running() -> bool:
     return False
 
 
+# Whitelisted navigation keys for Phone Controller D-Pad + Legacy Lab action keycaps:
+# name -> (vk_code, hardware_scan_code, is_extended_key)
+_NAV_KEY_MAP = {
+    "up": (0x26, 0x48, True),
+    "down": (0x28, 0x50, True),
+    "left": (0x25, 0x4B, True),
+    "right": (0x27, 0x4D, True),
+    "enter": (0x0D, 0x1C, False),
+    "backspace": (0x08, 0x0E, False),
+    "shift": (0xA0, 0x2A, False),
+}
+
+
+def dispatch_keystroke(
+    key_name: str,
+    require_game_focus: bool = True,
+    dry_run: bool = False,
+) -> bool:
+    """
+    Dispatches a whitelisted navigation keystroke (`up`, `down`, `left`, `right`,
+    `enter`, `backspace`, `shift`) via Win32 `keybd_event` with hardware scan codes.
+    When `require_game_focus=True` (default), silently ignores calls unless a Just Dance
+    PC window is currently focused.
+    """
+    spec = _NAV_KEY_MAP.get(str(key_name or "").strip().lower())
+    if spec is None:
+        return False
+    if dry_run or os.name != "nt":
+        return True
+    if require_game_focus and not is_just_dance_foreground():
+        return False
+
+    vk_code, scan_code, is_ext = spec
+
+    def _worker():
+        try:
+            KEYEVENTF_EXTENDEDKEY = 0x0001
+            KEYEVENTF_KEYUP = 0x0002
+            down_flags = KEYEVENTF_EXTENDEDKEY if is_ext else 0
+            up_flags = KEYEVENTF_KEYUP | down_flags
+            ctypes.windll.user32.keybd_event(vk_code, scan_code, down_flags, 0)
+            time.sleep(0.03)
+            ctypes.windll.user32.keybd_event(vk_code, scan_code, up_flags, 0)
+        except Exception as e:
+            print(f"[WARN] Failed to dispatch key '{key_name}': {e}")
+
+    threading.Thread(target=_worker, daemon=True, name=f"NavKey-{key_name}").start()
+    return True
+
+
 def dispatch_enter_keystroke(dry_run: bool = False) -> None:
     """Simulates a physical Enter key press via Windows keybd_event in a non-blocking thread."""
     if dry_run or os.name != "nt":
@@ -139,6 +195,8 @@ __all__ = [
     "LEGACY_2018_PROCESS_NAMES",
     "get_foreground_process_name",
     "is_legacy_2018_foreground",
+    "is_just_dance_foreground",
     "is_legacy_lab_running",
+    "dispatch_keystroke",
     "dispatch_enter_keystroke",
 ]

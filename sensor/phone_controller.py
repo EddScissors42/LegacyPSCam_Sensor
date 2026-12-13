@@ -46,6 +46,7 @@ _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 _VALID_CONTROLLER_BUTTONS = frozenset(
     ("r1", "r2", "cross", "circle", "triangle", "square", "share", "options", "ps", "select", "start", "l1")
 )
+_VALID_NAV_KEYS = frozenset(("up", "down", "left", "right", "enter", "backspace", "shift"))
 
 _FALLBACK_PHONE_CTRL_HTML = (
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -101,16 +102,6 @@ def phone_imu_to_psmove_counts(
         s = math.sin(tilt_pitch_rad)
         ay, az = (ay * c + az * s), (-ay * s + az * c)
         gy, gz = (gy * c + gz * s), (-gy * s + gz * c)
-
-        # Wii-Remote pointing assist during Hold-T when phone is held tilted/flat pointing at the TV:
-        # smoothly ramps from 0 at 15 deg to 1.0 at 45+ deg so pointing left/right (gy) and up/down (gx)
-        # feels crisp and direct while accidental wrist-roll (gz) and lateral gravity roll (ax) are suppressed.
-        wii_blend = max(0.0, min(1.0, (abs(tilt_pitch_rad) - math.radians(15.0)) / math.radians(30.0)))
-        if wii_blend > 0.0:
-            gx *= 1.0 + 0.35 * wii_blend
-            gy *= 1.0 + 0.75 * wii_blend
-            gz *= 1.0 - 0.75 * wii_blend
-            ax *= 1.0 - 0.55 * wii_blend
 
     # Apply sensitivity to dynamic linear acceleration while preserving 1G static gravity vector
     g_norm = math.sqrt(ax * ax + ay * ay + az * az)
@@ -215,6 +206,8 @@ class PhoneControllerServer:
         # Controller settings
         self.sensitivity: float = 1.0
         self.sync_feedback: bool = True
+        self.dark_mode: bool = False
+        self._last_nav_key_ts: float = 0.0
 
         # Live IMU & button state
         self.latest_accel_g: Tuple[float, float, float] = (0.0, 1.0, 0.0)
@@ -232,12 +225,6 @@ class PhoneControllerServer:
         self._gyro_bias: List[float] = [0.0, 0.0, 0.0]
         self._gyro_bias_samples: List[Tuple[float, float, float]] = []
         self._gyro_bias_locked: bool = False
-
-        # Slow gravity baseline & Hold-T menu-navigation tilt anchor
-        self._grav_y_ema: float = 1.0
-        self._grav_z_ema: float = 0.0
-        self._trigger_held: bool = False
-        self._menu_tilt_pitch_rad: float = 0.0
 
         # PlayStation Move ZCM2 Shared Memory bridge (active during controller session)
         self._psmove_streaming: bool = False
@@ -271,9 +258,16 @@ class PhoneControllerServer:
         with self._lock:
             self.selected_ip = cleaned if cleaned else None
         active_ip = self.get_active_ip()
-        if self.running and active_ip and not active_ip.endswith(".local") and active_ip not in self._tls_san_ips:
+        if self.running and active_ip and active_ip not in self._tls_san_ips:
             self._rebuild_ssl_context(active_ip)
         return active_ip
+
+    def set_dark_mode(self, enabled: bool) -> None:
+        """Synchronizes PC Light/Dark theme to the connected Phone Controller WebApp."""
+        val = bool(enabled)
+        with self._lock:
+            self.dark_mode = val
+        self.send_command({"cmd": "theme", "dark_mode": val})
 
     def get_active_ip(self) -> str:
         ranked = self.list_local_lan_ips()
@@ -390,17 +384,14 @@ class PhoneControllerServer:
                     batt = self.battery_pct
                     chg = self.is_charging
                     sync_fb = self.sync_feedback
-                    trig_held = self._trigger_held
-                    menu_pitch = self._menu_tilt_pitch_rad
 
                 if shm is not None:
                     # Keep PS Move ZCM2 alive during brief Wi-Fi jitter or idle Safari devicemotion pauses
                     recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
                     if connected or recently_active:
                         if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
-                            tilt_rad = menu_pitch if trig_held else 0.0
                             acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                                filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
+                                filt_accel, filt_gyro, sensitivity=sens
                             )
                             btn_mask = buttons_dict_to_psmove_mask(
                                 btns, trigger_analog=trig, include_menu_face_buttons=True
@@ -828,10 +819,11 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
-        # Send initial session state & color immediately
+        # Send initial session state, theme & color immediately
         self.send_command({
             "cmd": "welcome",
             "session_active": self._psmove_streaming,
+            "dark_mode": bool(self.dark_mode),
             "r": self._last_feedback_rgb[0],
             "g": self._last_feedback_rgb[1],
             "b": self._last_feedback_rgb[2],
@@ -999,39 +991,6 @@ class PhoneControllerServer:
                     btns = dict(self.latest_buttons)
 
                 trig = 255 if btns.get("r2") else 0
-                trig_held = bool(btns.get("r2"))
-
-                # Track slow gravity pitch baseline when NOT holding Trigger, and latch it on press
-                # so tilted screen-viewing angles normalize cleanly into upright PS Move Hold-T nav.
-                if not trig_held:
-                    g_mag = math.sqrt(
-                        filt_accel[0] * filt_accel[0]
-                        + filt_accel[1] * filt_accel[1]
-                        + filt_accel[2] * filt_accel[2]
-                    )
-                    if 0.65 <= g_mag <= 1.35:
-                        self._grav_y_ema += 0.25 * (filt_accel[1] - self._grav_y_ema)
-                        self._grav_z_ema += 0.25 * (filt_accel[2] - self._grav_z_ema)
-                    self._trigger_held = False
-                    self._menu_tilt_pitch_rad = 0.0
-                elif not self._trigger_held:
-                    self._trigger_held = True
-                    # If the phone is currently steady (~1G), snap baseline immediately so quick
-                    # raise-and-point gestures latch the exact pointing pitch without EMA lag.
-                    g_mag = math.sqrt(
-                        filt_accel[0] * filt_accel[0]
-                        + filt_accel[1] * filt_accel[1]
-                        + filt_accel[2] * filt_accel[2]
-                    )
-                    if 0.80 <= g_mag <= 1.20:
-                        self._grav_y_ema = filt_accel[1]
-                        self._grav_z_ema = filt_accel[2]
-                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.35:
-                        pitch = math.atan2(self._grav_z_ema, max(0.0, self._grav_y_ema))
-                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(90.0), pitch))
-                    else:
-                        self._menu_tilt_pitch_rad = 0.0
-                tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
 
                 self.sensors_active = True
                 self.latest_accel_g = filt_accel
@@ -1054,7 +1013,7 @@ class PhoneControllerServer:
 
             if streaming and shm is not None:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                    filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
+                    filt_accel, filt_gyro, sensitivity=sens
                 )
                 # Phone Controller is virtual-only (never read natively by Legacy Lab's gamepad
                 # driver), so full face & menu buttons are safely enabled for both Legacy Lab & 2018!
@@ -1072,6 +1031,23 @@ class PhoneControllerServer:
                 )
             return
 
+        if mtype == "key":
+            # Menu D-Pad & Legacy Lab keycap navigation (up, down, left, right, enter, backspace, shift)
+            key_name = str(msg.get("k") or "").strip().lower()
+            if key_name not in _VALID_NAV_KEYS:
+                return
+            now_key = time.perf_counter()
+            with self._lock:
+                if (now_key - self._last_nav_key_ts) < 0.04:
+                    return
+                self._last_nav_key_ts = now_key
+            try:
+                from sensor.gesture_win32 import dispatch_keystroke
+                dispatch_keystroke(key_name, require_game_focus=True)
+            except Exception:
+                pass
+            return
+
         if mtype == "btn":
             # Immediate 0-ms latency button edge update even between IMU ticks
             btns_raw = msg.get("b")
@@ -1083,19 +1059,7 @@ class PhoneControllerServer:
                 if str(k) in _VALID_CONTROLLER_BUTTONS
             }
             trig = 255 if btns.get("r2") else 0
-            trig_held = bool(btns.get("r2"))
             with self._lock:
-                if not trig_held:
-                    self._trigger_held = False
-                    self._menu_tilt_pitch_rad = 0.0
-                elif not self._trigger_held:
-                    self._trigger_held = True
-                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.35:
-                        pitch = math.atan2(self._grav_z_ema, max(0.0, self._grav_y_ema))
-                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(90.0), pitch))
-                    else:
-                        self._menu_tilt_pitch_rad = 0.0
-                tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
                 self.latest_buttons = dict(btns)
                 self.latest_trigger = trig
                 streaming = self._psmove_streaming
@@ -1107,7 +1071,7 @@ class PhoneControllerServer:
                 chg = self.is_charging
             if streaming and shm is not None:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
-                    filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
+                    filt_accel, filt_gyro, sensitivity=sens
                 )
                 btn_mask = buttons_dict_to_psmove_mask(
                     btns, trigger_analog=trig, include_menu_face_buttons=True

@@ -206,6 +206,7 @@ class DeviceController:
             srv = self.get_phone_ctrl_server()
             srv.sensitivity = float(self.cfg.get("phone_ctrl_sensitivity", 1.0))
             srv.sync_feedback = bool(self.cfg.get("phone_ctrl_sync_feedback", True))
+            srv.dark_mode = bool(self.cfg.get("dark_mode", False))
             if not srv.running:
                 srv.start()
             return srv
@@ -331,6 +332,15 @@ class DeviceController:
         except Exception:
             pass
         self.cfg_mgr.save()
+
+    def set_phone_ctrl_dark_mode(self, enabled: bool) -> None:
+        """Pushes PC Light/Dark theme live to the Phone Controller WebApp if running."""
+        if not self.is_phone_ctrl_server_running():
+            return
+        try:
+            self.get_phone_ctrl_server().set_dark_mode(bool(enabled))
+        except Exception:
+            pass
 
     def disconnect_phone_ctrl(self, rotate_token: bool = True) -> None:
         srv = self.get_phone_ctrl_server()
