@@ -660,27 +660,52 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(self.sidebar_div_line)
         sidebar_layout.addSpacing(14)
 
-        self.lbl_devices_hdr = QLabel("DEVICES", self.sidebar_frame)
-        self.lbl_devices_hdr.setStyleSheet(
+        self.lbl_cameras_hdr = QLabel("CAMERA DEVICES", self.sidebar_frame)
+        self.lbl_devices_hdr = self.lbl_cameras_hdr
+        self.lbl_cameras_hdr.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
         )
-        sidebar_layout.addWidget(self.lbl_devices_hdr)
+        sidebar_layout.addWidget(self.lbl_cameras_hdr)
         sidebar_layout.addSpacing(8)
 
-        nav_specs = [
+        camera_nav_specs = [
             ("card_pscam", "PlayStation®Camera", "USB Adapter", self.pix_ps_act, self.pix_ps_inact, "pscam"),
             ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
-            ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
             ("card_phone_cam", "Phone Camera", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_cam"),
-            ("card_phone_ctrl", "Phone Controller", "iPhone or Android Wi-Fi", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
         ]
-        for attr, title, sub, pix_a, pix_i, mode_key in nav_specs:
+        for attr, title, sub, pix_a, pix_i, mode_key in camera_nav_specs:
             card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
             card.set_icons(pix_a, pix_i)
             card.clicked.connect(lambda m=mode_key: self._set_mode(m))
             setattr(self, attr, card)
             sidebar_layout.addWidget(card)
-            sidebar_layout.addSpacing(8)
+            sidebar_layout.addSpacing(7)
+
+        sidebar_layout.addSpacing(6)
+        self.sidebar_group_div = QFrame(self.sidebar_frame)
+        self.sidebar_group_div.setFrameShape(QFrame.Shape.HLine)
+        self.sidebar_group_div.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        sidebar_layout.addWidget(self.sidebar_group_div)
+        sidebar_layout.addSpacing(12)
+
+        self.lbl_controllers_hdr = QLabel("HAND CONTROLLERS", self.sidebar_frame)
+        self.lbl_controllers_hdr.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
+        )
+        sidebar_layout.addWidget(self.lbl_controllers_hdr)
+        sidebar_layout.addSpacing(8)
+
+        controller_nav_specs = [
+            ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
+            ("card_phone_ctrl", "Phone Controller", "iPhone or Android (1P–4P)", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
+        ]
+        for attr, title, sub, pix_a, pix_i, mode_key in controller_nav_specs:
+            card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
+            card.set_icons(pix_a, pix_i)
+            card.clicked.connect(lambda m=mode_key: self._set_mode(m))
+            setattr(self, attr, card)
+            sidebar_layout.addWidget(card)
+            sidebar_layout.addSpacing(7)
 
         sidebar_layout.addStretch()
 
@@ -848,10 +873,14 @@ class LegacySensorQtGUI(
             )
         if hasattr(self, "sidebar_div_line"):
             self.sidebar_div_line.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
-        if hasattr(self, "lbl_devices_hdr"):
-            self.lbl_devices_hdr.setStyleSheet(
-                f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
-            )
+        if hasattr(self, "sidebar_group_div"):
+            self.sidebar_group_div.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
+        for hdr_attr in ("lbl_cameras_hdr", "lbl_controllers_hdr"):
+            hdr = getattr(self, hdr_attr, None)
+            if hdr is not None:
+                hdr.setStyleSheet(
+                    f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; color: {PALETTE['text_dim']}; background: transparent; padding-left: 6px;"
+                )
         if hasattr(self, "content_sep"):
             self.content_sep.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
         if hasattr(self, "lbl_version"):
