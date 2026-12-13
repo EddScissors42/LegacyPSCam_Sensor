@@ -10,12 +10,21 @@ from dataclasses import dataclass
 import json
 import re
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 GITHUB_REPO = "EddScissors42/LegacyPSCam_Sensor"
 GITHUB_LATEST_RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/"
 ALLOWED_DOWNLOAD_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
+_ALLOWED_REDIRECT_HOSTS = frozenset(
+    (
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com",
+    )
+)
 
 ASSET_ONEFILE_EXE = "LegacyPSCam.exe"
 ASSET_PORTABLE_ZIP = "LegacyPSCam-Portable-Windows.zip"
@@ -70,18 +79,52 @@ def is_newer_version(remote_tag: str, current_version: str) -> bool:
     return remote_pad > current_pad
 
 
-def is_allowed_release_url(url: str) -> bool:
-    """Validates that a release URL points strictly to the official project GitHub repository over HTTPS."""
+def _validate_https_url_prefix(url: str, expected_host: str, required_path_prefix: str) -> bool:
     if not url or not isinstance(url, str):
         return False
-    return url.strip().startswith(ALLOWED_RELEASE_URL_PREFIX)
+    raw = url.strip()
+    if any(ch in raw for ch in ("\r", "\n", "\x00", "\\")):
+        return False
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if (parsed.hostname or "").lower() != expected_host.lower():
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    path = parsed.path or ""
+    if ".." in path.split("/"):
+        return False
+    return path.startswith(required_path_prefix)
+
+
+def is_allowed_release_url(url: str) -> bool:
+    """Validates that a release URL points strictly to the official project GitHub repository over HTTPS."""
+    return _validate_https_url_prefix(url, "github.com", f"/{GITHUB_REPO}/")
 
 
 def is_allowed_download_url(url: str) -> bool:
     """Validates that a release asset URL points strictly to the official project GitHub downloads over HTTPS."""
+    return _validate_https_url_prefix(url, "github.com", f"/{GITHUB_REPO}/releases/download/")
+
+
+def is_allowed_redirect_url(url: str) -> bool:
+    """Validates 30x redirect targets during update downloads (HTTPS only, official GitHub CDN hosts)."""
     if not url or not isinstance(url, str):
         return False
-    return url.strip().startswith(ALLOWED_DOWNLOAD_URL_PREFIX)
+    raw = url.strip()
+    if any(ch in raw for ch in ("\r", "\n", "\x00", "\\")):
+        return False
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    return (parsed.hostname or "").lower() in _ALLOWED_REDIRECT_HOSTS
 
 
 def parse_latest_release_payload(

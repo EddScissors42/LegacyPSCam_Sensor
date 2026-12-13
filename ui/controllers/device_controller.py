@@ -399,3 +399,11 @@ class DeviceController:
                 sensor.get_phone_camera_server().stop()
             except Exception:
                 pass
+        if "sensor.phone_controller" in sys.modules:
+            try:
+                import sensor.phone_controller as _pc_mod
+                srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
+                if srv is not None:
+                    srv.stop()
+            except Exception:
+                pass

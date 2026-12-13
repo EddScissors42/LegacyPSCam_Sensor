@@ -467,6 +467,11 @@
 (function() {
   const qs = new URLSearchParams(window.location.search);
   const token = qs.get("t") || "";
+  if (token && window.history && typeof window.history.replaceState === "function") {
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } catch (_) {}
+  }
   const ua = navigator.userAgent || "";
   const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const isAndroid = /Android/i.test(ua);
@@ -496,6 +501,7 @@
   let wsGen = 0;
   let reconnectTimer = null;
   let keepaliveTimer = null;
+  let sessionRevoked = false;
   let sensorsRunning = false;
   let wakeLock = null;
   let pktCount = 0;
@@ -505,9 +511,13 @@
   let lastRingT = 0;
 
   function setOrbColor(r, g, b) {
-    document.documentElement.style.setProperty("--orb-r", String(r));
-    document.documentElement.style.setProperty("--orb-g", String(g));
-    document.documentElement.style.setProperty("--orb-b", String(b));
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return;
+    const cr = Math.max(0, Math.min(255, Math.round(r)));
+    const cg = Math.max(0, Math.min(255, Math.round(g)));
+    const cb = Math.max(0, Math.min(255, Math.round(b)));
+    document.documentElement.style.setProperty("--orb-r", String(cr));
+    document.documentElement.style.setProperty("--orb-g", String(cg));
+    document.documentElement.style.setProperty("--orb-b", String(cb));
   }
 
   function setStatus(text, cls) {
@@ -537,7 +547,7 @@
   }
 
   function scheduleReconnect(delayMs) {
-    if (reconnectTimer) return;
+    if (sessionRevoked || reconnectTimer) return;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       connectWS();
@@ -599,9 +609,19 @@
       } catch (_) {}
     };
 
-    sock.onclose = () => {
+    sock.onclose = (ev) => {
       if (myGen !== wsGen) return;
       ws = null;
+      if (ev && (ev.code === 4401 || ev.code === 4403)) {
+        sessionRevoked = true;
+        if (keepaliveTimer) {
+          clearInterval(keepaliveTimer);
+          keepaliveTimer = null;
+        }
+        setStatus("Session Expired", "err");
+        heroHint.textContent = "Session expired — rescan the QR Code on your PC";
+        return;
+      }
       setStatus("Reconnecting...", "warn");
       scheduleReconnect(1500);
     };
@@ -770,11 +790,48 @@
     el.addEventListener("lostpointercapture", release);
   });
 
+  function releaseAllButtons() {
+    let anyHeld = false;
+    Object.keys(buttons).forEach((k) => {
+      if (buttons[k]) {
+        buttons[k] = false;
+        anyHeld = true;
+      }
+    });
+    document.querySelectorAll("[data-btn].btn-pressed").forEach((el) => el.classList.remove("btn-pressed"));
+    orbHero.classList.remove("nav-active");
+    if (anyHeld) {
+      wsSend({ t: "btn", b: buttons });
+    }
+  }
+
+  function cleanupSession() {
+    releaseAllButtons();
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
+    if (sensorsRunning) {
+      window.removeEventListener("devicemotion", onDeviceMotion);
+      sensorsRunning = false;
+    }
+    if (wakeLock) {
+      try { wakeLock.release(); } catch (_) {}
+      wakeLock = null;
+    }
+    if (ws) {
+      try { ws.onclose = null; ws.onerror = null; ws.close(1000, "Page closed"); } catch (_) {}
+      ws = null;
+    }
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && sensorsRunning) {
       requestWakeLock();
+    } else if (document.visibilityState === "hidden") {
+      releaseAllButtons();
     }
   });
+  window.addEventListener("pagehide", cleanupSession);
+  window.addEventListener("beforeunload", cleanupSession);
 
   connectWS();
 })();

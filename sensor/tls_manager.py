@@ -248,8 +248,15 @@ def _get_tls_storage_dir() -> Path:
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp_path.write_text(content, encoding="ascii")
-    os.replace(tmp_path, path)
+    try:
+        tmp_path.write_text(content, encoding="ascii")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
 
 
 def _encode_pkcs1_rsa_pem(params: Tuple[int, int, int, int, int, int, int, int]) -> str:
@@ -372,8 +379,7 @@ class SelfSignedTLSManager:
         )
         extensions = _asn1_tag(0xA3, _asn1_seq(bc_ext, ku_ext, eku_ext, san_ext))
 
-        serial_seed = "|".join([lan_ip, not_before] + sorted(unique_ips))
-        serial_num = int(hashlib.sha256(serial_seed.encode("utf-8")).hexdigest()[:15], 16) | 1
+        serial_num = secrets.randbits(63) | 1
         tbs_der = _asn1_seq(
             _asn1_tag(0xA0, _asn1_int(2)),  # v3
             _asn1_int(serial_num),
@@ -406,11 +412,13 @@ class SelfSignedTLSManager:
         cls,
         lan_ip: str = "127.0.0.1",
         extra_ips: Optional[Iterable[str]] = None,
+        service_name: str = "phone_cam",
     ) -> ssl.SSLContext:
         cert_pem, key_pem = cls.build_self_signed_pem(lan_ip, extra_ips=extra_ips)
         tls_dir = _get_tls_storage_dir()
-        cert_path = tls_dir / "phone_cam_cert.pem"
-        key_path = tls_dir / "phone_cam_key.pem"
+        safe_svc = "".join(c for c in str(service_name or "phone_cam") if c.isalnum() or c in ("_", "-")) or "phone_cam"
+        cert_path = tls_dir / f"{safe_svc}_cert.pem"
+        key_path = tls_dir / f"{safe_svc}_key.pem"
         with _RSA_KEY_LOCK:
             _atomic_write_text(cert_path, cert_pem)
             _atomic_write_text(key_path, key_pem)

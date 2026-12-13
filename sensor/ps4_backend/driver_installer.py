@@ -4,12 +4,15 @@ Uses official Windows PnPUtil and CfgMgr32 APIs without running the main applica
 
 Security Compliance:
 - Never modifies Secure Boot, Driver Signature Enforcement, or Test Signing policies.
-- Never installs root certificates silently into system certificate stores.
+- Creates a local self-signed code-signing certificate (`CN=Legacy PSCam Sensor Local Driver Signer`)
+  solely when signing `legacy_pscam_device.cat` under explicit user-approved UAC, and removes it
+  from `LocalMachine\\My`, `Root`, and `TrustedPublisher` during `uninstall_own_driver()`.
 - Never removes WinUSB.sys or third-party device drivers.
 - Requests UAC elevation ONLY when installing, repairing, or removing `legacy_pscam_device.inf`.
 """
 import ctypes
 from ctypes import wintypes
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -92,7 +95,7 @@ class PS4DriverInstaller:
         repo_dir = f"{sys_root}\\System32\\DriverStore\\FileRepository"
         found = False
         try:
-            k32 = ctypes.windll.kernel32
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
             k32.FindFirstFileW.restype = wintypes.HANDLE
             k32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
             k32.FindClose.restype = wintypes.BOOL
@@ -169,6 +172,8 @@ class PS4DriverInstaller:
 
     ZADIG_RELEASE_URL = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
     ZADIG_FILENAME = "zadig-2.9.exe"
+    ZADIG_SHA256 = "4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b"
+    LOCAL_CERT_SUBJECT = "CN=Legacy PSCam Sensor Local Driver Signer"
 
     @classmethod
     def download_zadig_helper(
@@ -178,7 +183,8 @@ class PS4DriverInstaller:
     ) -> tuple[bool, Optional[Path], str]:
         """
         Downloads the official open-source Zadig (libwdi v1.5.1) WinUSB helper into
-        `%APPDATA%\\LegacyPSCam_Sensor\\tools\\zadig-2.9.exe` using atomic swap and PE header validation.
+        `%APPDATA%\\LegacyPSCam_Sensor\\tools\\zadig-2.9.exe` using atomic swap, PE header,
+        and SHA-256 verification.
         Optional `progress_callback(percent: int, step_text: str)` reports live progress.
         """
         import urllib.request
@@ -196,8 +202,11 @@ class PS4DriverInstaller:
             tools_dir.mkdir(parents=True, exist_ok=True)
             dest = tools_dir / cls.ZADIG_FILENAME
             if dest.is_file() and dest.stat().st_size > 1_000_000:
-                _emit(100, f"Cached {cls.ZADIG_FILENAME} ready.")
-                return True, dest, f"Cached {cls.ZADIG_FILENAME} ready."
+                cached_sha = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
+                if cached_sha == cls.ZADIG_SHA256:
+                    _emit(100, f"Cached {cls.ZADIG_FILENAME} ready.")
+                    return True, dest, f"Cached {cls.ZADIG_FILENAME} ready."
+                dest.unlink(missing_ok=True)
 
             _emit(5, "Connecting to GitHub (libwdi / Zadig 2.9)...")
             tmp_dest = tools_dir / f".{cls.ZADIG_FILENAME}.tmp"
@@ -233,9 +242,12 @@ class PS4DriverInstaller:
                     _emit(45, f"Downloading {cls.ZADIG_FILENAME}...")
                     data = resp.read()
 
-            _emit(94, "Verifying executable integrity (PE header)...")
+            _emit(94, "Verifying executable integrity (PE header & SHA-256)...")
             if len(data) < 1_000_000 or len(data) > 20_000_000 or data[:2] != b"MZ":
                 return False, None, "Downloaded Zadig binary failed integrity check (invalid PE header or size)."
+            actual_sha = hashlib.sha256(data).hexdigest().lower()
+            if actual_sha != cls.ZADIG_SHA256:
+                return False, None, f"Downloaded Zadig binary failed SHA-256 verification (got {actual_sha[:12]}...)."
 
             tmp_dest.write_bytes(data)
             os.replace(tmp_dest, dest)
@@ -697,10 +709,16 @@ try {{
                     ("hProcess", wintypes.HANDLE),
                 ]
 
-            shell32 = ctypes.windll.shell32
-            kernel32 = ctypes.windll.kernel32
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
             shell32.ShellExecuteExW.restype = wintypes.BOOL
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
 
             sei = _SHELLEXECUTEINFOW()
             sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
@@ -869,10 +887,72 @@ try {{
         return bool(res["ok"]), str(res["message"])
 
     @staticmethod
+    def _build_remove_local_cert_ps1() -> str:
+        """Builds a PowerShell snippet that removes only Legacy PSCam's local driver signer cert."""
+        subj = PS4DriverInstaller.LOCAL_CERT_SUBJECT.replace("'", "''")
+        return (
+            f"foreach ($store in @('Cert:\\LocalMachine\\My', 'Cert:\\LocalMachine\\Root', 'Cert:\\LocalMachine\\TrustedPublisher')) {{\n"
+            f"    Get-ChildItem -Path $store -ErrorAction SilentlyContinue | "
+            f"Where-Object {{ $_.Subject -eq '{subj}' }} | "
+            f"Remove-Item -Force -ErrorAction SilentlyContinue\n"
+            f"}}\n"
+        )
+
+    @staticmethod
+    def _remove_local_driver_certificates() -> None:
+        """Best-effort elevated removal of the local code-signing certificate installed by this app."""
+        if os.name != "nt":
+            return
+        try:
+            import tempfile
+            ps1 = Path(tempfile.gettempdir()) / f"legacy_pscam_rmcert_{os.getpid()}.ps1"
+            ps1.write_text(PS4DriverInstaller._build_remove_local_cert_ps1(), encoding="utf-8")
+            sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+            ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+            ps_args = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps1}"'
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            class _SEI(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG),
+                    ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+                    ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int),
+                    ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                    ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE),
+                    ("hProcess", wintypes.HANDLE),
+                ]
+
+            shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SEI)]
+            shell32.ShellExecuteExW.restype = wintypes.BOOL
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            sei = _SEI()
+            sei.cbSize = ctypes.sizeof(_SEI)
+            sei.fMask = 0x00000040
+            sei.lpVerb = "runas"
+            sei.lpFile = ps_exe
+            sei.lpParameters = ps_args
+            sei.nShow = 0
+            if shell32.ShellExecuteExW(ctypes.byref(sei)) and sei.hProcess:
+                try:
+                    kernel32.WaitForSingleObject(sei.hProcess, 10000)
+                finally:
+                    kernel32.CloseHandle(sei.hProcess)
+            ps1.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    @staticmethod
     def uninstall_own_driver() -> tuple[bool, str]:
         """
-        Removes ONLY `legacy_pscam_device.inf` packages published by Legacy PSCam Sensor.
-        Never removes `WinUSB.sys` or packages belonging to other applications.
+        Removes ONLY `legacy_pscam_device.inf` packages and the local driver-signing certificate
+        published by Legacy PSCam Sensor. Never removes `WinUSB.sys` or third-party drivers.
         """
         packages = PS4DriverInstaller.query_published_inf_packages(use_cache=False)
         own_pkgs = [p for p in packages if p.get("is_own")]
@@ -886,5 +966,6 @@ try {{
                 PS4DriverInstaller.invalidate_cache()
                 return False, msg
 
+        PS4DriverInstaller._remove_local_driver_certificates()
         PS4DriverInstaller.invalidate_cache()
-        return True, "Legacy PSCam Sensor driver package removed cleanly."
+        return True, "Legacy PSCam Sensor driver package and local signing certificate removed cleanly."

@@ -103,8 +103,11 @@ class TestPhoneController(unittest.TestCase):
             self.assertIn("requestPermission", html)
 
             bad_url = f"https://127.0.0.1:{srv.actual_port}/?t=invalid_tok"
-            with urllib.request.urlopen(bad_url, context=ctx, timeout=4.0) as resp:
-                exp_html = resp.read().decode("utf-8")
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(bad_url, context=ctx, timeout=4.0)
+            self.assertEqual(ctx_err.exception.code, 403)
+            exp_html = ctx_err.exception.read().decode("utf-8")
+            ctx_err.exception.close()
             self.assertIn("Expired", exp_html)
 
             # Start streaming to isolated PSMoveSharedMemory and inject hello + imu + btn messages

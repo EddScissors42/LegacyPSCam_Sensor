@@ -324,7 +324,7 @@ class PhoneCameraServer:
         self._auth_fail_log: Dict[str, List[float]] = {}
 
         # Connected smartphone client state
-        self.session_token: str = secrets.token_urlsafe(6)
+        self.session_token: str = secrets.token_urlsafe(12)
         self.streaming_active: bool = False
         self._client_sock: Optional[socket.socket] = None
         self.is_client_connected: bool = False
@@ -627,7 +627,7 @@ class PhoneCameraServer:
     def rotate_session_token(self) -> str:
         """Generates a fresh per-session pairing token, invalidating old QR/browser links."""
         with self._lock:
-            self.session_token = secrets.token_urlsafe(6)
+            self.session_token = secrets.token_urlsafe(12)
             return self.session_token
 
     def get_connect_url(self) -> str:
@@ -717,7 +717,7 @@ class PhoneCameraServer:
             self.streaming_active = False
             self.measured_fps = 0.0
             if rotate_token:
-                self.session_token = secrets.token_urlsafe(6)
+                self.session_token = secrets.token_urlsafe(12)
         if sock is not None:
             try:
                 self._ws_send_text_locked(sock, json.dumps({"type": "disconnect"}))
@@ -835,12 +835,19 @@ class PhoneCameraServer:
                 except Exception:
                     pass
                 continue
-            threading.Thread(
-                target=self._handle_connection,
-                args=(conn, addr),
-                daemon=True,
-                name="PhoneCameraClientThread",
-            ).start()
+            try:
+                threading.Thread(
+                    target=self._handle_connection,
+                    args=(conn, addr),
+                    daemon=True,
+                    name="PhoneCameraClientThread",
+                ).start()
+            except Exception:
+                self._conn_sem.release()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _handle_connection(self, raw_conn: socket.socket, addr: Tuple[str, int]) -> None:
         conn = raw_conn
@@ -907,6 +914,12 @@ class PhoneCameraServer:
                 now_ts = time.monotonic()
                 peer_ip = addr[0]
                 with self._lock:
+                    if len(self._auth_fail_log) > 256:
+                        self._auth_fail_log = {
+                            k: [t for t in v if now_ts - t < 30.0]
+                            for k, v in self._auth_fail_log.items()
+                        }
+                        self._auth_fail_log = {k: v for k, v in self._auth_fail_log.items() if v}
                     hist = [t for t in self._auth_fail_log.get(peer_ip, []) if now_ts - t < 30.0]
                     hist.append(now_ts)
                     self._auth_fail_log[peer_ip] = hist

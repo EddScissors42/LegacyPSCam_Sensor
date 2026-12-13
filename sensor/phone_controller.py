@@ -43,6 +43,9 @@ from sensor.tls_manager import SelfSignedTLSManager
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
+_VALID_CONTROLLER_BUTTONS = frozenset(
+    ("r1", "r2", "cross", "circle", "triangle", "square", "share", "options", "ps", "select", "start", "l1")
+)
 
 _FALLBACK_PHONE_CTRL_HTML = (
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -186,9 +189,10 @@ class PhoneControllerServer:
         self._lock = threading.RLock()
         self._ws_send_lock = threading.Lock()
         self._conn_sem = threading.Semaphore(8)
+        self._auth_fail_log: Dict[str, List[float]] = {}
 
         # Pairing & connection state
-        self.session_token: str = secrets.token_urlsafe(6)
+        self.session_token: str = secrets.token_urlsafe(12)
         self._client_sock: Optional[socket.socket] = None
         self.is_client_connected: bool = False
         self.sensors_active: bool = False
@@ -277,32 +281,41 @@ class PhoneControllerServer:
                 if ip and ip not in all_ips:
                     all_ips.append(ip)
         try:
-            ctx = SelfSignedTLSManager.create_ssl_context(primary_ip, extra_ips=all_ips)
+            ctx = SelfSignedTLSManager.create_ssl_context(
+                primary_ip, extra_ips=all_ips, service_name="phone_ctrl"
+            )
             with self._lock:
                 self._ssl_ctx = ctx
                 self._tls_san_ips = list(all_ips)
         except Exception as e:
-            print(f"[PHONE-CTRL] TLS initialization warning (falling back to HTTP): {e}")
+            print(f"[PHONE-CTRL] TLS initialization error (LAN cleartext disabled): {e}")
             with self._lock:
                 self._ssl_ctx = None
                 self._tls_san_ips = []
 
     def get_url(self) -> str:
         ip = self.get_active_ip()
-        scheme = "https" if self._ssl_ctx is not None else "http"
-        return f"{scheme}://{ip}:{self.actual_port}/?t={self.session_token}"
+        with self._lock:
+            scheme = "https" if self._ssl_ctx is not None else "http"
+            token = self.session_token
+        return f"{scheme}://{ip}:{self.actual_port}/?t={token}"
 
     def generate_qr_matrix(self) -> List[List[bool]]:
         return QRCodeGenerator.encode_matrix(self.get_url())
 
     def regenerate_token(self) -> str:
         with self._lock:
-            self.session_token = secrets.token_urlsafe(6)
+            self.session_token = secrets.token_urlsafe(12)
             sock = self._client_sock
             self._client_sock = None
             self.is_client_connected = False
             self.sensors_active = False
         if sock is not None:
+            try:
+                # Notify client with custom close code 4401 so browser stops reconnecting
+                self._ws_send_frame(sock, 0x08, struct.pack("!H", 4401) + b"Session expired")
+            except Exception:
+                pass
             try:
                 sock.close()
             except Exception:
@@ -367,13 +380,15 @@ class PhoneControllerServer:
                     batt = self.battery_pct
                     chg = self.is_charging
                     sync_fb = self.sync_feedback
+                    trig_held = self._trigger_held
+                    menu_pitch = self._menu_tilt_pitch_rad
 
                 if shm is not None:
                     # Keep PS Move ZCM2 alive during brief Wi-Fi jitter or idle Safari devicemotion pauses
                     recently_active = (last_pkt > 0.0) and ((now - last_pkt) <= 2.5)
                     if connected or recently_active:
                         if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
-                            tilt_rad = self._menu_tilt_pitch_rad if self._trigger_held else 0.0
+                            tilt_rad = menu_pitch if trig_held else 0.0
                             acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                                 filt_accel, filt_gyro, sensitivity=sens, tilt_pitch_rad=tilt_rad
                             )
@@ -453,6 +468,9 @@ class PhoneControllerServer:
     def start(self) -> bool:
         if self.running:
             return True
+        with self._lock:
+            self.session_token = secrets.token_urlsafe(12)
+            self._auth_fail_log.clear()
         ranked = self.list_local_lan_ips()
         primary_ip = self.get_active_ip()
         extra_ips = [item["ip"] for item in ranked if item["ip"] != primary_ip]
@@ -466,7 +484,10 @@ class PhoneControllerServer:
         for p in ports_to_try:
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                else:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("0.0.0.0", p))
                 s.listen(6)
                 s.settimeout(0.5)
@@ -495,6 +516,10 @@ class PhoneControllerServer:
     def stop(self) -> None:
         self.running = False
         self.stop_psmove_streaming()
+        fb_thread = self._feedback_thread
+        if fb_thread is not None and fb_thread.is_alive():
+            fb_thread.join(timeout=1.5)
+        self._feedback_thread = None
         with self._lock:
             sock = self._client_sock
             self._client_sock = None
@@ -533,13 +558,20 @@ class PhoneControllerServer:
                 except Exception:
                     pass
                 continue
-            t = threading.Thread(
-                target=self._handle_connection_wrapper,
-                args=(client_sock, addr),
-                daemon=True,
-                name="PhoneCtrlClientThread",
-            )
-            t.start()
+            try:
+                t = threading.Thread(
+                    target=self._handle_connection_wrapper,
+                    args=(client_sock, addr),
+                    daemon=True,
+                    name="PhoneCtrlClientThread",
+                )
+                t.start()
+            except Exception:
+                self._conn_sem.release()
+                try:
+                    client_sock.close()
+                except Exception:
+                    pass
 
     def _handle_connection_wrapper(self, client_sock: socket.socket, addr: Tuple[str, int]) -> None:
         try:
@@ -560,21 +592,34 @@ class PhoneControllerServer:
             first = raw_sock.recv(1, socket.MSG_PEEK)
             if not first:
                 return
-            if first[0] == 0x16 and self._ssl_ctx is not None:
-                conn = self._ssl_ctx.wrap_socket(raw_sock, server_side=True)
-                conn.settimeout(4.0)
+            with self._lock:
+                ssl_ctx = self._ssl_ctx
+            is_tls = False
+            if first[0] == 0x16 and ssl_ctx is not None:
+                conn = ssl_ctx.wrap_socket(raw_sock, server_side=True)
+                is_tls = True
 
             req_data = b""
+            hdr_deadline = time.monotonic() + 4.0
             while b"\r\n\r\n" not in req_data and len(req_data) < 16384:
+                rem = hdr_deadline - time.monotonic()
+                if rem <= 0.0:
+                    return
+                conn.settimeout(min(4.0, rem))
                 chunk = conn.recv(4096)
                 if not chunk:
                     return
                 req_data += chunk
 
-            header_end = req_data.find(b"\r\n\r\n")
-            if header_end < 0:
+            if b"\r\n\r\n" not in req_data:
+                conn.sendall(
+                    b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
                 return
-            header_text = req_data[:header_end].decode("iso-8859-1", errors="replace")
+
+            head_bytes, _, leftover = req_data.partition(b"\r\n\r\n")
+            header_text = head_bytes.decode("iso-8859-1", errors="replace")
             lines = header_text.split("\r\n")
             if not lines:
                 return
@@ -582,10 +627,56 @@ class PhoneControllerServer:
             if len(parts) < 2:
                 return
             raw_path = parts[1]
+            if not raw_path.startswith("/") or raw_path.startswith("//"):
+                raw_path = "/"
             parsed = urlsplit(raw_path)
             path = parsed.path or "/"
             qs = parse_qs(parsed.query)
             token = (qs.get("t") or [""])[0]
+
+            # Never serve LAN clients over plaintext HTTP/WS (protects bearer token & enables iOS sensors)
+            if not is_tls and addr[0] not in ("127.0.0.1", "::1"):
+                if ssl_ctx is not None:
+                    local_ip = self.get_active_ip()
+                    safe_loc = f"https://{local_ip}:{self.actual_port}{raw_path}".replace("\r", "").replace("\n", "")
+                    redir = (
+                        "HTTP/1.1 302 Found\r\n"
+                        f"Location: {safe_loc}\r\n"
+                        "Cache-Control: no-store\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.sendall(redir.encode("ascii"))
+                else:
+                    conn.sendall(
+                        b"HTTP/1.1 426 Upgrade Required\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                return
+
+            with self._lock:
+                cur_token = self.session_token
+            token_valid = bool(token and secrets.compare_digest(token, cur_token))
+            if not token_valid:
+                now_ts = time.monotonic()
+                peer_ip = addr[0]
+                with self._lock:
+                    if len(self._auth_fail_log) > 256:
+                        self._auth_fail_log = {
+                            k: [t for t in v if now_ts - t < 30.0]
+                            for k, v in self._auth_fail_log.items()
+                        }
+                        self._auth_fail_log = {k: v for k, v in self._auth_fail_log.items() if v}
+                    hist = [t for t in self._auth_fail_log.get(peer_ip, []) if now_ts - t < 30.0]
+                    hist.append(now_ts)
+                    self._auth_fail_log[peer_ip] = hist
+                    too_many = len(hist) > 15
+                if too_many:
+                    conn.sendall(
+                        b"HTTP/1.1 429 Too Many Requests\r\n"
+                        b"Retry-After: 30\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    return
 
             headers: Dict[str, str] = {}
             for line in lines[1:]:
@@ -593,9 +684,16 @@ class PhoneControllerServer:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
+            sec_headers = (
+                "Cache-Control: no-store\r\n"
+                "Referrer-Policy: no-referrer\r\n"
+                "X-Content-Type-Options: nosniff\r\n"
+                "X-Frame-Options: DENY\r\n"
+            )
+
             # WebSocket upgrade on /ws
             if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
-                if token != self.session_token:
+                if not token_valid:
                     conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                     return
                 ws_key = headers.get("sec-websocket-key", "")
@@ -612,19 +710,19 @@ class PhoneControllerServer:
                     f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
                 )
                 conn.sendall(resp.encode("ascii"))
-                self._serve_websocket(conn, addr[0])
+                self._serve_websocket(conn, addr[0], initial_buf=leftover)
                 return
 
             # Serve HTML WebApp on GET /
             if path in ("/", "/index.html"):
-                if token != self.session_token:
+                if not token_valid:
                     html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
                     body = html.encode("utf-8")
                     hdr = (
-                        "HTTP/1.1 200 OK\r\n"
+                        "HTTP/1.1 403 Forbidden\r\n"
                         "Content-Type: text/html; charset=utf-8\r\n"
                         f"Content-Length: {len(body)}\r\n"
-                        "Cache-Control: no-store\r\n"
+                        f"{sec_headers}"
                         "Connection: close\r\n\r\n"
                     )
                     conn.sendall(hdr.encode("ascii") + body)
@@ -636,7 +734,7 @@ class PhoneControllerServer:
                     "HTTP/1.1 200 OK\r\n"
                     "Content-Type: text/html; charset=utf-8\r\n"
                     f"Content-Length: {len(body)}\r\n"
-                    "Cache-Control: no-store\r\n"
+                    f"{sec_headers}"
                     "Connection: close\r\n\r\n"
                 )
                 conn.sendall(hdr.encode("ascii") + body)
@@ -691,8 +789,20 @@ class PhoneControllerServer:
         except Exception:
             return False
 
-    def _serve_websocket(self, conn: socket.socket, client_ip: str) -> None:
+    def _serve_websocket(self, conn: socket.socket, client_ip: str, initial_buf: bytes = b"") -> None:
         conn.settimeout(8.0)
+        read_buf = bytearray(initial_buf)
+
+        def _recv_exact_buf(n: int) -> Optional[bytes]:
+            while len(read_buf) < n:
+                chunk = conn.recv(max(4096, n - len(read_buf)))
+                if not chunk:
+                    return None
+                read_buf.extend(chunk)
+            out = bytes(read_buf[:n])
+            del read_buf[:n]
+            return out
+
         with self._lock:
             prev = self._client_sock
             self._client_sock = conn
@@ -718,10 +828,12 @@ class PhoneControllerServer:
         })
 
         missed_pings = 0
+        frag_buf = bytearray()
+        frag_opcode: Optional[int] = None
         try:
             while self.running:
                 try:
-                    hdr = self._recv_exact(conn, 2)
+                    hdr = _recv_exact_buf(2)
                 except socket.timeout:
                     # Send WebSocket Ping keepalive instead of dropping idle connections
                     missed_pings += 1
@@ -734,29 +846,34 @@ class PhoneControllerServer:
                     break
                 missed_pings = 0
                 b0, b1 = hdr[0], hdr[1]
+                fin = bool(b0 & 0x80)
                 opcode = b0 & 0x0F
                 masked = bool(b1 & 0x80)
+                # RFC 6455 §5.1: client-to-server frames MUST be masked
+                if not masked:
+                    self._ws_send_frame(conn, 0x08, struct.pack("!H", 1002))
+                    break
                 length = b1 & 0x7F
                 if length == 126:
-                    ext = self._recv_exact(conn, 2)
+                    ext = _recv_exact_buf(2)
                     if ext is None:
                         break
                     length = struct.unpack("!H", ext)[0]
                 elif length == 127:
-                    ext = self._recv_exact(conn, 8)
+                    ext = _recv_exact_buf(8)
                     if ext is None:
                         break
                     length = struct.unpack("!Q", ext)[0]
                 if length > 65536:
                     break
 
-                mask_key = self._recv_exact(conn, 4) if masked else None
-                if masked and mask_key is None:
+                mask_key = _recv_exact_buf(4)
+                if mask_key is None:
                     break
-                payload = self._recv_exact(conn, length) if length > 0 else b""
+                payload = _recv_exact_buf(length) if length > 0 else b""
                 if payload is None:
                     break
-                if masked and mask_key is not None and length > 0:
+                if length > 0:
                     payload = bytes(payload[i] ^ mask_key[i & 3] for i in range(length))
 
                 if opcode == 0x08:  # Close
@@ -766,13 +883,33 @@ class PhoneControllerServer:
                     continue
                 if opcode == 0x0A:  # Pong
                     continue
-                if opcode == 0x01:  # Text JSON
-                    try:
-                        msg = json.loads(payload.decode("utf-8", errors="ignore"))
-                        if isinstance(msg, dict):
-                            self._process_client_message(msg)
-                    except Exception:
-                        pass
+
+                if opcode == 0x01:  # Text JSON (may be fragmented)
+                    if not fin:
+                        frag_buf = bytearray(payload)
+                        frag_opcode = 0x01
+                        continue
+                    frag_buf.clear()
+                    frag_opcode = None
+                    full_payload = payload
+                elif opcode == 0x00 and frag_opcode == 0x01:  # Continuation
+                    if len(frag_buf) + len(payload) > 65536:
+                        break
+                    frag_buf.extend(payload)
+                    if not fin:
+                        continue
+                    full_payload = bytes(frag_buf)
+                    frag_buf.clear()
+                    frag_opcode = None
+                else:
+                    continue
+
+                try:
+                    msg = json.loads(full_payload.decode("utf-8", errors="ignore"))
+                    if isinstance(msg, dict):
+                        self._process_client_message(msg)
+                except Exception:
+                    pass
         except Exception:
             pass
         finally:
@@ -821,57 +958,61 @@ class PhoneControllerServer:
             if not all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
                 return
 
-            # Resting gyroscope zero-bias calibration (auto-locks after 30 still samples)
-            if not self._gyro_bias_locked:
-                if abs(gx) < 0.25 and abs(gy) < 0.25 and abs(gz) < 0.25:
-                    self._gyro_bias_samples.append((gx, gy, gz))
-                    if len(self._gyro_bias_samples) >= 30:
-                        n_b = float(len(self._gyro_bias_samples))
-                        self._gyro_bias[0] = sum(s[0] for s in self._gyro_bias_samples) / n_b
-                        self._gyro_bias[1] = sum(s[1] for s in self._gyro_bias_samples) / n_b
-                        self._gyro_bias[2] = sum(s[2] for s in self._gyro_bias_samples) / n_b
-                        self._gyro_bias_locked = True
-                else:
-                    self._gyro_bias_samples.clear()
-
-            gx_c = gx - self._gyro_bias[0]
-            gy_c = gy - self._gyro_bias[1]
-            gz_c = gz - self._gyro_bias[2]
-
-            filt_accel, filt_gyro = self._lpf.update((ax, ay, az), (gx_c, gy_c, gz_c), now)
-
             btns_raw = msg.get("b")
-            if isinstance(btns_raw, dict):
-                btns = {str(k): bool(v) for k, v in btns_raw.items()}
-            else:
-                btns = self.latest_buttons
-
-            trig = 255 if btns.get("r2") else 0
-            trig_held = bool(btns.get("r2"))
-
-            # Track slow gravity pitch baseline when NOT holding Trigger, and latch it on press
-            # so tilted screen-viewing angles normalize cleanly into upright PS Move Hold-T nav.
-            if not trig_held:
-                g_mag = math.sqrt(
-                    filt_accel[0] * filt_accel[0]
-                    + filt_accel[1] * filt_accel[1]
-                    + filt_accel[2] * filt_accel[2]
-                )
-                if 0.65 <= g_mag <= 1.35:
-                    self._grav_y_ema += 0.12 * (filt_accel[1] - self._grav_y_ema)
-                    self._grav_z_ema += 0.12 * (filt_accel[2] - self._grav_z_ema)
-                self._trigger_held = False
-                self._menu_tilt_pitch_rad = 0.0
-            elif not self._trigger_held:
-                self._trigger_held = True
-                if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
-                    pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
-                    self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
-                else:
-                    self._menu_tilt_pitch_rad = 0.0
-            tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
-
             with self._lock:
+                # Resting gyroscope zero-bias calibration (auto-locks after 30 still samples)
+                if not self._gyro_bias_locked:
+                    if abs(gx) < 0.25 and abs(gy) < 0.25 and abs(gz) < 0.25:
+                        self._gyro_bias_samples.append((gx, gy, gz))
+                        if len(self._gyro_bias_samples) >= 30:
+                            n_b = float(len(self._gyro_bias_samples))
+                            self._gyro_bias[0] = sum(s[0] for s in self._gyro_bias_samples) / n_b
+                            self._gyro_bias[1] = sum(s[1] for s in self._gyro_bias_samples) / n_b
+                            self._gyro_bias[2] = sum(s[2] for s in self._gyro_bias_samples) / n_b
+                            self._gyro_bias_locked = True
+                    else:
+                        self._gyro_bias_samples.clear()
+
+                gx_c = gx - self._gyro_bias[0]
+                gy_c = gy - self._gyro_bias[1]
+                gz_c = gz - self._gyro_bias[2]
+
+                filt_accel, filt_gyro = self._lpf.update((ax, ay, az), (gx_c, gy_c, gz_c), now)
+
+                if isinstance(btns_raw, dict):
+                    btns = {
+                        str(k): bool(v)
+                        for k, v in btns_raw.items()
+                        if str(k) in _VALID_CONTROLLER_BUTTONS
+                    }
+                else:
+                    btns = dict(self.latest_buttons)
+
+                trig = 255 if btns.get("r2") else 0
+                trig_held = bool(btns.get("r2"))
+
+                # Track slow gravity pitch baseline when NOT holding Trigger, and latch it on press
+                # so tilted screen-viewing angles normalize cleanly into upright PS Move Hold-T nav.
+                if not trig_held:
+                    g_mag = math.sqrt(
+                        filt_accel[0] * filt_accel[0]
+                        + filt_accel[1] * filt_accel[1]
+                        + filt_accel[2] * filt_accel[2]
+                    )
+                    if 0.65 <= g_mag <= 1.35:
+                        self._grav_y_ema += 0.12 * (filt_accel[1] - self._grav_y_ema)
+                        self._grav_z_ema += 0.12 * (filt_accel[2] - self._grav_z_ema)
+                    self._trigger_held = False
+                    self._menu_tilt_pitch_rad = 0.0
+                elif not self._trigger_held:
+                    self._trigger_held = True
+                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
+                        pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
+                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                    else:
+                        self._menu_tilt_pitch_rad = 0.0
+                tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
+
                 self.sensors_active = True
                 self.latest_accel_g = filt_accel
                 self.latest_gyro_rad_s = filt_gyro
@@ -916,21 +1057,25 @@ class PhoneControllerServer:
             btns_raw = msg.get("b")
             if not isinstance(btns_raw, dict):
                 return
-            btns = {str(k): bool(v) for k, v in btns_raw.items()}
+            btns = {
+                str(k): bool(v)
+                for k, v in btns_raw.items()
+                if str(k) in _VALID_CONTROLLER_BUTTONS
+            }
             trig = 255 if btns.get("r2") else 0
             trig_held = bool(btns.get("r2"))
-            if not trig_held:
-                self._trigger_held = False
-                self._menu_tilt_pitch_rad = 0.0
-            elif not self._trigger_held:
-                self._trigger_held = True
-                if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
-                    pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
-                    self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
-                else:
-                    self._menu_tilt_pitch_rad = 0.0
-            tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
             with self._lock:
+                if not trig_held:
+                    self._trigger_held = False
+                    self._menu_tilt_pitch_rad = 0.0
+                elif not self._trigger_held:
+                    self._trigger_held = True
+                    if self._grav_z_ema > 0.20 and self._grav_y_ema > -0.25:
+                        pitch = math.atan2(self._grav_z_ema, max(0.05, self._grav_y_ema))
+                        self._menu_tilt_pitch_rad = max(0.0, min(math.radians(80.0), pitch))
+                    else:
+                        self._menu_tilt_pitch_rad = 0.0
+                tilt_rad = self._menu_tilt_pitch_rad if trig_held else 0.0
                 self.latest_buttons = dict(btns)
                 self.latest_trigger = trig
                 streaming = self._psmove_streaming

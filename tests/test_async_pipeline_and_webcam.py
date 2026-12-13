@@ -639,12 +639,15 @@ class TestPS4DriverInstallerAndUI(unittest.TestCase):
                 self.assertIsNone(path_obj)
                 self.assertIn("integrity", msg.lower())
 
-            # 2. Valid PE header + >1 MB payload must succeed and cache atomically
+            # 2. Valid PE header + >1 MB payload + matching SHA-256 must succeed and cache atomically
+            import hashlib
             good_payload = b"MZ" + (b"\x00" * 1_100_000)
+            good_sha = hashlib.sha256(good_payload).hexdigest()
             good_resp = mock.MagicMock()
             good_resp.__enter__.return_value = good_resp
             good_resp.read.return_value = good_payload
             with (
+                mock.patch.object(PS4DriverInstaller, "ZADIG_SHA256", good_sha),
                 mock.patch("sensor.config_manager.get_app_data_dir", return_value=app_dir),
                 mock.patch("urllib.request.urlopen", return_value=good_resp),
             ):

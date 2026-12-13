@@ -24,13 +24,13 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Callable, Dict, Literal, Optional
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import zipfile
 
 from .config_manager import get_app_data_dir
@@ -39,12 +39,24 @@ from .update_checker import (
     ASSET_PORTABLE_ZIP,
     UpdateInfo,
     is_allowed_download_url,
+    is_allowed_redirect_url,
 )
 
 InstallMode = Literal["onefile", "onedir", "source"]
 
 _SHA256_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
-_MAX_ASSET_BYTES = 512 * 1024 * 1024  # 512 MB safety ceiling
+_MAX_ASSET_BYTES = 512 * 1024 * 1024  # 512 MB download ceiling
+_MAX_ZIP_ENTRIES = 10_000
+_MAX_ZIP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GB uncompressed Zip-Bomb ceiling
+
+
+class _SafeGitHubRedirectHandler(HTTPRedirectHandler):
+    """Blocks HTTP downgrades and redirects to untrusted external hosts during update downloads."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_allowed_redirect_url(newurl):
+            raise RuntimeError(f"Blocked untrusted update redirect target: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,7 @@ class StagedUpdate:
     staged_path: Path  # .exe file for onefile, extracted directory for onedir
     sha256: str
     staging_root: Path
+    exe_sha256: str = ""
 
 
 class UpdateCancelledError(Exception):
@@ -92,11 +105,7 @@ def parse_sha256sums(text: str) -> Dict[str, str]:
     return mapping
 
 
-def verify_file_sha256(file_path: Path, expected_hex: str) -> bool:
-    """Computes streaming SHA-256 of `file_path` and compares against `expected_hex`."""
-    expected = str(expected_hex or "").strip().lower()
-    if len(expected) != 64 or not file_path.is_file():
-        return False
+def _compute_file_sha256(file_path: Path) -> str:
     h = hashlib.sha256()
     with open(file_path, "rb") as f:
         while True:
@@ -104,24 +113,71 @@ def verify_file_sha256(file_path: Path, expected_hex: str) -> bool:
             if not chunk:
                 break
             h.update(chunk)
-    return h.hexdigest().lower() == expected
+    return h.hexdigest().lower()
 
 
-def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
-    """Extracts a ZIP archive into `dest_dir` while strictly preventing Zip-Slip traversal."""
+def verify_file_sha256(file_path: Path, expected_hex: str) -> bool:
+    """Computes streaming SHA-256 of `file_path` and compares against `expected_hex`."""
+    expected = str(expected_hex or "").strip().lower()
+    if len(expected) != 64 or not file_path.is_file():
+        return False
+    return _compute_file_sha256(file_path) == expected
+
+
+def _safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    max_entries: int = _MAX_ZIP_ENTRIES,
+    max_total_bytes: int = _MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> None:
+    """
+    Extracts a ZIP archive into `dest_dir` while strictly preventing Zip-Slip traversal,
+    NTFS Alternate Data Streams (`:`), drive-relative paths, and Zip-Bomb disk exhaustion.
+    """
     dest_resolved = dest_dir.resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.infolist():
+        members = zf.infolist()
+        if len(members) > max_entries:
+            raise ValueError(f"ZIP archive exceeds maximum entry limit ({len(members)} > {max_entries}).")
+
+        declared_total = 0
+        validated: list[tuple[zipfile.ZipInfo, Path]] = []
+        for member in members:
             member_name = member.filename
-            if not member_name or member_name.startswith(("/", "\\")):
+            if (
+                not member_name
+                or member_name.startswith(("/", "\\"))
+                or ":" in member_name
+                or "\x00" in member_name
+            ):
                 raise ValueError(f"Unsafe ZIP entry path: {member_name!r}")
+            declared_total += max(0, int(member.file_size))
+            if declared_total > max_total_bytes:
+                raise ValueError("ZIP archive exceeds maximum allowed uncompressed size (Zip-Bomb protection).")
             target_path = (dest_dir / member_name).resolve()
             try:
                 target_path.relative_to(dest_resolved)
             except ValueError as exc:
                 raise ValueError(f"Zip-Slip path traversal blocked: {member_name!r}") from exc
-        zf.extractall(dest_dir)
+            validated.append((member, target_path))
+
+        extracted_bytes = 0
+        for member, target_path in validated:
+            if member.is_dir():
+                target_path.mkdir(parents=True, exist_ok=True)
+                continue
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src_f, open(target_path, "wb") as dst_f:
+                while True:
+                    chunk = src_f.read(65536)
+                    if not chunk:
+                        break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > max_total_bytes:
+                        raise ValueError("ZIP extraction exceeded uncompressed size ceiling (Zip-Bomb protection).")
+                    dst_f.write(chunk)
 
 
 def _is_directory_writable(directory: Path) -> bool:
@@ -188,11 +244,17 @@ def download_and_stage_update(
         shutil.rmtree(stage_dir, ignore_errors=True)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
+    def _open_url(req: Request):
+        if allow_untrusted_urls:
+            return urlopen(req, timeout=timeout_s)
+        opener = build_opener(_SafeGitHubRedirectHandler())
+        return opener.open(req, timeout=timeout_s)
+
     try:
         _check_cancel()
         _emit(4, "Fetching SHA-256 verification checksums...")
         req_sum = Request(info.checksums_url, headers={"User-Agent": f"LegacyPSCamSensor/{info.latest_version}"})
-        with urlopen(req_sum, timeout=timeout_s) as resp:
+        with _open_url(req_sum) as resp:
             sums_text = resp.read(64 * 1024).decode("utf-8", errors="replace")
         sums_map = parse_sha256sums(sums_text)
         expected_sha = sums_map.get(asset_name.lower(), "")
@@ -205,7 +267,7 @@ def download_and_stage_update(
         dl_final = stage_dir / asset_name
         req_asset = Request(asset_url, headers={"User-Agent": f"LegacyPSCamSensor/{info.latest_version}"})
         downloaded = 0
-        with urlopen(req_asset, timeout=timeout_s) as resp:
+        with _open_url(req_asset) as resp:
             total_len = 0
             try:
                 hdr_len = resp.headers.get("Content-Length") if getattr(resp, "headers", None) is not None else None
@@ -256,6 +318,7 @@ def download_and_stage_update(
                 staged_path=dl_final,
                 sha256=expected_sha,
                 staging_root=stage_dir,
+                exe_sha256=expected_sha,
             )
 
         # onedir portable ZIP
@@ -276,6 +339,7 @@ def download_and_stage_update(
         with open(staged_exe, "rb") as f:
             if f.read(2) != b"MZ":
                 raise RuntimeError("Extracted LegacyPSCam.exe failed PE header validation.")
+        extracted_exe_sha = _compute_file_sha256(staged_exe)
 
         _emit(98, "Portable update verified and ready to install.")
         return StagedUpdate(
@@ -284,6 +348,7 @@ def download_and_stage_update(
             staged_path=candidate_root,
             sha256=expected_sha,
             staging_root=stage_dir,
+            exe_sha256=extracted_exe_sha,
         )
     except Exception:
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -294,21 +359,43 @@ def build_update_script(
     staged: StagedUpdate,
     target_exe: Path,
     current_pid: int,
+    *,
+    elevated: bool = False,
 ) -> str:
     """
     Generates a self-contained PowerShell 5.1 swap & relaunch script with atomic `.bak`
-    rollback protection. For `--onedir`, updates ONLY `LegacyPSCam.exe` and `_internal/`,
-    preserving `portable.txt`, `config.json`, `logs/`, and `Firmware/`.
+    rollback protection, `-LiteralPath` safety, cross-volume copy support, in-script
+    SHA-256 verification (anti-TOCTOU), and non-elevated relaunch when invoked via UAC.
+    For `--onedir`, updates ONLY `LegacyPSCam.exe` and `_internal/`, preserving
+    `portable.txt`, `config.json`, `logs/`, and `Firmware/`.
     """
-    def _esc(p: Path) -> str:
-        return str(p).replace("'", "''")
+    def _esc(val: object) -> str:
+        return str(val).replace("'", "''")
 
     target_dir = target_exe.parent
     exe_name = target_exe.name
+    expected_exe_sha = (staged.exe_sha256 or (staged.sha256 if staged.install_mode == "onefile" else "")).strip().lower()
+    if len(expected_exe_sha) != 64:
+        expected_exe_sha = ""
+
+    sha_check_block = ""
+    if expected_exe_sha:
+        sha_check_block = f"""$ExpectedExeSha256 = '{expected_exe_sha}'
+$ActualExeSha256 = (Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($ActualExeSha256 -ne $ExpectedExeSha256) {{
+    throw "Staged executable SHA-256 mismatch (possible tampering)."
+}}
+"""
+
+    if elevated:
+        relaunch_cmd = 'Start-Process -FilePath (Join-Path $env:SystemRoot \'explorer.exe\') -ArgumentList (\'"\' + $TargetExe + \'"\')'
+    else:
+        relaunch_cmd = "Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir"
 
     if staged.install_mode == "onefile":
         return f"""$ErrorActionPreference = 'Stop'
 $TargetPid = {int(current_pid)}
+$TargetDir = '{_esc(target_dir)}'
 $TargetExe = '{_esc(target_exe)}'
 $BackupExe = '{_esc(target_exe)}.bak'
 $StagedExe = '{_esc(staged.staged_path)}'
@@ -322,27 +409,29 @@ Start-Sleep -Milliseconds 350
 
 $movedBackup = $false
 try {{
-    if (Test-Path $BackupExe) {{ Remove-Item $BackupExe -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $TargetExe) {{
-        Move-Item -Path $TargetExe -Destination $BackupExe -Force
+{sha_check_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $TargetExe) {{
+        Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
         $movedBackup = $true
     }}
-    Copy-Item -Path $StagedExe -Destination $TargetExe -Force
-    Start-Process -FilePath $TargetExe -WorkingDirectory '{_esc(target_dir)}'
+    Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
+    {relaunch_cmd}
     Start-Sleep -Milliseconds 500
-    if (Test-Path $BackupExe) {{ Remove-Item $BackupExe -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $StageRoot) {{ Remove-Item $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $StageRoot) {{ Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
 }} catch {{
-    if ($movedBackup -and (Test-Path $BackupExe) -and -not (Test-Path $TargetExe)) {{
-        Move-Item -Path $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+    if ($movedBackup -and (Test-Path -LiteralPath $BackupExe)) {{
+        if (Test-Path -LiteralPath $TargetExe) {{ Remove-Item -LiteralPath $TargetExe -Force -ErrorAction SilentlyContinue }}
+        Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
     }}
     throw
 }} finally {{
-    Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }}
 """
 
     # onedir portable swap (preserves portable.txt, config.json, logs/, Firmware/)
+    # Uses Copy-Item (not Move-Item) so staging on C:\ works seamlessly for installs on D:\ or USB.
     return f"""$ErrorActionPreference = 'Stop'
 $TargetPid = {int(current_pid)}
 $TargetDir = '{_esc(target_dir)}'
@@ -351,7 +440,7 @@ $BackupExe = '{_esc(target_exe)}.bak'
 $TargetInternal = Join-Path $TargetDir '_internal'
 $BackupInternal = Join-Path $TargetDir '_internal.bak'
 $StagedDir = '{_esc(staged.staged_path)}'
-$StagedExe = Join-Path $StagedDir '{exe_name}'
+$StagedExe = Join-Path $StagedDir '{_esc(exe_name)}'
 $StagedInternal = Join-Path $StagedDir '_internal'
 $StageRoot = '{_esc(staged.staging_root)}'
 
@@ -364,33 +453,35 @@ Start-Sleep -Milliseconds 400
 $movedExe = $false
 $movedInternal = $false
 try {{
-    if (Test-Path $BackupExe) {{ Remove-Item $BackupExe -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $BackupInternal) {{ Remove-Item $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $TargetExe) {{
-        Move-Item -Path $TargetExe -Destination $BackupExe -Force
+{sha_check_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $BackupInternal) {{ Remove-Item -LiteralPath $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $TargetExe) {{
+        Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
         $movedExe = $true
     }}
-    if (Test-Path $TargetInternal) {{
-        Move-Item -Path $TargetInternal -Destination $BackupInternal -Force
+    if (Test-Path -LiteralPath $TargetInternal) {{
+        Move-Item -LiteralPath $TargetInternal -Destination $BackupInternal -Force
         $movedInternal = $true
     }}
-    Move-Item -Path $StagedExe -Destination $TargetExe -Force
-    Move-Item -Path $StagedInternal -Destination $TargetInternal -Force
-    Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir
+    Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
+    Copy-Item -LiteralPath $StagedInternal -Destination $TargetInternal -Recurse -Force
+    {relaunch_cmd}
     Start-Sleep -Milliseconds 600
-    if (Test-Path $BackupExe) {{ Remove-Item $BackupExe -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $BackupInternal) {{ Remove-Item $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
-    if (Test-Path $StageRoot) {{ Remove-Item $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $BackupInternal) {{ Remove-Item -LiteralPath $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $StageRoot) {{ Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
 }} catch {{
-    if ($movedInternal -and (Test-Path $BackupInternal) -and -not (Test-Path $TargetInternal)) {{
-        Move-Item -Path $BackupInternal -Destination $TargetInternal -Force -ErrorAction SilentlyContinue
+    if ($movedInternal -and (Test-Path -LiteralPath $BackupInternal)) {{
+        if (Test-Path -LiteralPath $TargetInternal) {{ Remove-Item -LiteralPath $TargetInternal -Recurse -Force -ErrorAction SilentlyContinue }}
+        Move-Item -LiteralPath $BackupInternal -Destination $TargetInternal -Force -ErrorAction SilentlyContinue
     }}
-    if ($movedExe -and (Test-Path $BackupExe) -and -not (Test-Path $TargetExe)) {{
-        Move-Item -Path $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+    if ($movedExe -and (Test-Path -LiteralPath $BackupExe)) {{
+        if (Test-Path -LiteralPath $TargetExe) {{ Remove-Item -LiteralPath $TargetExe -Force -ErrorAction SilentlyContinue }}
+        Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
     }}
     throw
 }} finally {{
-    Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }}
 """
 
@@ -401,16 +492,23 @@ def launch_update_helper(
     current_pid: Optional[int] = None,
 ) -> bool:
     """
-    Writes the temporary PowerShell swap helper and launches it detached so the current
-    process can exit cleanly. Uses UAC (`runas`) ONLY if the target folder is not writable.
+    Writes the temporary PowerShell swap helper into the private staging directory and
+    launches it detached so the current process can exit cleanly. Uses UAC (`runas`)
+    ONLY if the target folder is not writable.
     """
     if os.name != "nt":
         return False
 
     exe_path = Path(target_exe) if target_exe is not None else Path(sys.executable)
     pid = int(current_pid) if current_pid is not None else os.getpid()
-    ps1_path = Path(tempfile.gettempdir()) / f"legacy_pscam_update_{pid}.ps1"
-    ps1_path.write_text(build_update_script(staged, exe_path, pid), encoding="utf-8")
+    needs_elevation = not _is_directory_writable(exe_path.parent)
+
+    staged.staging_root.mkdir(parents=True, exist_ok=True)
+    ps1_path = staged.staging_root / f"apply_update_{pid}_{secrets.token_hex(6)}.ps1"
+    ps1_path.write_text(
+        build_update_script(staged, exe_path, pid, elevated=needs_elevation),
+        encoding="utf-8",
+    )
 
     sys_root = os.environ.get("SystemRoot", r"C:\Windows")
     ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
@@ -426,7 +524,7 @@ def launch_update_helper(
         str(ps1_path),
     ]
 
-    if _is_directory_writable(exe_path.parent):
+    if not needs_elevation:
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
             subprocess, "DETACHED_PROCESS", 0x00000008
         )
@@ -435,7 +533,7 @@ def launch_update_helper(
 
     # Protected directory (e.g. Program Files): request a single UAC prompt
     ps_args_str = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps1_path}"'
-    shell32 = ctypes.windll.shell32
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     shell32.ShellExecuteW.argtypes = [
         wintypes.HWND,
         wintypes.LPCWSTR,
