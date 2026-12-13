@@ -203,6 +203,9 @@ class TestPhoneController(unittest.TestCase):
             'data-nav="friends"',
             'data-nav="back"',
             "setSongLocked",
+            "detectEdgeDirection",
+            "startEdgeRepeat",
+            "startNoSleepVideoFallback",
             "setPointerCapture",
             "applyTheme",
         ):

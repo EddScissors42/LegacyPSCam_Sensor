@@ -291,14 +291,19 @@
   .pad-chev.left  { left: 14px; top: 50%; transform: translateY(-50%); }
   .pad-chev.right { right: 14px; top: 50%; transform: translateY(-50%); }
 
-  .pad-chev.flash {
+  .pad-chev.flash,
+  .pad-chev.edge-hold {
     color: rgb(var(--player-r), var(--player-g), var(--player-b));
     opacity: 1;
   }
-  .pad-chev.up.flash    { transform: translateX(-50%) translateY(-4px) scale(1.2); }
-  .pad-chev.down.flash  { transform: translateX(-50%) translateY(4px) scale(1.2); }
-  .pad-chev.left.flash  { transform: translateY(-50%) translateX(-4px) scale(1.2); }
-  .pad-chev.right.flash { transform: translateY(-50%) translateX(4px) scale(1.2); }
+  .pad-chev.up.flash,
+  .pad-chev.up.edge-hold       { transform: translateX(-50%) translateY(-4px) scale(1.22); }
+  .pad-chev.down.flash,
+  .pad-chev.down.edge-hold     { transform: translateX(-50%) translateY(4px) scale(1.22); }
+  .pad-chev.left.flash,
+  .pad-chev.left.edge-hold     { transform: translateY(-50%) translateX(-4px) scale(1.22); }
+  .pad-chev.right.flash,
+  .pad-chev.right.edge-hold    { transform: translateY(-50%) translateX(4px) scale(1.22); }
 
   /* Initial Onboarding Hint (fades out slowly once user clicks/taps) */
   .pad-hint {
@@ -591,6 +596,9 @@
   let sensorsRunning = false;
   let permissionPending = false;
   let wakeLock = null;
+  let wakeLockPending = false;
+  let noSleepVideo = null;
+  let noSleepStream = null;
   let inSong = false;
   let hintDismissed = false;
   let beatTimer = null;
@@ -656,13 +664,71 @@
     } catch (_) {}
   }
 
-  async function requestWakeLock() {
+  function startNoSleepVideoFallback() {
+    if (noSleepVideo && !noSleepVideo.paused) return;
     try {
-      if ("wakeLock" in navigator && !wakeLock) {
-        wakeLock = await navigator.wakeLock.request("screen");
-        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      if (!noSleepVideo) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 2;
+        canvas.height = 2;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(0, 0, 2, 2);
+        }
+        if (typeof canvas.captureStream !== "function") return;
+        noSleepStream = canvas.captureStream(1);
+        const vid = document.createElement("video");
+        vid.setAttribute("playsinline", "");
+        vid.setAttribute("webkit-playsinline", "");
+        vid.muted = true;
+        vid.loop = true;
+        vid.playsInline = true;
+        vid.srcObject = noSleepStream;
+        vid.style.cssText = "position:fixed;width:1px;height:1px;opacity:0.001;pointer-events:none;left:-10px;top:-10px;";
+        document.body.appendChild(vid);
+        noSleepVideo = vid;
       }
+      const p = noSleepVideo.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
     } catch (_) {}
+  }
+
+  function stopNoSleepVideoFallback() {
+    if (noSleepVideo) {
+      try { noSleepVideo.pause(); } catch (_) {}
+      try { noSleepVideo.srcObject = null; } catch (_) {}
+      try { noSleepVideo.remove(); } catch (_) {}
+      noSleepVideo = null;
+    }
+    if (noSleepStream) {
+      try { noSleepStream.getTracks().forEach((tr) => tr.stop()); } catch (_) {}
+      noSleepStream = null;
+    }
+  }
+
+  async function requestWakeLock() {
+    if (document.visibilityState !== "visible") return;
+    if (wakeLock || wakeLockPending) return;
+    if ("wakeLock" in navigator && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+      wakeLockPending = true;
+      try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        wakeLock = sentinel;
+        sentinel.addEventListener("release", () => {
+          if (wakeLock === sentinel) wakeLock = null;
+          if (document.visibilityState === "visible" && !sessionRevoked) {
+            setTimeout(() => requestWakeLock(), 250);
+          }
+        });
+      } catch (_) {
+        startNoSleepVideoFallback();
+      } finally {
+        wakeLockPending = false;
+      }
+    } else {
+      startNoSleepVideoFallback();
+    }
   }
 
   function wsSend(obj) {
@@ -843,14 +909,20 @@
   }
 
   function onFirstUserGesture() {
+    if (!wakeLock) {
+      requestWakeLock();
+    }
     if (!sensorsRunning) {
       requestMotionSensors(true);
     }
   }
   document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
-  sensorBanner.addEventListener("click", () => requestMotionSensors(true));
+  sensorBanner.addEventListener("click", () => {
+    requestWakeLock();
+    requestMotionSensors(true);
+  });
 
-  // Pure PS Move Swipe Trackpad (Swipe = Hold-T + Flick; Tap = Cross/Move Select)
+  // Pure PS Move Swipe Trackpad (Swipe = Hold-T + Flick; Edge-Hold = Auto-Repeat; Tap = Select)
   let padPointerId = null;
   let padStartX = 0;
   let padStartY = 0;
@@ -858,8 +930,11 @@
   let padAnchorY = 0;
   let padStartT = 0;
   let padSwiped = false;
+  let edgeHoldDir = null;
+  let edgeRepeatTimer = null;
   const SWIPE_FIRST_PX = 16;
   const SWIPE_STEP_PX = 34;
+  const EDGE_REPEAT_MS = 175;
   const TAP_MAX_MOVE_PX = 12;
   const TAP_MAX_MS = 320;
 
@@ -867,6 +942,60 @@
     if (!el) return;
     el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), ms || 140);
+  }
+
+  function detectEdgeDirection(clientX, clientY) {
+    const rect = touchPad.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const margin = Math.min(52, Math.round(Math.min(rect.width, rect.height) * 0.17));
+    const depths = [
+      { dir: "left",  d: margin - x },
+      { dir: "right", d: x - (rect.width - margin) },
+      { dir: "up",    d: margin - y },
+      { dir: "down",  d: y - (rect.height - margin) },
+    ];
+    let bestDir = null;
+    let bestDepth = 0;
+    for (let i = 0; i < depths.length; i++) {
+      if (depths[i].d > bestDepth) {
+        bestDepth = depths[i].d;
+        bestDir = depths[i].dir;
+      }
+    }
+    return bestDir;
+  }
+
+  function stopEdgeRepeat() {
+    if (edgeRepeatTimer) {
+      clearInterval(edgeRepeatTimer);
+      edgeRepeatTimer = null;
+    }
+    if (edgeHoldDir && chevEls[edgeHoldDir]) {
+      chevEls[edgeHoldDir].classList.remove("edge-hold");
+    }
+    edgeHoldDir = null;
+  }
+
+  function startEdgeRepeat(dir) {
+    if (!dir || inSong || padPointerId === null) {
+      stopEdgeRepeat();
+      return;
+    }
+    if (edgeHoldDir === dir && edgeRepeatTimer) return;
+    stopEdgeRepeat();
+    edgeHoldDir = dir;
+    if (chevEls[dir]) chevEls[dir].classList.add("edge-hold");
+    edgeRepeatTimer = setInterval(() => {
+      if (inSong || padPointerId === null || !edgeHoldDir) {
+        stopEdgeRepeat();
+        return;
+      }
+      tapHaptic(6);
+      flashEl(chevEls[edgeHoldDir], 110);
+      wsSend({ t: "nav", k: edgeHoldDir });
+    }, EDGE_REPEAT_MS);
   }
 
   function spawnRipple(clientX, clientY) {
@@ -883,6 +1012,7 @@
     ev.preventDefault();
     if (inSong || padPointerId !== null) return;
     dismissPadHint();
+    stopEdgeRepeat();
     padPointerId = ev.pointerId;
     try { touchPad.setPointerCapture(ev.pointerId); } catch (_) {}
     padStartX = padAnchorX = ev.clientX;
@@ -895,7 +1025,18 @@
   touchPad.addEventListener("pointermove", (ev) => {
     if (ev.pointerId !== padPointerId) return;
     ev.preventDefault();
-    if (inSong) return;
+    if (inSong) {
+      stopEdgeRepeat();
+      return;
+    }
+    const edge = padSwiped ? detectEdgeDirection(ev.clientX, ev.clientY) : null;
+    if (edge && edgeHoldDir === edge) {
+      // Finger resting on same edge: let steady EDGE_REPEAT_MS interval drive smooth scrolling
+      padAnchorX = ev.clientX;
+      padAnchorY = ev.clientY;
+      return;
+    }
+
     const dx = ev.clientX - padAnchorX;
     const dy = ev.clientY - padAnchorY;
     const thresh = padSwiped ? SWIPE_STEP_PX : SWIPE_FIRST_PX;
@@ -910,11 +1051,19 @@
       flashEl(chevEls[dir], 150);
       wsSend({ t: "nav", k: dir });
     }
+
+    const activeEdge = padSwiped ? detectEdgeDirection(ev.clientX, ev.clientY) : null;
+    if (activeEdge) {
+      startEdgeRepeat(activeEdge);
+    } else {
+      stopEdgeRepeat();
+    }
   });
 
   function finishTouchPad(ev, cancelled) {
     if (ev.pointerId !== padPointerId) return;
     ev.preventDefault();
+    stopEdgeRepeat();
     touchPad.classList.remove("active");
     const totalMove = Math.hypot(ev.clientX - padStartX, ev.clientY - padStartY);
     const elapsed = performance.now() - padStartT;
@@ -951,6 +1100,7 @@
   });
 
   function releaseAllButtons() {
+    stopEdgeRepeat();
     padPointerId = null;
     touchPad.classList.remove("active");
     let anyHeld = false;
@@ -979,6 +1129,7 @@
       try { wakeLock.release(); } catch (_) {}
       wakeLock = null;
     }
+    stopNoSleepVideoFallback();
     if (ws) {
       try { ws.onclose = null; ws.onerror = null; ws.close(1000, "Page closed"); } catch (_) {}
       ws = null;
@@ -986,12 +1137,13 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && sensorsRunning) {
+    if (document.visibilityState === "visible") {
       requestWakeLock();
     } else if (document.visibilityState === "hidden") {
       releaseAllButtons();
     }
   });
+  window.addEventListener("focus", () => requestWakeLock());
   window.addEventListener("pagehide", cleanupSession);
   window.addEventListener("beforeunload", cleanupSession);
 
