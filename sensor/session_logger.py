@@ -59,6 +59,7 @@ TELEMETRY_CSV_HEADER = (
     "elbow_r_x,elbow_r_y,elbow_r_z,"
     "wrist_r_x,wrist_r_y,wrist_r_z,"
     "joints_tracked_count,cam_fps,infer_fps,game_feedback,controller_btn,"
+    "rumble_game,rumble_ctrl,"
     "gpu_backend,gpu_preproc_ms,infer_ms\n"
 )
 
@@ -95,7 +96,7 @@ class SessionLogger:
         self._telemetry_file: Optional[Any] = None
 
         # Telemetry worker queue & synchronized pending batch (zero row loss on stop)
-        self._telemetry_queue: queue.Queue[Optional[str]] = queue.Queue(maxsize=10000)
+        self._telemetry_queue: queue.Queue[Any] = queue.Queue(maxsize=10000)
         self._telemetry_batch: List[str] = []
         self._telemetry_worker_thread: Optional[threading.Thread] = None
         self._telemetry_active = False
@@ -411,6 +412,44 @@ class SessionLogger:
             msg += f" — {details}"
         self.log_event("INFO", "IPC", msg)
 
+    def log_rumble_event(
+        self,
+        source: str,
+        game_rumble: int,
+        ctrl_rumble: int,
+        prev_game_rumble: int = 0,
+        prev_ctrl_rumble: int = 0,
+        duration_ms: Optional[float] = None,
+        peak_game: Optional[int] = None,
+        peak_ctrl: Optional[int] = None,
+        rgb: Optional[Tuple[int, int, int]] = None,
+        slot: int = 1,
+        in_song: Optional[bool] = None,
+        fb_seq: Optional[int] = None,
+        output_reports: Optional[int] = None,
+    ) -> None:
+        """Logs structured game->controller rumble transitions and pulse durations to session.log."""
+        parts = [
+            f"[{source.upper()}:P{int(slot)}]",
+            f"game={int(prev_game_rumble)}->{int(game_rumble)}",
+            f"ctrl={int(prev_ctrl_rumble)}->{int(ctrl_rumble)}",
+        ]
+        if duration_ms is not None:
+            parts.append(f"pulse_dur={float(duration_ms):.0f}ms")
+        if peak_game is not None or peak_ctrl is not None:
+            pg = int(peak_game) if peak_game is not None else int(game_rumble)
+            pc = int(peak_ctrl) if peak_ctrl is not None else int(ctrl_rumble)
+            parts.append(f"peak={pg}/{pc}")
+        if in_song is not None:
+            parts.append(f"in_song={1 if in_song else 0}")
+        if rgb is not None and len(rgb) == 3:
+            parts.append(f"rgb=({int(rgb[0])},{int(rgb[1])},{int(rgb[2])})")
+        if fb_seq is not None:
+            parts.append(f"fb_seq={int(fb_seq)}")
+        if output_reports is not None:
+            parts.append(f"out_rep={int(output_reports)}")
+        self.log_event("INFO", "RUMBLE", " ".join(parts))
+
     # -------------------------------------------------------------------------
     # High-Throughput Real-Time Dance Telemetry Streaming (CSV)
     # -------------------------------------------------------------------------
@@ -477,6 +516,8 @@ class SessionLogger:
         infer_fps: float = 0.0,
         game_feedback: str = "",
         btn_override: str = "",
+        rumble_game: int = 0,
+        rumble_ctrl: int = 0,
         gpu_backend: str = "cpu",
         gpu_preproc_ms: float = 0.0,
         infer_ms: float = 0.0,
@@ -519,6 +560,7 @@ class SessionLogger:
             f"{ex:.3f},{ey:.3f},{ez:.3f},{wx:.3f},{wy:.3f},{wz:.3f},"
             f"{joints_tracked_count},{cam_fps:.1f},{infer_fps:.1f},"
             f"{_csv_esc(game_feedback)},{_csv_esc(btn)},"
+            f"{int(rumble_game)},{int(rumble_ctrl)},"
             f"{_csv_esc(gpu_backend)},{float(gpu_preproc_ms):.3f},{float(infer_ms):.3f}\n"
         )
 
@@ -555,6 +597,12 @@ class SessionLogger:
                 row = self._telemetry_queue.get(timeout=0.1)
                 if row is None:  # Shutdown sentinel
                     break
+                if isinstance(row, threading.Event):
+                    with self._lock:
+                        self._flush_telemetry_batch_locked()
+                    row.set()
+                    last_flush = time.perf_counter()
+                    continue
                 with self._lock:
                     self._telemetry_batch.append(row)
                     should_flush = len(self._telemetry_batch) >= 64
@@ -582,7 +630,16 @@ class SessionLogger:
                 return
             self._telemetry_active = False
 
-        # Drain any pending items in the queue directly into the shared batch under lock
+        # Synchronize with any in-flight row already dequeued by the background writer
+        if self._telemetry_worker_thread and self._telemetry_worker_thread.is_alive():
+            flush_ev = threading.Event()
+            try:
+                self._telemetry_queue.put_nowait(flush_ev)
+                flush_ev.wait(timeout=0.5)
+            except queue.Full:
+                pass
+
+        # Drain any remaining items in the queue directly into the shared batch under lock
         remaining: List[str] = []
         saw_shutdown_sentinel = False
         while True:
@@ -590,6 +647,8 @@ class SessionLogger:
                 item = self._telemetry_queue.get_nowait()
                 if item is None:
                     saw_shutdown_sentinel = True
+                elif isinstance(item, threading.Event):
+                    item.set()
                 else:
                     remaining.append(item)
             except queue.Empty:

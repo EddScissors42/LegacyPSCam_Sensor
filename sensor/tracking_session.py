@@ -1013,6 +1013,9 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
 
     t_start_ds4 = time.time()
     ds4_samples_count = 0
+    ds4_rumble_samples = 0
+    ds4_peak_rumble_game = 0
+    ds4_peak_rumble_ctrl = 0
 
     try:
         from sensor.session_logger import get_session_logger
@@ -1060,6 +1063,21 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                 psmove_connected = False
 
             ds4_samples_count += 1
+            rumble_game = int(getattr(st, "psmove_rumble", 0))
+            rumble_ctrl = int(getattr(st, "psmove_rumble_applied", 0))
+            if rumble_game > 0 or rumble_ctrl > 0:
+                ds4_rumble_samples += 1
+                if rumble_game > ds4_peak_rumble_game:
+                    ds4_peak_rumble_game = rumble_game
+                if rumble_ctrl > ds4_peak_rumble_ctrl:
+                    ds4_peak_rumble_ctrl = rumble_ctrl
+            ds4_fb_str = (
+                f"rumble={rumble_game}/{rumble_ctrl}"
+                if (rumble_game > 0 or rumble_ctrl > 0)
+                else ""
+            )
+            ds4_active_btns = [k for k, v in st.buttons.items() if v]
+            ds4_btn_csv = "+".join(ds4_active_btns) if ds4_active_btns else ""
             try:
                 session_logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
@@ -1072,7 +1090,10 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                     az=az,
                     speed_mps=0.0,
                     cam_fps=st.sample_rate_hz,
-                    game_feedback="",
+                    game_feedback=ds4_fb_str,
+                    btn_override=ds4_btn_csv,
+                    rumble_game=rumble_game,
+                    rumble_ctrl=rumble_ctrl,
                 )
             except Exception as e:
                 try:
@@ -1154,6 +1175,9 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                 "duration_s": dur,
                 "samples_count": ds4_samples_count,
                 "avg_hz": round(ds4_samples_count / max(1.0, dur), 1),
+                "rumble_samples": ds4_rumble_samples,
+                "rumble_peak_game": ds4_peak_rumble_game,
+                "rumble_peak_ctrl": ds4_peak_rumble_ctrl,
             })
         except Exception:
             pass
@@ -1214,6 +1238,9 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     session_logger = get_session_logger()
     t_start = time.time()
     samples_count = 0
+    phone_rumble_samples = 0
+    phone_peak_rumble_game = 0
+    phone_peak_rumble_ctrl = 0
 
     try:
         st0 = srv.get_status()
@@ -1258,6 +1285,20 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             active_btns = st.get("buttons", [])
             btn_csv = "+".join(active_btns) if active_btns else ""
             is_active_trk = bool((st["connected"] and st["sensors_active"]) or st.get("recently_active", False))
+            rumble_game = int(st.get("rumble_game", st.get("rumble", 0)))
+            rumble_ctrl = int(st.get("rumble_ctrl", 0))
+            if rumble_game > 0 or rumble_ctrl > 0:
+                phone_rumble_samples += 1
+                if rumble_game > phone_peak_rumble_game:
+                    phone_peak_rumble_game = rumble_game
+                if rumble_ctrl > phone_peak_rumble_ctrl:
+                    phone_peak_rumble_ctrl = rumble_ctrl
+            phone_fb_parts = []
+            if st.get("in_song"):
+                phone_fb_parts.append("in_song=1")
+            if rumble_game > 0 or rumble_ctrl > 0:
+                phone_fb_parts.append(f"rumble={rumble_game}/{rumble_ctrl}")
+            phone_fb_str = ";".join(phone_fb_parts)
             try:
                 session_logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
@@ -1270,11 +1311,18 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
                     az=az,
                     speed_mps=0.0,
                     cam_fps=float(st["hz"]),
-                    game_feedback="",
-                    controller_btn=btn_csv,
+                    game_feedback=phone_fb_str,
+                    btn_override=btn_csv,
+                    rumble_game=rumble_game,
+                    rumble_ctrl=rumble_ctrl,
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                try:
+                    session_logger.log_throttled(
+                        "telemetry_phone_ctrl_err", "WARN", "TELEMETRY", f"Phone Controller telemetry error: {e}"
+                    )
+                except Exception:
+                    pass
 
             canvas = dark_bg.copy()
             slots_st = st.get("slots") or []
@@ -1329,6 +1377,9 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
                 "duration_s": dur,
                 "samples_count": samples_count,
                 "avg_hz": round(samples_count / max(1.0, dur), 1),
+                "rumble_samples": phone_rumble_samples,
+                "rumble_peak_game": phone_peak_rumble_game,
+                "rumble_peak_ctrl": phone_peak_rumble_ctrl,
             })
         except Exception:
             pass

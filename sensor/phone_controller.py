@@ -480,10 +480,16 @@ class PhoneControllerSlot:
         self.in_song: bool = False
         self._last_feedback_rgb: Tuple[int, int, int] = self.default_rgb
         self._last_feedback_rumble: int = 0
+        self._last_applied_rumble: int = 0
         self._last_sent_rgb: Tuple[int, int, int] = (-1, -1, -1)
         self._last_sent_rumble: int = -1
         self._last_sent_in_song: Optional[bool] = None
         self._last_push_t: float = 0.0
+        self._rumble_prev_game: int = 0
+        self._rumble_prev_ctrl: int = 0
+        self._rumble_pulse_start_t: float = 0.0
+        self._rumble_peak_game: int = 0
+        self._rumble_peak_ctrl: int = 0
 
         # Per-slot synthetic PS Move macro runner
         self._macro_queue: Deque[str] = deque(maxlen=6)
@@ -500,8 +506,14 @@ class PhoneControllerSlot:
     def reset_feedback_sync(self) -> None:
         self._last_sent_rgb = (-1, -1, -1)
         self._last_sent_rumble = -1
+        self._last_applied_rumble = 0
         self._last_sent_in_song = None
         self._last_push_t = 0.0
+        self._rumble_prev_game = 0
+        self._rumble_prev_ctrl = 0
+        self._rumble_pulse_start_t = 0.0
+        self._rumble_peak_game = 0
+        self._rumble_peak_ctrl = 0
 
     def clear_reservation(self) -> None:
         self.reserved = False
@@ -1053,7 +1065,11 @@ class PhoneControllerServer:
                             int(fb.get("led_b", 0)),
                         )
                     rumble = int(fb.get("rumble", 0))
-                    if fb.get("game_connected", False):
+                    game_conn = bool(fb.get("game_connected", False))
+                    fb_seq = int(fb.get("fb_seq", 0))
+                    out_reports = int(fb.get("output_reports", 0))
+                    game_rumble_now = rumble if game_conn else 0
+                    if game_conn:
                         in_song, beat_hit, player_rgb = slot._beat_detector.update(raw_rgb, now)
                     else:
                         if slot._beat_detector.in_song:
@@ -1062,24 +1078,25 @@ class PhoneControllerServer:
                         beat_hit = False
                         player_rgb = slot._beat_detector.player_rgb
 
-                    with self._lock:
-                        slot.in_song = in_song
-                        slot._last_feedback_rgb = player_rgb
-                        slot._last_feedback_rumble = rumble
-
+                    ctrl_rumble_now = 0
                     if connected:
                         if slot._last_sent_in_song is None or in_song != slot._last_sent_in_song:
                             slot._last_sent_in_song = in_song
                             self.send_command({"cmd": "song_state", "in_song": bool(in_song)}, slot_idx=slot.slot_idx)
 
+                        rumble_edge = (
+                            (game_rumble_now > 0 and slot._last_sent_rumble <= 0)
+                            or (game_rumble_now == 0 and slot._last_sent_rumble > 0)
+                            or abs(game_rumble_now - slot._last_sent_rumble) >= 20
+                        )
                         if sync_fb and (
                             player_rgb != slot._last_sent_rgb
                             or beat_hit
-                            or abs(rumble - slot._last_sent_rumble) >= 20
+                            or rumble_edge
                             or (now - slot._last_push_t) >= 2.0
                         ):
                             slot._last_sent_rgb = player_rgb
-                            slot._last_sent_rumble = rumble
+                            slot._last_sent_rumble = game_rumble_now
                             slot._last_push_t = now
                             self.send_command(
                                 {
@@ -1087,11 +1104,69 @@ class PhoneControllerServer:
                                     "r": player_rgb[0],
                                     "g": player_rgb[1],
                                     "b": player_rgb[2],
-                                    "rumble": rumble,
+                                    "rumble": game_rumble_now,
                                     "beat": bool(beat_hit),
                                 },
                                 slot_idx=slot.slot_idx,
                             )
+                        ctrl_rumble_now = max(0, slot._last_sent_rumble) if sync_fb else 0
+
+                    with self._lock:
+                        slot.in_song = in_song
+                        slot._last_feedback_rgb = player_rgb
+                        slot._last_feedback_rumble = game_rumble_now
+                        slot._last_applied_rumble = ctrl_rumble_now
+
+                    if (
+                        game_rumble_now != slot._rumble_prev_game
+                        or ctrl_rumble_now != slot._rumble_prev_ctrl
+                    ):
+                        pulse_dur_ms = None
+                        peak_g = None
+                        peak_c = None
+                        was_active = slot._rumble_prev_game > 0 or slot._rumble_prev_ctrl > 0
+                        is_active = game_rumble_now > 0 or ctrl_rumble_now > 0
+                        if not was_active and is_active:
+                            slot._rumble_pulse_start_t = now
+                            slot._rumble_peak_game = game_rumble_now
+                            slot._rumble_peak_ctrl = ctrl_rumble_now
+                        elif was_active and is_active:
+                            if game_rumble_now > slot._rumble_peak_game:
+                                slot._rumble_peak_game = game_rumble_now
+                            if ctrl_rumble_now > slot._rumble_peak_ctrl:
+                                slot._rumble_peak_ctrl = ctrl_rumble_now
+                        elif was_active and not is_active:
+                            pulse_dur_ms = (
+                                (now - slot._rumble_pulse_start_t) * 1000.0
+                                if slot._rumble_pulse_start_t > 0.0
+                                else 0.0
+                            )
+                            peak_g = slot._rumble_peak_game
+                            peak_c = slot._rumble_peak_ctrl
+                            slot._rumble_pulse_start_t = 0.0
+                            slot._rumble_peak_game = 0
+                            slot._rumble_peak_ctrl = 0
+                        try:
+                            from sensor.session_logger import get_session_logger
+                            get_session_logger().log_rumble_event(
+                                source="phone_ctrl",
+                                game_rumble=game_rumble_now,
+                                ctrl_rumble=ctrl_rumble_now,
+                                prev_game_rumble=slot._rumble_prev_game,
+                                prev_ctrl_rumble=slot._rumble_prev_ctrl,
+                                duration_ms=pulse_dur_ms,
+                                peak_game=peak_g,
+                                peak_ctrl=peak_c,
+                                rgb=player_rgb,
+                                slot=slot.slot_idx + 1,
+                                in_song=in_song,
+                                fb_seq=fb_seq,
+                                output_reports=out_reports,
+                            )
+                        except Exception:
+                            pass
+                        slot._rumble_prev_game = game_rumble_now
+                        slot._rumble_prev_ctrl = ctrl_rumble_now
             except Exception:
                 pass
             time.sleep(0.012)
@@ -1125,6 +1200,8 @@ class PhoneControllerServer:
             "buttons": active_btns,
             "rgb": slot._last_feedback_rgb,
             "rumble": slot._last_feedback_rumble,
+            "rumble_game": slot._last_feedback_rumble,
+            "rumble_ctrl": slot._last_applied_rumble,
             "in_song": slot.in_song,
             "total_packets": slot.total_packets,
         }
@@ -1167,6 +1244,8 @@ class PhoneControllerServer:
                 "tls": self._ssl_ctx is not None,
                 "rgb": primary["rgb"],
                 "rumble": primary["rumble"],
+                "rumble_game": primary["rumble_game"],
+                "rumble_ctrl": primary["rumble_ctrl"],
                 "in_song": any(st["in_song"] for st in slots_st),
                 "total_packets": sum(st["total_packets"] for st in slots_st),
             }

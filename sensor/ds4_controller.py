@@ -506,6 +506,7 @@ class DS4State:
     psmove_game_connected: bool = False
     psmove_sphere_rgb: Tuple[int, int, int] = (0, 67, 156)
     psmove_rumble: int = 0
+    psmove_rumble_applied: int = 0
 
 
 _VID_RE = re.compile(r"vid[_&](?:0002)?([0-9a-f]{4})", re.IGNORECASE)
@@ -680,6 +681,7 @@ class DS4Controller:
                 pass
             self.state.psmove_game_connected = False
             self.state.psmove_rumble = 0
+            self.state.psmove_rumble_applied = 0
             self.state.psmove_sphere_rgb = self.DEFAULT_LED_RGB
             self.set_lightbar(*self.DEFAULT_LED_RGB)
 
@@ -1296,6 +1298,11 @@ class DS4Controller:
         last_psmove_btn_mask = -1
         last_psmove_trig = -1
         last_psmove_batt = -1
+        prev_log_game_rumble = 0
+        prev_log_ctrl_rumble = 0
+        rumble_pulse_start_t = 0.0
+        rumble_peak_game = 0
+        rumble_peak_ctrl = 0
 
         self.state.connected = True
         self.state.is_usb = self.is_usb
@@ -1571,17 +1578,19 @@ class DS4Controller:
                             hide_pid=conn_pid,
                         )
 
-                # Poll Game -> Sensor feedback (~30 Hz) to sync PS Move sphere RGB & rumble to DS4
-                if (now - last_fb_poll) >= 0.033:
+                # Poll Game -> Sensor feedback (~60 Hz) to sync PS Move sphere RGB & rumble to DS4
+                if (now - last_fb_poll) >= 0.016:
                     last_fb_poll = now
                     fb = psmove_bridge.read_feedback()
                     game_conn = bool(fb.get("game_connected", False))
                     fb_seq = int(fb.get("fb_seq", 0))
+                    out_reports = int(fb.get("output_reports", 0))
                     sphere_rgb = tuple(fb.get("led_rgb", self.DEFAULT_LED_RGB))
                     rumble_val = int(fb.get("rumble", 0))
+                    game_rumble_now = rumble_val if game_conn else 0
 
                     self.state.psmove_game_connected = game_conn
-                    self.state.psmove_rumble = rumble_val if game_conn else 0
+                    self.state.psmove_rumble = game_rumble_now
                     if game_conn and any(c > 0 for c in sphere_rgb):
                         self.state.psmove_sphere_rgb = sphere_rgb
                     elif not game_conn:
@@ -1612,6 +1621,64 @@ class DS4Controller:
                             with self._lock:
                                 if self._handle and not self._stop_event.is_set():
                                     self._send_output_report(r=dr, g=dg, b=db, rumble_small=0, rumble_large=0)
+
+                    ctrl_rumble_now = (
+                        int(last_applied_output[3])
+                        if (game_conn and self.sync_lightbar and last_applied_output is not None)
+                        else 0
+                    )
+                    self.state.psmove_rumble_applied = ctrl_rumble_now
+
+                    if (
+                        game_rumble_now != prev_log_game_rumble
+                        or ctrl_rumble_now != prev_log_ctrl_rumble
+                    ):
+                        pulse_dur_ms = None
+                        peak_g = None
+                        peak_c = None
+                        was_active = prev_log_game_rumble > 0 or prev_log_ctrl_rumble > 0
+                        is_active = game_rumble_now > 0 or ctrl_rumble_now > 0
+                        if not was_active and is_active:
+                            rumble_pulse_start_t = now
+                            rumble_peak_game = game_rumble_now
+                            rumble_peak_ctrl = ctrl_rumble_now
+                        elif was_active and is_active:
+                            if game_rumble_now > rumble_peak_game:
+                                rumble_peak_game = game_rumble_now
+                            if ctrl_rumble_now > rumble_peak_ctrl:
+                                rumble_peak_ctrl = ctrl_rumble_now
+                        elif was_active and not is_active:
+                            pulse_dur_ms = (
+                                (now - rumble_pulse_start_t) * 1000.0
+                                if rumble_pulse_start_t > 0.0
+                                else 0.0
+                            )
+                            peak_g = rumble_peak_game
+                            peak_c = rumble_peak_ctrl
+                            rumble_pulse_start_t = 0.0
+                            rumble_peak_game = 0
+                            rumble_peak_ctrl = 0
+                        try:
+                            from sensor.session_logger import get_session_logger
+                            get_session_logger().log_rumble_event(
+                                source="ds4",
+                                game_rumble=game_rumble_now,
+                                ctrl_rumble=ctrl_rumble_now,
+                                prev_game_rumble=prev_log_game_rumble,
+                                prev_ctrl_rumble=prev_log_ctrl_rumble,
+                                duration_ms=pulse_dur_ms,
+                                peak_game=peak_g,
+                                peak_ctrl=peak_c,
+                                rgb=self.state.psmove_sphere_rgb,
+                                slot=1,
+                                fb_seq=fb_seq,
+                                output_reports=out_reports,
+                            )
+                        except Exception:
+                            pass
+                        prev_log_game_rumble = game_rumble_now
+                        prev_log_ctrl_rumble = ctrl_rumble_now
+
                     last_game_connected = game_conn
 
             # Update sample rate counter

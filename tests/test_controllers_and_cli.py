@@ -353,6 +353,108 @@ class TestControllersAndCLI(unittest.TestCase):
         finally:
             shm.close()
 
+    def test_rumble_telemetry_csv_and_session_log_contract(self):
+        import csv
+        import inspect
+        from sensor.ds4_controller import DS4State
+        from sensor.phone_controller import PhoneControllerServer
+        from sensor.session_logger import SessionLogger, TELEMETRY_CSV_HEADER
+        from sensor.tracking_session import run_phone_controller_session
+
+        self.assertIn(",rumble_game,rumble_ctrl,", TELEMETRY_CSV_HEADER)
+        self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("gpu_backend,gpu_preproc_ms,infer_ms"))
+
+        # DS4State tracks both game-sent and controller-applied rumble
+        st_ds4 = DS4State()
+        self.assertEqual(st_ds4.psmove_rumble, 0)
+        self.assertEqual(st_ds4.psmove_rumble_applied, 0)
+
+        # PhoneControllerServer status exposes rumble_game & rumble_ctrl per slot and top-level
+        srv = PhoneControllerServer(port=0)
+        st_pc = srv.get_status()
+        self.assertIn("rumble_game", st_pc)
+        self.assertIn("rumble_ctrl", st_pc)
+        self.assertIn("rumble_game", st_pc["slots"][0])
+        self.assertIn("rumble_ctrl", st_pc["slots"][0])
+
+        # Verify run_phone_controller_session passes valid btn_override (no broken controller_btn kwarg)
+        src_pc = inspect.getsource(run_phone_controller_session)
+        self.assertNotIn("controller_btn=", src_pc)
+        self.assertIn("rumble_game=", src_pc)
+        self.assertIn("rumble_ctrl=", src_pc)
+
+        with tempfile.TemporaryDirectory(prefix="legacy_rumble_tel_") as td:
+            logger = SessionLogger(logs_dir=td)
+            logger.initialize(wipe_old_logs=True, backup_previous=False)
+            logger.start_telemetry_tracking(source="ds4", song_name="GoldMoveTest")
+            logger.record_telemetry_sample(
+                ts_ms=1700000001000,
+                source="ds4",
+                is_tracked=True,
+                ax=0.2,
+                ay=1.1,
+                az=0.3,
+                cam_fps=250.0,
+                game_feedback="rumble=255/255",
+                btn_override="r1",
+                rumble_game=255,
+                rumble_ctrl=255,
+            )
+            logger.record_telemetry_sample(
+                ts_ms=1700000001050,
+                source="phone_ctrl",
+                is_tracked=True,
+                ax=0.1,
+                ay=0.9,
+                az=0.2,
+                cam_fps=60.0,
+                game_feedback="in_song=1;rumble=220/220",
+                btn_override="",
+                rumble_game=220,
+                rumble_ctrl=220,
+            )
+            logger.log_rumble_event(
+                source="ds4",
+                game_rumble=255,
+                ctrl_rumble=255,
+                prev_game_rumble=0,
+                prev_ctrl_rumble=0,
+                rgb=(0, 112, 209),
+                slot=1,
+                fb_seq=42,
+                output_reports=41,
+            )
+            logger.log_rumble_event(
+                source="ds4",
+                game_rumble=0,
+                ctrl_rumble=0,
+                prev_game_rumble=255,
+                prev_ctrl_rumble=255,
+                duration_ms=640.0,
+                peak_game=255,
+                peak_ctrl=255,
+                rgb=(0, 112, 209),
+                slot=1,
+                fb_seq=43,
+                output_reports=42,
+            )
+            logger.stop_telemetry_tracking({"rumble_peak_game": 255, "rumble_peak_ctrl": 255})
+            logger.close()
+
+            with open(Path(td, "session_telemetry.csv"), "r", encoding="utf-8", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["rumble_game"], "255")
+            self.assertEqual(rows[0]["rumble_ctrl"], "255")
+            self.assertEqual(rows[0]["controller_btn"], "r1")
+            self.assertEqual(rows[1]["rumble_game"], "220")
+            self.assertEqual(rows[1]["rumble_ctrl"], "220")
+
+            log_txt = Path(td, "session.log").read_text(encoding="utf-8")
+            self.assertIn("[RUMBLE", log_txt)
+            self.assertIn("[DS4:P1] game=0->255 ctrl=0->255", log_txt)
+            self.assertIn("pulse_dur=640ms peak=255/255", log_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
