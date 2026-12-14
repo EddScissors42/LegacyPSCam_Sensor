@@ -331,10 +331,39 @@ class TestControllersAndCLI(unittest.TestCase):
         self.assertEqual(post[2], 0)
         self.assertEqual(post[3], 0)
         self.assertIsNone(ctrl.update("up", 1.100))
-        # Holding D-Pad triggers smooth auto-repeat at >= 0.26s
+        # Holding D-Pad triggers smooth auto-repeat at >= 0.24s
         rep = ctrl.update("up", 1.270)
         self.assertIsNotNone(rep)
         self.assertEqual(rep[2], PSMOVE_BTN_TRIGGER)
+
+        # Rapid repeated D-Pad clicks (3 fast taps inside 100ms) must queue cleanly and
+        # emit 3 distinct Hold-T -> Sweep -> Release-T cycles with zero dropped or merged taps!
+        ctrl.reset()
+        t_start = 2.000
+        # Tap 1 at 2.000, release at 2.020, Tap 2 at 2.040, release at 2.055, Tap 3 at 2.070, release at 2.085
+        tap_schedule = [
+            (2.000, "down"), (2.020, None),
+            (2.040, "down"), (2.055, None),
+            (2.070, "down"), (2.085, None),
+        ]
+        t_releases = 0
+        t_presses = 0
+        prev_trig = 0
+        for step_ms in range(0, 320, 4):
+            t_now = t_start + (step_ms / 1000.0)
+            cur_dir = None
+            for ev_t, ev_d in tap_schedule:
+                if t_now >= ev_t:
+                    cur_dir = ev_d
+            out = ctrl.update(cur_dir, t_now)
+            trig_now = out[3] if out is not None else 0
+            if prev_trig == 0 and trig_now == 255:
+                t_presses += 1
+            elif prev_trig == 255 and trig_now == 0:
+                t_releases += 1
+            prev_trig = trig_now
+        self.assertEqual(t_presses, 3, f"Expected 3 distinct rapid D-Pad flick pulses, got {t_presses}")
+        self.assertEqual(t_releases, 3, f"Expected 3 clean T-releases between rapid taps, got {t_releases}")
 
         # VerifyPSM1 128B shared memory carries PSMOVE_FLAG_HIDE_DS4 + exact hide_vid/hide_pid
         shm = PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_DS4Hide_{os.getpid()}")

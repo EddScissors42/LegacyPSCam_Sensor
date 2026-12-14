@@ -118,10 +118,10 @@ DEFAULT_SLOT_RGBS: Tuple[Tuple[int, int, int], ...] = (
 
 # Empirically calibrated 1-step synthetic PS Move ZCM2 Hold-T + Flick parameters
 # Uses high-precision timing so Windows' 15.6 ms sleep quantum never stretches latency.
-_FLICK_PRE_HOLD_S = 0.010
-_FLICK_SWEEP_S = 0.048
-_FLICK_ANGLE_RAD = 0.48
-_FLICK_POST_IDLE_S = 0.020
+_FLICK_PRE_HOLD_S = 0.014
+_FLICK_SWEEP_S = 0.044
+_FLICK_ANGLE_RAD = 0.50
+_FLICK_POST_IDLE_S = 0.022
 _ACTION_TAP_HOLD_S = 0.090
 _ACTION_TAP_IDLE_S = 0.020
 
@@ -520,7 +520,7 @@ class PhoneControllerSlot:
         self._rumble_peak_ctrl: int = 0
 
         # Per-slot synthetic PS Move macro runner
-        self._macro_queue: Deque[str] = deque(maxlen=6)
+        self._macro_queue: Deque[str] = deque(maxlen=8)
         self._macro_event = threading.Event()
         self._macro_thread: Optional[threading.Thread] = None
         self._macro_active: bool = False
@@ -1964,7 +1964,7 @@ class PhoneControllerServer:
                 return
             now_key = time.perf_counter()
             with self._lock:
-                if (now_key - slot._last_nav_key_ts) < 0.022:
+                if (now_key - slot._last_nav_key_ts) < 0.015:
                     return
                 slot._last_nav_key_ts = now_key
             self._enqueue_psmove_action(act_name, slot_idx=slot_idx)

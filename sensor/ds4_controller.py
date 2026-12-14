@@ -15,6 +15,7 @@ Features:
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ import re
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 import zlib
 
 from sensor.psmove_shared_memory import (
@@ -531,15 +532,17 @@ class DS4DpadFlickController:
     """
     Translates DualShock 4 D-Pad presses into calibrated pure PS Move ZCM2 synthetic
     `Hold T + Flick` impulses (identical to Phone Controller touchpad navigation), with
-    smooth auto-repeat while a D-Pad direction is held.
+    a lossless FIFO tap queue for rapid repeated clicks and smooth auto-repeat while held.
     """
 
-    PRE_HOLD_S: float = 0.010
-    SWEEP_S: float = 0.048
-    POST_IDLE_S: float = 0.020
+    PRE_HOLD_S: float = 0.014      # >= 1 full 10 ms HID report to latch neutral T reference
+    SWEEP_S: float = 0.044         # Crisp 44 ms angular impulse (4-5 HID reports)
+    POST_IDLE_S: float = 0.022     # >= 2 full 10 ms neutral T=0 reports so queued taps never merge
     TOTAL_S: float = PRE_HOLD_S + SWEEP_S + POST_IDLE_S
-    REPEAT_DELAY_S: float = 0.260
-    REPEAT_INTERVAL_S: float = 0.175
+    ANGLE_RAD: float = 0.50
+    REPEAT_DELAY_S: float = 0.240
+    REPEAT_INTERVAL_S: float = 0.130
+    MAX_QUEUED_TAPS: int = 6
 
     def __init__(self) -> None:
         self.reset()
@@ -549,6 +552,7 @@ class DS4DpadFlickController:
         self._next_repeat_t: float = 0.0
         self._flick_dir: Optional[str] = None
         self._flick_start_t: float = 0.0
+        self._queue: Deque[str] = deque(maxlen=self.MAX_QUEUED_TAPS)
 
     @staticmethod
     def extract_dpad_dir(buttons: Dict[str, bool]) -> Optional[str]:
@@ -572,13 +576,25 @@ class DS4DpadFlickController:
         Returns `(accel_counts, gyro_counts, override_btn_mask, override_trigger)` while a
         synthetic flick pulse is active, or `None` when live DS4 IMU should pass through.
         """
+        # Complete an expired flick first so a queued rapid tap starts immediately on the next tick
+        if self._flick_dir is not None and (now_s - self._flick_start_t) >= self.TOTAL_S:
+            if self._queue:
+                self._flick_dir = self._queue.popleft()
+                self._flick_start_t = now_s
+            else:
+                self._flick_dir = None
+
         if dpad_dir != self._held_dir:
             self._held_dir = dpad_dir
             if dpad_dir is not None:
-                self._flick_dir = dpad_dir
-                self._flick_start_t = now_s
+                if self._flick_dir is None:
+                    self._flick_dir = dpad_dir
+                    self._flick_start_t = now_s
+                else:
+                    # Queue rapid taps instead of aborting the active flick mid-sweep (preserves clean T release!)
+                    self._queue.append(dpad_dir)
                 self._next_repeat_t = now_s + self.REPEAT_DELAY_S
-        elif dpad_dir is not None and self._flick_dir is None and now_s >= self._next_repeat_t:
+        elif dpad_dir is not None and self._flick_dir is None and not self._queue and now_s >= self._next_repeat_t:
             self._flick_dir = dpad_dir
             self._flick_start_t = now_s
             self._next_repeat_t = now_s + self.REPEAT_INTERVAL_S
@@ -587,17 +603,13 @@ class DS4DpadFlickController:
             return None
 
         el = now_s - self._flick_start_t
-        if el >= self.TOTAL_S:
-            self._flick_dir = None
-            return None
-
         neutral_acc = (0, int(round(PSMOVE_ACCEL_COUNTS_PER_G)), 0)
         if el < self.PRE_HOLD_S:
             return neutral_acc, (0, 0, 0), PSMOVE_BTN_TRIGGER, 255
         if el < (self.PRE_HOLD_S + self.SWEEP_S):
             u = (el - self.PRE_HOLD_S) / self.SWEEP_S
             acc_c, gyro_c = compute_psmove_flick_counts(
-                self._flick_dir, u, angle_rad=0.48, dur_s=self.SWEEP_S
+                self._flick_dir, u, angle_rad=self.ANGLE_RAD, dur_s=self.SWEEP_S
             )
             return acc_c, gyro_c, PSMOVE_BTN_TRIGGER, 255
         return neutral_acc, (0, 0, 0), 0, 0
