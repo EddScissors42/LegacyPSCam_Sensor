@@ -534,7 +534,7 @@ class TestPhoneController(unittest.TestCase):
         # Empirically calibrated: normal rumble=52 < threshold(100) <= Gold Move rumble=127
         self.assertGreater(GOLD_MOVE_RUMBLE_THRESHOLD, 52)
         self.assertLessEqual(GOLD_MOVE_RUMBLE_THRESHOLD, 127)
-        self.assertAlmostEqual(GOLD_MOVE_SFX_OFFSET_S, 2.9, places=2)
+        self.assertAlmostEqual(GOLD_MOVE_SFX_OFFSET_S, 2.3, places=2)
 
         html_src = WEBAPP_PHONE_CONTROLLER_HTML_PATH.read_text(encoding="utf-8")
         for token_name in (

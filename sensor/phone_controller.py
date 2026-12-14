@@ -65,7 +65,7 @@ _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 #   - Normal feedback / star rumble: 52 (~187 ms)
 #   - Gold Move ("YEAH!") rumble:   127 (~466–499 ms)
 GOLD_MOVE_RUMBLE_THRESHOLD: int = 100
-GOLD_MOVE_SFX_OFFSET_S: float = 2.9  # Skip 2.9s pre-warm so "YEAH!" aligns right on the Gold Move rumble
+GOLD_MOVE_SFX_OFFSET_S: float = 2.3  # Skip 2.3s pre-warm so "YEAH!" aligns right on the Gold Move rumble
 _GOLD_SFX_MAX_BYTES: int = 512 * 1024  # Cap at 512 KB for instant LAN decode on iOS Safari
 
 
