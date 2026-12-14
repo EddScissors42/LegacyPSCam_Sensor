@@ -42,10 +42,11 @@ class UIPhoneCtrlHandlersMixin:
         self._update_phone_ctrl_status()
         self._update_exp_phone_telemetry_status()
 
-    def _open_phone_ctrl_qr_dialog(self):
+    def _open_phone_ctrl_qr_dialog(self, _checked: bool = False, *, allow_empty: bool = False):
         """Opens the centered QR Code modal dialog in front of settings to add the next player."""
         if not hasattr(self, "pctrl_qr_dialog"):
             return
+        self._qr_dialog_allow_empty = bool(allow_empty)
         try:
             if not self.controller.devices.is_phone_ctrl_server_running():
                 self._start_phone_ctrl_server_async()
@@ -231,7 +232,7 @@ class UIPhoneCtrlHandlersMixin:
 
     def _on_exp_connect_phone_telemetry(self):
         """Opens the existing Phone Controller QR dialog from Settings -> Experimental for passive IMU logging."""
-        self._open_phone_ctrl_qr_dialog()
+        self._open_phone_ctrl_qr_dialog(allow_empty=True)
 
     def _on_exp_disconnect_phone_telemetry(self):
         """Disconnects the passive Phone IMU reference probe."""
@@ -342,7 +343,8 @@ class UIPhoneCtrlHandlersMixin:
         # Auto-close modal QR dialog as soon as a newly scanned phone connects (or when returning to inline QR)
         if hasattr(self, "pctrl_qr_dialog") and self.pctrl_qr_dialog.isVisible():
             base_cnt = getattr(self, "_qr_dialog_base_conn_count", conn_cnt)
-            if conn_cnt > base_cnt or not has_any_player:
+            allow_empty = bool(getattr(self, "_qr_dialog_allow_empty", False))
+            if conn_cnt > base_cnt or (not has_any_player and not allow_empty):
                 self.pctrl_qr_dialog.close()
 
         if hasattr(self, "lbl_pctrl_count_badge"):
