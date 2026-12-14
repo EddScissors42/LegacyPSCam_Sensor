@@ -239,7 +239,8 @@ class TestPriority2Block2BUpdaterAndDriver(unittest.TestCase):
         self.assertNotIn(" -Path ", ps1)
         self.assertIn("Copy-Item -LiteralPath $StagedInternal -Destination $TargetInternal -Recurse -Force", ps1)
         self.assertIn("O''App.exe", ps1)
-        self.assertIn("Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256", ps1)
+        self.assertIn("[System.Security.Cryptography.SHA256]::Create()", ps1)
+        self.assertIn("[System.IO.File]::OpenRead($StagedExe)", ps1)
         self.assertIn(fake_sha, ps1)
         self.assertIn("explorer.exe", ps1)
 

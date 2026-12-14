@@ -449,8 +449,17 @@ function Invoke-WithRetry([scriptblock]$Action, [string]$Label, [int]$MaxAttempt
 
     sha_check_block = ""
     if expected_exe_sha:
+        # Use .NET SHA256 directly instead of Get-FileHash: Get-FileHash fails in Windows
+        # PowerShell 5.1 whenever PSModulePath is inherited from PowerShell 7 (pwsh / CI).
         sha_check_block = f"""    $ExpectedExeSha256 = '{expected_exe_sha}'
-    $ActualExeSha256 = (Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $shaObj = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($StagedExe)
+    try {{
+        $ActualExeSha256 = ([System.BitConverter]::ToString($shaObj.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()
+    }} finally {{
+        $fs.Dispose()
+        $shaObj.Dispose()
+    }}
     if ($ActualExeSha256 -ne $ExpectedExeSha256) {{
         throw "Staged executable SHA-256 mismatch (possible tampering)."
     }}
