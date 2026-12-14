@@ -355,17 +355,56 @@ def download_and_stage_update(
         raise
 
 
+def _detect_onefile_bootloader_pid(exe_path: Path) -> Optional[int]:
+    """
+    In PyInstaller `--onefile` builds, the Python runtime (`os.getpid()`) is a child process
+    spawned by the outer bootloader (`os.getppid()`), which holds a file lock on `exe_path`
+    briefly while cleaning up `_MEI*`. Returns the parent PID when it points to the same
+    executable so the updater waits for BOTH processes to exit before swapping.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        ppid = int(os.getppid())
+        if ppid <= 0 or ppid == os.getpid():
+            return None
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, wintypes.DWORD(ppid))
+        if not h_proc:
+            return None
+        try:
+            buf_len = wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            ok = k32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len))
+            if not ok:
+                return None
+            parent_exe = Path(buf.value)
+            if parent_exe.name.lower() == exe_path.name.lower():
+                return ppid
+        finally:
+            k32.CloseHandle(h_proc)
+    except Exception:
+        return None
+    return None
+
+
 def build_update_script(
     staged: StagedUpdate,
     target_exe: Path,
     current_pid: int,
     *,
     elevated: bool = False,
+    parent_pid: Optional[int] = None,
+    log_path: Optional[Path] = None,
+    relaunch: bool = True,
 ) -> str:
     """
     Generates a self-contained PowerShell 5.1 swap & relaunch script with atomic `.bak`
     rollback protection, `-LiteralPath` safety, cross-volume copy support, in-script
-    SHA-256 verification (anti-TOCTOU), and non-elevated relaunch when invoked via UAC.
+    SHA-256 verification (anti-TOCTOU), PyInstaller `--onefile` parent bootloader wait,
+    transient file-lock retry loop, diagnostic logging, and non-elevated relaunch when
+    invoked via UAC.
     For `--onedir`, updates ONLY `LegacyPSCam.exe` and `_internal/`, preserving
     `portable.txt`, `config.json`, `logs/`, and `Firmware/`.
     """
@@ -378,19 +417,71 @@ def build_update_script(
     if len(expected_exe_sha) != 64:
         expected_exe_sha = ""
 
-    sha_check_block = ""
-    if expected_exe_sha:
-        sha_check_block = f"""$ExpectedExeSha256 = '{expected_exe_sha}'
-$ActualExeSha256 = (Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($ActualExeSha256 -ne $ExpectedExeSha256) {{
-    throw "Staged executable SHA-256 mismatch (possible tampering)."
+    wait_pids = [int(current_pid)]
+    if parent_pid is not None and int(parent_pid) > 0 and int(parent_pid) != int(current_pid):
+        wait_pids.append(int(parent_pid))
+    wait_pids_ps = ", ".join(str(p) for p in wait_pids)
+
+    log_file_str = _esc(log_path) if log_path is not None else ""
+    log_helper = f"""$UpdateLog = '{log_file_str}'
+function Write-UpdateLog([string]$Msg) {{
+    if (-not $UpdateLog) {{ return }}
+    try {{
+        $logDir = Split-Path -Parent $UpdateLog
+        if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {{ [System.IO.Directory]::CreateDirectory($logDir) | Out-Null }}
+        $line = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Msg"
+        Add-Content -LiteralPath $UpdateLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
+function Invoke-WithRetry([scriptblock]$Action, [string]$Label, [int]$MaxAttempts = 20, [int]$DelayMs = 300) {{
+    for ($a = 1; $a -le $MaxAttempts; $a++) {{
+        try {{
+            & $Action
+            return
+        }} catch {{
+            if ($a -ge $MaxAttempts) {{ throw }}
+            Write-UpdateLog "Retry $a/$MaxAttempts for $Label : $($_.Exception.Message)"
+            Start-Sleep -Milliseconds $DelayMs
+        }}
+    }}
 }}
 """
 
-    if elevated:
-        relaunch_cmd = 'Start-Process -FilePath (Join-Path $env:SystemRoot \'explorer.exe\') -ArgumentList (\'"\' + $TargetExe + \'"\')'
+    sha_check_block = ""
+    if expected_exe_sha:
+        sha_check_block = f"""    $ExpectedExeSha256 = '{expected_exe_sha}'
+    $ActualExeSha256 = (Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualExeSha256 -ne $ExpectedExeSha256) {{
+        throw "Staged executable SHA-256 mismatch (possible tampering)."
+    }}
+    Write-UpdateLog "SHA-256 verified OK."
+"""
+
+    if not relaunch:
+        relaunch_cmd = 'Write-UpdateLog "Relaunch skipped (test mode)."'
+    elif elevated:
+        relaunch_cmd = (
+            'Write-UpdateLog "Relaunching de-elevated via explorer.exe..."\n'
+            '    Start-Process -FilePath (Join-Path $env:SystemRoot \'explorer.exe\') -ArgumentList (\'"\' + $TargetExe + \'"\')'
+        )
     else:
-        relaunch_cmd = "Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir"
+        relaunch_cmd = (
+            'Write-UpdateLog "Relaunching updated application..."\n'
+            '    Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir'
+        )
+
+    wait_loop = f"""$WaitPids = @({wait_pids_ps})
+Write-UpdateLog "Updater started (mode={staged.install_mode}, tag={_esc(staged.tag_name)}, target=$TargetExe, waitPids=$($WaitPids -join ','))"
+for ($i = 0; $i -lt 80; $i++) {{
+    $alive = $false
+    foreach ($wp in $WaitPids) {{
+        if (Get-Process -Id $wp -ErrorAction SilentlyContinue) {{ $alive = $true; break }}
+    }}
+    if (-not $alive) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 400
+"""
 
     if staged.install_mode == "onefile":
         return f"""$ErrorActionPreference = 'Stop'
@@ -400,29 +491,32 @@ $TargetExe = '{_esc(target_exe)}'
 $BackupExe = '{_esc(target_exe)}.bak'
 $StagedExe = '{_esc(staged.staged_path)}'
 $StageRoot = '{_esc(staged.staging_root)}'
-
-for ($i = 0; $i -lt 80; $i++) {{
-    if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 250
-}}
-Start-Sleep -Milliseconds 350
-
+{log_helper}
+{wait_loop}
 $movedBackup = $false
 try {{
 {sha_check_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $TargetExe) {{
-        Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
+        Invoke-WithRetry -Label 'Move target to backup' -Action {{
+            Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
+        }}
         $movedBackup = $true
     }}
-    Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
+    Invoke-WithRetry -Label 'Copy staged exe' -Action {{
+        Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
+    }}
+    Write-UpdateLog "Swap completed successfully."
     {relaunch_cmd}
     Start-Sleep -Milliseconds 500
     if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $StageRoot) {{ Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
+    Write-UpdateLog "Update finished cleanly."
 }} catch {{
+    Write-UpdateLog "ERROR: $($_.Exception.Message)"
     if ($movedBackup -and (Test-Path -LiteralPath $BackupExe)) {{
         if (Test-Path -LiteralPath $TargetExe) {{ Remove-Item -LiteralPath $TargetExe -Force -ErrorAction SilentlyContinue }}
         Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+        Write-UpdateLog "Rollback restored original executable."
     }}
     throw
 }} finally {{
@@ -443,34 +537,40 @@ $StagedDir = '{_esc(staged.staged_path)}'
 $StagedExe = Join-Path $StagedDir '{_esc(exe_name)}'
 $StagedInternal = Join-Path $StagedDir '_internal'
 $StageRoot = '{_esc(staged.staging_root)}'
-
-for ($i = 0; $i -lt 80; $i++) {{
-    if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 250
-}}
-Start-Sleep -Milliseconds 400
-
+{log_helper}
+{wait_loop}
 $movedExe = $false
 $movedInternal = $false
 try {{
 {sha_check_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $BackupInternal) {{ Remove-Item -LiteralPath $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $TargetExe) {{
-        Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
+        Invoke-WithRetry -Label 'Move target exe to backup' -Action {{
+            Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
+        }}
         $movedExe = $true
     }}
     if (Test-Path -LiteralPath $TargetInternal) {{
-        Move-Item -LiteralPath $TargetInternal -Destination $BackupInternal -Force
+        Invoke-WithRetry -Label 'Move _internal to backup' -Action {{
+            Move-Item -LiteralPath $TargetInternal -Destination $BackupInternal -Force
+        }}
         $movedInternal = $true
     }}
-    Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
-    Copy-Item -LiteralPath $StagedInternal -Destination $TargetInternal -Recurse -Force
+    Invoke-WithRetry -Label 'Copy staged exe' -Action {{
+        Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force
+    }}
+    Invoke-WithRetry -Label 'Copy staged _internal' -Action {{
+        Copy-Item -LiteralPath $StagedInternal -Destination $TargetInternal -Recurse -Force
+    }}
+    Write-UpdateLog "Portable swap completed successfully."
     {relaunch_cmd}
     Start-Sleep -Milliseconds 600
     if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $BackupInternal) {{ Remove-Item -LiteralPath $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $StageRoot) {{ Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue }}
+    Write-UpdateLog "Portable update finished cleanly."
 }} catch {{
+    Write-UpdateLog "ERROR: $($_.Exception.Message)"
     if ($movedInternal -and (Test-Path -LiteralPath $BackupInternal)) {{
         if (Test-Path -LiteralPath $TargetInternal) {{ Remove-Item -LiteralPath $TargetInternal -Recurse -Force -ErrorAction SilentlyContinue }}
         Move-Item -LiteralPath $BackupInternal -Destination $TargetInternal -Force -ErrorAction SilentlyContinue
@@ -479,6 +579,7 @@ try {{
         if (Test-Path -LiteralPath $TargetExe) {{ Remove-Item -LiteralPath $TargetExe -Force -ErrorAction SilentlyContinue }}
         Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
     }}
+    Write-UpdateLog "Rollback completed."
     throw
 }} finally {{
     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
@@ -490,6 +591,9 @@ def launch_update_helper(
     staged: StagedUpdate,
     target_exe: Optional[Path] = None,
     current_pid: Optional[int] = None,
+    *,
+    log_path: Optional[Path] = None,
+    relaunch: bool = True,
 ) -> bool:
     """
     Writes the temporary PowerShell swap helper into the private staging directory and
@@ -501,12 +605,22 @@ def launch_update_helper(
 
     exe_path = Path(target_exe) if target_exe is not None else Path(sys.executable)
     pid = int(current_pid) if current_pid is not None else os.getpid()
+    parent_pid = _detect_onefile_bootloader_pid(exe_path) if staged.install_mode == "onefile" else None
     needs_elevation = not _is_directory_writable(exe_path.parent)
+    eff_log_path = log_path if log_path is not None else (get_app_data_dir() / "logs" / "auto_update.log")
 
     staged.staging_root.mkdir(parents=True, exist_ok=True)
     ps1_path = staged.staging_root / f"apply_update_{pid}_{secrets.token_hex(6)}.ps1"
     ps1_path.write_text(
-        build_update_script(staged, exe_path, pid, elevated=needs_elevation),
+        build_update_script(
+            staged,
+            exe_path,
+            pid,
+            elevated=needs_elevation,
+            parent_pid=parent_pid,
+            log_path=eff_log_path,
+            relaunch=relaunch,
+        ),
         encoding="utf-8",
     )
 
@@ -525,10 +639,20 @@ def launch_update_helper(
     ]
 
     if not needs_elevation:
+        # CRITICAL Win32 rule: NEVER combine CREATE_NO_WINDOW with DETACHED_PROCESS —
+        # Windows CreateProcessW silently terminates powershell.exe (rc=0) without running
+        # the script! CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP detaches cleanly and runs.
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
-            subprocess, "DETACHED_PROCESS", 0x00000008
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
         )
-        subprocess.Popen(ps_args_list, creationflags=creation_flags, close_fds=True)
+        subprocess.Popen(
+            ps_args_list,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+            close_fds=True,
+        )
         return True
 
     # Protected directory (e.g. Program Files): request a single UAC prompt

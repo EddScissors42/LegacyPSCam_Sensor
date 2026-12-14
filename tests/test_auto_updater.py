@@ -299,6 +299,94 @@ class TestAutoUpdater(unittest.TestCase):
         finally:
             dlg_src.close()
 
+    def test_launch_update_helper_never_combines_no_window_with_detached_process(self):
+        import subprocess
+        from unittest import mock
+        from sensor.auto_updater import StagedUpdate, launch_update_helper
+
+        if os.name != "nt":
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            target = tmp_p / "LegacyPSCam (2).exe"
+            target.write_bytes(b"MZ_OLD")
+            stage_root = tmp_p / "stage"
+            stage_root.mkdir()
+            staged_exe = stage_root / "LegacyPSCam.exe"
+            new_bytes = b"MZ_NEW_VERSION"
+            staged_exe.write_bytes(new_bytes)
+            sha = hashlib.sha256(new_bytes).hexdigest()
+            staged = StagedUpdate(
+                tag_name="v0.14.1",
+                install_mode="onefile",
+                staged_path=staged_exe,
+                sha256=sha,
+                staging_root=stage_root,
+                exe_sha256=sha,
+            )
+
+            with mock.patch("sensor.auto_updater.subprocess.Popen") as m_popen:
+                ok = launch_update_helper(staged, target_exe=target, current_pid=999999, relaunch=False)
+                self.assertTrue(ok)
+                m_popen.assert_called_once()
+                flags = m_popen.call_args.kwargs.get("creationflags", 0)
+                self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+                self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+                # CRITICAL: Windows CreateProcessW silently drops powershell.exe if DETACHED_PROCESS is combined!
+                self.assertFalse(flags & subprocess.DETACHED_PROCESS)
+
+    def test_live_powershell_onefile_swap_with_parentheses_in_path(self):
+        import time
+        from sensor.auto_updater import StagedUpdate, launch_update_helper
+
+        if os.name != "nt":
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            target = tmp_p / "LegacyPSCam (2).exe"
+            target.write_bytes(b"MZ_OLD_0132")
+            stage_root = tmp_p / "updates" / "v0.14.1"
+            stage_root.mkdir(parents=True)
+            staged_exe = stage_root / "LegacyPSCam.exe"
+            new_bytes = b"MZ_NEW_0141_VERIFIED_PAYLOAD"
+            staged_exe.write_bytes(new_bytes)
+            sha = hashlib.sha256(new_bytes).hexdigest()
+            log_file = tmp_p / "logs" / "auto_update.log"
+            staged = StagedUpdate(
+                tag_name="v0.14.1",
+                install_mode="onefile",
+                staged_path=staged_exe,
+                sha256=sha,
+                staging_root=stage_root,
+                exe_sha256=sha,
+            )
+
+            # Use a guaranteed-dead PID so the real PowerShell helper executes the swap immediately
+            ok = launch_update_helper(
+                staged,
+                target_exe=target,
+                current_pid=999999,
+                log_path=log_file,
+                relaunch=False,
+            )
+            self.assertTrue(ok)
+
+            deadline = time.time() + 12.0
+            while time.time() < deadline:
+                if target.is_file() and target.read_bytes() == new_bytes and not stage_root.exists():
+                    break
+                time.sleep(0.15)
+
+            self.assertEqual(target.read_bytes(), new_bytes)
+            self.assertFalse((tmp_p / "LegacyPSCam (2).exe.bak").exists())
+            self.assertFalse(stage_root.exists())
+            self.assertTrue(log_file.is_file())
+            log_txt = log_file.read_text(encoding="utf-8", errors="ignore")
+            self.assertIn("SHA-256 verified OK.", log_txt)
+            self.assertIn("Update finished cleanly.", log_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
