@@ -343,7 +343,7 @@ class TestAutoUpdater(unittest.TestCase):
         if os.name != "nt":
             return
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_p = Path(tmp)
             target = tmp_p / "LegacyPSCam (2).exe"
             target.write_bytes(b"MZ_OLD_0132")
@@ -373,19 +373,28 @@ class TestAutoUpdater(unittest.TestCase):
             )
             self.assertTrue(ok)
 
-            deadline = time.time() + 12.0
+            # Generous deadline for cold PowerShell 5.1 + Defender AMSI scan on 2-vCPU CI VMs
+            deadline = time.time() + 35.0
+            log_txt = ""
             while time.time() < deadline:
-                if target.is_file() and target.read_bytes() == new_bytes and not stage_root.exists():
-                    break
-                time.sleep(0.15)
+                try:
+                    swapped = target.is_file() and target.read_bytes() == new_bytes
+                    cleaned = not stage_root.exists()
+                    if log_file.is_file():
+                        log_txt = log_file.read_text(encoding="utf-8", errors="ignore")
+                    if swapped and cleaned and "Update finished cleanly." in log_txt:
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.20)
 
-            self.assertEqual(target.read_bytes(), new_bytes)
-            self.assertFalse((tmp_p / "LegacyPSCam (2).exe.bak").exists())
-            self.assertFalse(stage_root.exists())
-            self.assertTrue(log_file.is_file())
-            log_txt = log_file.read_text(encoding="utf-8", errors="ignore")
-            self.assertIn("SHA-256 verified OK.", log_txt)
-            self.assertIn("Update finished cleanly.", log_txt)
+            diag = f"log_exists={log_file.is_file()} log={log_txt!r} entries={[p.name for p in tmp_p.iterdir()]}"
+            self.assertEqual(target.read_bytes(), new_bytes, diag)
+            self.assertFalse((tmp_p / "LegacyPSCam (2).exe.bak").exists(), diag)
+            self.assertFalse(stage_root.exists(), diag)
+            self.assertTrue(log_file.is_file(), diag)
+            self.assertIn("SHA-256 verified OK.", log_txt, diag)
+            self.assertIn("Update finished cleanly.", log_txt, diag)
 
 
 if __name__ == "__main__":
