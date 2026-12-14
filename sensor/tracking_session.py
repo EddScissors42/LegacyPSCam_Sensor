@@ -558,6 +558,47 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     except Exception:
         pass
 
+    # Optional temporary Experimental Phone IMU Reference Telemetry:
+    # If a phone is already paired via PhoneControllerServer (passive, _psmove_streaming=False),
+    # record synchronized IMU samples into `session_telemetry_phone.csv` sharing the exact same epoch.
+    _phone_ref_srv = None
+    try:
+        import sys as _sys
+        _pc_mod = _sys.modules.get("sensor.phone_controller")
+        _cand_srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None) if _pc_mod is not None else None
+        if _cand_srv is not None and getattr(_cand_srv, "running", False):
+            _st = _cand_srv.get_status()
+            _slots = _st.get("slots") or []
+            _active_slot = next(
+                (s for s in _slots if bool(s.get("connected", False)) or bool(s.get("reserved", False))),
+                None,
+            )
+            if _active_slot is not None:
+                _dev_name = str(_active_slot.get("device_name") or "Smartphone")
+                session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
+
+                def _on_phone_ref_imu(slot_idx, dev_name, accel_g, gyro_rad_s, hz, btns):
+                    ts_ms = int(time.time() * 1000)
+                    btn_str = "+".join(sorted(k for k, v in (btns or {}).items() if v))
+                    session_logger.record_phone_telemetry_sample(
+                        ts_ms=ts_ms,
+                        slot_idx=slot_idx,
+                        device_name=dev_name,
+                        ax=float(accel_g[0]),
+                        ay=float(accel_g[1]),
+                        az=float(accel_g[2]),
+                        gx=float(gyro_rad_s[0]),
+                        gy=float(gyro_rad_s[1]),
+                        gz=float(gyro_rad_s[2]),
+                        hz=float(hz),
+                        buttons=btn_str,
+                    )
+
+                _cand_srv.set_imu_observer(_on_phone_ref_imu)
+                _phone_ref_srv = _cand_srv
+    except Exception:
+        _phone_ref_srv = None
+
     # Launch decoupled multi-core workers:
     # - Optional Thread 5 (AsyncGPUCameraWorker): lightweight parallel OpenCL BGRA prep (30Hz iGPU Eco Cap)
     # - Thread 3 (AsyncBridgeImageWorker): 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
@@ -818,6 +859,14 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
     finally:
+        # Detach passive Phone IMU telemetry observer before stopping & flushing CSVs
+        if _phone_ref_srv is not None:
+            try:
+                _phone_ref_srv.set_imu_observer(None)
+            except Exception:
+                pass
+            _phone_ref_srv = None
+
         # Stop async workers in dependency order before closing bridge, camera, or tracker
         try:
             pose_worker.stop(timeout=2.0)

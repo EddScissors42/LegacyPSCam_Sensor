@@ -632,6 +632,8 @@ class LegacySensorQtGUI(
             on_check_updates=self._on_manual_update_check,
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
+            on_connect_phone_telemetry=self._on_exp_connect_phone_telemetry,
+            on_disconnect_phone_telemetry=self._on_exp_disconnect_phone_telemetry,
             on_experimental_opened=self._on_settings_experimental_opened,
             on_back=self._close_settings_page,
             pix_gear_act=self.pix_gear_act,

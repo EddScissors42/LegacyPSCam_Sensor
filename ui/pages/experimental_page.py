@@ -36,6 +36,8 @@ class ExperimentalPage(QWidget):
         gpu_accel_enabled: bool = False,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
+        on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
+        on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
         embedded: bool = False,
     ):
@@ -45,9 +47,13 @@ class ExperimentalPage(QWidget):
         self.font_body = font_body
         self._on_dark_mode_toggled = on_dark_mode_toggled
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
+        self._on_connect_phone_telemetry = on_connect_phone_telemetry
+        self._on_disconnect_phone_telemetry = on_disconnect_phone_telemetry
         self._on_back = on_back
         self._embedded = bool(embedded)
         self._gpu_status_tone: str = "neutral"
+        self._phone_telem_connected: bool = False
+        self._phone_telem_tone: str = "neutral"
         self._exp_theme_widgets = []
 
         self.setObjectName("experimentalPage")
@@ -205,6 +211,55 @@ class ExperimentalPage(QWidget):
 
         col.addWidget(self.perf_card)
 
+        # Card 3 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
+        self.phone_telem_card = QFrame(col_widget)
+        self.phone_telem_card.setProperty("class", "card")
+        pt_layout = QVBoxLayout(self.phone_telem_card)
+        pt_layout.setContentsMargins(0, 0, 0, 12)
+        pt_layout.setSpacing(0)
+
+        hdr_pt = CardSectionHeader(
+            "Calibration & Telemetry (Temporary)",
+            "Record synchronized phone IMU data while playing with a camera",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.phone_telem_card,
+        )
+        self._exp_theme_widgets.append(hdr_pt)
+        pt_layout.addWidget(hdr_pt)
+
+        row_pt = SettingRow(
+            "Phone IMU Reference",
+            "Pair a phone in your hand to log session_telemetry_phone.csv alongside camera tracking",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.phone_telem_card,
+        )
+        self.btn_exp_phone_telem = QPushButton("Connect Phone", row_pt)
+        self.btn_exp_phone_telem.setProperty("class", "btn_secondary")
+        self.btn_exp_phone_telem.setFixedHeight(32)
+        self.btn_exp_phone_telem.setMinimumWidth(124)
+        self.btn_exp_phone_telem.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_exp_phone_telem.clicked.connect(self._handle_phone_telemetry_clicked)
+        row_pt.control_layout.addWidget(self.btn_exp_phone_telem)
+        self.phone_telem_block = row_pt
+        self._exp_theme_widgets.append(row_pt)
+        pt_layout.addWidget(row_pt)
+
+        pt_status_wrap = QWidget(self.phone_telem_card)
+        pt_status_lay = QHBoxLayout(pt_status_wrap)
+        pt_status_lay.setContentsMargins(16, 2, 16, 0)
+        self.lbl_phone_telem_status = QLabel(
+            "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+            pt_status_wrap,
+        )
+        self.lbl_phone_telem_status.setWordWrap(True)
+        pt_status_lay.addWidget(self.lbl_phone_telem_status, stretch=1)
+        pt_layout.addWidget(pt_status_wrap)
+
+        col.addWidget(self.phone_telem_card)
+
         col.addStretch()
         host_lay.addWidget(col_widget, 10)
         host_lay.addStretch(1)
@@ -236,6 +291,39 @@ class ExperimentalPage(QWidget):
     def _handle_gpu_accel_toggled(self, checked: bool) -> None:
         if self._on_gpu_accel_toggled is not None:
             self._on_gpu_accel_toggled(bool(checked))
+
+    def _handle_phone_telemetry_clicked(self) -> None:
+        if self._phone_telem_connected:
+            if self._on_disconnect_phone_telemetry is not None:
+                self._on_disconnect_phone_telemetry()
+        else:
+            if self._on_connect_phone_telemetry is not None:
+                self._on_connect_phone_telemetry()
+
+    def set_phone_telemetry_status(self, connected: bool, text: str, tone: str = "neutral") -> None:
+        """Updates the live Phone IMU Reference status pill and Connect/Disconnect button."""
+        self._phone_telem_connected = bool(connected)
+        self._phone_telem_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
+        btn_txt = "Disconnect" if self._phone_telem_connected else "Connect Phone"
+        if self.btn_exp_phone_telem.text() != btn_txt:
+            self.btn_exp_phone_telem.setText(btn_txt)
+        if self.lbl_phone_telem_status.text() != str(text):
+            self.lbl_phone_telem_status.setText(str(text))
+        self._style_phone_telem_status_pill()
+
+    def _style_phone_telem_status_pill(self) -> None:
+        tone = getattr(self, "_phone_telem_tone", "neutral")
+        if tone == "ok":
+            bg, fg, bdr = PALETTE["status_ok_bg"], PALETTE["status_ok"], PALETTE["status_ok_border"]
+        elif tone == "warn":
+            bg, fg, bdr = PALETTE["status_warn_bg"], PALETTE["status_warn"], PALETTE["status_warn_border"]
+        else:
+            bg, fg, bdr = PALETTE["input_bg"], PALETTE["text_muted"], PALETTE["border_subtle"]
+        self.lbl_phone_telem_status.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
+            f"color: {fg}; background-color: {bg}; border: 1px solid {bdr}; "
+            f"border-radius: 8px; padding: 6px 10px;"
+        )
 
     def set_dark_mode_checked(self, checked: bool) -> None:
         """Synchronizes toggle state without re-emitting toggle callback."""
@@ -314,6 +402,7 @@ class ExperimentalPage(QWidget):
         for widget in getattr(self, "_exp_theme_widgets", []):
             widget.refresh_theme()
         self._style_gpu_status_pill()
+        self._style_phone_telem_status_pill()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"

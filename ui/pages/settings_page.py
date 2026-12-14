@@ -47,6 +47,8 @@ class SettingsPage(QWidget):
         on_check_updates: Optional[Callable[[], None]] = None,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
+        on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
+        on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_experimental_opened: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
         pix_gear_act: Optional[QPixmap] = None,
@@ -82,6 +84,8 @@ class SettingsPage(QWidget):
             gpu_accel_enabled=bool(gpu_accel_enabled),
             on_dark_mode_toggled=on_dark_mode_toggled,
             on_gpu_accel_toggled=on_gpu_accel_toggled,
+            on_connect_phone_telemetry=on_connect_phone_telemetry,
+            on_disconnect_phone_telemetry=on_disconnect_phone_telemetry,
         )
         self.refresh_theme()
 
@@ -92,6 +96,8 @@ class SettingsPage(QWidget):
         gpu_accel_enabled: bool,
         on_dark_mode_toggled: Optional[Callable[[bool], None]],
         on_gpu_accel_toggled: Optional[Callable[[bool], None]],
+        on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
+        on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
     ) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 20, 28, 18)
@@ -150,6 +156,8 @@ class SettingsPage(QWidget):
             gpu_accel_enabled=gpu_accel_enabled,
             on_dark_mode_toggled=on_dark_mode_toggled,
             on_gpu_accel_toggled=on_gpu_accel_toggled,
+            on_connect_phone_telemetry=on_connect_phone_telemetry,
+            on_disconnect_phone_telemetry=on_disconnect_phone_telemetry,
             on_back=self._on_back,
             embedded=True,
         )

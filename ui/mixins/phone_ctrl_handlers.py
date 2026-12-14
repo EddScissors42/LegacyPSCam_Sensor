@@ -40,6 +40,7 @@ class UIPhoneCtrlHandlersMixin:
         self._refresh_phone_ctrl_qr()
         self._refresh_phone_ctrl_firewall_button()
         self._update_phone_ctrl_status()
+        self._update_exp_phone_telemetry_status()
 
     def _open_phone_ctrl_qr_dialog(self):
         """Opens the centered QR Code modal dialog in front of settings to add the next player."""
@@ -226,6 +227,84 @@ class UIPhoneCtrlHandlersMixin:
         except Exception:
             pass
         self._update_phone_ctrl_status()
+        self._update_exp_phone_telemetry_status()
+
+    def _on_exp_connect_phone_telemetry(self):
+        """Opens the existing Phone Controller QR dialog from Settings -> Experimental for passive IMU logging."""
+        self._open_phone_ctrl_qr_dialog()
+
+    def _on_exp_disconnect_phone_telemetry(self):
+        """Disconnects the passive Phone IMU reference probe."""
+        self._on_disconnect_phone_ctrl()
+
+    def _update_exp_phone_telemetry_status(self):
+        """Updates the temporary Experimental Phone IMU Reference status & auto-closes QR dialog on connect."""
+        exp_page = getattr(self, "experimental_page", None)
+        if not self.controller.devices.is_phone_ctrl_server_running():
+            if exp_page is not None and hasattr(exp_page, "set_phone_telemetry_status"):
+                exp_page.set_phone_telemetry_status(
+                    False,
+                    "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+                    "neutral",
+                )
+            return
+
+        try:
+            st = self.controller.devices.get_phone_ctrl_status()
+        except Exception:
+            return
+
+        slots = st.get("slots") or []
+        conn_cnt = int(st.get("connected_count", 0))
+        active_slot = next(
+            (s for s in slots if bool(s.get("connected", False)) or bool(s.get("reserved", False))),
+            None,
+        )
+
+        # Auto-close modal QR dialog as soon as a phone connects even when camera_mode != "phone_ctrl"
+        if (
+            self.cfg.get("camera_mode") != "phone_ctrl"
+            and hasattr(self, "pctrl_qr_dialog")
+            and self.pctrl_qr_dialog.isVisible()
+        ):
+            base_cnt = getattr(self, "_qr_dialog_base_conn_count", conn_cnt)
+            if conn_cnt > base_cnt:
+                self.pctrl_qr_dialog.close()
+
+        if exp_page is None or not hasattr(exp_page, "set_phone_telemetry_status"):
+            return
+
+        if active_slot is None:
+            exp_page.set_phone_telemetry_status(
+                False,
+                "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+                "neutral",
+            )
+            return
+
+        dev_name = active_slot.get("device_name") or "Smartphone"
+        connected = bool(active_slot.get("connected", False))
+        sensors_on = bool(active_slot.get("sensors_active", False))
+        hz = float(active_slot.get("hz", 0.0) or 0.0)
+        if connected and sensors_on:
+            hz_str = f" • {hz:.0f} Hz" if hz > 1.0 else ""
+            exp_page.set_phone_telemetry_status(
+                True,
+                f"Connected: {dev_name}{hz_str} — Ready (will log session_telemetry_phone.csv on Start Tracking)",
+                "ok",
+            )
+        elif connected:
+            exp_page.set_phone_telemetry_status(
+                True,
+                f"Connected: {dev_name} — Tap phone screen to allow motion sensors",
+                "warn",
+            )
+        else:
+            exp_page.set_phone_telemetry_status(
+                True,
+                f"Reconnecting: {dev_name} — Keep phone screen awake",
+                "warn",
+            )
 
     def _on_phone_ctrl_sens_changed(self, idx: int):
         sens_map = {0: 1.0, 1: 1.25, 2: 0.85}

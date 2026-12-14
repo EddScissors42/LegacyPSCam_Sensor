@@ -84,6 +84,8 @@ class UIDeviceReadoutMixin:
             self._update_phone_cam_status()
         elif mode == "phone_ctrl":
             self._update_phone_ctrl_status()
+        if hasattr(self, "_update_exp_phone_telemetry_status"):
+            self._update_exp_phone_telemetry_status()
 
     def _update_psmove_ui_readout(self):
         if not hasattr(self, "lbl_ds4_pm_status"):

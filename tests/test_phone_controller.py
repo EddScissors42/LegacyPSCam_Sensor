@@ -569,6 +569,64 @@ class TestPhoneController(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_passive_phone_imu_observer_and_synchronized_telemetry_csv(self):
+        import tempfile
+        from sensor.phone_controller import PhoneControllerServer
+        from sensor.session_logger import SessionLogger
+
+        srv = PhoneControllerServer(port=0)
+        srv._psmove_streaming = False
+        srv.slots[0].client_device_name = "iPhone Test"
+
+        observed = []
+        srv.set_imu_observer(
+            lambda slot_idx, dev, acc, gyro, hz, btns: observed.append((slot_idx, dev, acc, gyro, hz, dict(btns)))
+        )
+
+        srv._process_client_message(
+            {"t": "imu", "ax": 0.25, "ay": 1.10, "az": -0.15, "gx": 0.5, "gy": -0.3, "gz": 0.2, "b": {"cross": True}},
+            slot_idx=0,
+        )
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0][0], 0)
+        self.assertEqual(observed[0][1], "iPhone Test")
+        self.assertTrue(observed[0][5].get("cross"))
+
+        with tempfile.TemporaryDirectory() as td:
+            logger = SessionLogger(logs_dir=td)
+            logger.initialize(wipe_old_logs=False, backup_previous=False)
+            try:
+                logger.start_telemetry_tracking(source="camera", song_name="SyncTest")
+                epoch = logger._telemetry_start_ts_ms
+                logger.start_phone_telemetry_tracking(device_name="iPhone Test")
+
+                ts_sample = epoch + 500
+                logger.record_telemetry_sample(ts_ms=ts_sample, source="camera", speed_mps=1.25)
+                logger.record_phone_telemetry_sample(
+                    ts_ms=ts_sample,
+                    slot_idx=0,
+                    device_name="iPhone Test",
+                    ax=0.25,
+                    ay=1.10,
+                    az=-0.15,
+                    gx=0.5,
+                    gy=-0.3,
+                    gz=0.2,
+                    hz=60.0,
+                    buttons="cross",
+                )
+                logger.stop_telemetry_tracking()
+
+                cam_lines = logger.telemetry_csv_path.read_text(encoding="utf-8").strip().splitlines()
+                ph_lines = logger.phone_telemetry_csv_path.read_text(encoding="utf-8").strip().splitlines()
+                self.assertEqual(len(cam_lines), 2)
+                self.assertEqual(len(ph_lines), 2)
+                # Both CSVs must share the exact same timestamp_ms and rel_time_s (0.500)
+                self.assertTrue(cam_lines[1].startswith(f"{ts_sample},0.500,"))
+                self.assertTrue(ph_lines[1].startswith(f"{ts_sample},0.500,0,iPhone Test,"))
+            finally:
+                logger.close()
+
 
 if __name__ == "__main__":
     unittest.main()

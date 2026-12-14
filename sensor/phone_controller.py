@@ -606,9 +606,15 @@ class PhoneControllerServer:
         self.sync_feedback: bool = True
         self.dark_mode: bool = False
         self._psmove_streaming: bool = False
+        self._imu_observer: Optional[Any] = None
 
         # 4 independent player slots (0..3 -> P1..P4)
         self.slots: List[PhoneControllerSlot] = [PhoneControllerSlot(i) for i in range(self.MAX_SLOTS)]
+
+    def set_imu_observer(self, callback: Optional[Any]) -> None:
+        """Registers (or clears) a passive IMU callback invoked on every packet even without PS Move streaming."""
+        with self._lock:
+            self._imu_observer = callback
 
     # --- Backward-compatible Slot 0 convenience properties ---
     @property
@@ -1990,6 +1996,15 @@ class PhoneControllerServer:
                 batt = slot.battery_pct
                 chg = slot.is_charging
                 macro_busy = slot._macro_active
+                imu_obs = self._imu_observer
+                obs_dev = slot.client_device_name
+                obs_hz = slot.measured_hz
+
+            if imu_obs is not None:
+                try:
+                    imu_obs(slot.slot_idx, obs_dev, filt_accel, filt_gyro, obs_hz, btns)
+                except Exception:
+                    pass
 
             if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(

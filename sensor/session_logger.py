@@ -63,6 +63,11 @@ TELEMETRY_CSV_HEADER = (
     "gpu_backend,gpu_preproc_ms,infer_ms\n"
 )
 
+PHONE_TELEMETRY_CSV_HEADER = (
+    "timestamp_ms,rel_time_s,slot,device_name,"
+    "ax,ay,az,mag_g,gx,gy,gz,gyro_mag_rad_s,hz,buttons\n"
+)
+
 
 class SessionLogger:
     """
@@ -90,18 +95,24 @@ class SessionLogger:
         self.session_prev_log_path = self.logs_dir / "session_previous.log"
         self.telemetry_csv_path = self.logs_dir / "session_telemetry.csv"
         self.telemetry_prev_csv_path = self.logs_dir / "session_telemetry_previous.csv"
+        self.phone_telemetry_csv_path = self.logs_dir / "session_telemetry_phone.csv"
+        self.phone_telemetry_prev_csv_path = self.logs_dir / "session_telemetry_phone_previous.csv"
 
         # Log file handles
         self._session_file: Optional[Any] = None
         self._telemetry_file: Optional[Any] = None
+        self._phone_telemetry_file: Optional[Any] = None
 
         # Telemetry worker queue & synchronized pending batch (zero row loss on stop)
         self._telemetry_queue: queue.Queue[Any] = queue.Queue(maxsize=10000)
         self._telemetry_batch: List[str] = []
+        self._phone_telemetry_batch: List[str] = []
         self._telemetry_worker_thread: Optional[threading.Thread] = None
         self._telemetry_active = False
+        self._phone_telemetry_active = False
         self._telemetry_start_ts_ms = 0
         self._telemetry_samples_written = 0
+        self._phone_telemetry_samples_written = 0
 
         # State tracking
         self.active_controller_name: str = "None"
@@ -150,6 +161,15 @@ class SessionLogger:
                         if self.telemetry_prev_csv_path.exists():
                             self.telemetry_prev_csv_path.unlink(missing_ok=True)
                         self.telemetry_csv_path.rename(self.telemetry_prev_csv_path)
+                    except OSError:
+                        pass
+
+                # Rotate previous session_telemetry_phone.csv to session_telemetry_phone_previous.csv
+                if backup_previous and self.phone_telemetry_csv_path.exists():
+                    try:
+                        if self.phone_telemetry_prev_csv_path.exists():
+                            self.phone_telemetry_prev_csv_path.unlink(missing_ok=True)
+                        self.phone_telemetry_csv_path.rename(self.phone_telemetry_prev_csv_path)
                     except OSError:
                         pass
 
@@ -574,19 +594,111 @@ class SessionLogger:
             except Exception:
                 pass
 
-    def _flush_telemetry_batch_locked(self) -> None:
-        """Flushes pending rows in self._telemetry_batch to disk (caller must hold self._lock)."""
-        if not self._telemetry_batch:
-            return
-        if self._telemetry_file and not self._telemetry_file.closed:
+    def start_phone_telemetry_tracking(self, device_name: str = "Smartphone") -> None:
+        """
+        Starts synchronized auxiliary Phone IMU telemetry recording (`session_telemetry_phone.csv`).
+        Shares `_telemetry_start_ts_ms` with `session_telemetry.csv` for exact time-axis alignment.
+        """
+        with self._lock:
+            self._phone_telemetry_batch.clear()
+            if self._phone_telemetry_file is not None:
+                try:
+                    self._phone_telemetry_file.flush()
+                    self._phone_telemetry_file.close()
+                except Exception:
+                    pass
+                self._phone_telemetry_file = None
+
+            if not self._telemetry_start_ts_ms:
+                self._telemetry_start_ts_ms = int(time.time() * 1000)
+            self._phone_telemetry_active = True
+            self._phone_telemetry_samples_written = 0
+
             try:
-                self._telemetry_file.writelines(self._telemetry_batch)
-                self._telemetry_file.flush()
-                self._telemetry_samples_written += len(self._telemetry_batch)
-            except OSError:
+                self._phone_telemetry_file = open(
+                    self.phone_telemetry_csv_path, "w", encoding="utf-8", buffering=8192
+                )
+                self._phone_telemetry_file.write(PHONE_TELEMETRY_CSV_HEADER)
+                self._phone_telemetry_file.flush()
+            except OSError as e:
+                self.log_event("ERROR", "TELEMETRY", f"Failed to open phone telemetry CSV for writing: {e}")
+                self._phone_telemetry_file = None
+                self._phone_telemetry_active = False
+                return
+
+        self.log_event(
+            "INFO",
+            "TELEMETRY",
+            f"Synchronized phone IMU telemetry started -> {self.phone_telemetry_csv_path.name} "
+            f"(Device: '{device_name}', Epoch: {self._telemetry_start_ts_ms})",
+        )
+
+    def record_phone_telemetry_sample(
+        self,
+        ts_ms: int,
+        slot_idx: int = 0,
+        device_name: str = "Smartphone",
+        ax: float = 0.0,
+        ay: float = 1.0,
+        az: float = 0.0,
+        gx: float = 0.0,
+        gy: float = 0.0,
+        gz: float = 0.0,
+        hz: float = 0.0,
+        buttons: str = "",
+    ) -> None:
+        """Non-blocking enqueue of a synchronized phone IMU sample into `session_telemetry_phone.csv`."""
+        if not self._phone_telemetry_active:
+            return
+
+        mag_g = math.sqrt(ax * ax + ay * ay + az * az)
+        gyro_mag = math.sqrt(gx * gx + gy * gy + gz * gz)
+        rel_s = round((ts_ms - self._telemetry_start_ts_ms) / 1000.0, 3) if self._telemetry_start_ts_ms else 0.0
+
+        def _csv_esc(val: Any) -> str:
+            s = str(val) if val is not None else ""
+            if "," in s or '"' in s or "\n" in s or "\r" in s:
+                return '"' + s.replace('"', '""') + '"'
+            return s
+
+        row = (
+            f"{ts_ms},{rel_s:.3f},{int(slot_idx)},{_csv_esc(device_name)},"
+            f"{ax:.4f},{ay:.4f},{az:.4f},{mag_g:.4f},"
+            f"{gx:.4f},{gy:.4f},{gz:.4f},{gyro_mag:.4f},"
+            f"{float(hz):.1f},{_csv_esc(buttons)}\n"
+        )
+
+        try:
+            self._telemetry_queue.put_nowait(("phone", row))
+        except queue.Full:
+            try:
+                _ = self._telemetry_queue.get_nowait()
+                self._telemetry_queue.put_nowait(("phone", row))
+            except Exception:
                 pass
-        # Always clear batch so orphaned rows never bleed into a subsequent session CSV
-        self._telemetry_batch.clear()
+
+    def _flush_telemetry_batch_locked(self) -> None:
+        """Flushes pending camera and phone rows to disk (caller must hold self._lock)."""
+        if self._telemetry_batch:
+            if self._telemetry_file and not self._telemetry_file.closed:
+                try:
+                    self._telemetry_file.writelines(self._telemetry_batch)
+                    self._telemetry_file.flush()
+                    self._telemetry_samples_written += len(self._telemetry_batch)
+                except OSError:
+                    pass
+            # Always clear batch so orphaned rows never bleed into a subsequent session CSV
+            self._telemetry_batch.clear()
+
+        if self._phone_telemetry_batch:
+            if self._phone_telemetry_file and not self._phone_telemetry_file.closed:
+                try:
+                    self._phone_telemetry_file.writelines(self._phone_telemetry_batch)
+                    self._phone_telemetry_file.flush()
+                    self._phone_telemetry_samples_written += len(self._phone_telemetry_batch)
+                except OSError:
+                    pass
+            self._phone_telemetry_batch.clear()
 
     def _telemetry_writer_loop(self) -> None:
         """Background worker thread draining the telemetry queue to disk without dropping rows on stop."""
@@ -604,8 +716,11 @@ class SessionLogger:
                     last_flush = time.perf_counter()
                     continue
                 with self._lock:
-                    self._telemetry_batch.append(row)
-                    should_flush = len(self._telemetry_batch) >= 64
+                    if isinstance(row, tuple) and len(row) == 2 and row[0] == "phone":
+                        self._phone_telemetry_batch.append(row[1])
+                    else:
+                        self._telemetry_batch.append(row)
+                    should_flush = (len(self._telemetry_batch) + len(self._phone_telemetry_batch)) >= 64
                     if should_flush:
                         self._flush_telemetry_batch_locked()
                         last_flush = time.perf_counter()
@@ -615,7 +730,7 @@ class SessionLogger:
             now = time.perf_counter()
             if (now - last_flush) >= 0.1:
                 with self._lock:
-                    if self._telemetry_batch:
+                    if self._telemetry_batch or self._phone_telemetry_batch:
                         self._flush_telemetry_batch_locked()
                 last_flush = now
 
@@ -623,12 +738,46 @@ class SessionLogger:
         with self._lock:
             self._flush_telemetry_batch_locked()
 
+    def stop_phone_telemetry_tracking(self) -> None:
+        """Flushes and closes the auxiliary Phone IMU telemetry CSV if active."""
+        with self._lock:
+            if not self._phone_telemetry_active and self._phone_telemetry_file is None:
+                return
+            self._phone_telemetry_active = False
+
+        if self._telemetry_worker_thread and self._telemetry_worker_thread.is_alive():
+            flush_ev = threading.Event()
+            try:
+                self._telemetry_queue.put_nowait(flush_ev)
+                flush_ev.wait(timeout=0.5)
+            except queue.Full:
+                pass
+
+        with self._lock:
+            self._flush_telemetry_batch_locked()
+            if self._phone_telemetry_file and not self._phone_telemetry_file.closed:
+                try:
+                    self._phone_telemetry_file.flush()
+                    self._phone_telemetry_file.close()
+                except OSError:
+                    pass
+                self._phone_telemetry_file = None
+            phone_samples = self._phone_telemetry_samples_written
+
+        self.log_event(
+            "INFO",
+            "TELEMETRY",
+            f"Phone IMU telemetry finished -> {self.phone_telemetry_csv_path.name} (Samples: {phone_samples})",
+        )
+
     def stop_telemetry_tracking(self, summary_metrics: Optional[Dict[str, Any]] = None) -> None:
         """Stops telemetry recording, flushes BOTH worker batch and queue to disk, and logs summary."""
         with self._lock:
-            if not self._telemetry_active:
+            if not self._telemetry_active and not self._phone_telemetry_active:
                 return
+            had_phone = bool(self._phone_telemetry_active or self._phone_telemetry_file is not None)
             self._telemetry_active = False
+            self._phone_telemetry_active = False
 
         # Synchronize with any in-flight row already dequeued by the background writer
         if self._telemetry_worker_thread and self._telemetry_worker_thread.is_alive():
@@ -641,6 +790,7 @@ class SessionLogger:
 
         # Drain any remaining items in the queue directly into the shared batch under lock
         remaining: List[str] = []
+        remaining_phone: List[str] = []
         saw_shutdown_sentinel = False
         while True:
             try:
@@ -649,6 +799,8 @@ class SessionLogger:
                     saw_shutdown_sentinel = True
                 elif isinstance(item, threading.Event):
                     item.set()
+                elif isinstance(item, tuple) and len(item) == 2 and item[0] == "phone":
+                    remaining_phone.append(item[1])
                 else:
                     remaining.append(item)
             except queue.Empty:
@@ -663,6 +815,8 @@ class SessionLogger:
         with self._lock:
             if remaining:
                 self._telemetry_batch.extend(remaining)
+            if remaining_phone:
+                self._phone_telemetry_batch.extend(remaining_phone)
             self._flush_telemetry_batch_locked()
             if self._telemetry_file and not self._telemetry_file.closed:
                 try:
@@ -671,14 +825,28 @@ class SessionLogger:
                 except OSError:
                     pass
                 self._telemetry_file = None
+            if self._phone_telemetry_file and not self._phone_telemetry_file.closed:
+                try:
+                    self._phone_telemetry_file.flush()
+                    self._phone_telemetry_file.close()
+                except OSError:
+                    pass
+                self._phone_telemetry_file = None
 
             samples = self._telemetry_samples_written
+            phone_samples = self._phone_telemetry_samples_written
 
         summary_str = f"Samples: {samples}"
         if summary_metrics:
             summary_str += ", " + ", ".join(f"{k}: {v}" for k, v in summary_metrics.items())
 
         self.log_event("INFO", "TELEMETRY", f"Dance telemetry recording finished -> {self.telemetry_csv_path.name} ({summary_str})")
+        if had_phone:
+            self.log_event(
+                "INFO",
+                "TELEMETRY",
+                f"Phone IMU telemetry finished -> {self.phone_telemetry_csv_path.name} (Samples: {phone_samples})",
+            )
 
     def update_active_song(self, song_name: str) -> None:
         """Updates detected song name across telemetry records."""
@@ -700,10 +868,15 @@ class SessionLogger:
                     self._telemetry_file.flush()
                 except OSError:
                     pass
+            if self._phone_telemetry_file and not self._phone_telemetry_file.closed:
+                try:
+                    self._phone_telemetry_file.flush()
+                except OSError:
+                    pass
 
     def close(self) -> None:
         """Cleanly finalizes all log files, stops background worker, and restores exception hooks."""
-        if self._telemetry_active:
+        if self._telemetry_active or self._phone_telemetry_active:
             try:
                 self.stop_telemetry_tracking()
             except Exception:
@@ -759,6 +932,13 @@ class SessionLogger:
                 except OSError:
                     pass
                 self._telemetry_file = None
+
+            if self._phone_telemetry_file and not self._phone_telemetry_file.closed:
+                try:
+                    self._phone_telemetry_file.close()
+                except OSError:
+                    pass
+                self._phone_telemetry_file = None
 
 
 def get_session_logger(logs_dir: Optional[str | Path] = None) -> SessionLogger:
