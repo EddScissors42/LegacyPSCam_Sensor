@@ -7,8 +7,10 @@ instances so the Skalitz Tracking Engine has zero dependency on MediaPipe.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
+import cv2
 import numpy as np
 
 import mediapipe as mp
@@ -61,25 +63,27 @@ class MediaPipePoseBackend:
         self.gpu_acceleration_enabled = bool(gpu_acceleration_enabled)
         self._gpu_accelerator = gpu_accelerator
         self.detector: Optional[Any] = None
+        self._slot_detectors: List[Any] = []
+        self._slot_pool: Optional[ThreadPoolExecutor] = None
+        self._slot_last_ts: List[int] = [0, 0]
+        self._det_c: float = 0.50
+        self._pres_c: float = 0.50
+        self._track_c: float = 0.50
         self._init_detector()
 
-    def _init_detector(self) -> None:
-        if self.max_players >= 2:
-            det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
-            pres_c = max(0.25, min(0.45, det_c * 0.72))
-            track_c = max(0.20, min(0.38, det_c * 0.58))
-            detector_num_poses = 3
-        else:
-            det_c = max(0.50, min(0.72, float(self.detection_confidence)))
-            pres_c = max(0.50, min(0.68, det_c))
-            track_c = max(0.50, min(0.65, det_c))
-            detector_num_poses = 1
-
-        use_neural_seg = bool(self.use_segmentation)
+    def _create_single_landmarker(
+        self,
+        *,
+        num_poses: int,
+        det_c: float,
+        pres_c: float,
+        track_c: float,
+        use_neural_seg: bool,
+        allow_gpu_probe: bool = True,
+    ) -> Tuple[Any, str]:
         delegate_label = "CPU"
-        self.detector = None
-
-        if self.gpu_acceleration_enabled and hasattr(python.BaseOptions, "Delegate"):
+        detector = None
+        if allow_gpu_probe and self.gpu_acceleration_enabled and hasattr(python.BaseOptions, "Delegate"):
             try:
                 gpu_base = python.BaseOptions(
                     model_asset_path=str(self.model_path),
@@ -88,13 +92,13 @@ class MediaPipePoseBackend:
                 gpu_opts = vision.PoseLandmarkerOptions(
                     base_options=gpu_base,
                     running_mode=vision.RunningMode.VIDEO,
-                    num_poses=detector_num_poses,
+                    num_poses=num_poses,
                     min_pose_detection_confidence=det_c,
                     min_pose_presence_confidence=pres_c,
                     min_tracking_confidence=track_c,
                     output_segmentation_masks=use_neural_seg,
                 )
-                self.detector = vision.PoseLandmarker.create_from_options(gpu_opts)
+                detector = vision.PoseLandmarker.create_from_options(gpu_opts)
                 delegate_label = "GPU"
                 if self._gpu_accelerator is not None:
                     self._gpu_accelerator.record_mediapipe_probe(True, "MediaPipe GPU delegate active")
@@ -108,20 +112,48 @@ class MediaPipePoseBackend:
                     "GPU",
                     f"MediaPipe GPU delegate unavailable; falling back cleanly to CPU (XNNPACK): {reason}",
                 )
-                self.detector = None
+                detector = None
 
-        if self.detector is None:
+        if detector is None:
             base_options = python.BaseOptions(model_asset_path=str(self.model_path))
             options = vision.PoseLandmarkerOptions(
                 base_options=base_options,
                 running_mode=vision.RunningMode.VIDEO,
-                num_poses=detector_num_poses,
+                num_poses=num_poses,
                 min_pose_detection_confidence=det_c,
                 min_pose_presence_confidence=pres_c,
                 min_tracking_confidence=track_c,
                 output_segmentation_masks=use_neural_seg,
             )
-            self.detector = vision.PoseLandmarker.create_from_options(options)
+            detector = vision.PoseLandmarker.create_from_options(options)
+        return detector, delegate_label
+
+    def _init_detector(self) -> None:
+        if self.max_players >= 2:
+            det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
+            pres_c = max(0.25, min(0.45, det_c * 0.72))
+            track_c = max(0.20, min(0.38, det_c * 0.58))
+            # Use exact num_poses=2 (not 3!) so MediaPipe disables pose_detector.tflite
+            # as soon as both dancers are locked, saving ~28 ms/frame in 2P mode.
+            detector_num_poses = 2
+        else:
+            det_c = max(0.50, min(0.72, float(self.detection_confidence)))
+            pres_c = max(0.50, min(0.68, det_c))
+            track_c = max(0.50, min(0.65, det_c))
+            detector_num_poses = 1
+
+        self._det_c = det_c
+        self._pres_c = pres_c
+        self._track_c = track_c
+        use_neural_seg = bool(self.use_segmentation)
+        self.detector, delegate_label = self._create_single_landmarker(
+            num_poses=detector_num_poses,
+            det_c=det_c,
+            pres_c=pres_c,
+            track_c=track_c,
+            use_neural_seg=use_neural_seg,
+            allow_gpu_probe=True,
+        )
 
         print(
             f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
@@ -130,11 +162,58 @@ class MediaPipePoseBackend:
             f"seg={self.segmentation_mode})."
         )
 
-    def detect_video(self, image_rgb: np.ndarray, timestamp_ms: int) -> List[RawPoseDetection]:
-        if self.detector is None:
-            return []
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
-        result = self.detector.detect_for_video(mp_image, int(timestamp_ms))
+    def _ensure_slot_detectors(self) -> bool:
+        """Lazily initializes 2 independent num_poses=1 detectors for Parallel 2P crop inference."""
+        if len(self._slot_detectors) == 2 and self._slot_pool is not None:
+            return True
+        if self.max_players < 2:
+            return False
+        try:
+            det_c = max(0.42, min(0.65, float(self.detection_confidence)))
+            pres_c = max(0.38, min(0.58, det_c * 0.85))
+            track_c = max(0.35, min(0.55, det_c * 0.78))
+            dets = []
+            for _ in range(2):
+                d, _ = self._create_single_landmarker(
+                    num_poses=1,
+                    det_c=det_c,
+                    pres_c=pres_c,
+                    track_c=track_c,
+                    use_neural_seg=bool(self.use_segmentation),
+                    allow_gpu_probe=False,
+                )
+                dets.append(d)
+            self._slot_detectors = dets
+            self._slot_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="MP2PSlot")
+            self._slot_last_ts = [0, 0]
+            log_event(
+                "INFO",
+                "TRACKING_2P",
+                "Parallel 2P MediaPipe workers initialized (2x num_poses=1 concurrent slots).",
+            )
+            return True
+        except Exception as exc:
+            self._close_slot_detectors()
+            log_event("WARN", "TRACKING_2P", f"Parallel 2P worker init failed; using full-frame 2P: {exc}")
+            return False
+
+    def _close_slot_detectors(self) -> None:
+        if self._slot_pool is not None:
+            try:
+                self._slot_pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._slot_pool = None
+        for d in self._slot_detectors:
+            try:
+                d.close()
+            except Exception:
+                pass
+        self._slot_detectors = []
+        self._slot_last_ts = [0, 0]
+
+    @staticmethod
+    def _extract_detections(result: Any) -> List[RawPoseDetection]:
         world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
         norm_list = list(result.pose_landmarks) if getattr(result, "pose_landmarks", None) else []
         seg_list = list(result.segmentation_masks) if getattr(result, "segmentation_masks", None) else []
@@ -154,6 +233,75 @@ class MediaPipePoseBackend:
                     )
                 )
         return detections
+
+    def detect_video(self, image_rgb: np.ndarray, timestamp_ms: int) -> List[RawPoseDetection]:
+        if self.detector is None:
+            return []
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
+        result = self.detector.detect_for_video(mp_image, int(timestamp_ms))
+        return self._extract_detections(result)
+
+    def detect_video_crops(
+        self,
+        image_rgb: np.ndarray,
+        timestamp_ms: int,
+        crop_boxes: List[Tuple[float, float, float, float]],
+        *,
+        max_crop_w: int = 384,
+    ) -> List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]]:
+        """
+        Executes 2 independent `num_poses=1` MediaPipe PoseLandmarkers concurrently on
+        per-player normalized ROI crops `(rx0, ry0, rx1, ry1)`. Each detector runs in
+        pure tracking mode without `pose_detector.tflite` on its own CPU core.
+        Returns `[(detection_or_None, snapped_norm_box), ...]` in slot order.
+        """
+        if len(crop_boxes) != 2 or image_rgb is None or image_rgb.ndim != 3:
+            return []
+        if not self._ensure_slot_detectors() or self._slot_pool is None:
+            return []
+
+        ih, iw = image_rgb.shape[:2]
+        if iw < 32 or ih < 32:
+            return []
+
+        jobs = []
+        for slot_idx, box in enumerate(crop_boxes):
+            rx0, ry0, rx1, ry1 = box
+            px0 = max(0, min(iw - 8, int(round(rx0 * iw))))
+            py0 = max(0, min(ih - 8, int(round(ry0 * ih))))
+            px1 = max(px0 + 8, min(iw, int(round(rx1 * iw))))
+            py1 = max(py0 + 8, min(ih, int(round(ry1 * ih))))
+            snapped = (px0 / float(iw), py0 / float(ih), px1 / float(iw), py1 / float(ih))
+            crop = image_rgb[py0:py1, px0:px1]
+            cw = px1 - px0
+            ch = py1 - py0
+            if cw > max_crop_w > 0:
+                nh = max(32, (int(round(ch * (max_crop_w / float(cw)))) // 2) * 2)
+                crop_in = cv2.resize(crop, (max_crop_w, nh), interpolation=cv2.INTER_LINEAR)
+            else:
+                crop_in = np.ascontiguousarray(crop)
+            ts = max(int(timestamp_ms), self._slot_last_ts[slot_idx] + 1)
+            self._slot_last_ts[slot_idx] = ts
+            jobs.append((slot_idx, crop_in, ts, snapped))
+
+        def _run_slot(slot_idx: int, crop_img: np.ndarray, ts: int) -> Optional[RawPoseDetection]:
+            det = self._slot_detectors[slot_idx]
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_img)
+            res = det.detect_for_video(mp_img, ts)
+            dets = self._extract_detections(res)
+            return dets[0] if dets else None
+
+        futs = [
+            (self._slot_pool.submit(_run_slot, s_idx, c_img, ts), snapped)
+            for s_idx, c_img, ts, snapped in jobs
+        ]
+        out: List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]] = []
+        for fut, snapped in futs:
+            try:
+                out.append((fut.result(), snapped))
+            except Exception:
+                out.append((None, snapped))
+        return out
 
     def reconfigure(
         self,
@@ -175,6 +323,7 @@ class MediaPipePoseBackend:
         self._init_detector()
 
     def close(self) -> None:
+        self._close_slot_detectors()
         if self.detector is not None:
             try:
                 self.detector.close()

@@ -477,6 +477,7 @@ class GPUAccelerator:
         dst_bgr: Optional[np.ndarray] = None,
         dst_rgb: Optional[np.ndarray] = None,
         need_bgr: bool = True,
+        interpolation: int = cv2.INTER_AREA,
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         """
         Executes resize + BGR->RGB conversion + optional low-light gamma LUT (strictly on RGB).
@@ -492,7 +493,7 @@ class GPUAccelerator:
             try:
                 u_work = cv2.UMat(frame_bgr)
                 if needs_resize:
-                    u_work = cv2.resize(u_work, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                    u_work = cv2.resize(u_work, (target_w, target_h), interpolation=interpolation)
                 u_rgb = cv2.cvtColor(u_work, cv2.COLOR_BGR2RGB)
                 if gamma_lut is not None:
                     lut_key = gamma_lut.tobytes()
@@ -516,7 +517,7 @@ class GPUAccelerator:
         if needs_resize:
             if dst_bgr is None or dst_bgr.shape != (target_h, target_w, 3):
                 dst_bgr = np.empty((target_h, target_w, 3), dtype=np.uint8)
-            cv2.resize(frame_bgr, (target_w, target_h), dst=dst_bgr, interpolation=cv2.INTER_AREA)
+            cv2.resize(frame_bgr, (target_w, target_h), dst=dst_bgr, interpolation=interpolation)
             bgr_out = dst_bgr
         else:
             bgr_out = frame_bgr

@@ -286,6 +286,14 @@ class AsyncBridgeImageWorker:
         self.dropped_stale: int = 0
         self.last_write_ms: float = 0.0
         self.write_ms_ema: float = 0.0
+        self.mask_build_ms_ema: float = 0.0
+        self._mask_out_lock = threading.Lock()
+        self._latest_display_mask: Optional[np.ndarray] = None
+
+    def get_latest_display_mask(self) -> Optional[np.ndarray]:
+        """Returns the most recent mirrored 320x240 player index mask built off-thread."""
+        with self._mask_out_lock:
+            return self._latest_display_mask
 
     def start(self) -> None:
         with self._cond:
@@ -307,8 +315,9 @@ class AsyncBridgeImageWorker:
         tracked: bool,
         tracked_mask: int,
         skip_bgra: bool = False,
+        mask_jobs: Optional[List[Any]] = None,
     ) -> None:
-        """Publishes the latest frame/mask pair for async IPC writing (overwrites stale unconsumed slot)."""
+        """Publishes the latest frame/mask pair (or deferred mask_jobs) for async IPC writing."""
         # Atomically claim GPU-precomputed BGRA at submit time (eliminates 85ms TOCTOU black-frame race);
         # fall back to copying frame_bgr whenever no precomputed BGRA is ready right now.
         precomp_bgra = None
@@ -332,10 +341,13 @@ class AsyncBridgeImageWorker:
                 bool(tracked),
                 int(tracked_mask),
                 bool(skip_bgra),
+                mask_jobs,
             )
             self._cond.notify()
 
     def _loop(self) -> None:
+        from skalitz.engine.player_slot import compose_mask_jobs
+
         while True:
             with self._cond:
                 while self._running and self._pending is None:
@@ -348,9 +360,21 @@ class AsyncBridgeImageWorker:
             if job is None:
                 continue
 
-            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra = job
+            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs = job
             t0 = time.perf_counter()
             try:
+                if mask is None and mask_jobs is not None:
+                    t_m0 = time.perf_counter()
+                    raw_idx_mask = compose_mask_jobs(mask_jobs)
+                    mask = cv2.flip(raw_idx_mask, 1) if raw_idx_mask is not None else None
+                    m_ms = (time.perf_counter() - t_m0) * 1000.0
+                    self.mask_build_ms_ema = m_ms if self.mask_build_ms_ema <= 0.0 else (0.9 * self.mask_build_ms_ema + 0.1 * m_ms)
+                    with self._mask_out_lock:
+                        self._latest_display_mask = mask
+                elif not tracked:
+                    with self._mask_out_lock:
+                        self._latest_display_mask = None
+
                 if precomp_bgra is None and not skip_bgra and self._gpu_aux_worker is not None:
                     precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
@@ -610,23 +634,35 @@ class AsyncPoseWorker:
                         self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
                     pose_published_early = True
 
+                use_mask_offload = bool(use_split_ipc and self._image_worker is not None)
                 try:
                     multi_res = self._tracker.process_frame_multi(
                         frame,
                         frame_left=frame_secondary,
                         primary_eye=self._ps4_eye,
                         capture_ts=capture_ts,
-                        on_pose_ready=_on_pose_ready if (use_split_ipc and self._image_worker is not None) else None,
+                        on_pose_ready=_on_pose_ready if use_mask_offload else None,
+                        offload_mask=use_mask_offload,
                     )
                 except TypeError:
-                    # Backwards compatibility with mock/custom trackers in tests without `on_pose_ready`
-                    multi_res = self._tracker.process_frame_multi(
-                        frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
-                    )
+                    # Backwards compatibility with mock/custom trackers in tests without `offload_mask`
+                    try:
+                        multi_res = self._tracker.process_frame_multi(
+                            frame,
+                            frame_left=frame_secondary,
+                            primary_eye=self._ps4_eye,
+                            capture_ts=capture_ts,
+                            on_pose_ready=_on_pose_ready if use_mask_offload else None,
+                        )
+                    except TypeError:
+                        multi_res = self._tracker.process_frame_multi(
+                            frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
+                        )
                 is_tracked = bool(multi_res.any_tracked)
                 primary_p = multi_res.primary_player
                 kinect_joints = primary_p.kinect_joints if primary_p else None
                 body_mask = multi_res.player_index_mask
+                pending_mask_jobs = getattr(multi_res, "pending_mask_jobs", None)
 
                 # 2. Track FPS measurement
                 track_fps_counter += 1
@@ -652,9 +688,14 @@ class AsyncPoseWorker:
                 )
 
                 fh, fw = frame.shape[:2]
+                gpu_has_bgra = (
+                    self._gpu_aux_worker is not None
+                    and hasattr(self._gpu_aux_worker, "has_ready_bgra")
+                    and self._gpu_aux_worker.has_ready_bgra()
+                )
                 if not preview_fg:
                     prev_w, prev_h = 640, 480
-                    if not skip_bgra_tick:
+                    if not skip_bgra_tick and not (not need_bg_thumb and gpu_has_bgra):
                         if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
                             preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
                         if fw != prev_w or fh != prev_h:
@@ -683,7 +724,12 @@ class AsyncPoseWorker:
                 sy_prev = prev_h / float(max(1, fh))
 
                 # Mirror mask & 2D preview coordinates AFTER un-mirrored MediaPipe inference
-                display_mask = cv2.flip(body_mask, 1) if body_mask is not None else None
+                if body_mask is not None:
+                    display_mask = cv2.flip(body_mask, 1)
+                elif pending_mask_jobs is not None and self._image_worker is not None and is_tracked:
+                    display_mask = self._image_worker.get_latest_display_mask()
+                else:
+                    display_mask = None
                 display_players_px = [
                     [
                         (int(round((fw - 1 - p[0]) * sx_prev)), int(round(p[1] * sy_prev)), p[2])
@@ -752,10 +798,11 @@ class AsyncPoseWorker:
                             )
                         self._image_worker.submit(
                             display_frame,
-                            display_mask,
+                            display_mask if pending_mask_jobs is None else None,
                             tracked=True,
                             tracked_mask=multi_res.tracked_mask,
                             skip_bgra=skip_bgra_tick,
+                            mask_jobs=pending_mask_jobs,
                         )
                     else:
                         self._bridge.write_multi(

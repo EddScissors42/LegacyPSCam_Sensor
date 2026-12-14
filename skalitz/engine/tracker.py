@@ -9,6 +9,7 @@ Durango 25-joint / Kinect 20-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re
 """
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -16,7 +17,7 @@ import numpy as np
 import cv2
 
 from skalitz.logging_bridge import log_throttled
-from skalitz.types import PoseBackend
+from skalitz.types import PoseBackend, RawPoseDetection
 from skalitz.vision.body_mask import (
     MORPH_KERNEL_SMALL,
     MORPH_KERNEL_LARGE,
@@ -169,10 +170,18 @@ class SkalitzTracker:
         self._low_light_lut: Optional[np.ndarray] = None
         self._low_light_gamma: float = 1.0
         self._luma_check_counter: int = 0
-        # Dynamic 1P Body ROI inference crop state (focuses neural pixels on dancer, remapped to full-frame)
+        # Stabilized StageZoneROI (1P HD hysteresis crop) & Parallel 2P per-slot crop state
         self._roi_box: Optional[Tuple[float, float, float, float]] = None
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
+        self._roi_oversize_streak: int = 0
+        self._slot_stage_rois: List[Optional[Tuple[float, float, float, float]]] = [None, None]
+        self._slot_roi_oversize: List[int] = [0, 0]
+        self._parallel_2p_miss_cooldown: int = 0
+        # Turbo pipeline telemetry counters
+        self.frames_stage_roi: int = 0
+        self.frames_parallel_2p: int = 0
+        self.frames_fullframe: int = 0
         # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load)
         self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
@@ -338,6 +347,24 @@ class SkalitzTracker:
         self.associator.reset()
         self.static_rejector.reset()
         self.stereo_engine.reset_calibration()
+        self._roi_box = None
+        self._active_roi_box = None
+        self._roi_miss_streak = 0
+        self._roi_oversize_streak = 0
+        self._slot_stage_rois = [None, None]
+        self._slot_roi_oversize = [0, 0]
+        self._parallel_2p_miss_cooldown = 0
+
+    def get_turbo_stats(self) -> dict:
+        """Returns live StageZoneROI & Parallel 2P usage ratios for session diagnostics."""
+        total = max(1, int(self.frames_stage_roi + self.frames_parallel_2p + self.frames_fullframe))
+        return {
+            "frames_stage_roi": int(self.frames_stage_roi),
+            "frames_parallel_2p": int(self.frames_parallel_2p),
+            "frames_fullframe": int(self.frames_fullframe),
+            "stage_roi_pct": round((self.frames_stage_roi / float(total)) * 100.0, 1),
+            "parallel_2p_pct": round((self.frames_parallel_2p / float(total)) * 100.0, 1),
+        }
 
     def build_body_mask(self, norm_landmarks, width: int, height: int) -> np.ndarray:
         """Builds an anatomical silhouette mask from 33 MediaPipe pose landmarks."""
@@ -549,26 +576,27 @@ class SkalitzTracker:
                 cv2.LUT(img_rgb, lut, dst=img_rgb)
         return img_rgb
 
-    def _compute_dynamic_body_roi(self) -> Optional[Tuple[float, float, float, float]]:
+    @staticmethod
+    def _compute_hysteresis_stage_box(
+        norm_lm: Any,
+        prev_box: Optional[Tuple[float, float, float, float]],
+        oversize_streak: int,
+        *,
+        min_w: float = 0.46,
+        min_h: float = 0.56,
+        pad_x_min: float = 0.20,
+        pad_y_min: float = 0.14,
+        safe_margin_frac: float = 0.09,
+        max_area_skip: float = 0.88,
+    ) -> Tuple[Optional[Tuple[float, float, float, float]], int]:
         """
-        Computes a smoothed, generous athletic ROI crop box `(rx0, ry0, rx1, ry1)` in full-frame
-        normalized `[0..1]` coordinates around the tracked 1P dancer so MediaPipe spends ~1.7-1.9x
-        more neural pixels on wrists/elbows/hands instead of empty side walls at zero extra CPU cost.
-        Returns None (full frame) in 2P mode, when disabled, or immediately on any tracking miss.
+        Computes a quantized, rock-steady stage ROI `(rx0, ry0, rx1, ry1)` around `norm_lm`.
+        Unlike a per-frame sliding crop (which resets MediaPipe RunningMode.VIDEO's internal
+        ROI tracker and retriggers pose_detector.tflite), this box stays 100% FROZEN (0 px drift)
+        as long as all visible landmarks remain inside its inner safe margin.
         """
-        # Keep RunningMode.VIDEO on static full-frame by default so moving crops never break
-        # MediaPipe's internal video ROI tracker (opt-in only via dynamic_body_roi_enabled).
-        if self.max_players != 1 or not self.cfg.get("dynamic_body_roi_enabled", False):
-            self._roi_box = None
-            return None
-        if getattr(self, "_roi_miss_streak", 0) > 0:
-            self._roi_box = None
-            return None
-        slot0 = self.slots[0] if getattr(self, "slots", None) else None
-        norm_lm = getattr(slot0, "last_norm_landmarks", None) if slot0 is not None else None
         if not norm_lm or len(norm_lm) < 25:
-            self._roi_box = None
-            return None
+            return None, 0
 
         xs = []
         ys = []
@@ -579,42 +607,154 @@ class SkalitzTracker:
                 xs.append(max(0.0, min(1.0, float(lm.x))))
                 ys.append(max(0.0, min(1.0, float(lm.y))))
         if len(xs) < 6:
-            self._roi_box = None
-            return None
+            return None, 0
 
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
         bw = max(0.08, max_x - min_x)
         bh = max(0.15, max_y - min_y)
 
-        # Generous athletic padding so fast arm swings, kicks, and jumps never clip the crop edge
-        pad_x = max(0.20, bw * 0.55)
-        pad_y = max(0.14, bh * 0.30)
+        # Ideal generous athletic box (never clips fast swings, kicks, jumps, or floor squats)
+        pad_x = max(pad_x_min, bw * 0.52)
+        pad_y = max(pad_y_min, bh * 0.28)
         cx = 0.5 * (min_x + max_x)
         cy = 0.5 * (min_y + max_y)
-        target_w = min(1.0, max(0.52, bw + 2.0 * pad_x))
-        target_h = min(1.0, max(0.60, bh + 2.0 * pad_y))
+        target_w = min(1.0, max(min_w, bw + 2.0 * pad_x))
+        target_h = min(1.0, max(min_h, bh + 2.0 * pad_y))
+        ideal_x0 = max(0.0, min(1.0 - target_w, cx - 0.5 * target_w))
+        ideal_y0 = max(0.0, min(1.0 - target_h, cy - 0.5 * target_h))
+        ideal_x1 = min(1.0, ideal_x0 + target_w)
+        ideal_y1 = 1.0 if max_y >= 0.65 else min(1.0, ideal_y0 + target_h)
+        ideal_area = max(1e-4, (ideal_x1 - ideal_x0) * (ideal_y1 - ideal_y0))
 
-        rx0 = max(0.0, min(1.0 - target_w, cx - 0.5 * target_w))
-        ry0 = max(0.0, min(1.0 - target_h, cy - 0.5 * target_h))
-        rx1 = min(1.0, rx0 + target_w)
-        # Never clip the floor edge when the dancer crouches, kneels, or sweeps the floor
-        ry1 = 1.0 if max_y >= 0.68 else min(1.0, ry0 + target_h)
+        # Hysteresis hold: freeze previous box completely while dancer stays comfortably inside
+        if prev_box is not None:
+            px0, py0, px1, py1 = prev_box
+            pw = max(1e-4, px1 - px0)
+            ph = max(1e-4, py1 - py0)
+            mx = pw * safe_margin_frac
+            my = ph * safe_margin_frac
+            inside_x = (min_x >= px0 + mx or px0 <= 0.002) and (max_x <= px1 - mx or px1 >= 0.998)
+            inside_y = (min_y >= py0 + my or py0 <= 0.002) and (max_y <= py1 - my or py1 >= 0.998)
+            if inside_x and inside_y:
+                prev_area = pw * ph
+                if prev_area > ideal_area * 2.15:
+                    oversize_streak += 1
+                else:
+                    oversize_streak = 0
+                if oversize_streak < 45:
+                    if prev_area >= max_area_skip:
+                        return None, 0
+                    return prev_box, oversize_streak
 
-        prev = getattr(self, "_roi_box", None)
-        if prev is not None:
-            # Asymmetric fast-expand (0.55) / calm-shrink (0.20) so sudden drops to the floor
-            # or wide arm swings expand the crop immediately without clipping hands!
-            rx0 = prev[0] + (0.55 if rx0 < prev[0] else 0.20) * (rx0 - prev[0])
-            ry0 = prev[1] + (0.55 if ry0 < prev[1] else 0.20) * (ry0 - prev[1])
-            rx1 = prev[2] + (0.55 if rx1 > prev[2] else 0.20) * (rx1 - prev[2])
-            ry1 = prev[3] + (0.65 if ry1 > prev[3] else 0.20) * (ry1 - prev[3])
-        self._roi_box = (rx0, ry0, rx1, ry1)
+        # Quantize box to 2% grid steps for clean integer snapping and stability
+        q = 0.02
+        qx0 = max(0.0, math.floor(ideal_x0 / q) * q)
+        qy0 = max(0.0, math.floor(ideal_y0 / q) * q)
+        qx1 = min(1.0, math.ceil(ideal_x1 / q) * q)
+        qy1 = 1.0 if ideal_y1 >= 0.98 else min(1.0, math.ceil(ideal_y1 / q) * q)
+        if (qx1 - qx0) * (qy1 - qy0) >= max_area_skip:
+            return None, 0
+        return (qx0, qy0, qx1, qy1), 0
 
-        # Skip cropping if ROI already covers >= 88% of the frame area
-        if (rx1 - rx0) * (ry1 - ry0) >= 0.88:
+    def _compute_dynamic_body_roi(self) -> Optional[Tuple[float, float, float, float]]:
+        """
+        Computes a hysteresis-stabilized StageZoneROI crop `(rx0, ry0, rx1, ry1)` in full-frame
+        normalized `[0..1]` coordinates around the tracked 1P dancer so MediaPipe spends ~1.7-2.0x
+        more neural pixels on wrists/elbows/hands WITHOUT resetting RunningMode.VIDEO's internal
+        ROI tracker. Returns None (full frame) in 2P mode, when disabled, or on any tracking miss.
+        """
+        if "stage_zone_roi_enabled" in self.cfg:
+            stage_enabled = bool(self.cfg.get("stage_zone_roi_enabled"))
+        else:
+            stage_enabled = bool(self.cfg.get("dynamic_body_roi_enabled", False))
+        if self.max_players != 1 or not stage_enabled:
+            self._roi_box = None
+            self._roi_oversize_streak = 0
             return None
-        return self._roi_box
+        if getattr(self, "_roi_miss_streak", 0) > 0:
+            self._roi_box = None
+            self._roi_oversize_streak = 0
+            return None
+        slot0 = self.slots[0] if getattr(self, "slots", None) else None
+        norm_lm = getattr(slot0, "last_norm_landmarks", None) if slot0 is not None else None
+        box, ov_streak = self._compute_hysteresis_stage_box(
+            norm_lm,
+            getattr(self, "_roi_box", None),
+            int(getattr(self, "_roi_oversize_streak", 0)),
+        )
+        self._roi_box = box
+        self._roi_oversize_streak = ov_streak
+        return box
+
+    def _compute_parallel_2p_crops(self) -> Optional[List[Tuple[float, float, float, float]]]:
+        """
+        Returns 2 hysteresis-stabilized per-player crop boxes for Parallel 2P MediaPipe inference
+        when both players are actively tracked, non-coasting, and horizontally well-separated.
+        Returns None to fall back transparently to full-frame `num_poses=2` during acquisition,
+        crossovers, or close overlap.
+        """
+        if self.max_players != 2 or not bool(self.cfg.get("parallel_2p_enabled", True)):
+            return None
+        if not hasattr(self.backend, "detect_video_crops"):
+            return None
+        if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
+            self._parallel_2p_miss_cooldown -= 1
+            return None
+        if getattr(self.associator, "was_crowded", False):
+            return None
+
+        s0, s1 = self.slots[0], self.slots[1]
+        if (
+            not s0.is_currently_tracked
+            or not s1.is_currently_tracked
+            or s0.last_norm_landmarks is None
+            or s1.last_norm_landmarks is None
+            or len(s0.last_norm_landmarks) < 25
+            or len(s1.last_norm_landmarks) < 25
+        ):
+            self._slot_stage_rois = [None, None]
+            self._slot_roi_oversize = [0, 0]
+            return None
+
+        # Check horizontal shoulder separation to stay on full-frame during crossovers/hugs
+        cx0 = 0.5 * (float(s0.last_norm_landmarks[LEFT_SHOULDER].x) + float(s0.last_norm_landmarks[RIGHT_SHOULDER].x))
+        cx1 = 0.5 * (float(s1.last_norm_landmarks[LEFT_SHOULDER].x) + float(s1.last_norm_landmarks[RIGHT_SHOULDER].x))
+        if abs(cx0 - cx1) < 0.20:
+            return None
+
+        boxes: List[Tuple[float, float, float, float]] = []
+        for idx, slot in enumerate((s0, s1)):
+            box, ov = self._compute_hysteresis_stage_box(
+                slot.last_norm_landmarks,
+                self._slot_stage_rois[idx],
+                self._slot_roi_oversize[idx],
+                min_w=0.38,
+                min_h=0.56,
+                pad_x_min=0.14,
+                pad_y_min=0.14,
+                safe_margin_frac=0.08,
+                max_area_skip=0.95,
+            )
+            self._slot_stage_rois[idx] = box
+            self._slot_roi_oversize[idx] = ov
+            if box is None:
+                return None
+            boxes.append(box)
+
+        # Reject parallel crops if the two crop boxes overlap heavily (crossover imminent)
+        a, b = boxes[0], boxes[1]
+        ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+        ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+        if ix1 > ix0 and iy1 > iy0:
+            inter = (ix1 - ix0) * (iy1 - iy0)
+            area_a = max(1e-4, (a[2] - a[0]) * (a[3] - a[1]))
+            area_b = max(1e-4, (b[2] - b[0]) * (b[3] - b[1]))
+            iou = inter / max(1e-4, area_a + area_b - inter)
+            if iou > 0.24:
+                return None
+
+        return boxes
 
     def _remap_crop_detection(self, norm_lm, seg_obj, roi_box: Tuple[float, float, float, float]):
         """Remaps cropped MediaPipe 2D landmarks & neural segmentation mask back to full-frame coords."""
@@ -669,9 +809,9 @@ class SkalitzTracker:
         else:
             max_infer_w = int(getattr(self, "_fixed_infer_max_w", self.cfg.get("infer_max_w", self.INFER_MAX_W)))
 
-        # Dynamic Body ROI cropping only benefits HD cameras (w > 640); on 640x480 webcams it adds
-        # zero resolution gain and risks clipping outstretched arms near the narrower 4:3 edges.
-        if w > 640:
+        # StageZoneROI cropping benefits HD cameras (w >= 800, e.g. PS4 Camera 1280x800 & 720p/1080p webcams);
+        # on 640x480 webcams it adds little resolution gain and risks clipping outstretched arms near 4:3 edges.
+        if w >= 800:
             roi_box = self._compute_dynamic_body_roi()
         else:
             self._roi_box = None
@@ -697,6 +837,8 @@ class SkalitzTracker:
             infer_w = max_infer_w
             infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
             need_bgr = (roi_box is None)
+            # Mild downscale (< 1.5x) uses faster INTER_LINEAR (~2x faster than INTER_AREA with identical BlazePose accuracy)
+            interp = cv2.INTER_LINEAR if (sw / float(infer_w)) < 1.5 else cv2.INTER_AREA
             self._infer_bgr, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
                 src_bgr,
                 infer_w,
@@ -705,6 +847,7 @@ class SkalitzTracker:
                 dst_bgr=self._infer_bgr if need_bgr else None,
                 dst_rgb=self._infer_rgb,
                 need_bgr=need_bgr,
+                interpolation=interp,
             )
             sample_bgr = frame_bgr if roi_box is not None else self._infer_bgr
         else:
@@ -972,6 +1115,7 @@ class SkalitzTracker:
         primary_eye: str = "right",
         capture_ts: Optional[float] = None,
         on_pose_ready: Optional[Any] = None,
+        offload_mask: bool = False,
     ) -> MultiPoseFrame:
         """
         Processes a BGR camera frame (or stereo pair) for 1 or 2 simultaneous players.
@@ -979,6 +1123,8 @@ class SkalitzTracker:
         and a combined 320x240 player_index_mask (0=bg, 1=P1, 2=P2).
         When `on_pose_ready(players_out, tracked_mask)` is provided, it is invoked immediately
         after 3D kinematics/body25 finish and BEFORE 320x240 silhouette mask construction.
+        When `offload_mask=True`, mask construction is deferred as thread-safe jobs in
+        `MultiPoseFrame.pending_mask_jobs` so `AsyncBridgeImageWorker` builds them off the pose thread.
         """
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
@@ -993,8 +1139,43 @@ class SkalitzTracker:
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
 
         t_det_start = time.perf_counter()
-        result = self.backend.detect_video(self._infer_rgb, timestamp_ms) if self.backend is not None else []
+        used_parallel_2p = False
+        result: Any = []
+        if self.backend is not None:
+            p2_crops = self._compute_parallel_2p_crops()
+            if p2_crops is not None:
+                crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
+                remapped_parallel: List[RawPoseDetection] = []
+                if len(crop_out) == 2 and crop_out[0][0] is not None and crop_out[1][0] is not None:
+                    for det_slot, snapped_box in crop_out:
+                        r_nlm, r_seg = self._remap_crop_detection(
+                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
+                        )
+                        remapped_parallel.append(
+                            RawPoseDetection(
+                                world_landmarks=det_slot.world_landmarks,
+                                norm_landmarks=r_nlm,
+                                segmentation_mask=r_seg,
+                            )
+                        )
+                    result = remapped_parallel
+                    used_parallel_2p = True
+                else:
+                    # One player moved out of their crop -> immediate seamless fallback to full-frame num_poses=2
+                    self._parallel_2p_miss_cooldown = 4
+                    self._slot_stage_rois = [None, None]
+                    self._slot_roi_oversize = [0, 0]
+            if not used_parallel_2p:
+                result = self.backend.detect_video(self._infer_rgb, timestamp_ms)
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
+
+        if used_parallel_2p:
+            self.frames_parallel_2p += 1
+        elif self._active_roi_box is not None:
+            self.frames_stage_roi += 1
+        else:
+            self.frames_fullframe += 1
+
         if capture_ts is not None:
             raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
             if self._pipeline_latency_ms_ema is None:
@@ -1002,7 +1183,11 @@ class SkalitzTracker:
             else:
                 self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
         valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
-            result, w, h, roi_box=self._active_roi_box, acquiring=is_acquiring_empty_room
+            result,
+            w,
+            h,
+            roi_box=(None if used_parallel_2p else self._active_roi_box),
+            acquiring=is_acquiring_empty_room,
         )
 
         # Rectify stereo pair ONCE per frame (shared across 1P/2P slots instead of rectifying per slot)
@@ -1023,11 +1208,12 @@ class SkalitzTracker:
             except Exception:
                 rectified_stereo = None
 
-        defer_mask = on_pose_ready is not None
+        defer_mask = (on_pose_ready is not None) or bool(offload_mask)
 
         if not valid_dets:
             self._roi_miss_streak += 1
             self._roi_box = None
+            self._roi_oversize_streak = 0
             players_out = self._handle_no_detections(
                 active_slots,
                 raw_pose_count,
@@ -1091,19 +1277,32 @@ class SkalitzTracker:
             if pf is not None and pf.tracked and pf.kinect_joints is not None
         )
 
-        # Pose-First IPC hook: publish skeleton BEFORE building 320x240 masks (-1.5 to -4 ms latency)
+        # Pose-First IPC hook: publish skeleton BEFORE building 320x240 masks (-1.5 to -5 ms latency)
         if on_pose_ready is not None:
             try:
                 on_pose_ready(players_out, tracked_mask)
             except Exception:
                 pass
-            for s_idx, slot in enumerate(active_slots):
-                if s_idx < len(players_out) and players_out[s_idx] is not None:
-                    slot.finalize_deferred_mask(players_out[s_idx])
 
-        index_mask = compose_player_index_mask(
-            players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
-        )
+        pending_mask_jobs = None
+        if offload_mask:
+            jobs = []
+            for s_idx, slot in enumerate(active_slots):
+                pf = players_out[s_idx] if s_idx < len(players_out) else None
+                if pf is not None and pf.tracked:
+                    job = slot.take_deferred_mask_job(pf)
+                    if job is not None:
+                        jobs.append(job)
+            pending_mask_jobs = jobs
+            index_mask = None
+        else:
+            if defer_mask:
+                for s_idx, slot in enumerate(active_slots):
+                    if s_idx < len(players_out) and players_out[s_idx] is not None:
+                        slot.finalize_deferred_mask(players_out[s_idx])
+            index_mask = compose_player_index_mask(
+                players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
+            )
 
         if self._adaptive_infer_enabled and self.max_players == 1 and not getattr(self, "_external_loop_timing", False):
             # Fallback CPU timing when process_frame_multi is called directly (tests/headless).
@@ -1116,6 +1315,7 @@ class SkalitzTracker:
             tracked_mask=tracked_mask,
             player_index_mask=index_mask,
             active_count=active_count,
+            pending_mask_jobs=pending_mask_jobs,
         )
 
     def process_frame(self, frame_bgr, frame_left=None, primary_eye: str = "right"):

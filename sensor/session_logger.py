@@ -292,7 +292,7 @@ class SessionLogger:
 
             gpu_info = "Not available"
             try:
-                from sensor.gpu_accelerator import get_gpu_accelerator
+                from skalitz.engine.gpu_accelerator import get_gpu_accelerator
                 caps = get_gpu_accelerator().probe_hardware()
                 if caps.opencl_available:
                     gpu_info = (

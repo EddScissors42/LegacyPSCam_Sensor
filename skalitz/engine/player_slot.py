@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
@@ -408,6 +409,7 @@ class MultiPoseFrame:
     tracked_mask: int = 0
     player_index_mask: Optional[np.ndarray] = None
     active_count: int = 0
+    pending_mask_jobs: Optional[List[Any]] = None
 
     @property
     def any_tracked(self) -> bool:
@@ -490,6 +492,7 @@ class PlayerSlotState:
         self.person_lock = PersonLockController(cfg=self.cfg)
         self.identity_profile = LongTermIdentityProfile(slot_index=self.slot_index)
         self._seg_prob_ema: Optional[np.ndarray] = None
+        self._mask_lock = threading.Lock()
         self.last_norm_landmarks: Any = None
         self._warned_stereo_err: bool = False
         self._warned_seg_err: bool = False
@@ -522,7 +525,8 @@ class PlayerSlotState:
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
         self.person_lock.reset()
-        self._seg_prob_ema = None
+        with self._mask_lock:
+            self._seg_prob_ema = None
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
@@ -541,7 +545,8 @@ class PlayerSlotState:
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
         self.person_lock.reset(preserve_identity=True)
-        self._seg_prob_ema = None
+        with self._mask_lock:
+            self._seg_prob_ema = None
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
@@ -1271,15 +1276,24 @@ class PlayerSlotState:
             center_z=cz,
         )
 
-    def finalize_deferred_mask(self, pf: Optional[PlayerFrame]) -> Optional[PlayerFrame]:
+    def take_deferred_mask_job(self, pf: Optional[PlayerFrame]) -> Optional[tuple]:
         """
-        Completes the 320x240 silhouette mask after pose-first IPC publishing so mask
-        morphology/connected-components never delay skeleton delivery to the game.
+        Detaches the deferred mask build inputs for off-thread execution inside
+        `AsyncBridgeImageWorker` so 320x240 mask morphology/connected-components
+        never block `AsyncPoseWorker` from starting the next MediaPipe frame.
         """
         args = self._deferred_mask_args
         self._deferred_mask_args = None
-        if pf is None or args is None:
-            return pf
+        if pf is None:
+            return None
+        if args is None and pf.body_mask is None:
+            return None
+        return (self, pf, args)
+
+    def execute_mask_job(self, pf: PlayerFrame, args: Optional[tuple]) -> Optional[np.ndarray]:
+        """Thread-safe mask execution invoked by `compose_mask_jobs` on AsyncBridgeImageWorker."""
+        if args is None:
+            return pf.body_mask
         (
             seg_mask_obj,
             norm_lm,
@@ -1291,20 +1305,33 @@ class PlayerSlotState:
             stereo_bg_mask,
             segmentation_mode,
         ) = args
-        body_mask = self._build_player_mask(
-            seg_mask_obj=seg_mask_obj,
-            norm_lm=norm_lm,
-            mw=mw,
-            mh=mh,
-            build_body_mask_fn=build_body_mask_fn,
-            other_norm_lm=other_norm_lm,
-            is_crowded=is_crowded,
-            stereo_bg_mask=stereo_bg_mask,
-            segmentation_mode=segmentation_mode,
-        )
-        pf.body_mask = body_mask
-        if body_mask is not None:
-            self.person_lock.coasting.last_mask = body_mask.copy()
+        with self._mask_lock:
+            body_mask = self._build_player_mask(
+                seg_mask_obj=seg_mask_obj,
+                norm_lm=norm_lm,
+                mw=mw,
+                mh=mh,
+                build_body_mask_fn=build_body_mask_fn,
+                other_norm_lm=other_norm_lm,
+                is_crowded=is_crowded,
+                stereo_bg_mask=stereo_bg_mask,
+                segmentation_mode=segmentation_mode,
+            )
+            pf.body_mask = body_mask
+            if body_mask is not None:
+                self.person_lock.coasting.last_mask = body_mask.copy()
+        return body_mask
+
+    def finalize_deferred_mask(self, pf: Optional[PlayerFrame]) -> Optional[PlayerFrame]:
+        """
+        Completes the 320x240 silhouette mask after pose-first IPC publishing so mask
+        morphology/connected-components never delay skeleton delivery to the game.
+        """
+        args = self._deferred_mask_args
+        self._deferred_mask_args = None
+        if pf is None or args is None:
+            return pf
+        self.execute_mask_job(pf, args)
         return pf
 
     _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
@@ -1656,6 +1683,27 @@ def compose_player_index_mask(
     return combined
 
 
+def compose_mask_jobs(
+    mask_jobs: Optional[List[tuple]],
+    width: int = 320,
+    height: int = 240,
+) -> Optional[np.ndarray]:
+    """
+    Executes deferred per-slot silhouette build jobs off the pose thread and composes
+    the unified 320x240 player_index_mask (0=bg, 1=P1, 2=P2).
+    """
+    if not mask_jobs:
+        return None
+    players: List[Optional[PlayerFrame]] = []
+    for slot, pf, args in mask_jobs:
+        try:
+            slot.execute_mask_job(pf, args)
+        except Exception:
+            pass
+        players.append(pf)
+    return compose_player_index_mask(players, width=width, height=height)
+
+
 __all__ = [
     "AppearanceSignature",
     "_compare_hist_01",
@@ -1672,4 +1720,5 @@ __all__ = [
     "MultiPoseFrame",
     "PlayerSlotState",
     "compose_player_index_mask",
+    "compose_mask_jobs",
 ]

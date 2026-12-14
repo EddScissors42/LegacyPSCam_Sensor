@@ -867,6 +867,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms",
             )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
+            turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}
             session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
             session_logger.stop_telemetry_tracking({
                 "duration_s": dur,
@@ -877,6 +878,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "ipc_img_writes": image_worker.writes_completed,
                 "ipc_img_dropped": image_worker.dropped_stale,
                 "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
+                "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),
+                "stage_roi_pct": turbo_stats.get("stage_roi_pct", 0.0),
+                "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
                 "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
                 "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
                 "gpu_aux_jobs": gpu_aux_worker.jobs_completed if gpu_aux_worker else 0,

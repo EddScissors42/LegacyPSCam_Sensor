@@ -264,7 +264,7 @@ class UITrackingPageMixin:
             "Stay focused on you even if someone walks behind you",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=False,
+            show_divider=True,
             parent=self.custom_tracking_card,
         )
         self.sw_player_lock = ToggleSwitch("", row_lock)
@@ -281,6 +281,22 @@ class UITrackingPageMixin:
         row_lock.control_layout.addWidget(self.sw_player_lock)
         self._tracking_theme_widgets.extend([row_lock, self.sw_player_lock])
         cust_layout.addWidget(row_lock)
+
+        # Row 4: Stage Focus ROI (Stabilized HD 1P crop for sharper arm/hand detail)
+        row_stage_roi = SettingRow(
+            "Stage Focus",
+            "Crops HD cameras around your dance area for sharper arm and hand tracking (1P)",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.custom_tracking_card,
+        )
+        self.sw_stage_roi = ToggleSwitch("", row_stage_roi)
+        self.sw_stage_roi.setChecked(bool(self.cfg.get("stage_zone_roi_enabled", True)))
+        self.sw_stage_roi.toggled.connect(self._on_stage_roi_toggled)
+        row_stage_roi.control_layout.addWidget(self.sw_stage_roi)
+        self._tracking_theme_widgets.extend([row_stage_roi, self.sw_stage_roi])
+        cust_layout.addWidget(row_stage_roi)
 
         layout.addWidget(self.custom_tracking_card)
         layout.addStretch()
