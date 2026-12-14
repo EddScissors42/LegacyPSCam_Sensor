@@ -445,7 +445,7 @@ class StereoDepthEngine:
             corr = cv2.matchTemplate(search_strip, patch, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, max_loc = cv2.minMaxLoc(corr)
 
-            # Velocity-Guided Disparity Prior (PS4 Reworked enhancement):
+            # Velocity-Guided Disparity Prior (PS4 stereo enhancement):
             # During fast arm punches where motion blur lowers NCC slightly (0.38..0.50),
             # verify consistency against the velocity-extrapolated disparity before dropping to mono Z.
             prior_key = (int(slot_index), j_id)
@@ -601,7 +601,7 @@ class StereoDepthEngine:
     ) -> Optional[np.ndarray]:
         """
         Extracts a real PS4 Camera stereo foreground mask from the cached async SGBM depth map
-        around `ref_z_m` (used by PlayStation Camera — Reworked when the neural backend emits
+        around `ref_z_m` for stereo foreground segmentation / depth-gated masking.
         no segmentation tensor). Optionally renders directly at `pixelated_grid` (e.g. 80x60)
         upscaled with INTER_NEAREST for retro PS Camera aesthetics.
         """
