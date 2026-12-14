@@ -5,6 +5,34 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## v0.14.1
+
+### Unified 3-Tab Settings Menu, Branding & Desktop UI Polish
+- **Full-Window 3-Tab Settings Page (`ui/pages/settings_page.py`, `ui/gui_qt.py`, `ui/pages/video_page.py`, `assets/icons/dots.png`):** Replaced the separate sidebar **Experimental**, **Open Logs Folder**, and **Info (`i`)** buttons with a single full-width **Settings** button (`dots.png`) opening a PlayStation Camera-style top-tabbed Settings view:
+  - **General:** Centralized **Display Stats Overlay** (`show_hud`, removed from PlayStation Camera, Webcam, and Phone Camera *Display & Preview* cards), **Open Logs Folder** with description, and **Check for Updates** (moved from Credits/About).
+  - **Experimental:** Embedded **Dark Mode** and **GPU Assist** controls with live status readout.
+  - **About:** Embedded Credits & Information view (without duplicate update/back buttons).
+- **Phone Controller First-Connection Inline QR & Icon (`ui/pages/phone_ctrl_page.py`, `ui/mixins/phone_ctrl_handlers.py`, `assets/icons/device_phone_controller.svg`):** Displayed the QR pairing card inline on first connection (matching Phone Camera) before automatically transitioning to the 4-slot `+ Add Player` grid once Player 1 links, moved the safety caution above player slots, and added the custom Phone Controller sidebar icon.
+- **Redesigned Splash Art & App Icon (`tools/generate_splash.py`, `assets/icons/splash.png`, `assets/icons/app_icon.ico`):** Replaced the legacy boot splash with a clean Modern Light Card design and adopted the new 3× vector PlayStation Blue camera badge as the multi-resolution application icon (`16`–`256 px`).
+
+### Phone Controller & DualShock 4 Responsiveness, Gold Move SFX & Stability
+- **Gold Move ("YEAH!") SFX on Phone Controller (`assets/sfx/gold_move.mp3`, `sensor/phone_controller.py`, `assets/webapp/phone_controller.html`):** Plays the Gold Move SFX directly on the dancer's smartphone when hitting a Gold Move (compensating for lack of vibration on iOS Safari), using an embedded Base64 Blob `HTMLAudioElement` (audible even with the iPhone Silent Switch on) + Web Audio API fallback, empirically calibrated to rumble threshold `100` (normal `52` vs Gold Move `127`) starting cleanly at `2.3 s`.
+- **Mid-Song TLS Stability & Fast Reconnect (`sensor/phone_controller.py`, `assets/webapp/phone_controller.html`):** Eliminated concurrent OpenSSL `SSL_read` / `SSL_write` thread races by introducing a per-slot `_ws_outbox` drained exclusively inside `_serve_websocket`'s `select.select` loop, paired with fast `250 ms` reconnect backoff and stale-IMU drop protection (`bufferedAmount > 4096`).
+- **Snappier D-Pad & Touchpad Navigation (`sensor/ds4_controller.py`, `sensor/phone_controller.py`, `assets/webapp/phone_controller.html`):** Added a lossless FIFO tap queue (`maxlen=6`) to `DS4DpadFlickController` so rapid repeated D-Pad clicks never overwrite mid-flick without releasing Trigger `T`, aligned synthetic flick timings to 100 Hz-safe `14 / 44 / 22 ms` (`0.50 rad`), and sped up hold auto-repeat (`130 ms`).
+- **Rumble Telemetry (`sensor/session_logger.py`, `sensor/ds4_controller.py`, `sensor/phone_controller.py`, `sensor/tracking_session.py`):** Added `rumble_game` and `rumble_ctrl` columns to `session_telemetry.csv`, structured `[RUMBLE]` pulse transition logs to `session.log`, fixed Phone Controller CSV kwarg drop, and eliminated a flush race on `stop_telemetry_tracking`.
+
+### Tracking Engine, Silhouettes & Low-Latency Pipeline
+- **Retro Pixelated Fast Silhouette (`skalitz/vision/body_mask.py`):** Replaced the stick-figure Fast mask with an authentic `80×60` retro pixelated neural silhouette.
+- **MediaPipe Full Turbo (`pose_backends/mediapipe/backend.py`, `skalitz/kinematics/`, `skalitz/engine/async_pipeline.py`, `ui/pages/tracking_page.py`):** Added parallel 2P crop workers, hysteresis-frozen `StageZoneROI` with a **Stage Focus** toggle on the Tracking page, async mask offload to `AsyncBridgeImageWorker`, responsive PS4 Stereo Z fusion, and motion-blur wrist/hand assist.
+- **PlayStation 4 Camera Hardware Upgrades (`sensor/ps4_backend/`, `skalitz/vision/stereo_matcher.py`):** Preserved OV580 hardware PTS cadence lock, velocity-guided PyrLK stereo depth tracking, and `extract_depth_foreground_mask`.
+- **Legacy20 C++ Smoothing & Zero-Copy FrameBufferPool (`tools/legacy20_src/legacy20.cpp`, `tools/Legacy20*.dll`, `skalitz/engine/async_pipeline.py`):** Added rest deadzone, anti-spike acceleration limiter, 3rd damped repeat tick, anatomical ±10% bone-length tether (`enforceBoneTether25`), and soft re-convergence blend in `Legacy20.dll` / `Legacy20_x64.dll`; introduced thread-safe 4-slot `FrameBufferPool` and mask ping-pong double-buffering to eliminate per-frame allocations.
+
+### Auto-Updater Reliability & Repository Organization
+- **Windows `--onefile` Auto-Updater Fix (`sensor/auto_updater.py`, `tests/test_auto_updater.py`):** Replaced the invalid `CREATE_NO_WINDOW | DETACHED_PROCESS` spawn flags with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, added `--onefile` parent bootloader PID wait, 20×300 ms retry swap loop, and `logs/auto_update.log`.
+- **Clean Root Structure (`packaging/`, `docs/`, `assets/driver/`):** Moved `legacy_pscam_sensor.spec` and `rthook_mediapipe.py` into `packaging/`, `THIRD_PARTY_NOTICES.md` into `docs/`, and `legacy_pscam_device.inf` into `assets/driver/`.
+
+---
+
 ## v0.14.0
 
 ### Phone Controller (1P–4P iOS Safari & Android Chrome Motion via PS Move ZCM2)

@@ -110,7 +110,9 @@ jobs:
             "dist/LegacyPSCam/_internal/tools/get_cameras.ps1",
             "dist/LegacyPSCam/_internal/assets/webapp/mobile_webapp.html",
             "dist/LegacyPSCam/_internal/assets/webapp/phone_controller.html",
-            "dist/LegacyPSCam/_internal/assets/webapp/expired_session.html"
+            "dist/LegacyPSCam/_internal/assets/webapp/expired_session.html",
+            "dist/LegacyPSCam/_internal/assets/sfx/gold_move.mp3",
+            "dist/LegacyPSCam/_internal/assets/icons/dots.png"
           )
           foreach ($req in $requiredBundled) {
             if (-not (Test-Path $req)) {
