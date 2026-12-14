@@ -368,7 +368,14 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     from skalitz.engine.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
     gpu_accel = get_gpu_accelerator()
-    gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
+    _pscam_reworked = (
+        str(config.get("camera_mode", "")).strip().lower() == "pscam"
+        and bool(config.get("pscam_reworked_enabled", False))
+    )
+    gpu_accel.configure(
+        bool(config.get("gpu_acceleration_enabled", False)),
+        keep_opencl_for_neural=_pscam_reworked,
+    )
     gpu_accel.reset_session_stats()
     session_logger.log_gpu_diagnostics(
         gpu_accel.get_telemetry_snapshot(),
@@ -962,7 +969,14 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     from skalitz.engine.gpu_accelerator import get_gpu_accelerator
     session_logger = get_session_logger()
     gpu_accel = get_gpu_accelerator()
-    gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
+    _pscam_reworked = (
+        str(config.get("camera_mode", "")).strip().lower() == "pscam"
+        and bool(config.get("pscam_reworked_enabled", False))
+    )
+    gpu_accel.configure(
+        bool(config.get("gpu_acceleration_enabled", False)),
+        keep_opencl_for_neural=_pscam_reworked,
+    )
     gpu_accel.reset_session_stats()
     session_logger.log_gpu_diagnostics(
         gpu_accel.get_telemetry_snapshot(),

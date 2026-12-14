@@ -990,10 +990,14 @@ class PlayerSlotState:
                                     stereo_depths = {}
                                 stereo_depths.update(rescued_arms)
 
-                    # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 15 Hz -> ~0.6 ms avg):
-                    # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m),
-                    # with CPU-aware backoff so SGBM never pushes a loaded laptop over Legacy10's 33.3ms pacer.
-                    sgbm_paused = (infer_ms_ema is not None and float(infer_ms_ema) > 30.0)
+                    # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 10-15 Hz async worker -> <0.1 ms on main loop):
+                    # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m).
+                    # Never pause async SGBM when seg_mask_obj is None (PlayStation Camera — Reworked),
+                    # where stereo depth IS the real player silhouette source.
+                    sgbm_paused = (
+                        (seg_mask_obj is not None)
+                        and (infer_ms_ema is not None and float(infer_ms_ema) > 30.0)
+                    )
                     if (
                         not sgbm_paused
                         and est_player_z is not None
@@ -1340,7 +1344,8 @@ class PlayerSlotState:
         is_fast = str(segmentation_mode).strip().lower() == "fast"
 
         # When running PlayStation Camera — Reworked (RTMPose without a neural seg tensor),
-        # use the real PS4 Camera stereo depth map constrained to a generous body envelope.
+        # use the real PS4 Camera stereo depth map constrained to a generous body envelope
+        # and fused with the core anatomical torso so solid shirts never show depth holes.
         if seg_mask_obj is None and stereo_engine is not None and hasattr(stereo_engine, "extract_depth_foreground_mask"):
             try:
                 fg = stereo_engine.extract_depth_foreground_mask(
@@ -1352,14 +1357,17 @@ class PlayerSlotState:
                 if fg is not None and norm_lm is not None:
                     anat = build_body_mask_fn(norm_lm, mw, mh)
                     if anat is not None:
-                        env = cv2.dilate(anat, self._ELLIPSE_15X15, iterations=2)
+                        env = cv2.dilate(anat, self._ELLIPSE_15X15, iterations=3)
                         combined = cv2.bitwise_and(fg, env)
                         if int(np.count_nonzero(combined)) >= 80:
+                            # Fuse with core anatomy so smooth textureless shirts never leave hollow gaps
+                            fused = cv2.bitwise_or(combined, anat)
+                            fused = cv2.morphologyEx(fused, cv2.MORPH_CLOSE, self._ELLIPSE_3X3)
                             if is_fast:
-                                low = cv2.resize(combined, (self.FAST_MASK_W, self.FAST_MASK_H), interpolation=cv2.INTER_AREA)
+                                low = cv2.resize(fused, (self.FAST_MASK_W, self.FAST_MASK_H), interpolation=cv2.INTER_AREA)
                                 low_b = np.where(low >= 96, np.uint8(255), np.uint8(0))
                                 return cv2.resize(low_b, (mw, mh), interpolation=cv2.INTER_NEAREST)
-                            return combined
+                            return fused
             except Exception:
                 pass
 

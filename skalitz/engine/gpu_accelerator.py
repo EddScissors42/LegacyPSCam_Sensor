@@ -311,6 +311,7 @@ class GPUAccelerator:
         *,
         force_opencl: bool = False,
         run_benchmark: bool = True,
+        keep_opencl_for_neural: bool = False,
     ) -> GPUCapabilities:
         """
         Enables or disables Experimental GPU Acceleration with Auto-Benchmark Guard.
@@ -322,10 +323,15 @@ class GPUAccelerator:
 
             if not enabled:
                 self._clear_gpu_caches()
-                try:
-                    cv2.ocl.setUseOpenCL(False)
-                except Exception:
-                    pass
+                keep_ocl = bool(keep_opencl_for_neural) or self.caps.neural_backend in (
+                    "onnx_opencl_fp16",
+                    "onnx_opencl",
+                )
+                if not keep_ocl:
+                    try:
+                        cv2.ocl.setUseOpenCL(False)
+                    except Exception:
+                        pass
                 self.caps.active_backend = "cpu_disabled"
                 self.caps.status_reason = "Disabled in settings"
                 return self.caps
