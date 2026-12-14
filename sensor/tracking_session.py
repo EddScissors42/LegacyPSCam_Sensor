@@ -666,138 +666,141 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 time.sleep(0.002)
                 continue
 
-            last_rendered_seq = pkt.seq
-            fw, fh = pkt.fw, pkt.fh
-            last_pkt_w, last_pkt_h = fw, fh
-            prev_w, prev_h = pkt.prev_w, pkt.prev_h
-            display_frame = pkt.display_frame
-            display_mask = pkt.display_mask
+            try:
+                last_rendered_seq = pkt.seq
+                fw, fh = pkt.fw, pkt.fh
+                last_pkt_w, last_pkt_h = fw, fh
+                prev_w, prev_h = pkt.prev_w, pkt.prev_h
+                display_frame = pkt.display_frame
+                display_mask = pkt.display_mask
 
-            should_render_preview = False
-            is_bg_preview = False
-            if not preview_minimized:
-                if preview_fg:
-                    should_render_preview = True
-                elif need_bg_thumb:
-                    _last_bg_preview_ts = time.perf_counter()
-                    should_render_preview = True
-                    is_bg_preview = True
+                should_render_preview = False
+                is_bg_preview = False
+                if not preview_minimized:
+                    if preview_fg:
+                        should_render_preview = True
+                    elif need_bg_thumb:
+                        _last_bg_preview_ts = time.perf_counter()
+                        should_render_preview = True
+                        is_bg_preview = True
 
-            if should_render_preview and is_bg_preview and display_frame is not None:
-                # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
-                cv2.imshow(window_name, display_frame)
-                preview_frames += 1
-            elif should_render_preview and display_frame is not None:
-                now_canvas = time.perf_counter()
-                if (fw, fh) != _last_frame_dims:
-                    _last_frame_dims = (fw, fh)
-                    if not overlay.pip_mode:
-                        normal_win_size = fit_window_size(fw, fh)
+                if should_render_preview and is_bg_preview and display_frame is not None:
+                    # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
+                    cv2.imshow(window_name, display_frame)
+                    preview_frames += 1
+                elif should_render_preview and display_frame is not None:
+                    now_canvas = time.perf_counter()
+                    if (fw, fh) != _last_frame_dims:
+                        _last_frame_dims = (fw, fh)
+                        if not overlay.pip_mode:
+                            normal_win_size = fit_window_size(fw, fh)
+                            try:
+                                cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
+                            except Exception:
+                                pass
+                            _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
+                            _last_canvas_probe_ts = 0.0
+                    if (now_canvas - _last_canvas_probe_ts) >= 0.25:
+                        _last_canvas_probe_ts = now_canvas
                         try:
-                            cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
+                            _, _, win_cw, win_ch = cv2.getWindowImageRect(window_name)
+                            if int(win_cw) > 64 and int(win_ch) > 64:
+                                _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
                         except Exception:
                             pass
-                        _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
-                        _last_canvas_probe_ts = 0.0
-                if (now_canvas - _last_canvas_probe_ts) >= 0.25:
-                    _last_canvas_probe_ts = now_canvas
-                    try:
-                        _, _, win_cw, win_ch = cv2.getWindowImageRect(window_name)
-                        if int(win_cw) > 64 and int(win_ch) > 64:
-                            _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
-                    except Exception:
-                        pass
-                cw_ui, ch_ui = _ui_canvas_size
-                if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
-                    _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
-                # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
-                # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
-                if fw > prev_w and cw_ui > prev_w and pkt.raw_frame is not None:
-                    if _hd_flip_buf is None or _hd_flip_buf.shape != pkt.raw_frame.shape:
-                        _hd_flip_buf = np.empty_like(pkt.raw_frame)
-                    cv2.flip(pkt.raw_frame, 1, dst=_hd_flip_buf)
-                    preview_src_bgr = _hd_flip_buf
-                else:
-                    preview_src_bgr = display_frame
+                    cw_ui, ch_ui = _ui_canvas_size
+                    if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
+                        _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
+                    # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
+                    # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
+                    if fw > prev_w and cw_ui > prev_w and pkt.raw_frame is not None:
+                        if _hd_flip_buf is None or _hd_flip_buf.shape != pkt.raw_frame.shape:
+                            _hd_flip_buf = np.empty_like(pkt.raw_frame)
+                        cv2.flip(pkt.raw_frame, 1, dst=_hd_flip_buf)
+                        preview_src_bgr = _hd_flip_buf
+                    else:
+                        preview_src_bgr = display_frame
 
-                ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
-                    preview_src_bgr,
-                    cw_ui,
-                    ch_ui,
-                    players_px=pkt.players_px,
-                    src_size=(prev_w, prev_h),
-                    gesture_info=pkt.gesture_info,
-                    gesture_src_size=(prev_w, prev_h),
-                    canvas_buf=_ui_canvas_buf,
-                )
-                vx, vy, vw, vh = video_rect
-
-                # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
-                if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
-                    overlay.draw_multi_player_silhouettes(ui_frame[vy : vy + vh, vx : vx + vw], display_mask)
-                rendered_frame = ui_frame
-
-                # Render Skeletons on top for each active player
-                for s_idx, p_px in enumerate(ui_players_px):
-                    if p_px:
-                        raw_p_hd = (
-                            pkt.players_hand_details[s_idx]
-                            if s_idx < len(pkt.players_hand_details)
-                            else None
-                        )
-                        ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
-                        rendered_frame = overlay.draw_skeleton(
-                            rendered_frame,
-                            p_px,
-                            player_idx=s_idx,
-                            show_badge=(max_players >= 2 and not overlay.pip_mode),
-                            scoring_hand="right",
-                            hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
-                            hand_details=ui_p_hd,
-                        )
-
-                if not overlay.pip_mode:
-                    emu_st = local_kinect_emulator.get_status() if local_kinect_emulator is not None else None
-                    rendered_frame = overlay.draw_hud(
-                        rendered_frame,
-                        camera_info_str=mode_label,
-                        is_tracked=pkt.is_tracked,
-                        cam_fps=pkt.cam_fps,
-                        track_fps=pkt.track_fps,
-                        is_calibrated=pkt.primary_calibrated,
-                        calibration_tier=pkt.primary_tier,
-                        max_players=max_players,
-                        tracked_mask=pkt.tracked_mask,
-                        phone_portrait_warning=(mode == "phone_cam" and fh > fw),
-                        kinect_emu_status=emu_st,
+                    ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
+                        preview_src_bgr,
+                        cw_ui,
+                        ch_ui,
+                        players_px=pkt.players_px,
+                        src_size=(prev_w, prev_h),
+                        gesture_info=pkt.gesture_info,
+                        gesture_src_size=(prev_w, prev_h),
+                        canvas_buf=_ui_canvas_buf,
                     )
+                    vx, vy, vw, vh = video_rect
 
-                    # Render modern gesture radial progress ring & success pulse
-                    rendered_frame = overlay.draw_gesture_feedback(
-                        rendered_frame,
-                        ui_gesture_info,
-                        max_players=max_players,
-                    )
+                    # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
+                    if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
+                        overlay.draw_multi_player_silhouettes(ui_frame[vy : vy + vh, vx : vx + vw], display_mask)
+                    rendered_frame = ui_frame
 
-                    # Optional preview-only spatial debug overlay ([D] key)
-                    if overlay.debug_overlay:
-                        p0_slot = tracker.slots[0]
-                        d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
-                        p0_px = ui_players_px[0] if ui_players_px else None
-                        rendered_frame = overlay.draw_spatial_debug(
+                    # Render Skeletons on top for each active player
+                    for s_idx, p_px in enumerate(ui_players_px):
+                        if p_px:
+                            raw_p_hd = (
+                                pkt.players_hand_details[s_idx]
+                                if s_idx < len(pkt.players_hand_details)
+                                else None
+                            )
+                            ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
+                            rendered_frame = overlay.draw_skeleton(
+                                rendered_frame,
+                                p_px,
+                                player_idx=s_idx,
+                                show_badge=(max_players >= 2 and not overlay.pip_mode),
+                                scoring_hand="right",
+                                hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
+                                hand_details=ui_p_hd,
+                            )
+
+                    if not overlay.pip_mode:
+                        emu_st = local_kinect_emulator.get_status() if local_kinect_emulator is not None else None
+                        rendered_frame = overlay.draw_hud(
                             rendered_frame,
-                            kinect_joints=pkt.kinect_joints,
-                            body_cache_summary=p0_slot.body_cache.get_summary(),
-                            depth_source=d_src,
-                            stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
-                            low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
-                            pixel_joints=p0_px,
-                            camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
-                            video_rect=video_rect,
+                            camera_info_str=mode_label,
+                            is_tracked=pkt.is_tracked,
+                            cam_fps=pkt.cam_fps,
+                            track_fps=pkt.track_fps,
+                            is_calibrated=pkt.primary_calibrated,
+                            calibration_tier=pkt.primary_tier,
+                            max_players=max_players,
+                            tracked_mask=pkt.tracked_mask,
+                            phone_portrait_warning=(mode == "phone_cam" and fh > fw),
+                            kinect_emu_status=emu_st,
                         )
 
-                cv2.imshow(window_name, rendered_frame)
-                preview_frames += 1
+                        # Render modern gesture radial progress ring & success pulse
+                        rendered_frame = overlay.draw_gesture_feedback(
+                            rendered_frame,
+                            ui_gesture_info,
+                            max_players=max_players,
+                        )
+
+                        # Optional preview-only spatial debug overlay ([D] key)
+                        if overlay.debug_overlay:
+                            p0_slot = tracker.slots[0]
+                            d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
+                            p0_px = ui_players_px[0] if ui_players_px else None
+                            rendered_frame = overlay.draw_spatial_debug(
+                                rendered_frame,
+                                kinect_joints=pkt.kinect_joints,
+                                body_cache_summary=p0_slot.body_cache.get_summary(),
+                                depth_source=d_src,
+                                stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
+                                low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
+                                pixel_joints=p0_px,
+                                camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
+                                video_rect=video_rect,
+                            )
+
+                    cv2.imshow(window_name, rendered_frame)
+                    preview_frames += 1
+            finally:
+                pose_worker.release_packet(pkt)
 
             key = cv2.waitKey(1) & 0xFF
             if _handle_preview_hotkey(key, fw, fh):
@@ -868,6 +871,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
             turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}
+            pool_allocs, pool_reuses = (
+                pose_worker.get_frame_pool_stats() if hasattr(pose_worker, "get_frame_pool_stats") else (0, 0)
+            )
             session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
             session_logger.stop_telemetry_tracking({
                 "duration_s": dur,
@@ -879,6 +885,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "ipc_img_dropped": image_worker.dropped_stale,
                 "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
                 "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),
+                "frame_pool_allocs": pool_allocs,
+                "frame_pool_reuses": pool_reuses,
                 "stage_roi_pct": turbo_stats.get("stage_roi_pct", 0.0),
                 "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
                 "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),

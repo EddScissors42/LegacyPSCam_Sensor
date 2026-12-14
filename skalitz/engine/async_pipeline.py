@@ -37,6 +37,84 @@ def compute_optimal_opencv_threads(cpu_cores: Optional[int] = None) -> int:
     return 4
 
 
+class ManagedFrameBuffer:
+    """Reference-counted pre-allocated NumPy frame buffer owned by a `FrameBufferPool`."""
+
+    __slots__ = ("array", "_pool", "_refcount")
+
+    def __init__(self, array: np.ndarray, pool: Optional["FrameBufferPool"] = None) -> None:
+        self.array: np.ndarray = array
+        self._pool: Optional[FrameBufferPool] = pool
+        self._refcount: int = 1
+
+    @property
+    def refcount(self) -> int:
+        if self._pool is None:
+            return self._refcount
+        with self._pool._lock:
+            return self._refcount
+
+    def retain(self) -> "ManagedFrameBuffer":
+        if self._pool is None:
+            self._refcount += 1
+        else:
+            with self._pool._lock:
+                self._refcount += 1
+        return self
+
+    def release(self) -> None:
+        if self._pool is None:
+            if self._refcount > 0:
+                self._refcount -= 1
+        else:
+            with self._pool._lock:
+                if self._refcount > 0:
+                    self._refcount -= 1
+
+
+class FrameBufferPool:
+    """
+    Thread-safe zero-copy double/triple-buffer pool (`max_slots` pre-allocated arrays per shape).
+    Eliminates per-frame 1.5–3.0 MB heap allocations and GC pressure between `AsyncPoseWorker`,
+    `AsyncBridgeImageWorker`, and the main OpenCV preview thread.
+    """
+
+    def __init__(self, max_slots: int = 4) -> None:
+        self._max_slots = max(2, int(max_slots))
+        self._lock = threading.Lock()
+        self._slots: List[ManagedFrameBuffer] = []
+        self.allocations: int = 0
+        self.reuses: int = 0
+
+    def acquire(self, shape: Tuple[int, ...], dtype: Any = np.uint8) -> ManagedFrameBuffer:
+        """Returns a free pre-allocated buffer (refcount=1), allocating only during warmup/burst."""
+        dt = np.dtype(dtype)
+        with self._lock:
+            # Prune idle buffers from obsolete dimensions (e.g. minimized 640x480 <-> fg 800x500)
+            self._slots = [
+                s for s in self._slots
+                if s._refcount > 0 or (s.array.shape == shape and s.array.dtype == dt)
+            ]
+            matching = 0
+            for slot in self._slots:
+                if slot.array.shape == shape and slot.array.dtype == dt:
+                    matching += 1
+                    if slot._refcount == 0:
+                        slot._refcount = 1
+                        self.reuses += 1
+                        return slot
+            buf = ManagedFrameBuffer(np.empty(shape, dtype=dt), pool=self)
+            self.allocations += 1
+            if matching < self._max_slots:
+                self._slots.append(buf)
+            return buf
+
+    def get_stats(self) -> Tuple[int, int]:
+        """Returns `(allocations, reuses)` snapshot for session diagnostics."""
+        with self._lock:
+            return (int(self.allocations), int(self.reuses))
+
+
 @dataclass
 class RenderPacket:
     """Immutable snapshot published from AsyncPoseWorker to the OpenCV preview thread."""
@@ -60,6 +138,7 @@ class RenderPacket:
     hand_speed: float = 0.0
     primary_calibrated: bool = False
     primary_tier: Any = "none"
+    _managed_display: Optional[ManagedFrameBuffer] = None
 
 
 @dataclass
@@ -277,9 +356,15 @@ class AsyncBridgeImageWorker:
         self._bridge = bridge
         self._gpu_aux_worker = gpu_aux_worker
         self._cond = threading.Condition()
-        self._pending: Optional[Tuple[Any, Any, bool, int, bool]] = None
+        self._pending: Optional[tuple] = None
         self._running = False
         self._thread: Optional[threading.Thread] = None
+
+        # Pre-allocated fallback frame pool (for callers without ManagedFrameBuffer)
+        # and ping-pong double-buffer for mirrored 320x240 masks (zero per-frame allocs)
+        self._ext_frame_pool = FrameBufferPool(max_slots=3)
+        self._mask_flip_ring: List[Optional[np.ndarray]] = [None, None]
+        self._mask_flip_idx: int = 0
 
         # Telemetry metrics
         self.writes_completed: int = 0
@@ -316,24 +401,36 @@ class AsyncBridgeImageWorker:
         tracked_mask: int,
         skip_bgra: bool = False,
         mask_jobs: Optional[List[Any]] = None,
+        managed_frame: Optional[ManagedFrameBuffer] = None,
     ) -> None:
         """Publishes the latest frame/mask pair (or deferred mask_jobs) for async IPC writing."""
         # Atomically claim GPU-precomputed BGRA at submit time (eliminates 85ms TOCTOU black-frame race);
-        # fall back to copying frame_bgr whenever no precomputed BGRA is ready right now.
+        # otherwise use zero-copy managed_frame or pre-allocated fallback pool (zero heap churn).
         precomp_bgra = None
         if not skip_bgra and self._gpu_aux_worker is not None:
             precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
         frame_payload = None
-        if frame_bgr is not None and not skip_bgra and precomp_bgra is None:
-            frame_payload = frame_bgr.copy()
+        held_managed: Optional[ManagedFrameBuffer] = None
+        if not skip_bgra and precomp_bgra is None:
+            if managed_frame is not None:
+                held_managed = managed_frame.retain()
+                frame_payload = held_managed.array
+            elif frame_bgr is not None:
+                held_managed = self._ext_frame_pool.acquire(frame_bgr.shape, frame_bgr.dtype)
+                np.copyto(held_managed.array, frame_bgr)
+                frame_payload = held_managed.array
         mask_payload = player_index_mask.copy() if player_index_mask is not None else None
 
+        stale_managed: Optional[ManagedFrameBuffer] = None
         with self._cond:
             if not self._running:
+                if held_managed is not None:
+                    held_managed.release()
                 return
             if self._pending is not None:
                 self.dropped_stale += 1
+                stale_managed = self._pending[7]
             self._pending = (
                 frame_payload,
                 precomp_bgra,
@@ -342,8 +439,11 @@ class AsyncBridgeImageWorker:
                 int(tracked_mask),
                 bool(skip_bgra),
                 mask_jobs,
+                held_managed,
             )
             self._cond.notify()
+        if stale_managed is not None:
+            stale_managed.release()
 
     def _loop(self) -> None:
         from skalitz.engine.player_slot import compose_mask_jobs
@@ -360,13 +460,23 @@ class AsyncBridgeImageWorker:
             if job is None:
                 continue
 
-            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs = job
+            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed = job
             t0 = time.perf_counter()
             try:
                 if mask is None and mask_jobs is not None:
                     t_m0 = time.perf_counter()
                     raw_idx_mask = compose_mask_jobs(mask_jobs)
-                    mask = cv2.flip(raw_idx_mask, 1) if raw_idx_mask is not None else None
+                    if raw_idx_mask is not None:
+                        slot_i = self._mask_flip_idx
+                        self._mask_flip_idx = 1 - slot_i
+                        dst_m = self._mask_flip_ring[slot_i]
+                        if dst_m is None or dst_m.shape != raw_idx_mask.shape or dst_m.dtype != raw_idx_mask.dtype:
+                            dst_m = np.empty_like(raw_idx_mask)
+                            self._mask_flip_ring[slot_i] = dst_m
+                        cv2.flip(raw_idx_mask, 1, dst=dst_m)
+                        mask = dst_m
+                    else:
+                        mask = None
                     m_ms = (time.perf_counter() - t_m0) * 1000.0
                     self.mask_build_ms_ema = m_ms if self.mask_build_ms_ema <= 0.0 else (0.9 * self.mask_build_ms_ema + 0.1 * m_ms)
                     with self._mask_out_lock:
@@ -413,13 +523,21 @@ class AsyncBridgeImageWorker:
                 self.writes_completed += 1
             except Exception:
                 pass
+            finally:
+                if held_managed is not None:
+                    held_managed.release()
 
     def stop(self, timeout: float = 1.5) -> None:
+        stale_managed: Optional[ManagedFrameBuffer] = None
         with self._cond:
             self._running = False
+            if self._pending is not None:
+                stale_managed = self._pending[7]
             self._pending = None
             self._cond.notify_all()
             thr = self._thread
+        if stale_managed is not None:
+            stale_managed.release()
         if thr is not None and thr.is_alive():
             thr.join(timeout=timeout)
         self._thread = None
@@ -488,15 +606,20 @@ class AsyncPoseWorker:
         self._preview_fg: bool = True
         self._need_bg_thumb: bool = False
 
-        # Latest render snapshot consumed by the main OpenCV thread
+        # Latest render snapshot consumed by the main OpenCV thread + Zero-Copy Frame Pool
         self._packet_lock = threading.Lock()
         self._latest_packet: Optional[RenderPacket] = None
         self._packet_seq: int = 0
+        self._frame_pool = FrameBufferPool(max_slots=4)
 
         # Live session metrics
         self.total_frames: int = 0
         self.measured_track_fps: float = 0.0
         self.last_error: Optional[Exception] = None
+
+    def get_frame_pool_stats(self) -> Tuple[int, int]:
+        """Returns `(allocations, reuses)` of the zero-copy display frame pool."""
+        return self._frame_pool.get_stats()
 
     def set_preview_visibility(self, preview_fg: bool, need_bg_thumb: bool) -> None:
         with self._vis_lock:
@@ -507,12 +630,20 @@ class AsyncPoseWorker:
         self._recalibrate_event.set()
 
     def get_latest_packet(self, last_seen_seq: int = -1) -> Optional[RenderPacket]:
-        """Returns the newest RenderPacket if its seq > last_seen_seq, else None."""
+        """Returns the newest RenderPacket (retaining its zero-copy frame buffer) if seq > last_seen_seq."""
         with self._packet_lock:
             pkt = self._latest_packet
             if pkt is not None and pkt.seq > last_seen_seq:
+                if pkt._managed_display is not None:
+                    pkt._managed_display.retain()
                 return pkt
             return None
+
+    @staticmethod
+    def release_packet(pkt: Optional[RenderPacket]) -> None:
+        """Releases the zero-copy display buffer retained by `get_latest_packet` after preview rendering."""
+        if pkt is not None and pkt._managed_display is not None:
+            pkt._managed_display.release()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -531,6 +662,11 @@ class AsyncPoseWorker:
         if thr is not None and thr.is_alive():
             thr.join(timeout=timeout)
         self._thread = None
+        with self._packet_lock:
+            old_pkt = self._latest_packet
+            self._latest_packet = None
+        if old_pkt is not None and old_pkt._managed_display is not None:
+            old_pkt._managed_display.release()
 
     def _is_stopping(self) -> bool:
         return self._stop_local.is_set() or (self._external_stop is not None and self._external_stop.is_set())
@@ -540,7 +676,6 @@ class AsyncPoseWorker:
         track_fps_last_time = time.time()
         telemetry_prev_hand = None
         preview_resize_buf: Optional[np.ndarray] = None
-        display_flip_buf: Optional[np.ndarray] = None
         use_split_ipc = hasattr(self._bridge, "write_pose_only")
 
         try:
@@ -693,17 +828,21 @@ class AsyncPoseWorker:
                     and hasattr(self._gpu_aux_worker, "has_ready_bgra")
                     and self._gpu_aux_worker.has_ready_bgra()
                 )
+                display_slot: Optional[ManagedFrameBuffer] = None
                 if not preview_fg:
                     prev_w, prev_h = 640, 480
                     if not skip_bgra_tick and not (not need_bg_thumb and gpu_has_bgra):
-                        if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                            preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
+                        display_slot = self._frame_pool.acquire((prev_h, prev_w, 3), np.uint8)
                         if fw != prev_w or fh != prev_h:
+                            if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
+                                preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
                             cv2.resize(frame, (prev_w, prev_h), dst=preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                            cv2.flip(preview_resize_buf, 1, dst=preview_resize_buf)
+                            cv2.flip(preview_resize_buf, 1, dst=display_slot.array)
                         else:
-                            cv2.flip(frame, 1, dst=preview_resize_buf)
-                    display_frame = preview_resize_buf
+                            cv2.flip(frame, 1, dst=display_slot.array)
+                        display_frame = display_slot.array
+                    else:
+                        display_frame = preview_resize_buf
                 else:
                     if fw > 800:
                         prev_w = 800
@@ -715,10 +854,9 @@ class AsyncPoseWorker:
                     else:
                         prev_w, prev_h = fw, fh
                         work_frame = frame
-                    if display_flip_buf is None or display_flip_buf.shape != work_frame.shape:
-                        display_flip_buf = np.empty_like(work_frame)
-                    cv2.flip(work_frame, 1, dst=display_flip_buf)
-                    display_frame = display_flip_buf
+                    display_slot = self._frame_pool.acquire(work_frame.shape, work_frame.dtype)
+                    cv2.flip(work_frame, 1, dst=display_slot.array)
+                    display_frame = display_slot.array
 
                 sx_prev = prev_w / float(max(1, fw))
                 sy_prev = prev_h / float(max(1, fh))
@@ -803,6 +941,7 @@ class AsyncPoseWorker:
                             tracked_mask=multi_res.tracked_mask,
                             skip_bgra=skip_bgra_tick,
                             mask_jobs=pending_mask_jobs,
+                            managed_frame=display_slot,
                         )
                     else:
                         self._bridge.write_multi(
@@ -824,6 +963,7 @@ class AsyncPoseWorker:
                             tracked=False,
                             tracked_mask=0,
                             skip_bgra=skip_bgra_tick,
+                            managed_frame=display_slot,
                         )
                     else:
                         self._bridge.write_multi(
@@ -897,9 +1037,15 @@ class AsyncPoseWorker:
                 if hasattr(self._tracker, "report_loop_cpu_ms"):
                     self._tracker.report_loop_cpu_ms(tracking_cpu_ms)
 
-                # 6. Publish latest snapshot for the OpenCV preview thread (detach display_frame copy only when fg)
-                pkt_display = display_frame.copy() if (preview_fg or need_bg_thumb) and display_frame is not None else display_frame
-                pkt_mask = display_mask.copy() if (preview_fg and display_mask is not None) else display_mask
+                # 6. Publish latest snapshot for the OpenCV preview thread (ZERO-COPY via FrameBufferPool!)
+                pkt_managed = display_slot.retain() if display_slot is not None else None
+                pkt_display = pkt_managed.array if pkt_managed is not None else display_frame
+                # When mask comes from AsyncBridgeImageWorker's ping-pong double-buffer, no copy needed!
+                pkt_mask = (
+                    display_mask
+                    if (pending_mask_jobs is not None or not preview_fg or display_mask is None)
+                    else display_mask.copy()
+                )
                 primary_calib = bool(
                     getattr(primary_p, "is_calibrated", getattr(self._tracker.calibrator, "is_calibrated", False))
                     if primary_p is not None
@@ -910,7 +1056,9 @@ class AsyncPoseWorker:
                     if primary_p is not None
                     else getattr(self._tracker.calibrator, "calibration_tier", "none")
                 )
+                old_pkt: Optional[RenderPacket] = None
                 with self._packet_lock:
+                    old_pkt = self._latest_packet
                     self._packet_seq += 1
                     self._latest_packet = RenderPacket(
                         seq=self._packet_seq,
@@ -932,13 +1080,20 @@ class AsyncPoseWorker:
                         hand_speed=float(hand_speed),
                         primary_calibrated=primary_calib,
                         primary_tier=primary_tier,
+                        _managed_display=pkt_managed,
                     )
+                if old_pkt is not None and old_pkt._managed_display is not None:
+                    old_pkt._managed_display.release()
+                if display_slot is not None:
+                    display_slot.release()
         except Exception as exc:
             self.last_error = exc
 
 
 __all__ = [
     "compute_optimal_opencv_threads",
+    "ManagedFrameBuffer",
+    "FrameBufferPool",
     "RenderPacket",
     "GPUCameraPacket",
     "AsyncGPUCameraWorker",

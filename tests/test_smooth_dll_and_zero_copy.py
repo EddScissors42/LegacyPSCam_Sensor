@@ -159,5 +159,127 @@ finally:
         self.assertAlmostEqual(res["rev2_wx"], 0.48, delta=0.002)
 
 
+class TestZeroCopyFrameBufferPool(unittest.TestCase):
+    def test_frame_buffer_pool_zero_allocations_after_warmup(self):
+        import numpy as np
+        from skalitz.engine.async_pipeline import FrameBufferPool
+
+        pool = FrameBufferPool(max_slots=4)
+        held_prev = None
+        for i in range(100):
+            # Producer acquires a slot, fills it with unique byte marker
+            slot = pool.acquire((480, 640, 3), np.uint8)
+            slot.array.fill(i % 251)
+            # Simulate 2 consumers retaining the same buffer (ImageWorker + Preview)
+            img_ref = slot.retain()
+            prev_ref = slot.retain()
+            slot.release()  # Producer done
+
+            # Previous preview buffer released before drawing new one
+            if held_prev is not None:
+                held_prev.release()
+            held_prev = prev_ref
+
+            # ImageWorker finishes and verifies uncorrupted bytes
+            self.assertEqual(int(img_ref.array[0, 0, 0]), i % 251)
+            img_ref.release()
+
+        if held_prev is not None:
+            held_prev.release()
+
+        allocs, reuses = pool.get_stats()
+        self.assertLessEqual(allocs, 3, f"Pool should stabilize at <= 3 slots, got {allocs}")
+        self.assertGreaterEqual(reuses, 97, f"Expected >= 97 zero-copy reuses, got {reuses}")
+
+    def test_async_bridge_image_worker_releases_managed_buffers_on_drop_and_complete(self):
+        import threading
+        import time
+        import numpy as np
+        from skalitz.engine.async_pipeline import AsyncBridgeImageWorker, FrameBufferPool
+
+        gate = threading.Event()
+        started_first = threading.Event()
+        written_vals = []
+
+        class SlowBridge:
+            def write_image_only(self, frame_bgr, mask, **kwargs):
+                val = int(frame_bgr[0, 0, 0]) if frame_bgr is not None else -1
+                written_vals.append(val)
+                if not started_first.is_set():
+                    started_first.set()
+                    gate.wait(timeout=2.0)
+
+        pool = FrameBufferPool(max_slots=4)
+        worker = AsyncBridgeImageWorker(SlowBridge())
+        worker.start()
+        try:
+            s1 = pool.acquire((60, 80, 3), np.uint8)
+            s1.array.fill(11)
+            worker.submit(s1.array, None, tracked=True, tracked_mask=1, managed_frame=s1)
+            s1.release()
+            self.assertTrue(started_first.wait(timeout=1.5))
+
+            # Submit s2 then overwrite with s3 while s1 is blocked -> s2 becomes dropped_stale and MUST release!
+            s2 = pool.acquire((60, 80, 3), np.uint8)
+            s2.array.fill(22)
+            worker.submit(s2.array, None, tracked=True, tracked_mask=1, managed_frame=s2)
+            s2.release()
+
+            s3 = pool.acquire((60, 80, 3), np.uint8)
+            s3.array.fill(33)
+            worker.submit(s3.array, None, tracked=True, tracked_mask=1, managed_frame=s3)
+            s3.release()
+
+            self.assertEqual(s2.refcount, 0, "Dropped stale managed buffer must be released immediately!")
+            self.assertEqual(worker.dropped_stale, 1)
+
+            gate.set()
+            deadline = time.time() + 2.0
+            while time.time() < deadline and (s1.refcount > 0 or s3.refcount > 0):
+                time.sleep(0.01)
+
+            self.assertEqual(s1.refcount, 0)
+            self.assertEqual(s3.refcount, 0)
+            self.assertEqual(written_vals, [11, 33])
+        finally:
+            gate.set()
+            worker.stop()
+
+    def test_async_mask_ping_pong_double_buffer_alternates_cleanly(self):
+        import threading
+        import numpy as np
+        from skalitz.engine.async_pipeline import AsyncBridgeImageWorker
+        from skalitz.engine.player_slot import PlayerFrame, PlayerSlotState
+
+        mask_ptrs = []
+        done_ev = threading.Event()
+
+        class CaptureBridge:
+            def write_image_only(self, frame_bgr, mask, **kwargs):
+                if mask is not None:
+                    mask_ptrs.append(mask.__array_interface__["data"][0])
+                done_ev.set()
+
+        worker = AsyncBridgeImageWorker(CaptureBridge())
+        worker.start()
+        try:
+            slot = PlayerSlotState(slot_index=0)
+            for fill_val in (1, 1, 1, 1):
+                done_ev.clear()
+                pf = PlayerFrame(slot_index=0, tracked=True, center_z=2.0)
+                pf.body_mask = np.full((240, 320), fill_val * 255, dtype=np.uint8)
+                job = (slot, pf, None)
+                worker.submit(None, None, tracked=True, tracked_mask=1, skip_bgra=True, mask_jobs=[job])
+                self.assertTrue(done_ev.wait(timeout=1.5))
+
+            self.assertEqual(len(mask_ptrs), 4)
+            # Ping-pong double buffer: consecutive frames alternate between exactly 2 pre-allocated buffers!
+            self.assertNotEqual(mask_ptrs[0], mask_ptrs[1])
+            self.assertEqual(mask_ptrs[0], mask_ptrs[2])
+            self.assertEqual(mask_ptrs[1], mask_ptrs[3])
+        finally:
+            worker.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ LegacyPSCam_Sensor/
 │   ├── engine/                 # Orquestração interna do motor de rastreamento
 │   │   ├── tracker.py          # SkalitzTracker / PoseTracker (StageZoneROI c/ histerese, Parallel 2P e orquestração 1P/2P)
 │   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), MaskBuildJob / compose_mask_jobs, 20/25 joints Durango e JMI2
-│   │   ├── async_pipeline.py   # Pipeline multi-core (AsyncPoseWorker, AsyncBridgeImageWorker c/ Mask Offload, AsyncGPUCameraWorker)
+│   │   ├── async_pipeline.py   # Pipeline multi-core (FrameBufferPool Zero-Copy, AsyncPoseWorker, AsyncBridgeImageWorker c/ Mask Offload & Ping-Pong, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
 │   ├── kinematics/             # Cinemática, calibração métrica, guardas de braço e filtros anti-jitter
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
