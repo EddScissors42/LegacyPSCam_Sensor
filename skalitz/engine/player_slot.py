@@ -1330,9 +1330,13 @@ class PlayerSlotState:
         return pf
 
     _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    _ELLIPSE_5X5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    _ELLIPSE_9X9 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
     FAST_MASK_W = 80
     FAST_MASK_H = 60
+    ACCURATE_CD_MASK_W = 160
+    ACCURATE_CD_MASK_H = 120
 
     def _build_color_depth_silhouette(
         self,
@@ -1343,69 +1347,127 @@ class PlayerSlotState:
         build_body_mask_fn: Callable,
         *,
         stereo_engine: Any = None,
+        stereo_bg_mask: Optional[np.ndarray] = None,
+        other_norm_lm: Any = None,
+        is_crowded: bool = False,
         ref_z_m: float = 2.0,
         is_fast: bool = True,
     ) -> Optional[np.ndarray]:
         """
-        Real body silhouette for backends without a neural segmentation tensor (e.g. RTMPose):
-        combines 80x60 HSV clothing/skin backprojection sampled inside the dancer's core body
-        with optional PS4 stereo depth foreground so clothes, hair, and full limbs are captured
-        from frame 1 without falling back to thin geometric sticks.
+        Real tight body silhouette for backends without a neural segmentation tensor (e.g. RTMPose):
+        combines HSV clothing/skin backprojection sampled inside the dancer's core body with
+        PS4 stereo depth foreground inside a tight clothing/hair margin (no Yeti bloat).
+        Runs at 80x60 (INTER_NEAREST retro pixelated) in Fast mode and 160x120 (smooth linear
+        upscale to 320x240) in Accurate mode.
         """
         if frame_bgr is None or frame_bgr.ndim != 3 or norm_lm is None:
             return None
-        fw, fh = self.FAST_MASK_W, self.FAST_MASK_H
+        if is_fast:
+            fw, fh = min(self.FAST_MASK_W, mw), min(self.FAST_MASK_H, mh)
+            env_kernel = self._ELLIPSE_5X5   # +2px at 80x60 (~8px at 320x240: tight clothes/hair margin)
+            inner_kernel = self._ELLIPSE_3X3
+            bg_kernel = self._ELLIPSE_9X9
+        else:
+            fw, fh = min(self.ACCURATE_CD_MASK_W, mw), min(self.ACCURATE_CD_MASK_H, mh)
+            env_kernel = self._ELLIPSE_9X9   # +4px at 160x120 (~8px at 320x240: same tight physical margin)
+            inner_kernel = self._ELLIPSE_5X5
+            bg_kernel = self._ELLIPSE_15X15
+
         anat_low = build_body_mask_fn(norm_lm, fw, fh)
-        if anat_low is None or int(np.count_nonzero(anat_low)) < 12:
+        anat_area = int(np.count_nonzero(anat_low)) if anat_low is not None else 0
+        if anat_low is None or anat_area < 12:
             return None
 
         small_bgr = cv2.resize(frame_bgr, (fw, fh), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
 
-        # Sample player color histogram from core body interior, and background from outside dilated envelope
-        env_low = cv2.dilate(anat_low, self._ELLIPSE_15X15, iterations=1)
-        bg_ring = cv2.bitwise_and(cv2.dilate(env_low, self._ELLIPSE_15X15, iterations=1), cv2.bitwise_not(env_low))
+        # Tight clothing/hair envelope + surrounding room background ring
+        env_low = cv2.dilate(anat_low, env_kernel, iterations=1)
+        inner_env = cv2.dilate(anat_low, inner_kernel, iterations=1)
+        margin_mask = (env_low >= 64) & (anat_low < 64)
+        bg_ring = cv2.bitwise_and(cv2.dilate(env_low, bg_kernel, iterations=1), cv2.bitwise_not(env_low))
 
         fg_hist = cv2.calcHist([hsv], [0, 1], anat_low, [18, 16], [0, 180, 0, 256])
         cv2.normalize(fg_hist, fg_hist, 0, 255, cv2.NORM_MINMAX)
-        bp_fg = cv2.calcBackProject([hsv], [0, 1], fg_hist, [0, 180, 0, 256], 1)
+        bp_fg = cv2.calcBackProject([hsv], [0, 1], fg_hist, [0, 180, 0, 256], 1).astype(np.int16)
 
         if int(np.count_nonzero(bg_ring)) >= 30:
             bg_hist = cv2.calcHist([hsv], [0, 1], bg_ring, [18, 16], [0, 180, 0, 256])
             cv2.normalize(bg_hist, bg_hist, 0, 255, cv2.NORM_MINMAX)
-            bp_bg = cv2.calcBackProject([hsv], [0, 1], bg_hist, [0, 180, 0, 256], 1)
-            # Pixel belongs to player when its color matches player stronger than room background
-            color_fg = np.where(
-                (env_low >= 64) & ((bp_fg.astype(np.int16) - (bp_bg.astype(np.int16) * 3) // 4) >= 18),
-                np.uint8(255),
-                np.uint8(0),
-            )
+            bp_bg = cv2.calcBackProject([hsv], [0, 1], bg_hist, [0, 180, 0, 256], 1).astype(np.int16)
+            color_diff = bp_fg - bp_bg
+            color_fg = margin_mask & (bp_fg >= 36) & (color_diff >= 28)
+            color_strong = margin_mask & (bp_fg >= 56) & (color_diff >= 58)
         else:
-            color_fg = np.where((env_low >= 64) & (bp_fg >= 28), np.uint8(255), np.uint8(0))
+            color_fg = margin_mask & (bp_fg >= 48)
+            color_strong = margin_mask & (bp_fg >= 84)
 
-        # Fuse with PS4 stereo depth foreground when available
-        stereo_fg_low = None
+        # Fuse with PS4 stereo depth foreground (tight intersection in outer margin prevents bloat)
+        stereo_fg_bool = None
         if stereo_engine is not None and hasattr(stereo_engine, "extract_depth_foreground_mask"):
             try:
                 s_fg = stereo_engine.extract_depth_foreground_mask(
                     target_w=fw, target_h=fh, ref_z_m=ref_z_m, pixelated_grid=None
                 )
                 if s_fg is not None:
-                    stereo_fg_low = cv2.bitwise_and(s_fg, env_low)
+                    s_in_env = (s_fg >= 64) & (env_low >= 64)
+                    if int(np.count_nonzero(s_in_env)) >= max(10, anat_area // 4):
+                        stereo_fg_bool = s_in_env
             except Exception:
-                stereo_fg_low = None
+                stereo_fg_bool = None
 
-        # Core dilated body + color foreground + stereo foreground -> full natural silhouette
-        core_full = cv2.dilate(anat_low, self._ELLIPSE_3X3, iterations=1)
-        combined = cv2.bitwise_or(core_full, color_fg)
-        if stereo_fg_low is not None:
-            combined = cv2.bitwise_or(combined, stereo_fg_low)
+        if stereo_fg_bool is not None:
+            outer_keep = (
+                (stereo_fg_bool & color_fg)
+                | (stereo_fg_bool & (inner_env >= 64))
+                | color_strong
+            )
+        else:
+            outer_keep = color_fg
+
+        # Carve confirmed stereo background out of the outer margin
+        if stereo_bg_mask is not None:
+            bg_m = stereo_bg_mask
+            if bg_m.shape[0] != fh or bg_m.shape[1] != fw:
+                bg_m = cv2.resize(bg_m, (fw, fh), interpolation=cv2.INTER_NEAREST)
+            outer_keep = outer_keep & (bg_m < 128)
+
+        combined = np.where((anat_low >= 64) | outer_keep, np.uint8(255), np.uint8(0))
+        combined = cv2.morphologyEx(combined, cv2.MORPH_OPEN, self._ELLIPSE_3X3)
         combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, self._ELLIPSE_3X3)
 
+        # Keep only components anchored to the core body (eliminates stray speckles)
+        num_labels, labels, _stats, _ = cv2.connectedComponentsWithStats(combined, connectivity=8)
+        if num_labels > 2:
+            core_labels = np.unique(labels[anat_low >= 64])
+            core_labels = core_labels[core_labels > 0]
+            if core_labels.size > 0:
+                combined = np.where(np.isin(labels, core_labels), np.uint8(255), np.uint8(0))
+
+        # 2P anti-swallow split when dancers overlap
+        if is_crowded and other_norm_lm is not None and norm_lm is not None:
+            my_cx = 0.5 * (float(norm_lm[LEFT_SHOULDER].x) + float(norm_lm[RIGHT_SHOULDER].x))
+            ot_cx = 0.5 * (float(other_norm_lm[LEFT_SHOULDER].x) + float(other_norm_lm[RIGHT_SHOULDER].x))
+            split_x = int(round(0.5 * (my_cx + ot_cx) * fw))
+            if my_cx < ot_cx and 0 <= split_x < fw:
+                combined[:, split_x:] = 0
+            elif my_cx > ot_cx and 0 < split_x <= fw:
+                combined[:, :split_x] = 0
+
+        # Light temporal EMA at native grid resolution to eliminate edge flicker
+        prob_cur = (combined > 0).astype(np.float32)
+        if self._seg_prob_ema is None or self._seg_prob_ema.shape != prob_cur.shape:
+            self._seg_prob_ema = prob_cur.copy()
+        else:
+            cv2.addWeighted(prob_cur, 0.78, self._seg_prob_ema, 0.22, 0.0, dst=self._seg_prob_ema)
+
         if is_fast:
-            return cv2.resize(combined, (mw, mh), interpolation=cv2.INTER_NEAREST)
-        up = cv2.resize(combined, (mw, mh), interpolation=cv2.INTER_LINEAR)
-        return np.where(up >= 127, np.uint8(255), np.uint8(0))
+            low_bin = np.where(self._seg_prob_ema >= 0.45, np.uint8(255), np.uint8(0))
+            return cv2.resize(low_bin, (mw, mh), interpolation=cv2.INTER_NEAREST)
+
+        up = cv2.resize(self._seg_prob_ema, (mw, mh), interpolation=cv2.INTER_LINEAR)
+        up = cv2.GaussianBlur(up, (3, 3), 0)
+        return np.where(up >= 0.48, np.uint8(255), np.uint8(0))
 
     def _build_player_mask(
         self,
@@ -1441,6 +1503,9 @@ class PlayerSlotState:
                     mh=mh,
                     build_body_mask_fn=build_body_mask_fn,
                     stereo_engine=stereo_engine,
+                    stereo_bg_mask=stereo_bg_mask,
+                    other_norm_lm=other_norm_lm,
+                    is_crowded=is_crowded,
                     ref_z_m=ref_z_m,
                     is_fast=is_fast,
                 )
