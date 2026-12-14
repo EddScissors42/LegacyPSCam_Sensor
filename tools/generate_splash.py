@@ -6,7 +6,6 @@ so the splash screen version never drifts out of sync with releases.
 """
 from __future__ import annotations
 
-import math
 import sys
 from pathlib import Path
 from typing import Optional
@@ -23,28 +22,6 @@ def _lerp_rgb(c0: tuple[int, int, int], c1: tuple[int, int, int], t: float) -> t
     )
 
 
-def _draw_horizontal_gradient(
-    img: Image.Image,
-    box: tuple[int, int, int, int],
-    stops: list[tuple[float, tuple[int, int, int]]],
-) -> None:
-    """Draws a smooth multi-stop horizontal RGB gradient inside `box` (x0, y0, x1, y1)."""
-    x0, y0, x1, y1 = box
-    width = max(1, x1 - x0)
-    draw = ImageDraw.Draw(img)
-    for x in range(x0, x1):
-        t = (x - x0) / float(max(1, width - 1))
-        col = stops[-1][1]
-        for i in range(len(stops) - 1):
-            p0, c0 = stops[i]
-            p1, c1 = stops[i + 1]
-            if p0 <= t <= p1:
-                local_t = (t - p0) / max(1e-6, (p1 - p0))
-                col = _lerp_rgb(c0, c1, local_t)
-                break
-        draw.line([(x, y0), (x, y1 - 1)], fill=col)
-
-
 def _draw_vertical_gradient(
     img: Image.Image,
     box: tuple[int, int, int, int],
@@ -59,30 +36,31 @@ def _draw_vertical_gradient(
         draw.line([(x0, y), (x1 - 1, y)], fill=_lerp_rgb(top_col, bot_col, t))
 
 
-def _render_pscam_badge(size: int, radius: int) -> Image.Image:
-    """Renders a PlayStation Blue gradient rounded badge containing the crisp white PS4 Camera icon."""
+def render_app_icon_badge(size: int, radius: Optional[int] = None) -> Image.Image:
+    """Renders the PlayStation Blue gradient rounded badge with crisp white PS4 Camera silhouette."""
+    eff_radius = int(round(size * 0.24)) if radius is None else int(radius)
     badge = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     grad = Image.new("RGB", (size, size), (0, 82, 180))
-    # Diagonal-like vertical gradient matching app's PlayStation Blue
     _draw_vertical_gradient(grad, (0, 0, size, size), (0, 108, 224), (0, 62, 150))
 
     mask = Image.new("L", (size, size), 0)
     mdraw = ImageDraw.Draw(mask)
-    mdraw.rounded_rectangle([0, 0, size - 1, size - 1], radius=radius, fill=255)
+    mdraw.rounded_rectangle([0, 0, size - 1, size - 1], radius=eff_radius, fill=255)
     badge.paste(grad, (0, 0), mask)
 
-    # Subtle glossy top highlight inside the badge
+    # Subtle glossy inner rim highlight
     hi = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     hdraw = ImageDraw.Draw(hi)
+    rim_pad = max(1, size // 64)
     hdraw.rounded_rectangle(
-        [2, 2, size - 3, size - 3],
-        radius=max(2, radius - 2),
+        [rim_pad, rim_pad, size - 1 - rim_pad, size - 1 - rim_pad],
+        radius=max(2, eff_radius - rim_pad),
         outline=(255, 255, 255, 48),
-        width=max(2, size // 56),
+        width=max(1, size // 56),
     )
     badge = Image.alpha_composite(badge, hi)
 
-    # Crisp 3x-supersampled vector PlayStation 4 Camera silhouette (matches app icon aesthetic)
+    # Crisp vector PlayStation 4 Camera silhouette
     d = ImageDraw.Draw(badge)
     bar_w = int(size * 0.66)
     bar_h = int(size * 0.25)
@@ -90,12 +68,12 @@ def _render_pscam_badge(size: int, radius: int) -> Image.Image:
     by0 = int(size * 0.32)
     bx1 = bx0 + bar_w
     by1 = by0 + bar_h
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=max(4, bar_h // 4), fill=(255, 255, 255, 255))
+    d.rounded_rectangle([bx0, by0, bx1, by1], radius=max(3, bar_h // 4), fill=(255, 255, 255, 255))
 
     # Dual stereo OV9713 lenses (outer dark-blue ring + inner crisp white pupil)
     cy = (by0 + by1) // 2
     outer_r = int(bar_h * 0.36)
-    inner_r = max(3, int(bar_h * 0.16))
+    inner_r = max(2, int(bar_h * 0.16))
     for lx in (bx0 + int(bar_w * 0.24), bx0 + int(bar_w * 0.76)):
         d.ellipse(
             [lx - outer_r, cy - outer_r, lx + outer_r, cy + outer_r],
@@ -108,9 +86,9 @@ def _render_pscam_badge(size: int, radius: int) -> Image.Image:
 
     # PlayStation 4 Camera stand pill underneath
     stand_w = int(bar_w * 0.32)
-    stand_h = max(4, int(size * 0.068))
+    stand_h = max(3, int(size * 0.068))
     sx0 = (size - stand_w) // 2
-    sy0 = by1 + max(4, int(size * 0.075))
+    sy0 = by1 + max(3, int(size * 0.075))
     d.rounded_rectangle(
         [sx0, sy0, sx0 + stand_w, sy0 + stand_h],
         radius=stand_h // 2,
@@ -118,6 +96,24 @@ def _render_pscam_badge(size: int, radius: int) -> Image.Image:
     )
 
     return badge
+
+
+def generate_app_icon(output_path: Optional[Path] = None) -> Path:
+    """Generates the multi-resolution Windows app icon (assets/icons/app_icon.ico)."""
+    base_dir = Path(__file__).resolve().parent.parent
+    out_file = Path(output_path) if output_path is not None else (base_dir / "assets" / "icons" / "app_icon.ico")
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Render at 1024x1024 with slight outer margin (4%) so Windows taskbar/Explorer framing looks crisp
+    canvas_sz = 1024
+    margin = int(canvas_sz * 0.04)
+    badge = render_app_icon_badge(canvas_sz - margin * 2)
+    master = Image.new("RGBA", (canvas_sz, canvas_sz), (0, 0, 0, 0))
+    master.alpha_composite(badge, (margin, margin))
+
+    ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)]
+    master.save(str(out_file), format="ICO", sizes=ico_sizes)
+    return out_file
 
 
 def generate_splash(
@@ -194,25 +190,10 @@ def generate_splash(
         width=1 * scale,
     )
 
-    # 4. Top PlayStation Blue -> Electric Cyan accent bar (4 px)
-    bar_h = 4 * scale
-    bar_img = Image.new("RGB", (w, bar_h), (0, 82, 180))
-    _draw_horizontal_gradient(
-        bar_img,
-        (0, 0, w, bar_h),
-        [
-            (0.0, (0, 51, 119)),
-            (0.45, (0, 82, 180)),
-            (0.80, (0, 130, 243)),
-            (1.0, (56, 189, 248)),
-        ],
-    )
-    img.paste(bar_img.convert("RGBA"), (0, 0))
-
-    # 5. PlayStation Blue Icon Badge on left side of the card
+    # 4. PlayStation Blue Icon Badge on left side of the card
     badge_size = 64 * scale
     badge_radius = 16 * scale
-    badge_img = _render_pscam_badge(badge_size, badge_radius)
+    badge_img = render_app_icon_badge(badge_size, badge_radius)
 
     card_mid_y = (card_top + card_bot) // 2
     badge_x = pad_x + 24 * scale
@@ -262,19 +243,12 @@ def generate_splash(
         fill=(110, 110, 115, 255),
     )
 
-    # 7. Clean bottom metadata row: subtle blue status dot + tagline (left) & version pill (right)
+    # 6. Clean bottom metadata row: tagline (left) & version pill (right)
     footer_mid_y = (card_bot + h) // 2
-    dot_r = int(math.ceil(3.2 * scale))
-    dot_cx = pad_x + 6 * scale
-    draw.ellipse(
-        [dot_cx - dot_r, footer_mid_y - dot_r, dot_cx + dot_r, footer_mid_y + dot_r],
-        fill=(0, 112, 209, 255),
-    )
-
     fb = draw.textbbox((0, 0), footer_str, font=font_footer)
     fh = fb[3] - fb[1]
     draw.text(
-        (dot_cx + dot_r + 8 * scale - fb[0], footer_mid_y - fh // 2 - fb[1]),
+        (pad_x + 4 * scale - fb[0], footer_mid_y - fh // 2 - fb[1]),
         footer_str,
         font=font_footer,
         fill=(110, 110, 115, 255),
@@ -316,3 +290,6 @@ def generate_splash(
 if __name__ == "__main__":
     p = generate_splash()
     print(f"[SPLASH] Generated {p}")
+    if "--icon" in sys.argv:
+        ico = generate_app_icon()
+        print(f"[ICON] Generated {ico}")
