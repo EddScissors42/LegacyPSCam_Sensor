@@ -668,8 +668,9 @@
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
+  let reconnectDelayMs = 250;
   let goldRumbleThreshold = 100;
-  let goldSfxOffsetSec = 2.0;
+  let goldSfxOffsetSec = 2.9;
   let lastFeedbackRumble = 0;
   let lastGoldSfxT = 0;
   const GOLD_SFX_MP3_B64 = "__GOLD_SFX_MP3_B64__";
@@ -781,6 +782,10 @@
       el.setAttribute("webkit-playsinline", "");
       el.src = goldAudioBlobUrl;
       el.addEventListener("ended", () => {
+        try {
+          const off = (isFinite(el.duration) && el.duration > goldSfxOffsetSec + 0.15) ? goldSfxOffsetSec : 0;
+          el.currentTime = off;
+        } catch (_) {}
         if (isIOS && document.visibilityState === "visible") {
           startNoSleepVideoFallback();
         }
@@ -912,11 +917,15 @@
     const el = ensureGoldAudioElement();
     if (el) {
       try {
-        el.pause();
+        const off = (isFinite(el.duration) && el.duration > goldSfxOffsetSec + 0.15) ? goldSfxOffsetSec : 0;
+        if (!el.paused) {
+          el.pause();
+        }
         el.muted = false;
         el.volume = 1.0;
-        const off = (isFinite(el.duration) && el.duration > goldSfxOffsetSec + 0.15) ? goldSfxOffsetSec : 0;
-        el.currentTime = off;
+        if (Math.abs((el.currentTime || 0) - off) > 0.08) {
+          el.currentTime = off;
+        }
         const p = el.play();
         if (p && typeof p.catch === "function") {
           p.catch(() => playGoldMoveWebAudioFallback());
@@ -1025,16 +1034,22 @@
 
   function wsSend(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
+      // Never pile up stale IMU frames during brief Wi-Fi micro-stalls (prevents delayed moves / X misses)
+      if (obj && obj.t === "imu" && ws.bufferedAmount > 4096) {
+        return;
+      }
       ws.send(JSON.stringify(obj));
     }
   }
 
   function scheduleReconnect(delayMs) {
     if (sessionRevoked || reconnectTimer) return;
+    const waitMs = (typeof delayMs === "number" && delayMs > 0) ? delayMs : reconnectDelayMs;
+    reconnectDelayMs = Math.min(1200, Math.round(reconnectDelayMs * 1.8));
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       connectWS();
-    }, delayMs || 1500);
+    }, waitMs);
   }
 
   function connectWS() {
@@ -1055,6 +1070,7 @@
 
     sock.onopen = async () => {
       if (myGen !== wsGen) return;
+      reconnectDelayMs = 250;
       setConnStatus("Connected", "ok");
       let batt = null, charging = false;
       try {
@@ -1157,7 +1173,7 @@
         return;
       }
       setConnStatus("Reconnecting...", "warn");
-      scheduleReconnect(1500);
+      scheduleReconnect();
     };
     sock.onerror = () => {
       if (myGen !== wsGen) return;

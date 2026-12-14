@@ -26,6 +26,7 @@ import hashlib
 import json
 import math
 import secrets
+import select
 import socket
 import ssl
 import struct
@@ -64,7 +65,7 @@ _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 #   - Normal feedback / star rumble: 52 (~187 ms)
 #   - Gold Move ("YEAH!") rumble:   127 (~466–499 ms)
 GOLD_MOVE_RUMBLE_THRESHOLD: int = 100
-GOLD_MOVE_SFX_OFFSET_S: float = 2.0  # Skip 2.0s pre-warm so "YEAH!" plays immediately on Gold Move rumble
+GOLD_MOVE_SFX_OFFSET_S: float = 2.9  # Skip 2.9s pre-warm so "YEAH!" aligns right on the Gold Move rumble
 _GOLD_SFX_MAX_BYTES: int = 512 * 1024  # Cap at 512 KB for instant LAN decode on iOS Safari
 
 
@@ -474,6 +475,7 @@ class PhoneControllerSlot:
         self.slot_idx: int = int(slot_idx)
         self.default_rgb: Tuple[int, int, int] = DEFAULT_SLOT_RGBS[self.slot_idx % len(DEFAULT_SLOT_RGBS)]
         self.ws_send_lock = threading.Lock()
+        self._ws_outbox: Deque[bytes] = deque(maxlen=64)
 
         # Ownership & connection reservation
         self.reserved: bool = False
@@ -568,6 +570,8 @@ class PhoneControllerSlot:
         self._last_feedback_rumble = 0
         self._macro_queue.clear()
         self._macro_active = False
+        with self.ws_send_lock:
+            self._ws_outbox.clear()
         self.reset_filters()
         self.reset_feedback_sync()
 
@@ -1619,6 +1623,14 @@ class PhoneControllerServer:
 
     def _ws_send_frame(self, slot: Optional[PhoneControllerSlot], conn: socket.socket, opcode: int, payload: bytes) -> bool:
         frame = self._build_ws_frame(opcode, payload)
+        # Queue live frames into the slot's single-owner outbox so SSLSocket recv/sendall
+        # never race across threads (OpenSSL SSL* is NOT thread-safe for concurrent read+write).
+        if slot is not None and opcode != 0x08:
+            with slot.ws_send_lock:
+                if slot.client_sock is conn:
+                    slot._ws_outbox.append(frame)
+                    return True
+            return False
         lock = slot.ws_send_lock if slot is not None else self._lock
         with lock:
             try:
@@ -1709,16 +1721,6 @@ class PhoneControllerServer:
         conn.settimeout(8.0)
         read_buf = bytearray(initial_buf)
 
-        def _recv_exact_buf(n: int) -> Optional[bytes]:
-            while len(read_buf) < n:
-                chunk = conn.recv(max(4096, n - len(read_buf)))
-                if not chunk:
-                    return None
-                read_buf.extend(chunk)
-            out = bytes(read_buf[:n])
-            del read_buf[:n]
-            return out
-
         slot, prev_sock = self._allocate_or_reclaim_slot(conn, client_ip, client_id)
         if slot is None:
             try:
@@ -1727,11 +1729,51 @@ class PhoneControllerServer:
                 pass
             return
 
+        with slot.ws_send_lock:
+            slot._ws_outbox.clear()
+
         if prev_sock is not None and prev_sock is not conn:
             try:
                 prev_sock.close()
             except Exception:
                 pass
+
+        def _drain_outbox() -> bool:
+            pending_frames: List[bytes] = []
+            with slot.ws_send_lock:
+                if slot._ws_outbox:
+                    pending_frames = list(slot._ws_outbox)
+                    slot._ws_outbox.clear()
+            for fr in pending_frames:
+                try:
+                    conn.sendall(fr)
+                except Exception:
+                    return False
+            return True
+
+        def _recv_exact_buf(n: int) -> Optional[bytes]:
+            deadline = time.perf_counter() + 8.0
+            while len(read_buf) < n:
+                if not _drain_outbox():
+                    return None
+                has_ssl_pending = bool(getattr(conn, "pending", lambda: 0)())
+                if not has_ssl_pending:
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0.0:
+                        raise socket.timeout("ws recv idle")
+                    try:
+                        rlist, _, _ = select.select([conn], [], [], min(0.012, rem))
+                    except (OSError, ValueError):
+                        return None
+                    if not rlist:
+                        continue
+                chunk = conn.recv(max(4096, n - len(read_buf)))
+                if not chunk:
+                    return None
+                read_buf.extend(chunk)
+            out = bytes(read_buf[:n])
+            del read_buf[:n]
+            return out
 
         # Send initial slot assignment, session state, lock state, theme & player color immediately
         self.send_command(
