@@ -1578,6 +1578,10 @@ class PhoneControllerServer:
                 html = load_webapp_html("phone_controller.html", _FALLBACK_PHONE_CTRL_HTML)
                 if "__NOSLEEP_MP4_B64__" in html:
                     html = html.replace("__NOSLEEP_MP4_B64__", _NOSLEEP_MP4_B64)
+                if "__GOLD_SFX_MP3_B64__" in html:
+                    sfx_raw = load_gold_move_sfx_bytes()
+                    sfx_b64 = base64.b64encode(sfx_raw).decode("ascii") if sfx_raw else ""
+                    html = html.replace("__GOLD_SFX_MP3_B64__", sfx_b64)
                 body = html.encode("utf-8")
                 hdr = (
                     "HTTP/1.1 200 OK\r\n"

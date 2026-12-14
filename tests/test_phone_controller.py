@@ -538,7 +538,8 @@ class TestPhoneController(unittest.TestCase):
 
         html_src = WEBAPP_PHONE_CONTROLLER_HTML_PATH.read_text(encoding="utf-8")
         for token_name in (
-            "prefetchGoldMoveSfx",
+            "__GOLD_SFX_MP3_B64__",
+            "ensureGoldAudioElement",
             "unlockGoldMoveAudio",
             "playGoldMoveSfx",
             "goldRumbleThreshold",

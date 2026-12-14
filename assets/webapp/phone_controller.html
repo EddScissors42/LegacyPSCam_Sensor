@@ -672,10 +672,14 @@
   let goldSfxOffsetSec = 2.0;
   let lastFeedbackRumble = 0;
   let lastGoldSfxT = 0;
+  const GOLD_SFX_MP3_B64 = "__GOLD_SFX_MP3_B64__";
+  let goldAudioEl = null;
+  let goldAudioBlobUrl = null;
+  let goldAudioUnlocked = false;
+  let goldAudioUnlocking = false;
   let audioCtx = null;
   let goldSfxRawBytes = null;
   let goldSfxBuffer = null;
-  let goldSfxFetching = false;
   let goldSfxDecoding = false;
 
   // Persistent per-device Client ID so screen locks / brief browser switches reclaim the exact same slot
@@ -747,11 +751,54 @@
     } catch (_) {}
   }
 
+  function getGoldSfxArrayBuffer() {
+    if (goldSfxRawBytes) return goldSfxRawBytes;
+    if (!GOLD_SFX_MP3_B64 || GOLD_SFX_MP3_B64.indexOf("__GOLD_SFX") === 0) return null;
+    try {
+      const bin = atob(GOLD_SFX_MP3_B64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      goldSfxRawBytes = u8.buffer;
+      return goldSfxRawBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function ensureGoldAudioElement() {
+    if (goldAudioEl) return goldAudioEl;
+    const raw = getGoldSfxArrayBuffer();
+    if (!raw) return null;
+    try {
+      if (!goldAudioBlobUrl) {
+        const blob = new Blob([raw], { type: "audio/mpeg" });
+        goldAudioBlobUrl = URL.createObjectURL(blob);
+      }
+      const el = new Audio();
+      el.preload = "auto";
+      el.playsInline = true;
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      el.src = goldAudioBlobUrl;
+      el.addEventListener("ended", () => {
+        if (isIOS && document.visibilityState === "visible") {
+          startNoSleepVideoFallback();
+        }
+      });
+      el.load();
+      goldAudioEl = el;
+      return el;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function decodeGoldMoveSfx() {
-    if (!audioCtx || !goldSfxRawBytes || goldSfxBuffer || goldSfxDecoding) return;
+    const raw = getGoldSfxArrayBuffer();
+    if (!audioCtx || !raw || goldSfxBuffer || goldSfxDecoding) return;
     goldSfxDecoding = true;
     try {
-      const copy = goldSfxRawBytes.slice(0);
+      const copy = raw.slice(0);
       const res = audioCtx.decodeAudioData(
         copy,
         (decoded) => {
@@ -775,34 +822,50 @@
     }
   }
 
-  function prefetchGoldMoveSfx() {
-    if (goldSfxRawBytes || goldSfxFetching) return;
-    goldSfxFetching = true;
-    try {
-      const sfxUrl = "/sfx/gold-move.mp3" + (window.location.search || "");
-      fetch(sfxUrl, { cache: "force-cache", credentials: "same-origin" })
-        .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
-        .then((buf) => {
-          goldSfxFetching = false;
-          if (buf && buf.byteLength > 0) {
-            goldSfxRawBytes = buf;
-            decodeGoldMoveSfx();
-          }
-        })
-        .catch(() => {
-          goldSfxFetching = false;
-        });
-    } catch (_) {
-      goldSfxFetching = false;
-    }
-  }
-
   function unlockGoldMoveAudio() {
     try {
       if (navigator.audioSession && "type" in navigator.audioSession) {
         navigator.audioSession.type = "playback";
       }
     } catch (_) {}
+
+    // 1. Unlock HTMLAudioElement (plays on iOS Media channel — works even if Silent Switch is ON)
+    if (!goldAudioUnlocked && !goldAudioUnlocking) {
+      const el = ensureGoldAudioElement();
+      if (el) {
+        goldAudioUnlocking = true;
+        try {
+          el.muted = true;
+          el.volume = 0.0;
+          const p = el.play();
+          const done = () => {
+            try {
+              el.pause();
+              el.muted = false;
+              el.volume = 1.0;
+              if (isFinite(el.duration) && el.duration > goldSfxOffsetSec + 0.15) {
+                el.currentTime = goldSfxOffsetSec;
+              }
+            } catch (_) {}
+            goldAudioUnlocked = true;
+            goldAudioUnlocking = false;
+          };
+          if (p && typeof p.then === "function") {
+            p.then(done).catch(() => {
+              el.muted = false;
+              el.volume = 1.0;
+              goldAudioUnlocking = false;
+            });
+          } else {
+            done();
+          }
+        } catch (_) {
+          goldAudioUnlocking = false;
+        }
+      }
+    }
+
+    // 2. Unlock Web Audio API fallback with 1-sample silent buffer (required by iOS WebKit)
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
@@ -813,15 +876,18 @@
         const p = audioCtx.resume();
         if (p && typeof p.catch === "function") p.catch(() => {});
       }
-      if (!goldSfxRawBytes) {
-        prefetchGoldMoveSfx();
-      } else if (!goldSfxBuffer) {
+      const silent = audioCtx.createBuffer(1, 1, 22050);
+      const sSrc = audioCtx.createBufferSource();
+      sSrc.buffer = silent;
+      sSrc.connect(audioCtx.destination);
+      sSrc.start(0);
+      if (!goldSfxBuffer) {
         decodeGoldMoveSfx();
       }
     } catch (_) {}
   }
 
-  function playGoldMoveSfx() {
+  function playGoldMoveWebAudioFallback() {
     try {
       if (!audioCtx || !goldSfxBuffer) return;
       if (audioCtx.state === "suspended") {
@@ -839,6 +905,26 @@
       gain.connect(audioCtx.destination);
       src.start(0, offset);
     } catch (_) {}
+  }
+
+  function playGoldMoveSfx() {
+    // Primary: HTMLAudioElement (Blob URL) — audible on iPhone even with Silent Switch ON
+    const el = ensureGoldAudioElement();
+    if (el) {
+      try {
+        el.pause();
+        el.muted = false;
+        el.volume = 1.0;
+        const off = (isFinite(el.duration) && el.duration > goldSfxOffsetSec + 0.15) ? goldSfxOffsetSec : 0;
+        el.currentTime = off;
+        const p = el.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => playGoldMoveWebAudioFallback());
+        }
+        return;
+      } catch (_) {}
+    }
+    playGoldMoveWebAudioFallback();
   }
 
   const NOSLEEP_MP4_B64 = "__NOSLEEP_MP4_B64__";
@@ -1036,7 +1122,6 @@
           const rVal = msg.rumble;
           const now = performance.now();
           if (
-            inSong &&
             lastFeedbackRumble < goldRumbleThreshold &&
             rVal >= goldRumbleThreshold &&
             (now - lastGoldSfxT) > 1800
@@ -1167,14 +1252,16 @@
     }
   }
   document.addEventListener("touchstart", onFirstUserGesture, { passive: true });
+  document.addEventListener("touchend", onFirstUserGesture, { passive: true });
   document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
+  document.addEventListener("pointerup", onFirstUserGesture, { passive: true });
   document.addEventListener("click", onFirstUserGesture, { passive: true });
   sensorBanner.addEventListener("click", () => {
     unlockGoldMoveAudio();
     requestWakeLock();
     requestMotionSensors(true);
   });
-  prefetchGoldMoveSfx();
+  ensureGoldAudioElement();
 
   // Pure PS Move Swipe Trackpad (Swipe = Hold-T + Flick; Edge-Hold = Auto-Repeat; Tap = Select)
   let padPointerId = null;
