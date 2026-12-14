@@ -522,6 +522,7 @@ class TestPhoneController(unittest.TestCase):
         from assets import SFX_GOLD_MOVE_PATH, WEBAPP_PHONE_CONTROLLER_HTML_PATH
         from sensor.phone_controller import (
             GOLD_MOVE_RUMBLE_THRESHOLD,
+            GOLD_MOVE_SFX_OFFSET_S,
             PhoneControllerServer,
             load_gold_move_sfx_bytes,
         )
@@ -530,10 +531,19 @@ class TestPhoneController(unittest.TestCase):
         sfx_bytes = load_gold_move_sfx_bytes()
         self.assertIsNotNone(sfx_bytes)
         self.assertGreater(len(sfx_bytes), 1000)
-        self.assertGreaterEqual(GOLD_MOVE_RUMBLE_THRESHOLD, 100)
+        # Empirically calibrated: normal rumble=52 < threshold(100) <= Gold Move rumble=127
+        self.assertGreater(GOLD_MOVE_RUMBLE_THRESHOLD, 52)
+        self.assertLessEqual(GOLD_MOVE_RUMBLE_THRESHOLD, 127)
+        self.assertAlmostEqual(GOLD_MOVE_SFX_OFFSET_S, 2.0, places=2)
 
         html_src = WEBAPP_PHONE_CONTROLLER_HTML_PATH.read_text(encoding="utf-8")
-        for token_name in ("prefetchGoldMoveSfx", "unlockGoldMoveAudio", "playGoldMoveSfx", "goldRumbleThreshold"):
+        for token_name in (
+            "prefetchGoldMoveSfx",
+            "unlockGoldMoveAudio",
+            "playGoldMoveSfx",
+            "goldRumbleThreshold",
+            "goldSfxOffsetSec",
+        ):
             self.assertIn(token_name, html_src)
 
         srv = PhoneControllerServer(port=0)

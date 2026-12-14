@@ -668,7 +668,8 @@
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
-  let goldRumbleThreshold = 180;
+  let goldRumbleThreshold = 100;
+  let goldSfxOffsetSec = 2.0;
   let lastFeedbackRumble = 0;
   let lastGoldSfxT = 0;
   let audioCtx = null;
@@ -829,8 +830,14 @@
       }
       const src = audioCtx.createBufferSource();
       src.buffer = goldSfxBuffer;
-      src.connect(audioCtx.destination);
-      src.start(0);
+      const offset = (goldSfxBuffer.duration > goldSfxOffsetSec + 0.15) ? goldSfxOffsetSec : 0;
+      const gain = audioCtx.createGain();
+      const t0 = audioCtx.currentTime;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(1.0, t0 + 0.008);
+      src.connect(gain);
+      gain.connect(audioCtx.destination);
+      src.start(0, offset);
     } catch (_) {}
   }
 
@@ -1005,6 +1012,9 @@
         }
         if (typeof msg.gold_rumble_threshold === "number" && msg.gold_rumble_threshold > 0) {
           goldRumbleThreshold = Math.max(1, Math.min(255, Math.round(msg.gold_rumble_threshold)));
+        }
+        if (typeof msg.gold_sfx_offset_s === "number" && msg.gold_sfx_offset_s >= 0) {
+          goldSfxOffsetSec = msg.gold_sfx_offset_s;
         }
         if (typeof msg.slot === "number" && msg.slot >= 1 && msg.slot <= 4) {
           playerBadge.textContent = "P" + msg.slot;

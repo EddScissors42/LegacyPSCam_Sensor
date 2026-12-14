@@ -60,7 +60,11 @@ from sensor.tls_manager import SelfSignedTLSManager
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
-GOLD_MOVE_RUMBLE_THRESHOLD: int = 180  # Intense game rumble (0..255) threshold that triggers Gold Move SFX on phone
+# Empirically calibrated from Just Dance PS Move ZCM2 telemetry:
+#   - Normal feedback / star rumble: 52 (~187 ms)
+#   - Gold Move ("YEAH!") rumble:   127 (~466–499 ms)
+GOLD_MOVE_RUMBLE_THRESHOLD: int = 100
+GOLD_MOVE_SFX_OFFSET_S: float = 2.0  # Skip 2.0s pre-warm so "YEAH!" plays immediately on Gold Move rumble
 _GOLD_SFX_MAX_BYTES: int = 512 * 1024  # Cap at 512 KB for instant LAN decode on iOS Safari
 
 
@@ -1734,6 +1738,7 @@ class PhoneControllerServer:
                 "in_song": bool(slot.in_song),
                 "dark_mode": bool(self.dark_mode),
                 "gold_rumble_threshold": int(GOLD_MOVE_RUMBLE_THRESHOLD),
+                "gold_sfx_offset_s": float(GOLD_MOVE_SFX_OFFSET_S),
                 "r": slot._last_feedback_rgb[0],
                 "g": slot._last_feedback_rgb[1],
                 "b": slot._last_feedback_rgb[2],
