@@ -431,7 +431,12 @@ class OnnxDirectMLPoseBackend:
     def _detect_person_bboxes(self, image_rgb: np.ndarray) -> List[Tuple[float, float, float, float]]:
         h, w = image_rgb.shape[:2]
         if self._det_sess is None:
-            # Fallback generous centered person box when YOLOX isn't loaded
+            # Fallback generous person box(es) when YOLOX isn't loaded
+            if self.max_players >= 2:
+                return [
+                    (w * 0.04, h * 0.04, w * 0.54, h * 0.98),
+                    (w * 0.46, h * 0.04, w * 0.96, h * 0.98),
+                ]
             return [(w * 0.12, h * 0.04, w * 0.88, h * 0.98)]
 
         in_w, in_h = 416, 416
@@ -444,7 +449,25 @@ class OnnxDirectMLPoseBackend:
         # YOLOX HumanArt ONNX expects BGR float32 (1, 3, H, W)
         bgr = padded[:, :, ::-1].astype(np.float32)
         blob = np.transpose(bgr, (2, 0, 1))[None, ...]
-        outs = self._det_sess.run(blob)
+        try:
+            outs = self._det_sess.run(blob)
+        except Exception as exc:
+            # OpenCV 5.0 DNN can raise `cv::dnn::gather: indices out of range` on dynamic NMS graphs
+            print(f"[PSCAM-REWORKED] YOLOX detector runtime error (using safe zone fallback): {exc}")
+            if "gather" in str(exc).lower():
+                try:
+                    self._det_sess.close()
+                except Exception:
+                    pass
+                self._det_sess = None
+            if self._tracked_bboxes:
+                return list(self._tracked_bboxes)
+            if self.max_players >= 2:
+                return [
+                    (w * 0.04, h * 0.04, w * 0.54, h * 0.98),
+                    (w * 0.46, h * 0.04, w * 0.96, h * 0.98),
+                ]
+            return [(w * 0.12, h * 0.04, w * 0.88, h * 0.98)]
         if not outs:
             return []
         boxes = decode_yolox_person_boxes(
