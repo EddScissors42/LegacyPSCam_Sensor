@@ -1556,22 +1556,64 @@ private:
         return (j >= 5 && j <= 7) || (j >= 9 && j <= 11) || (j >= 13 && j <= 19) || (j >= 21 && j <= 24);
     }
 
-    // Smooth, monotonic multi-tick bridge keeping TrackingState_Tracked (never snapping backward
-    // on repeat ticks, preserving clean EnergyCursor trajectories & CurrentEnergyFactor in Durango).
+    // Preserves anatomical segment lengths (+/-10% of last observed raw bone) during repeat-tick extrapolation.
+    static void enforceBoneTether25(const SharedJoint rawRef[25], SharedJoint outJ[25], SharedJoint delivered[25]) {
+        static const int kPairs[14][2] = {
+            {4, 5}, {5, 6}, {6, 7}, {7, 21}, {7, 22},
+            {8, 9}, {9, 10}, {10, 11}, {11, 23}, {11, 24},
+            {12, 13}, {13, 14},
+            {16, 17}, {17, 18},
+        };
+        for (int k = 0; k < 14; ++k) {
+            int pa = kPairs[k][0];
+            int ch = kPairs[k][1];
+            float rx = rawRef[ch].x - rawRef[pa].x;
+            float ry = rawRef[ch].y - rawRef[pa].y;
+            float rz = rawRef[ch].z - rawRef[pa].z;
+            float refLen = sqrtf(rx * rx + ry * ry + rz * rz);
+            if (refLen < 0.04f || refLen > 0.70f) continue;
+
+            float cx = outJ[ch].x - outJ[pa].x;
+            float cy = outJ[ch].y - outJ[pa].y;
+            float cz = outJ[ch].z - outJ[pa].z;
+            float curLen = sqrtf(cx * cx + cy * cy + cz * cz);
+            if (curLen < 1e-4f) continue;
+
+            float minLen = refLen * 0.90f;
+            float maxLen = refLen * 1.10f;
+            if (curLen < minLen || curLen > maxLen) {
+                float targetLen = clampf(curLen, minLen, maxLen);
+                float sc = targetLen / curLen;
+                outJ[ch].x = outJ[pa].x + cx * sc;
+                outJ[ch].y = outJ[pa].y + cy * sc;
+                outJ[ch].z = outJ[pa].z + cz * sc;
+                delivered[ch] = outJ[ch];
+            }
+        }
+    }
+
+    // Smooth, monotonic multi-tick bridge keeping TrackingState_Tracked:
+    //   - Anti-spike velocity acceleration limiter + rest deadzone (zero drift when still)
+    //   - Damped 3-tick extrapolation (rep 0..2) with anatomical bone-length tether
+    //   - Soft 1-tick re-convergence blend on overshoot return (eliminates reverse snap on Just Dance energy)
     void resolveCoherentBody25(
         uint32_t seq, uint64_t prodTsMs, uint32_t trackedMask,
         const Body25Slot src[2], Body25Slot dst[2]
     ) {
         bool isNewSeq = (!m_hasPoseSeq || seq != m_lastPoseSeq);
         if (isNewSeq) {
+            bool hadRepeat = (m_repeatTicks > 0);
             float dtS = 1.0f / 30.0f;
             if (m_hasPoseSeq && prodTsMs > m_lastProdTsMs && (prodTsMs - m_lastProdTsMs) <= 250u) {
                 dtS = clampf(static_cast<float>(prodTsMs - m_lastProdTsMs) * 0.001f, 0.012f, 0.100f);
             }
             float invDt = 1.0f / dtS;
+            float maxDvXy = 120.0f * dtS; // Physical accel clamp (~12.2g) prevents 1-frame velocity spikes
+            float maxDvZ  =  55.0f * dtS;
             for (int p = 0; p < 2; ++p) {
                 if (!(trackedMask & (1u << p))) {
                     m_hasLastPose[p] = false;
+                    m_hasLastVel[p] = false;
                     continue;
                 }
                 dst[p] = src[p];
@@ -1583,6 +1625,27 @@ private:
                         float vx = clampf((src[p].joints[j].x - m_lastRaw[p][j].x) * invDt, -maxVxy, maxVxy);
                         float vy = clampf((src[p].joints[j].y - m_lastRaw[p][j].y) * invDt, -maxVxy, maxVxy);
                         float vz = clampf((src[p].joints[j].z - m_lastRaw[p][j].z) * invDt, -maxVz,  maxVz);
+
+                        // Re-convergence soft blend ONLY on the 1st fresh frame after repeat-tick extrapolation
+                        // when overshoot or direction reversal would otherwise cause a reverse energy spike.
+                        if (hadRepeat) {
+                            float ex = src[p].joints[j].x - m_lastDelivered[p][j].x;
+                            float ey = src[p].joints[j].y - m_lastDelivered[p][j].y;
+                            float ez = src[p].joints[j].z - m_lastDelivered[p][j].z;
+                            float errDist = sqrtf(ex * ex + ey * ey + ez * ez);
+                            float dotVel = ex * m_lastVel[p][j].x + ey * m_lastVel[p][j].y + ez * m_lastVel[p][j].z;
+                            if ((dotVel < 0.0f && errDist > 0.015f) || errDist > 0.060f) {
+                                dst[p].joints[j].x = 0.70f * src[p].joints[j].x + 0.30f * m_lastDelivered[p][j].x;
+                                dst[p].joints[j].y = 0.70f * src[p].joints[j].y + 0.30f * m_lastDelivered[p][j].y;
+                                dst[p].joints[j].z = 0.70f * src[p].joints[j].z + 0.30f * m_lastDelivered[p][j].z;
+                            }
+                        }
+
+                        if (m_hasLastVel[p]) {
+                            vx = m_lastVel[p][j].x + clampf(vx - m_lastVel[p][j].x, -maxDvXy, maxDvXy);
+                            vy = m_lastVel[p][j].y + clampf(vy - m_lastVel[p][j].y, -maxDvXy, maxDvXy);
+                            vz = m_lastVel[p][j].z + clampf(vz - m_lastVel[p][j].z, -maxDvZ,  maxDvZ);
+                        }
                         m_lastVel[p][j].x = 0.40f * m_lastVel[p][j].x + 0.60f * vx;
                         m_lastVel[p][j].y = 0.40f * m_lastVel[p][j].y + 0.60f * vy;
                         m_lastVel[p][j].z = 0.40f * m_lastVel[p][j].z + 0.60f * vz;
@@ -1591,6 +1654,9 @@ private:
                     }
                     m_lastRaw[p][j] = src[p].joints[j];
                     m_lastDelivered[p][j] = dst[p].joints[j];
+                }
+                if (m_hasLastPose[p]) {
+                    m_hasLastVel[p] = true;
                 }
                 m_hasLastPose[p] = true;
             }
@@ -1602,6 +1668,8 @@ private:
             int rep = m_repeatTicks;
             m_repeatTicks++;
             constexpr float kStepDt = 0.033333f;
+            constexpr float kRestDeadzoneXy = 0.08f; // m/s: zero drift when dancer is stationary
+            constexpr float kRestDeadzoneZ  = 0.15f; // m/s: strong Z rest clamp
             for (int p = 0; p < 2; ++p) {
                 if (!(trackedMask & (1u << p))) continue;
                 dst[p] = src[p];
@@ -1610,27 +1678,47 @@ private:
                         // Start from last delivered position (NEVER snap backward to stale src[p]!)
                         SharedJoint cur = m_lastDelivered[p][j];
                         cur.conf = src[p].joints[j].conf;
+                        float vx = m_lastVel[p][j].x;
+                        float vy = m_lastVel[p][j].y;
+                        float vz = m_lastVel[p][j].z;
+                        if (sqrtf(vx * vx + vy * vy) < kRestDeadzoneXy) {
+                            vx = 0.0f;
+                            vy = 0.0f;
+                        }
+                        if (fabsf(vz) < kRestDeadzoneZ) {
+                            vz = 0.0f;
+                        }
+                        bool limb = isLimb25(j);
                         if (rep == 0) {
-                            bool limb = isLimb25(j);
-                            float gXy = limb ? 0.65f : 0.40f;
-                            float gZ  = limb ? 0.35f : 0.25f;
-                            float cXy = limb ? 0.085f : 0.020f;
-                            float cZ  = limb ? 0.025f : 0.010f;
-                            cur.x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
-                            cur.y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
-                            cur.z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                            float gXy = limb ? 0.62f : 0.38f;
+                            float gZ  = limb ? 0.32f : 0.22f;
+                            float cXy = limb ? 0.075f : 0.018f;
+                            float cZ  = limb ? 0.022f : 0.008f;
+                            cur.x += clampf(vx * kStepDt * gXy, -cXy, cXy);
+                            cur.y += clampf(vy * kStepDt * gXy, -cXy, cXy);
+                            cur.z += clampf(vz * kStepDt * gZ,  -cZ,  cZ);
                         } else if (rep == 1) {
-                            bool limb = isLimb25(j);
-                            float gXy = limb ? 0.28f : 0.15f;
-                            float gZ  = limb ? 0.15f : 0.10f;
-                            float cXy = limb ? 0.032f : 0.008f;
-                            float cZ  = limb ? 0.010f : 0.005f;
-                            cur.x += clampf(m_lastVel[p][j].x * kStepDt * gXy, -cXy, cXy);
-                            cur.y += clampf(m_lastVel[p][j].y * kStepDt * gXy, -cXy, cXy);
-                            cur.z += clampf(m_lastVel[p][j].z * kStepDt * gZ,  -cZ,  cZ);
+                            float gXy = limb ? 0.26f : 0.14f;
+                            float gZ  = limb ? 0.14f : 0.09f;
+                            float cXy = limb ? 0.030f : 0.008f;
+                            float cZ  = limb ? 0.009f : 0.004f;
+                            cur.x += clampf(vx * kStepDt * gXy, -cXy, cXy);
+                            cur.y += clampf(vy * kStepDt * gXy, -cXy, cXy);
+                            cur.z += clampf(vz * kStepDt * gZ,  -cZ,  cZ);
+                        } else if (rep == 2) {
+                            float gXy = limb ? 0.10f : 0.05f;
+                            float gZ  = limb ? 0.06f : 0.03f;
+                            float cXy = limb ? 0.012f : 0.004f;
+                            float cZ  = limb ? 0.005f : 0.002f;
+                            cur.x += clampf(vx * kStepDt * gXy, -cXy, cXy);
+                            cur.y += clampf(vy * kStepDt * gXy, -cXy, cXy);
+                            cur.z += clampf(vz * kStepDt * gZ,  -cZ,  cZ);
                         }
                         dst[p].joints[j] = cur;
                         m_lastDelivered[p][j] = cur;
+                    }
+                    if (rep <= 2) {
+                        enforceBoneTether25(m_lastRaw[p], dst[p].joints, m_lastDelivered[p]);
                     }
                 }
             }
@@ -1689,6 +1777,7 @@ private:
     uint64_t               m_lastProdTsMs   = 0;
     int                    m_repeatTicks    = 0;
     bool                   m_hasLastPose[2] = {false, false};
+    bool                   m_hasLastVel[2]  = {false, false};
     SharedJoint            m_lastRaw[2][25] = {};
     SharedJoint            m_lastVel[2][25] = {};
     SharedJoint            m_lastDelivered[2][25] = {};
