@@ -458,11 +458,49 @@ class TestPhoneController(unittest.TestCase):
                 self.assertEqual(win.btn_start.text(), "START PHONE CONTROLLER")
                 self.assertEqual(win.stacked_view.currentIndex(), 3)
 
-                # All 4 slots start empty showing "+ Add Player", QR modal dialog hidden until clicked
+                # 0 players connected -> first-connection inline QR card shown (matching Phone Camera),
+                # 4-slot connected card hidden until first phone pairs
                 win._update_phone_ctrl_status()
+                self.assertTrue(hasattr(win, "phone_ctrl_disconnected_box"))
+                self.assertTrue(hasattr(win, "lbl_pctrl_inline_qr"))
+                self.assertFalse(win.phone_ctrl_disconnected_box.isHidden())
+                self.assertTrue(win.phone_ctrl_connected_card.isHidden())
                 self.assertFalse(win.pctrl_slot_add_btns[0].isHidden())
                 self.assertTrue(win.pctrl_slot_filled_boxes[0].isHidden())
                 self.assertTrue(win.pctrl_qr_dialog.isHidden())
+
+                # Simulate Player 1 connecting -> switches to 4-slot UI with "+ Add Player" for P2..P4
+                orig_get_status = win.controller.devices.get_phone_ctrl_status
+                try:
+                    win.controller.devices.get_phone_ctrl_status = lambda: {
+                        "connected_count": 1,
+                        "max_slots": 4,
+                        "slots": [
+                            {
+                                "slot_idx": 0,
+                                "reserved": True,
+                                "connected": True,
+                                "reconnecting": False,
+                                "sensors_active": True,
+                                "in_song": False,
+                                "rgb": (0, 112, 209),
+                                "device_name": "iPhone",
+                                "battery": 88,
+                                "is_charging": False,
+                            },
+                            {"slot_idx": 1, "reserved": False, "connected": False},
+                            {"slot_idx": 2, "reserved": False, "connected": False},
+                            {"slot_idx": 3, "reserved": False, "connected": False},
+                        ],
+                    }
+                    win._update_phone_ctrl_status()
+                    self.assertTrue(win.phone_ctrl_disconnected_box.isHidden())
+                    self.assertFalse(win.phone_ctrl_connected_card.isHidden())
+                    self.assertTrue(win.pctrl_slot_add_btns[0].isHidden())
+                    self.assertFalse(win.pctrl_slot_filled_boxes[0].isHidden())
+                    self.assertFalse(win.pctrl_slot_add_btns[1].isHidden())
+                finally:
+                    win.controller.devices.get_phone_ctrl_status = orig_get_status
 
                 # Clicking "+ Add Player" opens the centered QR modal dialog in front of settings
                 win._open_phone_ctrl_qr_dialog()
@@ -476,6 +514,49 @@ class TestPhoneController(unittest.TestCase):
                     os.environ.pop("APPDATA", None)
                 else:
                     os.environ["APPDATA"] = prev_appdata
+
+    def test_gold_move_sfx_asset_and_authenticated_http_route(self):
+        import ssl
+        import urllib.error
+        import urllib.request
+        from assets import SFX_GOLD_MOVE_PATH, WEBAPP_PHONE_CONTROLLER_HTML_PATH
+        from sensor.phone_controller import (
+            GOLD_MOVE_RUMBLE_THRESHOLD,
+            PhoneControllerServer,
+            load_gold_move_sfx_bytes,
+        )
+
+        self.assertTrue(SFX_GOLD_MOVE_PATH.is_file())
+        sfx_bytes = load_gold_move_sfx_bytes()
+        self.assertIsNotNone(sfx_bytes)
+        self.assertGreater(len(sfx_bytes), 1000)
+        self.assertGreaterEqual(GOLD_MOVE_RUMBLE_THRESHOLD, 100)
+
+        html_src = WEBAPP_PHONE_CONTROLLER_HTML_PATH.read_text(encoding="utf-8")
+        for token_name in ("prefetchGoldMoveSfx", "unlockGoldMoveAudio", "playGoldMoveSfx", "goldRumbleThreshold"):
+            self.assertIn(token_name, html_src)
+
+        srv = PhoneControllerServer(port=0)
+        self.assertTrue(srv.start())
+        try:
+            scheme = "https" if srv._ssl_ctx is not None else "http"
+            ssl_ctx = ssl._create_unverified_context() if scheme == "https" else None
+
+            # Unauthenticated request must return 403
+            url_bad = f"{scheme}://127.0.0.1:{srv.actual_port}/sfx/gold-move.mp3"
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(url_bad, timeout=3.0, context=ssl_ctx)
+            self.assertEqual(ctx_err.exception.code, 403)
+
+            # Authenticated request with pairing token must return 200 + audio/mpeg + exact SFX bytes
+            url_ok = f"{scheme}://127.0.0.1:{srv.actual_port}/sfx/gold-move.mp3?t={srv.session_token}"
+            with urllib.request.urlopen(url_ok, timeout=3.0, context=ssl_ctx) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "audio/mpeg")
+                body = resp.read()
+                self.assertEqual(body, sfx_bytes)
+        finally:
+            srv.stop()
 
 
 if __name__ == "__main__":

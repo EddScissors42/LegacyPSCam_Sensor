@@ -32,6 +32,7 @@ import struct
 import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from sensor.phone_camera import PhoneCameraServer, load_webapp_html
@@ -59,6 +60,33 @@ from sensor.tls_manager import SelfSignedTLSManager
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
+GOLD_MOVE_RUMBLE_THRESHOLD: int = 180  # Intense game rumble (0..255) threshold that triggers Gold Move SFX on phone
+_GOLD_SFX_MAX_BYTES: int = 512 * 1024  # Cap at 512 KB for instant LAN decode on iOS Safari
+
+
+def load_gold_move_sfx_bytes() -> Optional[bytes]:
+    """
+    Loads the short Gold Move ("YEAH!") MP3 SFX bytes for the Phone Controller WebApp.
+    Checks user override in `<AppData>/sfx/gold_move.mp3` first, then bundled `assets/sfx/gold_move.mp3`.
+    """
+    candidates: List[Path] = []
+    try:
+        from sensor.config_manager import get_app_data_dir
+        candidates.append(get_app_data_dir() / "sfx" / "gold_move.mp3")
+    except Exception:
+        pass
+    try:
+        from assets import SFX_GOLD_MOVE_PATH
+        candidates.append(SFX_GOLD_MOVE_PATH)
+    except Exception:
+        pass
+    for p in candidates:
+        try:
+            if p.is_file() and 0 < p.stat().st_size <= _GOLD_SFX_MAX_BYTES:
+                return p.read_bytes()
+        except OSError:
+            continue
+    return None
 _VALID_CONTROLLER_BUTTONS = frozenset(
     ("r1", "r2", "cross", "circle", "triangle", "square", "share", "options", "ps", "select", "start", "l1")
 )
@@ -1509,6 +1537,26 @@ class PhoneControllerServer:
                 self._serve_websocket(conn, addr[0], client_id=client_id, initial_buf=leftover)
                 return
 
+            if path == "/sfx/gold-move.mp3":
+                if not token_valid:
+                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                    return
+                sfx_bytes = load_gold_move_sfx_bytes()
+                if not sfx_bytes:
+                    conn.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                    return
+                hdr = (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: audio/mpeg\r\n"
+                    f"Content-Length: {len(sfx_bytes)}\r\n"
+                    "Cache-Control: private, max-age=3600\r\n"
+                    "Referrer-Policy: no-referrer\r\n"
+                    "X-Content-Type-Options: nosniff\r\n"
+                    "Connection: close\r\n\r\n"
+                )
+                conn.sendall(hdr.encode("ascii") + sfx_bytes)
+                return
+
             if path in ("/", "/index.html"):
                 if not token_valid:
                     html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
@@ -1685,6 +1733,7 @@ class PhoneControllerServer:
                 "session_active": self._psmove_streaming,
                 "in_song": bool(slot.in_song),
                 "dark_mode": bool(self.dark_mode),
+                "gold_rumble_threshold": int(GOLD_MOVE_RUMBLE_THRESHOLD),
                 "r": slot._last_feedback_rgb[0],
                 "g": slot._last_feedback_rgb[1],
                 "b": slot._last_feedback_rgb[2],

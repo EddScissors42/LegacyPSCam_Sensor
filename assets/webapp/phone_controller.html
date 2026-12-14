@@ -668,6 +668,14 @@
   let lastHzT = performance.now();
   let lastSendT = 0;
   let lastVibeT = 0;
+  let goldRumbleThreshold = 180;
+  let lastFeedbackRumble = 0;
+  let lastGoldSfxT = 0;
+  let audioCtx = null;
+  let goldSfxRawBytes = null;
+  let goldSfxBuffer = null;
+  let goldSfxFetching = false;
+  let goldSfxDecoding = false;
 
   // Persistent per-device Client ID so screen locks / brief browser switches reclaim the exact same slot
   let clientId = "";
@@ -735,6 +743,94 @@
   function tapHaptic(ms) {
     try {
       if (navigator.vibrate) navigator.vibrate(ms || 14);
+    } catch (_) {}
+  }
+
+  function decodeGoldMoveSfx() {
+    if (!audioCtx || !goldSfxRawBytes || goldSfxBuffer || goldSfxDecoding) return;
+    goldSfxDecoding = true;
+    try {
+      const copy = goldSfxRawBytes.slice(0);
+      const res = audioCtx.decodeAudioData(
+        copy,
+        (decoded) => {
+          goldSfxBuffer = decoded;
+          goldSfxDecoding = false;
+        },
+        () => {
+          goldSfxDecoding = false;
+        }
+      );
+      if (res && typeof res.then === "function") {
+        res.then((decoded) => {
+          goldSfxBuffer = decoded;
+          goldSfxDecoding = false;
+        }).catch(() => {
+          goldSfxDecoding = false;
+        });
+      }
+    } catch (_) {
+      goldSfxDecoding = false;
+    }
+  }
+
+  function prefetchGoldMoveSfx() {
+    if (goldSfxRawBytes || goldSfxFetching) return;
+    goldSfxFetching = true;
+    try {
+      const sfxUrl = "/sfx/gold-move.mp3" + (window.location.search || "");
+      fetch(sfxUrl, { cache: "force-cache", credentials: "same-origin" })
+        .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+        .then((buf) => {
+          goldSfxFetching = false;
+          if (buf && buf.byteLength > 0) {
+            goldSfxRawBytes = buf;
+            decodeGoldMoveSfx();
+          }
+        })
+        .catch(() => {
+          goldSfxFetching = false;
+        });
+    } catch (_) {
+      goldSfxFetching = false;
+    }
+  }
+
+  function unlockGoldMoveAudio() {
+    try {
+      if (navigator.audioSession && "type" in navigator.audioSession) {
+        navigator.audioSession.type = "playback";
+      }
+    } catch (_) {}
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) {
+        audioCtx = new Ctx();
+      }
+      if (audioCtx.state === "suspended") {
+        const p = audioCtx.resume();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+      if (!goldSfxRawBytes) {
+        prefetchGoldMoveSfx();
+      } else if (!goldSfxBuffer) {
+        decodeGoldMoveSfx();
+      }
+    } catch (_) {}
+  }
+
+  function playGoldMoveSfx() {
+    try {
+      if (!audioCtx || !goldSfxBuffer) return;
+      if (audioCtx.state === "suspended") {
+        const p = audioCtx.resume();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = goldSfxBuffer;
+      src.connect(audioCtx.destination);
+      src.start(0);
     } catch (_) {}
   }
 
@@ -907,12 +1003,18 @@
         if (typeof msg.dark_mode === "boolean") {
           applyTheme(msg.dark_mode);
         }
+        if (typeof msg.gold_rumble_threshold === "number" && msg.gold_rumble_threshold > 0) {
+          goldRumbleThreshold = Math.max(1, Math.min(255, Math.round(msg.gold_rumble_threshold)));
+        }
         if (typeof msg.slot === "number" && msg.slot >= 1 && msg.slot <= 4) {
           playerBadge.textContent = "P" + msg.slot;
           playerBadge.classList.add("visible");
         }
         if (typeof msg.in_song === "boolean") {
           setSongLocked(msg.in_song);
+          if (!msg.in_song) {
+            lastFeedbackRumble = 0;
+          }
         }
         if ((msg.cmd === "feedback" || msg.cmd === "welcome") && typeof msg.r === "number") {
           setPlayerColor(msg.r, msg.g, msg.b);
@@ -920,11 +1022,22 @@
         if (msg.cmd === "feedback" && msg.beat) {
           triggerBeatPulse();
         }
-        if (msg.cmd === "feedback" && msg.rumble >= 45 && navigator.vibrate) {
+        if (msg.cmd === "feedback" && typeof msg.rumble === "number") {
+          const rVal = msg.rumble;
           const now = performance.now();
-          if (now - lastVibeT > 220) {
+          if (
+            inSong &&
+            lastFeedbackRumble < goldRumbleThreshold &&
+            rVal >= goldRumbleThreshold &&
+            (now - lastGoldSfxT) > 1800
+          ) {
+            lastGoldSfxT = now;
+            playGoldMoveSfx();
+          }
+          lastFeedbackRumble = rVal;
+          if (rVal >= 45 && navigator.vibrate && (now - lastVibeT) > 220) {
             lastVibeT = now;
-            navigator.vibrate(Math.min(180, Math.round(msg.rumble * 0.6)));
+            navigator.vibrate(Math.min(180, Math.round(rVal * 0.6)));
           }
         }
       } catch (_) {}
@@ -1035,6 +1148,7 @@
   }
 
   function onFirstUserGesture() {
+    unlockGoldMoveAudio();
     if (!wakeLock || (isIOS && !noSleepActive)) {
       requestWakeLock();
     }
@@ -1046,9 +1160,11 @@
   document.addEventListener("pointerdown", onFirstUserGesture, { passive: true });
   document.addEventListener("click", onFirstUserGesture, { passive: true });
   sensorBanner.addEventListener("click", () => {
+    unlockGoldMoveAudio();
     requestWakeLock();
     requestMotionSensors(true);
   });
+  prefetchGoldMoveSfx();
 
   // Pure PS Move Swipe Trackpad (Swipe = Hold-T + Flick; Edge-Hold = Auto-Repeat; Tap = Select)
   let padPointerId = null;

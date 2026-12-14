@@ -69,68 +69,75 @@ class UIPhoneCtrlHandlersMixin:
         self._update_phone_ctrl_status()
 
     def _populate_phone_ctrl_ip_combo(self):
-        if not hasattr(self, "cb_pctrl_ip"):
+        combos = [getattr(self, name) for name in ("cb_pctrl_ip", "cb_pctrl_inline_ip") if hasattr(self, name)]
+        if not combos:
             return
         try:
             ranked, active_ip = self.controller.devices.list_phone_ctrl_ips()
         except Exception:
             return
-        self.cb_pctrl_ip.blockSignals(True)
-        self.cb_pctrl_ip.clear()
-        sel_idx = 0
-        for idx, item in enumerate(ranked):
-            ip = item.get("ip", "")
-            label = item.get("label") or ip
-            self.cb_pctrl_ip.addItem(label, ip)
-            if ip == active_ip:
-                sel_idx = idx
-        if self.cb_pctrl_ip.count() == 0:
-            self.cb_pctrl_ip.addItem("127.0.0.1 (Local)", "127.0.0.1")
-        self.cb_pctrl_ip.setCurrentIndex(sel_idx)
-        self.cb_pctrl_ip.blockSignals(False)
+        for cb in combos:
+            cb.blockSignals(True)
+            cb.clear()
+            sel_idx = 0
+            for idx, item in enumerate(ranked):
+                ip = item.get("ip", "")
+                label = item.get("label") or ip
+                cb.addItem(label, ip)
+                if ip == active_ip:
+                    sel_idx = idx
+            if cb.count() == 0:
+                cb.addItem("127.0.0.1 (Local)", "127.0.0.1")
+            cb.setCurrentIndex(sel_idx)
+            cb.blockSignals(False)
 
     def _refresh_phone_ctrl_qr(self):
-        if not hasattr(self, "lbl_pctrl_qr"):
+        qr_labels = [getattr(self, name) for name in ("lbl_pctrl_qr", "lbl_pctrl_inline_qr") if hasattr(self, name)]
+        if not qr_labels:
             return
         try:
             pil_qr, url = self.controller.devices.render_phone_ctrl_qr_image(rotate_token=False)
             if pil_qr is not None:
                 pix = pil_to_qpixmap(pil_qr, dpr=2.0)
                 if not pix.isNull():
-                    self.lbl_pctrl_qr.setPixmap(pix)
+                    for lbl in qr_labels:
+                        lbl.setPixmap(pix)
             if url and hasattr(self, "lbl_pctrl_url"):
                 self._set_text_if_changed(self.lbl_pctrl_url, url)
         except Exception:
             pass
 
     def _refresh_phone_ctrl_firewall_button(self):
-        if not hasattr(self, "btn_pctrl_firewall"):
+        fw_btns = [
+            getattr(self, name)
+            for name in ("btn_pctrl_firewall", "btn_pctrl_inline_firewall")
+            if hasattr(self, name)
+        ]
+        if not fw_btns:
             return
         try:
             fw = self.controller.devices.get_phone_ctrl_firewall_status()
             port = fw.get("port", int(self.cfg.get("phone_ctrl_port", 8444)))
             if fw.get("port_rule_allowed"):
-                self._set_text_if_changed(self.btn_pctrl_firewall, "Firewall OK")
-                self._set_style_if_changed(
-                    self.btn_pctrl_firewall,
+                txt = "Firewall OK"
+                css = (
                     f"background-color: {PALETTE['status_ok_bg']}; color: {PALETTE['status_ok']}; "
                     f"border: 1px solid {PALETTE['status_ok_border']}; "
-                    f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;",
+                    f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
-                self.btn_pctrl_firewall.setToolTip(
-                    f"Windows Firewall allows inbound TCP port {port} on Private & Public Wi-Fi. Click to re-apply rule."
-                )
+                tip = f"Windows Firewall allows inbound TCP port {port} on Private & Public Wi-Fi. Click to re-apply rule."
             else:
-                self._set_text_if_changed(self.btn_pctrl_firewall, "Allow Firewall")
-                self._set_style_if_changed(
-                    self.btn_pctrl_firewall,
+                txt = "Allow Firewall"
+                css = (
                     f"background-color: {PALETTE['status_warn_bg']}; color: {PALETTE['status_warn']}; "
                     f"border: 1px solid {PALETTE['status_warn_border']}; "
-                    f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;",
+                    f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
-                self.btn_pctrl_firewall.setToolTip(
-                    f"Windows Firewall rule for TCP port {port} not found. Click to allow Private & Public Wi-Fi."
-                )
+                tip = f"Windows Firewall rule for TCP port {port} not found. Click to allow Private & Public Wi-Fi."
+            for btn in fw_btns:
+                self._set_text_if_changed(btn, txt)
+                self._set_style_if_changed(btn, css)
+                btn.setToolTip(tip)
         except Exception:
             pass
 
@@ -146,22 +153,31 @@ class UIPhoneCtrlHandlersMixin:
         except Exception:
             pass
 
-    def _on_phone_ctrl_ip_changed(self, idx: int):
-        if not hasattr(self, "cb_pctrl_ip") or idx < 0:
+    def _on_phone_ctrl_ip_changed(self, idx: int, source_combo=None):
+        cb = source_combo if source_combo is not None else getattr(self, "cb_pctrl_ip", None)
+        if cb is None or idx < 0:
             return
-        ip = self.cb_pctrl_ip.itemData(idx)
+        ip = cb.itemData(idx)
         if not ip:
             return
         try:
             self.controller.devices.set_phone_ctrl_ip(str(ip))
+            for other_name in ("cb_pctrl_ip", "cb_pctrl_inline_ip"):
+                other = getattr(self, other_name, None)
+                if other is not None and other is not cb and 0 <= idx < other.count():
+                    other.blockSignals(True)
+                    other.setCurrentIndex(idx)
+                    other.blockSignals(False)
             self._refresh_phone_ctrl_qr()
         except Exception:
             pass
 
     def _allow_phone_ctrl_firewall(self):
-        if hasattr(self, "btn_pctrl_firewall"):
-            self.btn_pctrl_firewall.setEnabled(False)
-            self.btn_pctrl_firewall.setText("Allowing...")
+        for name in ("btn_pctrl_firewall", "btn_pctrl_inline_firewall"):
+            if hasattr(self, name):
+                btn = getattr(self, name)
+                btn.setEnabled(False)
+                btn.setText("Allowing...")
 
         def _done(ok: bool, msg: str):
             if getattr(self, "_is_closing", False):
@@ -183,8 +199,9 @@ class UIPhoneCtrlHandlersMixin:
     def _finish_phone_ctrl_firewall(self, ok: bool, msg: str):
         if getattr(self, "_is_closing", False):
             return
-        if hasattr(self, "btn_pctrl_firewall"):
-            self.btn_pctrl_firewall.setEnabled(True)
+        for name in ("btn_pctrl_firewall", "btn_pctrl_inline_firewall"):
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(True)
         self._refresh_phone_ctrl_firewall_button()
         if ok:
             QMessageBox.information(self, "Phone Controller Firewall", msg)
@@ -229,11 +246,24 @@ class UIPhoneCtrlHandlersMixin:
         slots = st.get("slots") or []
         conn_cnt = int(st.get("connected_count", 0))
         max_slots = int(st.get("max_slots", 4))
+        has_any_player = any(
+            bool(s.get("reserved", False)) or bool(s.get("connected", False))
+            for s in slots
+        )
 
-        # Auto-close modal QR dialog as soon as a newly scanned phone connects
+        # Toggle between First-Connection Inline QR Card (0 players) and 4-Slot Add Player UI (>= 1 player)
+        if hasattr(self, "phone_ctrl_disconnected_box"):
+            want_inline = not has_any_player
+            if self.phone_ctrl_disconnected_box.isHidden() == want_inline:
+                self.phone_ctrl_disconnected_box.setVisible(want_inline)
+        if hasattr(self, "phone_ctrl_connected_card"):
+            if self.phone_ctrl_connected_card.isHidden() == has_any_player:
+                self.phone_ctrl_connected_card.setVisible(has_any_player)
+
+        # Auto-close modal QR dialog as soon as a newly scanned phone connects (or when returning to inline QR)
         if hasattr(self, "pctrl_qr_dialog") and self.pctrl_qr_dialog.isVisible():
             base_cnt = getattr(self, "_qr_dialog_base_conn_count", conn_cnt)
-            if conn_cnt > base_cnt:
+            if conn_cnt > base_cnt or not has_any_player:
                 self.pctrl_qr_dialog.close()
 
         if hasattr(self, "lbl_pctrl_count_badge"):
@@ -256,15 +286,15 @@ class UIPhoneCtrlHandlersMixin:
                 lbl_sub = self.pctrl_slot_subs[idx]
 
                 if not reserved:
-                    if not btn_add.isVisible():
+                    if btn_add.isHidden():
                         btn_add.setVisible(True)
-                    if filled_box.isVisible():
+                    if not filled_box.isHidden():
                         filled_box.setVisible(False)
                     continue
 
-                if btn_add.isVisible():
+                if not btn_add.isHidden():
                     btn_add.setVisible(False)
-                if not filled_box.isVisible():
+                if filled_box.isHidden():
                     filled_box.setVisible(True)
 
                 r, g, b = sst.get("rgb", (0, 112, 209))
