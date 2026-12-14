@@ -625,6 +625,26 @@ def generate_status_icons_pil(size=(38, 38), scale: int = 4, dark_mode: bool = F
     return pil_err, pil_ok, pil_warn
 
 
+def generate_phone_ctrl_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
+    """
+    Renders supersampled PIL.Image RGBA icons for the 'Phone Controller' sidebar navigation card
+    using assets/icons/device_phone_controller.svg (mobile-hand.svg).
+    """
+    base_dir = Path(__file__).resolve().parent
+    ctrl_svg_candidates = [
+        base_dir.parent / "assets" / "icons" / "device_phone_controller.svg",
+        base_dir / "assets" / "icons" / "device_phone_controller.svg",
+    ]
+    ctrl_svg_path = next((p for p in ctrl_svg_candidates if p.exists()), None)
+    inact_hex = "#7CB3FF" if dark_mode else "#00439C"
+
+    act = render_svg_icon_pil(ctrl_svg_path, size=target_box, color_hex="#FFFFFF", scale=scale) if ctrl_svg_path else None
+    inact = render_svg_icon_pil(ctrl_svg_path, size=target_box, color_hex=inact_hex, scale=scale) if ctrl_svg_path else None
+    if act is not None and inact is not None:
+        return act, inact
+    return generate_phone_cam_icons_pil(target_box=target_box, scale=scale, dark_mode=dark_mode)
+
+
 def generate_phone_cam_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the 'Phone Camera' sidebar navigation card.

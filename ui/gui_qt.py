@@ -67,6 +67,7 @@ from ui.icons import (
     generate_icons_pil,
     generate_ds4_icons_pil,
     generate_phone_cam_icons_pil,
+    generate_phone_ctrl_icons_pil,
     generate_tab_icons_pil,
     generate_controller_tab_icon_pil,
     generate_mode_icons_pil,
@@ -249,6 +250,7 @@ class LegacySensorQtGUI(
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
     pscam_reworked_status_signal = Signal(str, str)
+    pscam_reworked_model_signal = Signal(str, str, int, str)
     ps4_driver_progress_signal = Signal(int, str)
     manual_update_check_signal = Signal(object)
 
@@ -344,6 +346,7 @@ class LegacySensorQtGUI(
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
         self.pscam_reworked_status_signal.connect(self._on_pscam_reworked_status_ready)
+        self.pscam_reworked_model_signal.connect(self._on_pscam_reworked_model_state)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
@@ -462,6 +465,15 @@ class LegacySensorQtGUI(
         except Exception as e:
             print(f"[WARN] Failed to load Phone Camera icons: {e}")
             self.pix_phone_act = self.pix_phone_inact = QPixmap()
+
+        try:
+            p_pc_act, p_pc_inact = generate_phone_ctrl_icons_pil(target_box=(38, 26), scale=4, dark_mode=dark)
+            self.pix_phone_ctrl_act = pil_to_qpixmap(p_pc_act, dpr=4.0)
+            self.pix_phone_ctrl_inact = pil_to_qpixmap(p_pc_inact, dpr=4.0)
+        except Exception as e:
+            print(f"[WARN] Failed to load Phone Controller icons: {e}")
+            self.pix_phone_ctrl_act = self.pix_phone_act
+            self.pix_phone_ctrl_inact = self.pix_phone_inact
 
         try:
             p_gear_act, p_gear_inact, p_slid_act, p_slid_inact, p_slid_dis, p_lab_act, p_lab_inact = generate_tab_icons_pil(size=(18, 18), scale=4, dark_mode=dark)
@@ -619,6 +631,7 @@ class LegacySensorQtGUI(
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
             on_pscam_reworked_toggled=self._on_pscam_reworked_toggled,
+            on_remove_pscam_reworked_models=self._on_remove_pscam_reworked_models,
             on_back=self._close_experimental_page,
         )
         self.root_stack.addWidget(self.experimental_page)
@@ -701,7 +714,7 @@ class LegacySensorQtGUI(
 
         controller_nav_specs = [
             ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
-            ("card_phone_ctrl", "Phone Controller", "iPhone or Android (1P–4P)", self.pix_phone_act, self.pix_phone_inact, "phone_ctrl"),
+            ("card_phone_ctrl", "Phone Controller", "iPhone or Android (1P–4P)", self.pix_phone_ctrl_act, self.pix_phone_ctrl_inact, "phone_ctrl"),
         ]
         for attr, title, sub, pix_a, pix_i, mode_key in controller_nav_specs:
             card = DeviceNavCard(title, sub, self.font_heading, self.font_body, self.sidebar_frame)
@@ -857,38 +870,124 @@ class LegacySensorQtGUI(
             self.experimental_page.set_gpu_status(tone, text)
 
     def _on_pscam_reworked_toggled(self, enabled: bool) -> None:
-        """Persists Experimental PlayStation Camera — Reworked toggle and probes GPU engine off-thread."""
+        """Persists PlayStation Camera — Reworked toggle and starts ONNX model download immediately when enabled."""
         val = bool(enabled)
         self.cfg["pscam_reworked_enabled"] = val
         self._save_settings()
-        self._refresh_pscam_reworked_status_async()
+        self._refresh_pscam_reworked_status_async(start_download_if_missing=val)
 
-    def _refresh_pscam_reworked_status_async(self) -> None:
-        """Probes DirectML / OpenCL FP16 GPU backend and local ONNX cache off the Qt main thread."""
+    def _on_remove_pscam_reworked_models(self) -> None:
+        """Removes downloaded PlayStation Camera — Reworked ONNX models from %APPDATA% off the UI thread."""
         import threading
-        enabled = bool(self.cfg.get("pscam_reworked_enabled", False))
+        if getattr(self, "_is_downloading_reworked_models", False):
+            return
+        self.cfg["pscam_reworked_enabled"] = False
+        self._save_settings()
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_pscam_reworked_checked(False)
 
         def _worker():
             try:
-                from pose_backends.onnx_dml.runtime import probe_directml_environment
-                info = probe_directml_environment()
-                cache_note = "Models ready" if info.models_cached else "Downloads ~47 MB on first PS4 session"
-                if not enabled:
-                    tone = "neutral"
-                    text = f"Disabled • Detected: {info.provider_label}"
-                elif info.ready_for_gpu:
-                    tone = "ok"
-                    text = f"Active for PS4 Camera • {info.provider_label} • {cache_note}"
-                else:
-                    tone = "warn"
-                    text = f"No DirectML/OpenCL GPU found • Falls back to MediaPipe ({cache_note})"
+                from pose_backends.onnx_dml.model_manager import PSCamReworkedModelManager
+                PSCamReworkedModelManager.remove_cached_models()
             except Exception as exc:
-                tone, text = "warn", f"Probe error: {exc}"
+                print(f"[PSCAM-REWORKED] Failed to remove models: {exc}")
+            self._refresh_pscam_reworked_status_async(start_download_if_missing=False)
+
+        threading.Thread(target=_worker, daemon=True, name="PSCamReworkedRemove").start()
+
+    def _refresh_pscam_reworked_status_async(self, *, start_download_if_missing: bool = False) -> None:
+        """Probes DirectML / OpenCL FP16 GPU backend and optionally downloads ONNX models with live progress."""
+        import threading
+        enabled = bool(self.cfg.get("pscam_reworked_enabled", False))
+
+        def _emit_status(tone: str, text: str) -> None:
             if not getattr(self, "_is_closing", False):
                 try:
                     self.pscam_reworked_status_signal.emit(tone, text)
                 except RuntimeError:
                     pass
+
+        def _emit_model(state: str, text: str, pct: int = 0, step: str = "") -> None:
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.pscam_reworked_model_signal.emit(state, text, int(pct), str(step))
+                except RuntimeError:
+                    pass
+
+        def _worker():
+            try:
+                from pose_backends.onnx_dml.runtime import probe_directml_environment
+                from pose_backends.onnx_dml.model_manager import PSCamReworkedModelManager
+
+                info = probe_directml_environment()
+                if not enabled:
+                    _emit_status("neutral", f"Disabled • Detected: {info.provider_label}")
+                elif info.ready_for_gpu:
+                    _emit_status("ok", f"Active for PS4 Camera • {info.provider_label}")
+                else:
+                    _emit_status("warn", "No DirectML/OpenCL GPU found • Falls back to MediaPipe")
+
+                if info.models_cached:
+                    mb = PSCamReworkedModelManager.get_cached_size_mb()
+                    _emit_model(
+                        "installed",
+                        f"GPU pose models installed ({mb:.1f} MB) — ready for PlayStation 4 Camera.",
+                    )
+                    return
+
+                if start_download_if_missing and enabled:
+                    if getattr(self, "_is_downloading_reworked_models", False):
+                        return
+                    self._is_downloading_reworked_models = True
+                    try:
+                        _emit_model(
+                            "downloading",
+                            "Downloading PlayStation Camera — Reworked models (~47 MB)...",
+                            2,
+                            "Preparing download...",
+                        )
+                        model_weights = {"rtmpose_halpe26": (0, 60, "RTMPose-m Halpe-26"), "yolox_tiny": (60, 100, "YOLOX-tiny")}
+
+                        def _on_prog(m_key: str, dl_bytes: int, total_bytes: int):
+                            lo, hi, label = model_weights.get(m_key, (0, 100, m_key))
+                            frac = (float(dl_bytes) / float(total_bytes)) if total_bytes > 0 else 0.5
+                            pct = int(lo + max(0.0, min(1.0, frac)) * (hi - lo))
+                            dl_mb = dl_bytes / (1024.0 * 1024.0)
+                            tot_str = f" / {total_bytes / (1024.0 * 1024.0):.1f} MB" if total_bytes > 0 else ""
+                            _emit_model(
+                                "downloading",
+                                "Downloading PlayStation Camera — Reworked models...",
+                                pct,
+                                f"{label} — {dl_mb:.1f} MB{tot_str}",
+                            )
+
+                        pose_p, det_p = PSCamReworkedModelManager.ensure_all_models(
+                            allow_download=True,
+                            progress_cb=_on_prog,
+                        )
+                        if pose_p is not None and det_p is not None:
+                            mb = PSCamReworkedModelManager.get_cached_size_mb()
+                            _emit_model(
+                                "installed",
+                                f"GPU pose models installed ({mb:.1f} MB) — ready for PlayStation 4 Camera.",
+                                100,
+                                "Done",
+                            )
+                        else:
+                            _emit_model(
+                                "error",
+                                "Download failed — check your internet connection and toggle again to retry.",
+                            )
+                    finally:
+                        self._is_downloading_reworked_models = False
+                else:
+                    _emit_model(
+                        "not_downloaded",
+                        "Enabling this option automatically downloads the GPU pose models (~47 MB).",
+                    )
+            except Exception as exc:
+                _emit_status("warn", f"Probe error: {exc}")
 
         threading.Thread(target=_worker, daemon=True, name="PSCamReworkedProbe").start()
 
@@ -896,6 +995,11 @@ class LegacySensorQtGUI(
     def _on_pscam_reworked_status_ready(self, tone: str, text: str) -> None:
         if hasattr(self, "experimental_page"):
             self.experimental_page.set_pscam_reworked_status(tone, text)
+
+    @Slot(str, str, int, str)
+    def _on_pscam_reworked_model_state(self, state: str, text: str, pct: int, step: str) -> None:
+        if hasattr(self, "experimental_page"):
+            self.experimental_page.set_pscam_reworked_model_state(state, text, pct, step)
 
     def _apply_theme(self, dark_mode: bool) -> None:
         """Refreshes palette, QSS, icons, title bar, and all child views for Light/Dark Mode."""
@@ -940,7 +1044,11 @@ class LegacySensorQtGUI(
             ("card_webcam", self.pix_web_act, self.pix_web_inact),
             ("card_ds4", self.pix_ds4_act, self.pix_ds4_inact),
             ("card_phone_cam", self.pix_phone_act, self.pix_phone_inact),
-            ("card_phone_ctrl", self.pix_phone_act, self.pix_phone_inact),
+            (
+                "card_phone_ctrl",
+                getattr(self, "pix_phone_ctrl_act", self.pix_phone_act),
+                getattr(self, "pix_phone_ctrl_inact", self.pix_phone_inact),
+            ),
         ):
             card = getattr(self, card_attr, None)
             if card is not None:

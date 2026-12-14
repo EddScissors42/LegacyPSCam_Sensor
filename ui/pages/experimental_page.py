@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -38,6 +39,7 @@ class ExperimentalPage(QWidget):
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
         on_pscam_reworked_toggled: Optional[Callable[[bool], None]] = None,
+        on_remove_pscam_reworked_models: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
     ):
         super().__init__(parent)
@@ -47,9 +49,11 @@ class ExperimentalPage(QWidget):
         self._on_dark_mode_toggled = on_dark_mode_toggled
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
         self._on_pscam_reworked_toggled = on_pscam_reworked_toggled
+        self._on_remove_pscam_reworked_models = on_remove_pscam_reworked_models
         self._on_back = on_back
         self._gpu_status_tone: str = "neutral"
         self._pscam_reworked_status_tone: str = "neutral"
+        self._pscam_reworked_model_state: str = "not_downloaded"
         self._exp_theme_widgets = []
 
         self.setObjectName("experimentalPage")
@@ -229,11 +233,68 @@ class ExperimentalPage(QWidget):
         perf_layout.addWidget(row_pscam_reworked)
 
         reworked_status_wrap = QWidget(self.perf_card)
-        reworked_status_lay = QHBoxLayout(reworked_status_wrap)
+        reworked_status_lay = QVBoxLayout(reworked_status_wrap)
         reworked_status_lay.setContentsMargins(16, 2, 16, 0)
+        reworked_status_lay.setSpacing(8)
+
         self.lbl_pscam_reworked_status = QLabel("Checking GPU backend...", reworked_status_wrap)
         self.lbl_pscam_reworked_status.setWordWrap(True)
-        reworked_status_lay.addWidget(self.lbl_pscam_reworked_status, stretch=1)
+        reworked_status_lay.addWidget(self.lbl_pscam_reworked_status)
+
+        # Model Download Notice, Progress Bar & Remove Control (below GPU status pill)
+        self.pscam_reworked_model_box = QFrame(reworked_status_wrap)
+        self.pscam_reworked_model_box.setObjectName("pscamReworkedModelBox")
+        mdl_lay = QVBoxLayout(self.pscam_reworked_model_box)
+        mdl_lay.setContentsMargins(12, 9, 12, 9)
+        mdl_lay.setSpacing(7)
+
+        mdl_top_row = QHBoxLayout()
+        mdl_top_row.setContentsMargins(0, 0, 0, 0)
+        mdl_top_row.setSpacing(10)
+
+        self.lbl_pscam_reworked_model_info = QLabel(
+            "Activating this option automatically downloads the GPU pose models (~47 MB).",
+            self.pscam_reworked_model_box,
+        )
+        self.lbl_pscam_reworked_model_info.setWordWrap(True)
+        mdl_top_row.addWidget(self.lbl_pscam_reworked_model_info, stretch=1)
+
+        self.btn_remove_pscam_reworked_model = QPushButton("Remove", self.pscam_reworked_model_box)
+        self.btn_remove_pscam_reworked_model.setProperty("class", "btn_secondary")
+        self.btn_remove_pscam_reworked_model.setFixedHeight(28)
+        self.btn_remove_pscam_reworked_model.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_remove_pscam_reworked_model.setToolTip("Delete downloaded PlayStation Camera — Reworked ONNX models")
+        self.btn_remove_pscam_reworked_model.clicked.connect(self._handle_remove_pscam_reworked_models)
+        self.btn_remove_pscam_reworked_model.setVisible(False)
+        mdl_top_row.addWidget(self.btn_remove_pscam_reworked_model, alignment=Qt.AlignmentFlag.AlignVCenter)
+        mdl_lay.addLayout(mdl_top_row)
+
+        self.pscam_reworked_progress_wrap = QWidget(self.pscam_reworked_model_box)
+        prog_lay = QVBoxLayout(self.pscam_reworked_progress_wrap)
+        prog_lay.setContentsMargins(0, 0, 0, 0)
+        prog_lay.setSpacing(4)
+
+        self.pscam_reworked_progress_bar = QProgressBar(self.pscam_reworked_progress_wrap)
+        self.pscam_reworked_progress_bar.setRange(0, 100)
+        self.pscam_reworked_progress_bar.setValue(0)
+        self.pscam_reworked_progress_bar.setTextVisible(False)
+        self.pscam_reworked_progress_bar.setFixedHeight(6)
+        prog_lay.addWidget(self.pscam_reworked_progress_bar)
+
+        prog_meta = QHBoxLayout()
+        prog_meta.setContentsMargins(0, 0, 0, 0)
+        prog_meta.setSpacing(8)
+        self.lbl_pscam_reworked_dl_step = QLabel("Downloading models...", self.pscam_reworked_progress_wrap)
+        self.lbl_pscam_reworked_dl_pct = QLabel("0%", self.pscam_reworked_progress_wrap)
+        self.lbl_pscam_reworked_dl_pct.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        prog_meta.addWidget(self.lbl_pscam_reworked_dl_step, stretch=1)
+        prog_meta.addWidget(self.lbl_pscam_reworked_dl_pct)
+        prog_lay.addLayout(prog_meta)
+
+        self.pscam_reworked_progress_wrap.setVisible(False)
+        mdl_lay.addWidget(self.pscam_reworked_progress_wrap)
+
+        reworked_status_lay.addWidget(self.pscam_reworked_model_box)
         perf_layout.addWidget(reworked_status_wrap)
 
         col.addWidget(self.perf_card)
@@ -271,6 +332,10 @@ class ExperimentalPage(QWidget):
         if self._on_pscam_reworked_toggled is not None:
             self._on_pscam_reworked_toggled(bool(checked))
 
+    def _handle_remove_pscam_reworked_models(self) -> None:
+        if self._on_remove_pscam_reworked_models is not None:
+            self._on_remove_pscam_reworked_models()
+
     def set_dark_mode_checked(self, checked: bool) -> None:
         """Synchronizes toggle state without re-emitting toggle callback."""
         prev = self.chk_dark_mode.blockSignals(True)
@@ -300,6 +365,72 @@ class ExperimentalPage(QWidget):
         self._pscam_reworked_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
         self.lbl_pscam_reworked_status.setText(str(text))
         self._style_status_pill(self.lbl_pscam_reworked_status, self._pscam_reworked_status_tone)
+
+    def set_pscam_reworked_model_state(
+        self,
+        state: str,
+        text: str,
+        progress_pct: int = 0,
+        step_text: str = "",
+    ) -> None:
+        """
+        Updates the model download notice, progress bar, and Remove button:
+          - 'not_downloaded': shows notice only
+          - 'downloading': shows progress bar + step text + %
+          - 'installed': shows installed size + 'Remove' button
+          - 'error': shows warning notice
+        """
+        self._pscam_reworked_model_state = str(state or "not_downloaded")
+        self.lbl_pscam_reworked_model_info.setText(str(text))
+        is_dl = self._pscam_reworked_model_state == "downloading"
+        is_installed = self._pscam_reworked_model_state == "installed"
+        self.pscam_reworked_progress_wrap.setVisible(is_dl)
+        self.btn_remove_pscam_reworked_model.setVisible(is_installed)
+        if is_dl:
+            pct = max(0, min(100, int(progress_pct)))
+            self.pscam_reworked_progress_bar.setValue(pct)
+            self.lbl_pscam_reworked_dl_pct.setText(f"{pct}%")
+            if step_text:
+                self.lbl_pscam_reworked_dl_step.setText(str(step_text))
+        self._style_reworked_model_box()
+
+    def _style_reworked_model_box(self) -> None:
+        if not hasattr(self, "pscam_reworked_model_box"):
+            return
+        state = getattr(self, "_pscam_reworked_model_state", "not_downloaded")
+        if state == "error":
+            bg, bdr, fg = PALETTE["status_warn_bg"], PALETTE["status_warn_border"], PALETTE["status_warn"]
+        else:
+            bg, bdr, fg = PALETTE["bg_card_subtle"], PALETTE["border_subtle"], PALETTE["text_muted"]
+        self.pscam_reworked_model_box.setStyleSheet(f"""
+            QFrame#pscamReworkedModelBox {{
+                background-color: {bg};
+                border: 1px solid {bdr};
+                border-radius: 9px;
+            }}
+        """)
+        self.lbl_pscam_reworked_model_info.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {fg}; background: transparent; border: none;"
+        )
+        pct = self.pscam_reworked_progress_bar.value() if hasattr(self, "pscam_reworked_progress_bar") else 0
+        bar_col = PALETTE["status_ok"] if pct >= 100 else PALETTE["ps_blue"]
+        self.pscam_reworked_progress_bar.setStyleSheet(f"""
+            QProgressBar {{
+                background-color: {PALETTE["border_subtle"]};
+                border: none;
+                border-radius: 3px;
+            }}
+            QProgressBar::chunk {{
+                background-color: {bar_col};
+                border-radius: 3px;
+            }}
+        """)
+        self.lbl_pscam_reworked_dl_step.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+        self.lbl_pscam_reworked_dl_pct.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 10.5px; font-weight: 700; color: {bar_col}; background: transparent; border: none;"
+        )
 
     def _style_status_pill(self, label: QLabel, tone: str) -> None:
         if tone == "ok":
@@ -369,6 +500,7 @@ class ExperimentalPage(QWidget):
         if hasattr(self, "perf_reworked_divider"):
             self.perf_reworked_divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
         self._style_gpu_status_pill()
+        self._style_reworked_model_box()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"

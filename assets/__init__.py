@@ -38,6 +38,7 @@ ICON_DUALSHOCK4_PATH = ICONS_DIR / "device_dualshock4.png"
 ICON_DS4_GRIP_GUIDE_PATH = ICONS_DIR / "guide_ds4_grip.png"
 ICON_CONTROLLER_PATH = ICONS_DIR / "tab_controller.svg"
 ICON_PHONE_PATH = ICONS_DIR / "device_phone.svg"
+ICON_PHONE_CONTROLLER_PATH = ICONS_DIR / "device_phone_controller.svg"
 ICON_RELOAD_PATH = ICONS_DIR / "ui_reload.svg"
 ICON_INFO_PATH = ICONS_DIR / "ui_information.png"
 ICON_USB_PATH = ICONS_DIR / "usb.png"
@@ -74,6 +75,7 @@ __all__ = [
     "ICON_DS4_GRIP_GUIDE_PATH",
     "ICON_CONTROLLER_PATH",
     "ICON_PHONE_PATH",
+    "ICON_PHONE_CONTROLLER_PATH",
     "ICON_RELOAD_PATH",
     "ICON_INFO_PATH",
     "ICON_USB_PATH",

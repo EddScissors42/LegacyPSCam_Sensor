@@ -83,6 +83,40 @@ class PSCamReworkedModelManager:
             for k in ("rtmpose_halpe26", "yolox_tiny")
         )
 
+    @classmethod
+    def get_cached_size_mb(cls, cache_dir: Optional[Path] = None) -> float:
+        total = 0
+        for k in ("rtmpose_halpe26", "yolox_tiny"):
+            p = cls.get_model_path(k, cache_dir=cache_dir)
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    pass
+        return total / (1024.0 * 1024.0)
+
+    @classmethod
+    def remove_cached_models(cls, cache_dir: Optional[Path] = None) -> int:
+        """Deletes all cached PlayStation Camera — Reworked ONNX models and partial files."""
+        removed = 0
+        with cls._LOCK:
+            base = Path(cache_dir) if cache_dir is not None else cls.get_cache_dir()
+            for k in ("rtmpose_halpe26", "yolox_tiny"):
+                p = cls.get_model_path(k, cache_dir=base)
+                for cand in (p, p.with_suffix(".dl.part"), p.with_suffix(".onnx.part")):
+                    if cand.is_file():
+                        try:
+                            cand.unlink()
+                            removed += 1
+                        except OSError:
+                            pass
+            try:
+                if base.is_dir() and not any(base.iterdir()):
+                    base.rmdir()
+            except OSError:
+                pass
+        return removed
+
     @staticmethod
     def _extract_onnx_from_zip(zip_path: Path, dest_part: Path) -> bool:
         """Extracts the primary `.onnx` entry from an OpenMMLab SDK archive with Zip-Slip guards."""

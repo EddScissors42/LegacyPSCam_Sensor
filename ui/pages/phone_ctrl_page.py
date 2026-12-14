@@ -53,11 +53,30 @@ class UIPhoneCtrlPageMixin:
         self._pctrl_theme_widgets.append(hdr_pc)
         pc_layout.addWidget(hdr_pc)
 
-        # Body area: 4 Player Slots Grid + Safety Note
+        # Body area: Safety Note ABOVE 4 Player Slots Grid
         slots_body = QWidget(self.phone_ctrl_connected_card)
         slots_body_lay = QVBoxLayout(slots_body)
         slots_body_lay.setContentsMargins(16, 14, 16, 12)
         slots_body_lay.setSpacing(12)
+
+        # Compact Safety Caution Banner (positioned above player slots)
+        self.pctrl_warn_box = QFrame(slots_body)
+        warn_layout = QHBoxLayout(self.pctrl_warn_box)
+        warn_layout.setContentsMargins(12, 8, 12, 8)
+        warn_layout.setSpacing(9)
+
+        self.lbl_pctrl_warn_icon = QLabel("!", self.pctrl_warn_box)
+        self.lbl_pctrl_warn_icon.setFixedSize(18, 18)
+        self.lbl_pctrl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.lbl_pctrl_warn_text = QLabel(
+            "Hold your phone firmly in your right hand and keep clear space around you.",
+            self.pctrl_warn_box,
+        )
+        self.lbl_pctrl_warn_text.setWordWrap(True)
+        warn_layout.addWidget(self.lbl_pctrl_warn_text, stretch=1)
+        slots_body_lay.addWidget(self.pctrl_warn_box)
 
         # 4 Player Slots Grid (2x2)
         slots_grid = QGridLayout()
@@ -130,25 +149,6 @@ class UIPhoneCtrlPageMixin:
             self.pctrl_slot_remove_btns.append(btn_rem)
 
         slots_body_lay.addLayout(slots_grid)
-
-        # Compact Safety Caution Banner
-        self.pctrl_warn_box = QFrame(slots_body)
-        warn_layout = QHBoxLayout(self.pctrl_warn_box)
-        warn_layout.setContentsMargins(12, 8, 12, 8)
-        warn_layout.setSpacing(9)
-
-        self.lbl_pctrl_warn_icon = QLabel("!", self.pctrl_warn_box)
-        self.lbl_pctrl_warn_icon.setFixedSize(18, 18)
-        self.lbl_pctrl_warn_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        warn_layout.addWidget(self.lbl_pctrl_warn_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-
-        self.lbl_pctrl_warn_text = QLabel(
-            "Hold your phone firmly in your right hand and keep clear space around you.",
-            self.pctrl_warn_box,
-        )
-        self.lbl_pctrl_warn_text.setWordWrap(True)
-        warn_layout.addWidget(self.lbl_pctrl_warn_text, stretch=1)
-        slots_body_lay.addWidget(self.pctrl_warn_box)
 
         pc_layout.addWidget(slots_body)
 

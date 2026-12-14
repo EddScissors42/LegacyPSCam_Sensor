@@ -188,19 +188,36 @@ class TestPSCamReworked(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         _ = app
         toggled_events = []
+        removed_events = []
         page = ExperimentalPage(
             pscam_reworked_enabled=False,
             on_pscam_reworked_toggled=lambda v: toggled_events.append(v),
+            on_remove_pscam_reworked_models=lambda: removed_events.append(True),
         )
         self.assertTrue(hasattr(page, "chk_pscam_reworked"))
         self.assertTrue(hasattr(page, "lbl_pscam_reworked_status"))
+        self.assertTrue(hasattr(page, "pscam_reworked_progress_bar"))
+        self.assertTrue(hasattr(page, "btn_remove_pscam_reworked_model"))
         self.assertFalse(page.chk_pscam_reworked.isChecked())
+        self.assertTrue(page.btn_remove_pscam_reworked_model.isHidden())
 
         page.chk_pscam_reworked.setChecked(True)
         self.assertEqual(toggled_events, [True])
 
         page.set_pscam_reworked_status("ok", "Active for PS4 Camera • DirectML GPU")
         self.assertIn("DirectML GPU", page.lbl_pscam_reworked_status.text())
+
+        page.set_pscam_reworked_model_state("downloading", "Downloading...", 45, "RTMPose-m — 12.0 MB")
+        self.assertFalse(page.pscam_reworked_progress_wrap.isHidden())
+        self.assertTrue(page.btn_remove_pscam_reworked_model.isHidden())
+        self.assertEqual(page.pscam_reworked_progress_bar.value(), 45)
+
+        page.set_pscam_reworked_model_state("installed", "Models installed (47.0 MB)")
+        self.assertTrue(page.pscam_reworked_progress_wrap.isHidden())
+        self.assertFalse(page.btn_remove_pscam_reworked_model.isHidden())
+        page.btn_remove_pscam_reworked_model.click()
+        self.assertEqual(removed_events, [True])
+
         page.set_pscam_reworked_checked(False)
         self.assertFalse(page.chk_pscam_reworked.isChecked())
         page.close()
