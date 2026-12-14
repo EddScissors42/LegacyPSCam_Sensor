@@ -82,7 +82,7 @@ Toda lógica de hardware (câmeras, DirectShow, WinUSB), rede (servidores HTTPS/
 - **Isolamento do Skalitz Tracking Engine (`tests/test_skalitz_isolation.py`):** O pacote `skalitz/` não pode importar `mediapipe`, `PySide6`, `ui`, `sensor` ou `ctypes.windll`. Todo acesso ao MediaPipe fica confinado em `pose_backends/mediapipe/`.
 - **Logging Estruturado com Throttling:** Em loops de alta frequência (30/60 FPS, captura de câmera, decodificação JPEG/FrameBus e sessões WebSocket), evite `except Exception: pass` silencioso; utilize `get_session_logger().log_throttled(key, level, category, message)` para registrar falhas em `session.log` sem inundar o disco.
 - **Limites de Versão no `requirements.txt`:** Todas as dependências externas possuem limites inferiores e superiores (`>=X.Y.Z,<MAJOR`) para prevenir quebras por atualizações major incompatíveis.
-- **Blindagem Anti-Falso-Positivo (Emulador Kinect & PyInstaller):** O patch da IAT em `sensor/kinect_emulator.py` deve usar exclusivamente `PAGE_READWRITE` (`0x04`) e permissões mínimas `PROCESS_INJECT_ACCESS` (nunca `PAGE_EXECUTE_READWRITE` ou `PROCESS_ALL_ACCESS`), e o `legacy_pscam_sensor.spec` deve embutir metadados PE oficiais via `VSVersionInfo`.
+- **Blindagem Anti-Falso-Positivo (Emulador Kinect & PyInstaller):** O patch da IAT em `sensor/kinect_emulator.py` deve usar exclusivamente `PAGE_READWRITE` (`0x04`) e permissões mínimas `PROCESS_INJECT_ACCESS` (nunca `PAGE_EXECUTE_READWRITE` ou `PROCESS_ALL_ACCESS`), e o `packaging/legacy_pscam_sensor.spec` deve embutir metadados PE oficiais via `VSVersionInfo`.
 
 ---
 
@@ -172,7 +172,7 @@ O projeto conta com dois workflows dedicados no GitHub Actions:
 
 1. **CI Contínuo ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
    - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando análise estática (`ruff check` configurado em `pyproject.toml`), validação de bytecode (`compileall`), compilação e verificação de exports C++ (`python tools/build_dlls.py --check`), `python -u test_suite.py` (incluindo todos os módulos em `tests/`) e smoke test CLI (`--version` / `--help`).
-2. **Build & Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`legacy_pscam_sensor.spec`](../legacy_pscam_sensor.spec)):**
+2. **Build & Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`packaging/legacy_pscam_sensor.spec`](../packaging/legacy_pscam_sensor.spec)):**
    - Valida automaticamente que a tag git coincide com `__version__` em `version.py` e lê `STAGE` dinamicamente (publicando `prerelease: true` quando `STAGE != 'Stable'`).
    - Utiliza `pyinstaller==6.22.3` fixado para builds reprodutíveis, executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll`, `LegacyMove_x64.dll` e modelos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
 

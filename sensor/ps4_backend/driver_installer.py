@@ -123,22 +123,26 @@ class PS4DriverInstaller:
     @staticmethod
     def get_inf_path() -> Path:
         """
-        Locates `driver/legacy_pscam_device.inf` in either frozen executable or source tree.
+        Locates `assets/driver/legacy_pscam_device.inf` (with fallback to legacy `driver/`)
+        in either frozen executable or source tree.
         """
         candidates: list[Path] = []
         if getattr(sys, "frozen", False):
             exe_dir = Path(sys.executable).resolve().parent
+            candidates.append(exe_dir / "assets" / "driver" / OWN_INF_FILENAME)
             candidates.append(exe_dir / "driver" / OWN_INF_FILENAME)
             if hasattr(sys, "_MEIPASS"):
+                candidates.append(Path(sys._MEIPASS) / "assets" / "driver" / OWN_INF_FILENAME)
                 candidates.append(Path(sys._MEIPASS) / "driver" / OWN_INF_FILENAME)
 
         pkg_root = Path(__file__).resolve().parent.parent.parent
+        candidates.append(pkg_root / "assets" / "driver" / OWN_INF_FILENAME)
         candidates.append(pkg_root / "driver" / OWN_INF_FILENAME)
 
         for c in candidates:
             if c.is_file():
                 return c
-        return candidates[-1]
+        return pkg_root / "assets" / "driver" / OWN_INF_FILENAME
 
     @staticmethod
     def get_fallback_installer_path() -> Optional[Path]:
@@ -839,7 +843,7 @@ try {{
                 _emit(0, "Installation cancelled (UAC declined).")
                 return {"ok": False, "code": "cancelled", "message": msg_wdi, "helper_path": str(fallback)}
 
-        # Path B: Native `driver/legacy_pscam_device.inf` with locally signed Windows Catalog v2.0
+        # Path B: Native `assets/driver/legacy_pscam_device.inf` with locally signed Windows Catalog v2.0
         # (New-FileCatalog + Set-AuthenticodeSignature + pnputil /add-driver /install, 1 single UAC prompt)
         _emit(12, "Locating native WinUSB INF package...")
         inf_path = PS4DriverInstaller.get_inf_path()

@@ -62,13 +62,13 @@ jobs:
 
       - name: Build Standalone Executable (--onefile with Splash)
         run: |
-          pyinstaller --clean --noconfirm legacy_pscam_sensor.spec
+          pyinstaller --clean --noconfirm --distpath dist --workpath build packaging/legacy_pscam_sensor.spec
 
       - name: Build Fast-Launch Portable Folder (--onedir ZIP)
         shell: pwsh
         run: |
           $env:LEGACY_BUILD_MODE = "onedir"
-          pyinstaller --clean --noconfirm legacy_pscam_sensor.spec
+          pyinstaller --clean --noconfirm --distpath dist --workpath build packaging/legacy_pscam_sensor.spec
           Compress-Archive -Path "dist/LegacyPSCam/*" -DestinationPath "dist/LegacyPSCam-Portable-Windows.zip" -Force
 
       - name: Smoke Test Built Executables (--version, --help & Bundled Assets)
@@ -106,7 +106,7 @@ jobs:
             "dist/LegacyPSCam/_internal/tools/Legacy20_x64.dll",
             "dist/LegacyPSCam/_internal/tools/LegacyMove.dll",
             "dist/LegacyPSCam/_internal/tools/LegacyMove_x64.dll",
-            "dist/LegacyPSCam/_internal/driver/legacy_pscam_device.inf",
+            "dist/LegacyPSCam/_internal/assets/driver/legacy_pscam_device.inf",
             "dist/LegacyPSCam/_internal/tools/get_cameras.ps1",
             "dist/LegacyPSCam/_internal/assets/webapp/mobile_webapp.html",
             "dist/LegacyPSCam/_internal/assets/webapp/phone_controller.html",

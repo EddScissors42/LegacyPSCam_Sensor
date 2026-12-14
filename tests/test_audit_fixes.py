@@ -56,7 +56,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_spec_preserves_apache_notice_and_includes_body_cache(self):
         """P0: PyInstaller spec must not strip Apache-2.0 NOTICE files and must list sensor.body_cache."""
-        spec_text = (PROJECT_ROOT / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
+        spec_text = (PROJECT_ROOT / "packaging" / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
         self.assertNotIn("'licenses/notice'", spec_text)
         self.assertIn("'skalitz.kinematics.body_cache'", spec_text)
 
@@ -1230,7 +1230,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertFalse(hasattr(pf, "FaceFollowPTZ"))
         self.assertFalse(hasattr(sensor, "FaceFollowPTZ"))
 
-        spec_txt = (Path(__file__).resolve().parent.parent / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
+        spec_txt = (Path(__file__).resolve().parent.parent / "packaging" / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
         self.assertIn("'skalitz.kinematics.calibration'", spec_txt)
 
         # Scalar slot snap preserves full float64 precision (no float32 round-trip loss)

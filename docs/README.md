@@ -57,7 +57,7 @@ All non-essential overhead has been removed while perfecting the core components
 - Python: Version 3.10+ (64-bit).
 - Dependencies: `opencv-python`, `mediapipe`, `numpy`, `Pillow`, `PySide6`.
 - Hardware: USB webcam (720p/1080p recommended), PlayStation 4 Camera (with AUX-to-USB3 adapter), Android/iOS smartphone (Wi-Fi WebApp), or DualShock 4.
-- Drivers (for PS4 Camera): Built-in Native WinUSB Backend (`driver/legacy_pscam_device.inf` + `winusb.dll`).
+- Drivers (for PS4 Camera): Built-in Native WinUSB Backend (`assets/driver/legacy_pscam_device.inf` + `winusb.dll`).
 
 ---
 
@@ -72,13 +72,16 @@ LegacyPSCam_Sensor/
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
-├── legacy_pscam_sensor.spec    # Reproducible PyInstaller spec (--onefile / --onedir with binary pruning)
-├── THIRD_PARTY_NOTICES.md      # Licensing & third-party attribution notices
+├── packaging/                  # Reproducible PyInstaller spec & runtime hook (--onefile / --onedir)
+│   ├── legacy_pscam_sensor.spec
+│   └── rthook_mediapipe.py
+├── docs/                       # Technical documentation & THIRD_PARTY_NOTICES.md
 ├── .github/workflows/
 │   ├── ci.yml                  # Automated push/PR Windows test workflow
 │   └── release.yml             # Tag-validated Windows build, smoke test, SHA256SUMS & GitHub Release workflow
-├── driver/
-│   └── legacy_pscam_device.inf # WinUSB association package for PS4 Camera
+├── assets/
+│   └── driver/
+│       └── legacy_pscam_device.inf # WinUSB association package for PS4 Camera
 ├── skalitz/                    # Standalone Skalitz Tracking Engine (zero mediapipe, PySide6/ui, sensor, or Win32)
 │   ├── __init__.py             # Public PEP 562 lazy-load API (ENGINE_VERSION = "0.2.0")
 │   ├── types.py                # Backend-agnostic RawPoseDetection & PoseBackend protocol

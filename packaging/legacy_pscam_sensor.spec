@@ -13,7 +13,7 @@ from PyInstaller.utils.win32.versioninfo import (
     VarStruct,
 )
 
-BASE_DIR = Path(SPECPATH).resolve()
+BASE_DIR = Path(SPECPATH).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 from version import __version__, APP_NAME, VERSION_STRING
@@ -71,7 +71,6 @@ added_datas = [
     (str(BASE_DIR / 'tools' / 'LegacyMove.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'LegacyMove_x64.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'get_cameras.ps1'), 'tools'),
-    (str(BASE_DIR / 'driver' / 'legacy_pscam_device.inf'), 'driver'),
 ] + mp_datas
 
 if (BASE_DIR / 'tools' / 'PSCam4Win-Setup.exe').exists():
@@ -181,7 +180,7 @@ a = Analysis(
     ] + mp_hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[str(BASE_DIR / 'rthook_mediapipe.py')],
+    runtime_hooks=[str(BASE_DIR / 'packaging' / 'rthook_mediapipe.py')],
     excludes=[
         'tkinter',
         'matplotlib',

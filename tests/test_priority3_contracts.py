@@ -160,7 +160,7 @@ class TestPriority3Contracts(unittest.TestCase):
             self.assertNotEqual(url1, url2)
 
     def test_pyinstaller_spec_includes_new_skalitz_kinematics_modules(self):
-        spec_text = (ROOT_DIR / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
+        spec_text = (ROOT_DIR / "packaging" / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
         self.assertIn("'skalitz.kinematics.landmarks'", spec_text)
         self.assertIn("'skalitz.kinematics.arm_guards'", spec_text)
 

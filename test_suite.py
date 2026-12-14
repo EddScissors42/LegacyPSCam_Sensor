@@ -1631,7 +1631,7 @@ def test_kinect_emulator():
     ke_src = (base_dir / "sensor" / "kinect_emulator.py").read_text(encoding="utf-8")
     assert "PAGE_EXECUTE_READWRITE" not in ke_src, "kinect_emulator.py must use PAGE_READWRITE instead of RWX"
     assert "PROCESS_ALL_ACCESS" not in ke_src, "kinect_emulator.py must use minimal PROCESS_INJECT_ACCESS"
-    spec_src = (base_dir / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
+    spec_src = (base_dir / "packaging" / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
     assert "VSVersionInfo" in spec_src and "version=pe_version_info" in spec_src, "PyInstaller spec must embed VSVersionInfo PE metadata"
     assert "Legacy20.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy20.dll for 32-bit Legacy 2018 (Durango 25-joint)"
     assert "Legacy20_x64.dll" in spec_src, "PyInstaller spec must bundle tools/Legacy20_x64.dll for 64-bit Legacy Lab (Durango 25-joint)"

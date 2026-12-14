@@ -1,7 +1,7 @@
 """
 Generates the PyInstaller native boot splash screen (assets/icons/splash.png)
 dynamically synchronized with `version.py` (`APP_NAME` and `VERSION_STRING`).
-Called automatically during PyInstaller builds (`legacy_pscam_sensor.spec`)
+Called automatically during PyInstaller builds (`packaging/legacy_pscam_sensor.spec`)
 so the splash screen version never drifts out of sync with releases.
 """
 from __future__ import annotations

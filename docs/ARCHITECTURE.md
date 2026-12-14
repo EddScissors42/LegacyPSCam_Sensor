@@ -14,9 +14,13 @@ LegacyPSCam_Sensor/
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/)
 ├── tests/                      # 14 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, priority1_fixes, priority2_fixes, priority3_contracts, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
-├── THIRD_PARTY_NOTICES.md      # Avisos de direitos autorais, licenças e separação de IP do firmware
-├── driver/
-│   └── legacy_pscam_device.inf # Pacote INF associando o WinUSB.sys nativo da Microsoft à PS4 Camera
+├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
+│   ├── legacy_pscam_sensor.spec
+│   └── rthook_mediapipe.py
+├── docs/                       # Documentação técnica e THIRD_PARTY_NOTICES.md
+├── assets/                     # Recursos visuais, fontes, templates WebApp e driver INF
+│   └── driver/
+│       └── legacy_pscam_device.inf # Pacote INF associando o WinUSB.sys nativo da Microsoft à PS4 Camera
 ├── skalitz/                    # Pacote Autônomo do Skalitz Tracking Engine (0 mediapipe, 0 PySide6/ui, 0 sensor, 0 Win32)
 │   ├── __init__.py             # API pública com PEP 562 lazy-loading (ENGINE_VERSION = "0.2.0")
 │   ├── types.py                # Contratos neutros: RawPoseDetection e protocolo PoseBackend
