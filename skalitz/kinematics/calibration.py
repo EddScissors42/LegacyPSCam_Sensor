@@ -427,14 +427,30 @@ class SkeletonCalibrator:
                             accepted = True
                             self._stereo_limb_streak[j_limb] += 1
                             self._stereo_limb_hold[j_limb] = 15
-                            req_streak = 1 if is_rescued else 2
+                            # Responsive PS4 Stereo Z for frontal jabs/punches when high-confidence stereo
+                            # agrees in direction with MediaPipe's monocular Z (still strictly outlier-gated).
+                            high_conf_coherent = (
+                                float(lconf) >= 0.78
+                                and (rel_stereo_dz * rel_mono_dz) > 0.0
+                                and abs(rel_stereo_dz) >= 0.06
+                                and abs(rel_mono_dz) >= 0.04
+                            )
+                            req_streak = 1 if (is_rescued or high_conf_coherent) else 2
                             if self._stereo_limb_streak[j_limb] >= req_streak:
-                                gain_corr = 0.45
-                                max_corr = 0.16
+                                if high_conf_coherent:
+                                    gain_corr = 0.65
+                                    max_corr = 0.24
+                                    step_lim = 0.055
+                                    alpha_c = 0.55
+                                else:
+                                    gain_corr = 0.45
+                                    max_corr = 0.16
+                                    step_lim = 0.024
+                                    alpha_c = 0.35
                                 target_corr = float(np.clip(diff_z * gain_corr, -max_corr, max_corr))
                                 prev_c = self._stereo_limb_corr[j_limb]
-                                step_c = max(-0.024, min(0.024, target_corr - prev_c))
-                                self._stereo_limb_corr[j_limb] = prev_c + 0.35 * step_c
+                                step_c = max(-step_lim, min(step_lim, target_corr - prev_c))
+                                self._stereo_limb_corr[j_limb] = prev_c + alpha_c * step_c
                         else:
                             rejected_outlier = True
                     else:

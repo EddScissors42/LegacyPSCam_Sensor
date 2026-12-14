@@ -40,6 +40,8 @@ class WristOpticalFlowTracker:
     MAX_FB_ERR_ASSIST_PX = 2.2
     MAX_ASSIST_STEP_M = 0.14
     LOW_CONF_ASSIST_THRESH = 0.50
+    FAST_BLUR_ASSIST_THRESH = 0.58
+    FAST_BLUR_MIN_STEP_PX = 4.0
 
     def __init__(self) -> None:
         self._prev_gray: Optional[np.ndarray] = None
@@ -203,8 +205,8 @@ class WristOpticalFlowTracker:
             self._prev_luma_snap = None
 
         out = list(kinect_joints)
-        pred_l: Optional[Tuple[float, float, float]] = None  # (x_norm, y_norm, fb_err_px)
-        pred_r: Optional[Tuple[float, float, float]] = None
+        pred_l: Optional[Tuple[float, float, float, float]] = None  # (x_norm, y_norm, fb_err_px, step_px)
+        pred_r: Optional[Tuple[float, float, float, float]] = None
 
         if (
             self._prev_gray is not None
@@ -248,7 +250,7 @@ class WristOpticalFlowTracker:
                                         ny_px - float(p0[k, 0, 1]),
                                     )
                                     if step_px <= fw * 0.22:
-                                        tup = (nx_px / float(fw), ny_px / float(fh), fb_err)
+                                        tup = (nx_px / float(fw), ny_px / float(fh), fb_err, step_px)
                                         if side == "left":
                                             pred_l = tup
                                         else:
@@ -312,7 +314,13 @@ class WristOpticalFlowTracker:
                 w_conf = min(w_conf, 0.32)
 
             used_pyrlk = False
-            if pred_w is not None and pred_w[2] <= self.MAX_FB_ERR_ASSIST_PX and w_conf < self.LOW_CONF_ASSIST_THRESH:
+            pred_step_px = pred_w[3] if (pred_w is not None and len(pred_w) >= 4) else 0.0
+            eff_assist_thresh = (
+                self.FAST_BLUR_ASSIST_THRESH
+                if pred_step_px >= self.FAST_BLUR_MIN_STEP_PX
+                else self.LOW_CONF_ASSIST_THRESH
+            )
+            if pred_w is not None and pred_w[2] <= self.MAX_FB_ERR_ASSIST_PX and w_conf < eff_assist_thresh:
                 # Delta in image-normalized space -> Kinect X (inverted from raw un-mirrored X) and Y (inverted)
                 dnx = pred_w[0] - cur_w[0]
                 dny = pred_w[1] - cur_w[1]
@@ -324,13 +332,15 @@ class WristOpticalFlowTracker:
                         sc = self.MAX_ASSIST_STEP_M / d_mag
                         dx_m *= sc
                         dy_m *= sc
-                    blend = min(0.75, max(0.15, (self.LOW_CONF_ASSIST_THRESH - w_conf) / self.LOW_CONF_ASSIST_THRESH))
+                    blend = min(0.75, max(0.15, (eff_assist_thresh - w_conf) / eff_assist_thresh))
                     sx = dx_m * blend
                     sy = dy_m * blend
                     wj = out[wi]
                     hj = out[hi]
                     out[wi] = (wj[0] + sx, wj[1] + sy, wj[2], max(wj[3], 0.42))
-                    out[hi] = (hj[0] + sx, hj[1] + sy, hj[2], max(hj[3], 0.40))
+                    # Propagate coherent wrist displacement to hand tip (full propagation when hand is also blurred)
+                    h_scale = 1.12 if hj[3] < self.FAST_BLUR_ASSIST_THRESH else 1.0
+                    out[hi] = (hj[0] + sx * h_scale, hj[1] + sy * h_scale, hj[2], max(hj[3], 0.40))
                     assisted.append(side)
                     used_pyrlk = True
                     new_nx = cur_w[0] + dnx * blend

@@ -243,6 +243,88 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
         finally:
             win.close()
 
+    def test_responsive_ps4_stereo_z_fast_frontal_jab_and_outlier_rejection(self):
+        from skalitz.kinematics.calibration import SkeletonCalibrator
+
+        cal = SkeletonCalibrator(target_height_m=1.75)
+        # Build clean upright 20-joint raw skeleton with right wrist thrust forward (-Z)
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints[0] = (0.0, 0.0, 0.0, 0.95)
+        joints[2] = (0.0, -0.50, 0.0, 0.95)
+        joints[3] = (0.0, -0.75, 0.0, 0.95)
+        joints[4] = (-0.20, -0.48, 0.0, 0.95)
+        joints[8] = (0.20, -0.48, 0.0, 0.95)
+        joints[14] = (-0.12, 0.85, 0.0, 0.95)
+        joints[18] = (0.12, 0.85, 0.0, 0.95)
+        # Right wrist (10) slightly forward in monocular MediaPipe Z (-0.12)
+        joints[10] = (0.22, -0.35, -0.12, 0.90)
+        cal.calibrate(joints, legs_visible=True, hips_visible=True)
+
+        # Frame 1: High-confidence stereo confirms strong frontal jab (torso=2.20m, wrist=1.82m -> rel=-0.38m)
+        stereo_coherent = {
+            0: (0.0, 0.0, 2.20, 0.90),
+            1: (0.0, 0.2, 2.20, 0.90),
+            2: (0.0, 0.4, 2.20, 0.90),
+            10: (0.2, 0.3, 1.82, 0.88),
+        }
+        cal.transform(joints, stereo_depths=stereo_coherent)
+        # Must respond on frame 1 (req_streak=1) with responsive step (> 12 mm in 1 tick!)
+        self.assertLess(cal._stereo_limb_corr[10], -0.012)
+
+        # Outlier rejection: wild impossible stereo Z jump (+1.5m behind torso) must NOT pull wrist backward
+        prev_c = cal._stereo_limb_corr[10]
+        stereo_outlier = {
+            0: (0.0, 0.0, 2.20, 0.90),
+            10: (0.2, 0.3, 3.70, 0.95),
+        }
+        cal.transform(joints, stereo_depths=stereo_outlier)
+        self.assertEqual(cal._stereo_limb_streak[10], 0)
+        self.assertLess(abs(cal._stereo_limb_corr[10] - prev_c), 0.02)
+
+    def test_motion_blur_fast_wrist_assist_propagates_to_hand(self):
+        import cv2
+        from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker
+
+        tracker = WristOpticalFlowTracker()
+        # Two textured 320x240 frames where right wrist patch shifts cleanly by +12 px in X (fast whip)
+        rng = np.random.default_rng(42)
+        bg = rng.integers(30, 220, size=(240, 320, 3), dtype=np.uint8)
+        frame1 = bg.copy()
+        patch = rng.integers(20, 240, size=(36, 36, 3), dtype=np.uint8)
+        cv2.circle(patch, (18, 18), 10, (250, 250, 250), -1)
+        frame1[102:138, 192:228] = patch  # center ~(210, 120) -> norm (0.656, 0.500)
+        frame2 = bg.copy()
+        frame2[102:138, 204:240] = patch  # shifted +12 px -> center ~(222, 120) -> norm (0.694, 0.500)
+
+        lm1 = _make_norm_lm(cx=0.50, cy=0.50)
+        lm1[16] = SimpleNamespace(x=210.0 / 320.0, y=120.0 / 240.0, z=0.0, visibility=0.90, presence=0.90)
+        joints1 = [(0.0, 0.0, 2.0, 0.90) for _ in range(20)]
+        joints1[4] = (-0.20, 1.35, 2.0, 0.90)
+        joints1[8] = (0.20, 1.35, 2.0, 0.90)
+        joints1[10] = (0.30, 1.20, 2.0, 0.90)
+        joints1[11] = (0.38, 1.20, 2.0, 0.90)
+
+        # Seed frame 1
+        tracker.refine(frame1, lm1, joints1)
+
+        # Frame 2: motion blur drops right wrist & hand confidence to 0.54 (between 0.50 and 0.58)
+        # while MediaPipe lags behind at old X=210px
+        lm2 = _make_norm_lm(cx=0.50, cy=0.50)
+        lm2[16] = SimpleNamespace(x=210.0 / 320.0, y=120.0 / 240.0, z=0.0, visibility=0.54, presence=0.54)
+        joints2 = list(joints1)
+        joints2[10] = (0.30, 1.20, 2.0, 0.54)
+        joints2[11] = (0.38, 1.20, 2.0, 0.52)
+
+        refined = tracker.refine(frame2, lm2, joints2)
+        self.assertIn("right", tracker.last_assisted_sides)
+        # Both wrist (10) and hand (11) moved coherently in -X Kinect space (since raw +X maps to Kinect -X)
+        self.assertLess(refined[10][0], joints2[10][0])
+        self.assertLess(refined[11][0], joints2[11][0])
+        # Hand tip propagated cleanly (not lagging behind wrist)
+        dx_w = refined[10][0] - joints2[10][0]
+        dx_h = refined[11][0] - joints2[11][0]
+        self.assertGreaterEqual(abs(dx_h), abs(dx_w))
+
 
 if __name__ == "__main__":
     unittest.main()

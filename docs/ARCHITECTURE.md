@@ -23,16 +23,16 @@ LegacyPSCam_Sensor/
 │   ├── logging_bridge.py       # Ponte de logs injetável (set_logger_sink, log_event, log_throttled)
 │   ├── overlay.py              # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
 │   ├── engine/                 # Orquestração interna do motor de rastreamento
-│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (1P & 2P) recebendo PoseBackend injetado
-│   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), pipeline 20/25 joints (Durango + quatérnios) e máscara indexada
-│   │   ├── async_pipeline.py   # Pipeline multi-core (compute_optimal_opencv_threads, AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
+│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (StageZoneROI c/ histerese, Parallel 2P e orquestração 1P/2P)
+│   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), MaskBuildJob / compose_mask_jobs, 20/25 joints Durango e JMI2
+│   │   ├── async_pipeline.py   # Pipeline multi-core (AsyncPoseWorker, AsyncBridgeImageWorker c/ Mask Offload, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
 │   ├── kinematics/             # Cinemática, calibração métrica, guardas de braço e filtros anti-jitter
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
 │   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
-│   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator), CameraSpaceX/YTracker e SlotSnap
-│   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow nos pulsos + 2-Bone Arm IK)
+│   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator + fusão Stereo Z responsiva), CameraSpaceX/YTracker e SlotSnap
+│   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow c/ Motion-Blur Hand Assist + 2-Bone Arm IK)
 │   │   └── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
 │   └── vision/                 # Visão computacional, estéreo, Re-ID e gestos (puro, sem Win32)
 │       ├── body_mask.py        # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
@@ -44,7 +44,7 @@ LegacyPSCam_Sensor/
 │   ├── __init__.py             # Factory create_pose_backend() (MediaPipe Pose Landmarker)
 │   └── mediapipe/              # ÚNICO pacote autorizado a importar o SDK mediapipe
 │       ├── __init__.py         # Exports do backend MediaPipe
-│       ├── backend.py          # MediaPipePoseBackend (PoseLandmarker RunningMode.VIDEO -> RawPoseDetection)
+│       ├── backend.py          # MediaPipePoseBackend (VIDEO num_poses=1/2 + Parallel 2P crop workers -> RawPoseDetection)
 │       └── model_manager.py    # Gerenciador persistente de modelos .task em %APPDATA%\models (SHA-256 + download sob demanda)
 ├── sensor/                     # Camada de Hardware, IPC, Sessão e Rede (enxuta)
 │   ├── __init__.py             # Exports unificados da API (inclui re-exports PEP 562 de skalitz/ e pose_backends/)
