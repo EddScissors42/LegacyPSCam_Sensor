@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ui.theme import PALETTE
 from ui.widgets import (
-    CardSectionHeader, SettingRow, SegmentedControl, ToggleSwitch, SyncedHiddenCombo
+    CardSectionHeader, SettingRow, SegmentedControl, SyncedHiddenCombo
 )
 
 
@@ -636,7 +636,7 @@ class UIVideoPageMixin:
         # Highlighted Section Header Band
         hdr_disp = CardSectionHeader(
             "Display & Preview",
-            "Camera rotation and tracking window overlay",
+            "Adjust camera rotation for sideways or upside-down mounts",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.display_card,
@@ -652,7 +652,7 @@ class UIVideoPageMixin:
             "Rotate if your camera is mounted sideways or upside down",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=True,
+            show_divider=False,
             parent=self.display_card,
         )
         self.seg_orient = SegmentedControl(
@@ -677,22 +677,5 @@ class UIVideoPageMixin:
         self._video_setting_rows.append(row_orient)
         self._video_modern_controls.append(self.seg_orient)
         disp_layout.addWidget(row_orient)
-
-        # Row 2: On-screen HUD Toggle Switch
-        row_hud = SettingRow(
-            "On-Screen HUD",
-            "Show live status, FPS, and shortcuts in the preview window",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            show_divider=False,
-            parent=self.display_card,
-        )
-        self.chk_hud = ToggleSwitch("", row_hud)
-        self.chk_hud.setChecked(self.cfg.get("show_hud", True))
-        self.chk_hud.stateChanged.connect(self._on_display_options_changed)
-        row_hud.control_layout.addWidget(self.chk_hud)
-        self._video_setting_rows.append(row_hud)
-        self._video_modern_controls.append(self.chk_hud)
-        disp_layout.addWidget(row_hud)
 
         layout.addWidget(self.display_card)

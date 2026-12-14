@@ -14,6 +14,7 @@ from ui.theme import PALETTE
 from ui.pages.video_page import UIVideoPageMixin
 from ui.pages.tracking_page import UITrackingPageMixin
 from ui.pages.experimental_page import ExperimentalPage
+from ui.pages.settings_page import SettingsPage
 from ui.pages.ds4_page import UIDS4PageMixin
 from ui.pages.phone_ctrl_page import UIPhoneCtrlPageMixin
 
@@ -99,6 +100,7 @@ __all__ = [
     "UIVideoPageMixin",
     "UITrackingPageMixin",
     "ExperimentalPage",
+    "SettingsPage",
     "UIDS4PageMixin",
     "UIPhoneCtrlPageMixin",
 ]

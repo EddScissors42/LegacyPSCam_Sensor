@@ -53,7 +53,7 @@ from ui.widgets import (
     DeviceNavCard,
     SettingBlock,
 )
-from ui.pages import UIPagesMixin, ExperimentalPage
+from ui.pages import UIPagesMixin, SettingsPage
 from ui.styles import build_main_stylesheet
 from ui.mixins import (
     UIDeviceReadoutMixin,
@@ -81,6 +81,7 @@ from assets import (
     ICON_PSCAMERA_PATH,
     ICON_ARROW_DOWN_PATH,
     ICON_INFO_PATH,
+    ICON_DOTS_PATH,
 )
 from version import WINDOW_TITLE, VERSION_STRING
 from sensor.config_manager import ConfigManager
@@ -528,13 +529,27 @@ class LegacySensorQtGUI(
 
         try:
             if ICON_INFO_PATH.is_file():
-                info_rgb = (226, 232, 240) if dark else (29, 29, 31)
-                p_info = tint_rgba_image_pil(ICON_INFO_PATH, color_rgb=info_rgb)
-                self.pix_info = pil_to_qpixmap(p_info, dpr=1.0) if p_info is not None else QPixmap(str(ICON_INFO_PATH))
+                info_act_rgb = (241, 245, 249) if dark else (29, 29, 31)
+                info_inact_rgb = (148, 163, 184) if dark else (110, 110, 115)
+                p_info_act = tint_rgba_image_pil(ICON_INFO_PATH, color_rgb=info_act_rgb)
+                p_info_inact = tint_rgba_image_pil(ICON_INFO_PATH, color_rgb=info_inact_rgb)
+                self.pix_info_act = pil_to_qpixmap(p_info_act, dpr=1.0) if p_info_act is not None else QPixmap(str(ICON_INFO_PATH))
+                self.pix_info_inact = pil_to_qpixmap(p_info_inact, dpr=1.0) if p_info_inact is not None else self.pix_info_act
+                self.pix_info = self.pix_info_act
             else:
-                self.pix_info = QPixmap()
+                self.pix_info = self.pix_info_act = self.pix_info_inact = QPixmap()
         except Exception:
-            self.pix_info = QPixmap()
+            self.pix_info = self.pix_info_act = self.pix_info_inact = QPixmap()
+
+        try:
+            if ICON_DOTS_PATH.is_file():
+                dots_rgb = (226, 232, 240) if dark else (29, 29, 31)
+                p_dots = tint_rgba_image_pil(ICON_DOTS_PATH, color_rgb=dots_rgb)
+                self.pix_dots = pil_to_qpixmap(p_dots, dpr=1.0) if p_dots is not None else QPixmap(str(ICON_DOTS_PATH))
+            else:
+                self.pix_dots = QPixmap()
+        except Exception:
+            self.pix_dots = QPixmap()
 
     def _setup_palette(self):
         """Applies the active Light or Dark QPalette so combo popups and native widgets match the theme."""
@@ -603,31 +618,37 @@ class LegacySensorQtGUI(
         master_layout.addWidget(self.content_widget, stretch=1)
         self.root_stack.addWidget(self.main_shell)
 
-        # Root View 1: Full-Window Credits & Information Page
-        from ui.credits_dialog import CreditsInfoPage
-        self.credits_page = CreditsInfoPage(
+        # Root View 1: Full-Window Unified Settings Page (General, Experimental, About)
+        self.settings_page = SettingsPage(
             self.root_stack,
             font_title=self.font_title,
             font_heading=self.font_heading,
             font_body=self.font_body,
-            on_back=self._close_credits_page,
-            on_check_updates=self._on_manual_update_check,
-        )
-        self.root_stack.addWidget(self.credits_page)
-
-        # Root View 2: Full-Window Experimental Page
-        self.experimental_page = ExperimentalPage(
-            self.root_stack,
-            font_title=self.font_title,
-            font_heading=self.font_heading,
-            font_body=self.font_body,
+            show_hud_enabled=bool(self.cfg.get("show_hud", True)),
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+            on_show_hud_toggled=self._on_show_hud_toggled,
+            on_open_logs=self._open_logs_folder,
+            on_check_updates=self._on_manual_update_check,
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
-            on_back=self._close_experimental_page,
+            on_experimental_opened=self._on_settings_experimental_opened,
+            on_back=self._close_settings_page,
+            pix_gear_act=self.pix_gear_act,
+            pix_gear_inact=self.pix_gear_inact,
+            pix_lab_act=self.pix_lab_act,
+            pix_lab_inact=self.pix_lab_inact,
+            pix_info_act=self.pix_info_act,
+            pix_info_inact=self.pix_info_inact,
         )
-        self.root_stack.addWidget(self.experimental_page)
+        self.root_stack.addWidget(self.settings_page)
+
+        # Clean references to embedded Settings tabs & controls
+        self.experimental_page = self.settings_page.experimental_tab
+        self.credits_page = self.settings_page.about_tab
+        self.chk_hud = self.settings_page.chk_hud
+        self.btn_logs_folder = self.settings_page.btn_logs_folder
+        self.btn_check_updates = self.settings_page.btn_check_updates
 
         # Enforce themed palette on all combobox popup views preserving their native style
         self._refresh_combobox_views()
@@ -719,91 +740,70 @@ class LegacySensorQtGUI(
 
         sidebar_layout.addStretch()
 
-        # Full-width Experimental button directly above Open Logs Folder + Info row
-        self.btn_experimental = QPushButton("  Experimental", self.sidebar_frame)
-        self.btn_experimental.setProperty("class", "btn_secondary")
-        self.btn_experimental.setFixedHeight(38)
-        self.btn_experimental.setToolTip("Experimental features & appearance")
-        self.btn_experimental.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_experimental.setIcon(QIcon(self.pix_lab_inact))
-        self.btn_experimental.setIconSize(QSize(16, 16))
-        self.btn_experimental.clicked.connect(self._open_experimental_page)
-        sidebar_layout.addWidget(self.btn_experimental)
-        sidebar_layout.addSpacing(8)
-
-        footer_row = QHBoxLayout()
-        footer_row.setContentsMargins(0, 0, 0, 0)
-        footer_row.setSpacing(8)
-
-        self.btn_logs_folder = QPushButton("Open Logs Folder", self.sidebar_frame)
-        self.btn_logs_folder.setProperty("class", "btn_secondary")
-        self.btn_logs_folder.setFixedHeight(38)
-        self.btn_logs_folder.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_logs_folder.clicked.connect(self._open_logs_folder)
-        footer_row.addWidget(self.btn_logs_folder, 1, Qt.AlignmentFlag.AlignVCenter)
-
-        self.btn_credits_info = QPushButton("", self.sidebar_frame)
-        self.btn_credits_info.setProperty("class", "btn_secondary")
-        self.btn_credits_info.setFixedSize(38, 38)
-        self.btn_credits_info.setToolTip("Credits & Information")
-        self.btn_credits_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_credits_info.clicked.connect(self._open_credits_dialog)
-        footer_row.addWidget(self.btn_credits_info, 0)
+        # Unified Full-Width Settings button (General, Experimental, About)
+        self.btn_settings = QPushButton("  Settings", self.sidebar_frame)
+        self.btn_settings.setProperty("class", "btn_secondary")
+        self.btn_settings.setFixedHeight(38)
+        self.btn_settings.setToolTip("Settings, Experimental & About")
+        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_settings.clicked.connect(lambda: self._open_settings_page("general"))
 
         self._style_sidebar_footer_buttons()
 
-        sidebar_layout.addLayout(footer_row)
+        sidebar_layout.addWidget(self.btn_settings)
         sidebar_layout.addSpacing(4)
         return self.sidebar_frame
 
     def _style_sidebar_footer_buttons(self) -> None:
-        """Applies active theme styling and icons to sidebar Experimental, Logs, and Info buttons."""
+        """Applies active theme styling and icon to the sidebar Settings button."""
         btn_bg = PALETTE["bg_sidebar_btn"]
         btn_hover = PALETTE["bg_sidebar_btn_hover"]
         text_css = (
             f"QPushButton {{ background-color: {btn_bg}; padding: 0px 12px; }}"
             f"QPushButton:hover {{ background-color: {btn_hover}; }}"
         )
-        icon_css = (
-            f"QPushButton {{ background-color: {btn_bg}; padding: 0px; }}"
-            f"QPushButton:hover {{ background-color: {btn_hover}; }}"
-        )
-        if hasattr(self, "btn_experimental"):
-            self.btn_experimental.setStyleSheet(text_css)
-            if not self.pix_lab_inact.isNull():
-                self.btn_experimental.setIcon(QIcon(self.pix_lab_inact))
-                self.btn_experimental.setIconSize(QSize(16, 16))
-        if hasattr(self, "btn_logs_folder"):
-            self.btn_logs_folder.setStyleSheet(text_css)
-        if hasattr(self, "btn_credits_info"):
-            self.btn_credits_info.setStyleSheet(icon_css)
-            if hasattr(self, "pix_info") and not self.pix_info.isNull():
-                self.btn_credits_info.setText("")
-                self.btn_credits_info.setIcon(QIcon(self.pix_info))
-                self.btn_credits_info.setIconSize(QSize(18, 18))
-            else:
-                self.btn_credits_info.setText("i")
+        if hasattr(self, "btn_settings"):
+            self.btn_settings.setStyleSheet(text_css)
+            if hasattr(self, "pix_dots") and not self.pix_dots.isNull():
+                self.btn_settings.setIcon(QIcon(self.pix_dots))
+                self.btn_settings.setIconSize(QSize(16, 16))
 
-    def _open_credits_dialog(self) -> None:
-        """Slides the full main window smoothly to the Credits & Information view."""
+    def _open_settings_page(self, tab_id: str = "general") -> None:
+        """Slides the full main window smoothly to the unified Settings page."""
+        if hasattr(self, "settings_page"):
+            self.settings_page.switch_tab(tab_id, animate=False)
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(1)
 
-    def _close_credits_page(self) -> None:
-        """Slides back from Credits & Information to the main application view."""
+    def _close_settings_page(self) -> None:
+        """Slides back from Settings to the main application shell."""
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(0)
 
-    def _open_experimental_page(self) -> None:
-        """Slides the full main window smoothly to the Experimental view and refreshes GPU status off-thread."""
-        if hasattr(self, "root_stack"):
-            self.root_stack.slide_to_index(2)
+    def _on_settings_experimental_opened(self) -> None:
+        """Refreshes GPU Assist hardware status off-thread when switching to Settings -> Experimental."""
         self._refresh_gpu_status_async(run_benchmark=bool(self.cfg.get("gpu_acceleration_enabled", False)))
 
+    def _open_credits_dialog(self) -> None:
+        """Slides the full main window smoothly to Settings -> About."""
+        self._open_settings_page("about")
+
+    def _close_credits_page(self) -> None:
+        """Slides back from Settings -> About to the main application shell."""
+        self._close_settings_page()
+
+    def _open_experimental_page(self) -> None:
+        """Slides the full main window smoothly to Settings -> Experimental."""
+        self._open_settings_page("experimental")
+
     def _close_experimental_page(self) -> None:
-        """Slides back from Experimental to the main application view."""
-        if hasattr(self, "root_stack"):
-            self.root_stack.slide_to_index(0)
+        """Slides back from Settings -> Experimental to the main application shell."""
+        self._close_settings_page()
+
+    def _on_show_hud_toggled(self, enabled: bool) -> None:
+        """Persists Display Stats Overlay (`show_hud`) preference from Settings -> General."""
+        self.cfg["show_hud"] = bool(enabled)
+        self._save_settings()
 
     def _on_dark_mode_toggled(self, enabled: bool) -> None:
         """Persists and applies Dark Mode live across the entire Qt 6 interface."""
@@ -933,11 +933,17 @@ class LegacySensorQtGUI(
         self._refresh_combobox_views()
 
         # Full-window pages & tab page inline styles
-        if hasattr(self, "credits_page"):
-            self.credits_page.refresh_theme()
-        if hasattr(self, "experimental_page"):
-            self.experimental_page.set_dark_mode_checked(bool(dark_mode))
-            self.experimental_page.refresh_theme()
+        if hasattr(self, "settings_page"):
+            self.settings_page.set_tab_icons(
+                self.pix_gear_act,
+                self.pix_gear_inact,
+                self.pix_lab_act,
+                self.pix_lab_inact,
+                self.pix_info_act,
+                self.pix_info_inact,
+            )
+            self.settings_page.set_dark_mode_checked(bool(dark_mode))
+            self.settings_page.refresh_theme()
         if hasattr(self, "_refresh_page_themes"):
             self._refresh_page_themes()
 
@@ -1104,9 +1110,9 @@ class LegacySensorQtGUI(
                 app.quit()
 
     def _on_manual_update_check(self) -> None:
-        """Triggered from Credits -> Check for Updates."""
-        if hasattr(self, "credits_page"):
-            self.credits_page.set_update_check_status("Checking...", enabled=False)
+        """Triggered from Settings -> General -> Check for Updates."""
+        if hasattr(self, "settings_page"):
+            self.settings_page.set_update_check_status("Checking...", enabled=False)
         self.controller.check_for_updates_manual_async(
             callback=lambda info: self.manual_update_check_signal.emit(info)
         )
@@ -1116,16 +1122,16 @@ class LegacySensorQtGUI(
         if getattr(self, "_is_closing", False):
             return
         if info is not None and getattr(info, "available", False):
-            if hasattr(self, "credits_page"):
-                self.credits_page.set_update_check_status(f"Update {info.tag_name}", enabled=True)
+            if hasattr(self, "settings_page"):
+                self.settings_page.set_update_check_status(f"Update {info.tag_name}", enabled=True)
             self._on_update_available(info)
             self._on_open_update_release()
         elif info is not None:
-            if hasattr(self, "credits_page"):
-                self.credits_page.set_update_check_status("Up to date", enabled=True)
+            if hasattr(self, "settings_page"):
+                self.settings_page.set_update_check_status("Up to date", enabled=True)
         else:
-            if hasattr(self, "credits_page"):
-                self.credits_page.set_update_check_status("Check for Updates", enabled=True)
+            if hasattr(self, "settings_page"):
+                self.settings_page.set_update_check_status("Check for Updates", enabled=True)
 
     # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE

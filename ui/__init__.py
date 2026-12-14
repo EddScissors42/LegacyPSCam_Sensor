@@ -36,7 +36,7 @@ from .icons import (
 # PySide6 modern Qt 6 GUI
 try:
     from .gui_qt import LegacySensorQtGUI
-    from .pages import UIPagesMixin, ExperimentalPage
+    from .pages import UIPagesMixin, ExperimentalPage, SettingsPage
     from .widgets import (
         pil_to_qpixmap,
         SlidingStackedWidget,
@@ -49,6 +49,7 @@ except ImportError:
     LegacySensorQtGUI = None
     UIPagesMixin = None
     ExperimentalPage = None
+    SettingsPage = None
     pil_to_qpixmap = None
     SlidingStackedWidget = None
     DeviceNavCard = None
@@ -107,6 +108,7 @@ __all__ = [
     "LegacySensorQtGUI",
     "UIPagesMixin",
     "ExperimentalPage",
+    "SettingsPage",
     "pil_to_qpixmap",
     "SlidingStackedWidget",
     "DeviceNavCard",

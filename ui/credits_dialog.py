@@ -73,6 +73,7 @@ class CreditsInfoPage(QWidget):
         font_body: str = "Segoe UI",
         on_back: Optional[Callable[[], None]] = None,
         on_check_updates: Optional[Callable[[], None]] = None,
+        embedded: bool = False,
     ):
         super().__init__(parent)
         self.font_title = font_title
@@ -80,6 +81,7 @@ class CreditsInfoPage(QWidget):
         self.font_body = font_body
         self._on_back = on_back
         self._on_check_updates = on_check_updates
+        self._embedded = bool(embedded)
         self.info = collect_runtime_info()
 
         self.setObjectName("creditsPage")
@@ -210,8 +212,12 @@ class CreditsInfoPage(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 22, 28, 18)
-        outer.setSpacing(12)
+        if self._embedded:
+            outer.setContentsMargins(0, 4, 0, 0)
+            outer.setSpacing(0)
+        else:
+            outer.setContentsMargins(28, 22, 28, 18)
+            outer.setSpacing(12)
 
         # Scrollable centered content column (Apple-clean breathing room)
         scroll = QScrollArea(self)
@@ -371,9 +377,12 @@ class CreditsInfoPage(QWidget):
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
-        footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
-        footer.addStretch()
-        outer.addLayout(footer)
+        if self._embedded:
+            self.btn_back.setVisible(False)
+        else:
+            footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
+            footer.addStretch()
+            outer.addLayout(footer)
 
 
 class CreditsInfoDialog(QDialog):

@@ -43,6 +43,7 @@ ICON_PHONE_PATH = ICONS_DIR / "device_phone.svg"
 ICON_PHONE_CONTROLLER_PATH = ICONS_DIR / "device_phone_controller.svg"
 ICON_RELOAD_PATH = ICONS_DIR / "ui_reload.svg"
 ICON_INFO_PATH = ICONS_DIR / "ui_information.png"
+ICON_DOTS_PATH = ICONS_DIR / "dots.png"
 ICON_USB_PATH = ICONS_DIR / "usb.png"
 
 MODEL_POSE_FULL_PATH = MODELS_DIR / "pose_landmarker_full.task"
@@ -82,6 +83,7 @@ __all__ = [
     "ICON_PHONE_CONTROLLER_PATH",
     "ICON_RELOAD_PATH",
     "ICON_INFO_PATH",
+    "ICON_DOTS_PATH",
     "ICON_USB_PATH",
     "MODELS_DIR",
     "MODEL_POSE_PATH",

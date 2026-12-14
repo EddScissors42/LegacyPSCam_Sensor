@@ -37,6 +37,7 @@ class ExperimentalPage(QWidget):
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
+        embedded: bool = False,
     ):
         super().__init__(parent)
         self.font_title = font_title
@@ -45,6 +46,7 @@ class ExperimentalPage(QWidget):
         self._on_dark_mode_toggled = on_dark_mode_toggled
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
         self._on_back = on_back
+        self._embedded = bool(embedded)
         self._gpu_status_tone: str = "neutral"
         self._exp_theme_widgets = []
 
@@ -61,8 +63,12 @@ class ExperimentalPage(QWidget):
         gpu_accel_enabled: bool = False,
     ) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 22, 28, 18)
-        outer.setSpacing(12)
+        if self._embedded:
+            outer.setContentsMargins(0, 4, 0, 0)
+            outer.setSpacing(0)
+        else:
+            outer.setContentsMargins(28, 22, 28, 18)
+            outer.setSpacing(12)
 
         scroll = QScrollArea(self)
         scroll.setObjectName("experimentalScroll")
@@ -216,9 +222,12 @@ class ExperimentalPage(QWidget):
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         if self._on_back is not None:
             self.btn_back.clicked.connect(self._on_back)
-        footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
-        footer.addStretch()
-        outer.addLayout(footer)
+        if self._embedded:
+            self.btn_back.setVisible(False)
+        else:
+            footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
+            footer.addStretch()
+            outer.addLayout(footer)
 
     def _handle_dark_mode_toggled(self, checked: bool) -> None:
         if self._on_dark_mode_toggled is not None:
