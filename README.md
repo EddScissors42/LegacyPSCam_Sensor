@@ -45,7 +45,6 @@ Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skali
 | **Storage** | 1 GB free | 1 GB free (SSD recommended) |
 | **Connectivity** | USB 2.0+ (webcam) / Wi-Fi (Phone Camera) | **USB 3.0** (required for PlayStation 4 Camera) / **5 GHz Wi-Fi** (recommended for Phone Camera) |
 
-> **Hand Controllers Only (DualShock 4 / Phone Controller, 1P–4P):** Runs without camera AI inference and uses minimal CPU/RAM (~100–150 MB), working on virtually any Windows 10/11 64-bit PC with USB/Bluetooth (DS4) or local Wi-Fi (Phone Controller).
 
 ### How to Play
 
