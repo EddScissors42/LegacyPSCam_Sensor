@@ -13,6 +13,14 @@ This application is written in Python with zero bloatware to deliver low-latency
 - **Phone Controller (iOS / Android Wi-Fi Motion → Native PS Move ZCM2):** Turn any iPhone (Safari) or Android (Chrome) into a wireless 6-axis motion controller via QR Code over self-signed HTTPS/WSS (`sensor/phone_controller.py`, no app install required), with virtual PS Move buttons, Dance Lock, live player sphere color, and Android haptic feedback.
 - **2-Player [Experimental] (2P Duo) Tracking:** Full 2-player body tracking with anti-swap identity memory and `JDB2` / `JDP2` / `JMI2` shared memory channels.
 
+### Skalitz Tracking Engine
+
+Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skalitz/`), an isolated, backend-agnostic real-time motion engine (decoupled from MediaPipe, Qt/UI, and Win32):
+
+- **Kinematics & Low-Latency Filtering:** Combines `HandAnchorFilter` (3D/2D forearm extrapolation), `ArmTwoBoneIKSolver`, `WristOpticalFlowTracker`, `AdaptiveSmoother` (dt-normalized for 30/60 FPS stability with arm guards), `SkeletonCalibrator` (3-tier metric Kinect coordinate calibration), and `SessionBodyCache` (soft rigid-limb proportions).
+- **Computer Vision & Multi-Player:** Includes `StereoVisionEngine` (sub-pixel `PyrLK` depth for PS4 Camera), `PersonLock` (inertial coasting & HSV identity lock), `PlayerReID` (anti-swap memory for 2P Duo), and `body_mask` (320×240 anatomical and *Retro Pixelated* silhouettes for the in-game HUD).
+- **Multi-Core Async Pipeline:** Decouples camera capture, pose inference, zero-copy `FrameBufferPool` shared-memory IPC, and optional OpenCL **GPU Assist** preprocessing so frame I/O never stalls tracking.
+
 ### Zero-File-Replacement In-Memory Emulation (Kinect & PlayStation Move)
 
 - **In-Memory Kinect v2 Emulator (`Legacy20`):** Automatically hooks 32-bit Just Dance Legacy 2018 (`tools/Legacy20.dll`) and 64-bit Legacy Lab / Legacy Lab Offline (`tools/Legacy20_x64.dll`) via native `Kinect20.dll` COM emulation in RAM without modifying or replacing any DLL in the game directory.
@@ -24,21 +32,20 @@ This application is written in Python with zero bloatware to deliver low-latency
 - **Just Dance Legacy Lab** by Shira, Maryposah and Legacy Team
 - **Just Dance Legacy Lab (Offline)** by Legacy Team and DIEGUINDG
 
-#### Minimal Requirements (1P and ~30FPS)
+### System Requirements
 
-OS: Windows 11
-CPU: Intel Core i3 8th Gen or any 4-Core CPU (With AVX2 instructions) 
-RAM: 8GB (to hold your OS, the game and the sensor)
-Storage: 1GB Free
+#### Camera Tracking (PlayStation 4 Camera, Webcam, or Phone Camera)
 
-#### Recommended Requirements (1P at 60FPS or 2P+)
+| Component | Minimum (1P @ ~30 FPS) | Recommended (1P @ 60 FPS or 2P Duo) |
+| :--- | :--- | :--- |
+| **OS** | Windows 10 / Windows 11 (64-bit) | Windows 10 / Windows 11 (64-bit) |
+| **CPU** | Intel Core i3 8th Gen or any 4-core x86-64 CPU with **AVX2** | Intel Core i5 10th Gen / AMD Ryzen 5 3600+ (6+ cores, **AVX2**) |
+| **RAM** | 8 GB (for OS, Just Dance, and sensor) | 16 GB |
+| **GPU** | Any DirectX 11+ integrated GPU | Intel Iris Xe, AMD Radeon, or NVIDIA GTX/RTX (OpenCL 1.2+ for experimental **GPU Assist**) |
+| **Storage** | 1 GB free | 1 GB free (SSD recommended) |
+| **Connectivity** | USB 2.0+ (webcam) / Wi-Fi (Phone Camera) | **USB 3.0** (required for PlayStation 4 Camera) / **5 GHz Wi-Fi** (recommended for Phone Camera) |
 
-OS: Windows 11
-CPU: Intel Core i5 10th Gen/AMD Ryzen 5 3600+
-GPU: Intel Iris Xe / AMD Radeon (if you want to use GPU Assist - Experimental)
-RAM: 16GB
-Storage: 1GB Free (SSD Recommended)
-Other: USB 3.0 for PlayStation Camera and 5Ghz Wi-Fi for Phone Connection
+> **Hand Controllers Only (DualShock 4 / Phone Controller, 1P–4P):** Runs without camera AI inference and uses minimal CPU/RAM (~100–150 MB), working on virtually any Windows 10/11 64-bit PC with USB/Bluetooth (DS4) or local Wi-Fi (Phone Controller).
 
 ### How to Play
 
