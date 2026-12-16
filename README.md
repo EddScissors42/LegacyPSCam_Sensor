@@ -20,8 +20,25 @@ This application is written in Python with zero bloatware to deliver low-latency
 
 ### Compatibility
 
-- **Just Dance Legacy 2018 Offline**
-- **Just Dance Legacy Lab & Legacy Lab Offline**
+- **Just Dance Legacy 2018 Offline** by DIEGUINDG
+- **Just Dance Legacy Lab** by Shira, Maryposah and Legacy Team
+- **Just Dance Legacy Lab (Offline)** by Legacy Team and DIEGUINDG
+
+#### Minimal Requirements (1P and ~30FPS)
+
+OS: Windows 11
+CPU: Intel Core i3 8th Gen or any 4-Core CPU (With AVX2 instructions) 
+RAM: 8GB (to hold your OS, the game and the sensor)
+Storage: 1GB Free
+
+#### Recommended Requirements (1P at 60FPS or 2P+)
+
+OS: Windows 11
+CPU: Intel Core i5 10th Gen/AMD Ryzen 5 3600+
+GPU: Intel Iris Xe / AMD Radeon (if you want to use GPU Assist - Experimental)
+RAM: 16GB
+Storage: 1GB Free (SSD Recommended)
+Other: USB 3.0 for PlayStation Camera and 5Ghz Wi-Fi for Phone Connection
 
 ### How to Play
 
