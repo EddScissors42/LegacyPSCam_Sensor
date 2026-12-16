@@ -36,7 +36,7 @@ Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skali
 
 #### Camera Tracking (PlayStation 4 Camera, Webcam, or Phone Camera)
 
-| Component | Minimum (1P @ ~30 FPS) | Recommended (1P @ 60 FPS or 2P Duo) |
+| Component | Minimum (1P and ~30 FPS) | Recommended (1P - 60 FPS or 2P Duo) |
 | :--- | :--- | :--- |
 | **OS** | Windows 10 / Windows 11 (64-bit) | Windows 10 / Windows 11 (64-bit) |
 | **CPU** | Intel Core i3 8th Gen or any 4-core x86-64 CPU with **AVX2** | Intel Core i5 10th Gen / AMD Ryzen 5 3600+ (6+ cores, **AVX2**) |
