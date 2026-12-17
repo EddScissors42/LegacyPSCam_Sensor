@@ -1,7 +1,5 @@
 # Legacy PSCam Sensor
 
-This project is inspired by **[Legacy Sensor by itsVexor]**.
-
 This application is written in Python with zero bloatware to deliver low-latency 60 FPS body and controller motion tracking for **Just Dance PC**.
 
 ### Available Devices & Tracking Modes
