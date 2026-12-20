@@ -192,63 +192,7 @@
     box-shadow:
       0 0 0 3px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
       var(--shadow-card);
-    cursor: pointer;
-    transition: transform 0.08s ease, border-color 0.18s ease, box-shadow 0.14s ease;
-  }
-  .ready-pill:active {
-    transform: scale(0.985);
-  }
-  body.dance-locked .ready-pill {
-    cursor: default;
-  }
-  body.dance-locked .ready-pill:active {
-    transform: none;
-  }
-  .avatar-stack {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    margin-left: 6px;
-    margin-right: 2px;
-    flex-shrink: 0;
-  }
-  .avatar-stack::before,
-  .avatar-stack::after {
-    content: "";
-    position: absolute;
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    pointer-events: none;
-    transition: opacity 0.2s ease, transform 0.2s ease;
-  }
-  .avatar-stack::before {
-    left: -8px;
-    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.22);
-    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.45);
-    z-index: 0;
-  }
-  .avatar-stack::after {
-    left: -4px;
-    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.36);
-    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.65);
-    z-index: 1;
-  }
-  body.dance-locked .avatar-stack::before,
-  body.dance-locked .avatar-stack::after {
-    opacity: 0;
-  }
-  .ready-pill.can-switch .avatar-stack::before {
-    transform: translateX(-1px);
-  }
-  .ready-pill.can-switch .avatar-stack::after {
-    transform: translateX(-0.5px);
-  }
-  .avatar-stack .player-avatar,
-  .avatar-stack .player-dot {
-    position: relative;
-    z-index: 2;
+    transition: border-color 0.18s ease, box-shadow 0.14s ease;
   }
   .filter-pill-btn {
     display: none;
@@ -633,10 +577,8 @@
   <div class="pill-row">
     <div class="ready-pill" id="readyPill">
       <div class="ready-left">
-        <span class="avatar-stack">
-          <img class="player-avatar" id="avatarImg" alt="" />
-          <span class="player-dot" id="playerDot"></span>
-        </span>
+        <img class="player-avatar" id="avatarImg" alt="" />
+        <span class="player-dot" id="playerDot"></span>
         <span class="player-badge" id="playerBadge">P1</span>
         <span class="ready-title" id="playerName">Ready to Dance</span>
       </div>
@@ -736,7 +678,6 @@
 
   const connPill = document.getElementById("connPill");
   const sensorBanner = document.getElementById("sensorBanner");
-  const readyPill = document.getElementById("readyPill");
   const avatarImg = document.getElementById("avatarImg");
   const playerDot = document.getElementById("playerDot");
   const playerBadge = document.getElementById("playerBadge");
@@ -764,7 +705,6 @@
   let ws = null;
   let reconnectTimer = null;
   let kickedByPc = false;
-  let quickswitchAvail = false;
   let sensorsUnlocked = false;
   let cameraActive = false;
   let camStream = null;
@@ -910,10 +850,6 @@
     btnBack.classList.toggle("dimmed", !ctx.back);
     if (btnFilters) {
       btnFilters.classList.toggle("visible", !!ctx.songsoptions);
-    }
-    quickswitchAvail = !!ctx.quickswitch;
-    if (readyPill) {
-      readyPill.classList.toggle("can-switch", quickswitchAvail);
     }
   }
 
@@ -1100,14 +1036,6 @@
       wsSend({ t: "nav", a: btn.getAttribute("data-nav") });
     });
   });
-
-  if (readyPill) {
-    readyPill.addEventListener("click", () => {
-      if (!document.body.classList.contains("dance-locked")) {
-        wsSend({ t: "nav", a: "QUICKSWITCH" });
-      }
-    });
-  }
 
   document.getElementById("btnDancePause").addEventListener("click", () => {
     wsSend({ t: "nav", a: "PAUSE" });
