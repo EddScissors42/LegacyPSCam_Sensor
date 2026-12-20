@@ -59,8 +59,8 @@ LEGACYLAB_INPUT_ACTION_IDS: Dict[str, int] = {
     "FRIENDS": 0x8252D95F,
     "STICKERS": 0x7DC950B2,   # 2110345394 -> fig_qc_open / stickers & emoji wheel
     "EMOJI": 0x7DC950B2,
-    "FILTERS": 0x4539012A,    # 1161363754 -> Songs menu options / filters
-    "SONGSOPTIONS": 0x4539012A,
+    "FILTERS": 0x3D7BA1DF,    # 1031512543 -> StringID("MENU_REWARD_FULLSCREEN") -> OptionsPanel / Filters
+    "SONGSOPTIONS": 0x3D7BA1DF,
 }
 
 
@@ -568,8 +568,9 @@ class LegacyLabPhoneClient:
                     for fr in pending_frames:
                         sock.sendall(fr)
 
-                    # 2. Wait briefly for readable socket
-                    rlist, _, _ = select.select([sock], [], [], 0.015)
+                    # 2. Wait briefly for readable socket (tight 2ms poll during active song scoring for low jitter)
+                    wait_s = 0.002 if self.accel_enabled else 0.015
+                    rlist, _, _ = select.select([sock], [], [], wait_s)
                     if rlist:
                         chunk = sock.recv(16384)
                         if not chunk:

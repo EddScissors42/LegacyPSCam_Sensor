@@ -572,7 +572,8 @@ class PhoneWebAppServer:
                     return None
                 has_ssl_pending = bool(getattr(conn, "pending", lambda: 0)())
                 if not has_ssl_pending:
-                    rlist, _, _ = select.select([conn], [], [], 0.015)
+                    wait_s = 0.004 if (slot.ll_client is not None and slot.ll_client.accel_enabled) else 0.015
+                    rlist, _, _ = select.select([conn], [], [], wait_s)
                     if not rlist:
                         if time.perf_counter() > deadline:
                             return None

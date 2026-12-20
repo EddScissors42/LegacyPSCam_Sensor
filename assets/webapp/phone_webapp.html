@@ -763,9 +763,10 @@
     window.addEventListener("devicemotion", (e) => {
       const a = e.accelerationIncludingGravity || e.acceleration;
       if (!a) return;
-      // Normalize m/s^2 -> G; iOS Safari reports inverted accelerationIncludingGravity signs vs Android
+      // Native JD_PhoneScoringData uses iOS CoreMotion convention (upright = [0, -1, 0] G):
+      // iOS Safari already reports negative gravity (-9.81 m/s^2); Android Chrome reports +9.81 so invert Android.
       const gInv = 1.0 / 9.80665;
-      const sign = isIOS ? -1.0 : 1.0;
+      const sign = isIOS ? 1.0 : -1.0;
       const ax = (a.x || 0) * gInv * sign;
       const ay = (a.y || 0) * gInv * sign;
       const az = (a.z || 0) * gInv * sign;
