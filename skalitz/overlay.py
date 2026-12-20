@@ -617,69 +617,122 @@ class TrackingOverlay:
         )
 
         if pip_mode:
-            # Ultra-compact PiP Debug HUD (top-left FPS + CPU/RAM, bottom-left Energy + Z)
-            pw = min(fw - 16, 228)
-            ph_top = 38
+            # High-contrast, large-print PiP Debug HUD scaled for the downscaled 320px PiP window
+            # (compute_ui_canvas_size renders at >=720x480 before OpenCV shrinks it to ~320x180,
+            # so bold DUPLEX fonts scaled to canvas dimensions remain effortless to read at a glance.)
+            s = max(0.40, min(1.35, min(fw / 760.0, fh / 480.0)))
+            pad = max(6, int(round(10 * s)))
+            pw = max(120, fw - 2 * pad)
+            inner_pad = max(8, int(round(16 * s)))
+            max_txt_w = max(80, pw - 2 * inner_pad)
+
+            def _put_pip_text(
+                text: str,
+                x_left: int,
+                y_base: int,
+                target_scale: float,
+                thick: int,
+                col: Tuple[int, int, int],
+            ) -> None:
+                sc = target_scale
+                (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, sc, thick)
+                if tw > max_txt_w and tw > 0:
+                    sc = max(0.30, sc * (max_txt_w / float(tw)))
+                sh_off = max(1, (thick // 2) + 1)
+                cv2.putText(
+                    frame,
+                    text,
+                    (x_left + sh_off, y_base + sh_off),
+                    cv2.FONT_HERSHEY_DUPLEX,
+                    sc,
+                    (8, 10, 14),
+                    thick + 1,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    frame,
+                    text,
+                    (x_left, y_base),
+                    cv2.FONT_HERSHEY_DUPLEX,
+                    sc,
+                    col,
+                    thick,
+                    cv2.LINE_AA,
+                )
+
+            # Top full-width PiP banner: big bold CPU & RAM on Row 1, FPS on Row 2
+            ph_top = max(44, int(round(116 * s)))
+            rad = max(6, int(round(12 * s)))
             draw_rounded_glass_pill(
-                frame, 8, 8, pw, ph_top, radius=8, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160)
+                frame,
+                pad,
+                pad,
+                pw,
+                ph_top,
+                radius=rad,
+                bg_color=COLOR_GLASS_BG,
+                alpha=0.88,
+                border_color=sys_col,
+                border_thickness=max(1, int(round(2 * s))),
+            )
+            pip_sys_line = (
+                f"CPU {cpu_val:.1f}%  |  RAM {ram_val:.0f} MB"
+                if (cpu_usage_pct is not None or ram_usage_mb is not None)
+                else "CPU --.-%  |  RAM --- MB"
+            )
+            _put_pip_text(
+                pip_sys_line,
+                pad + inner_pad,
+                pad + int(round(54 * s)),
+                target_scale=1.45 * s,
+                thick=max(1, int(round(3 * s))),
+                col=sys_col,
             )
             fps_col = COLOR_STATUS_WAIT if (1.0 < track_fps < 26.0) else COLOR_NEON_CYAN
-            cv2.putText(
-                frame,
-                f"DBG  CAM:{cam_fps:.0f}  AI:{track_fps:.0f} FPS",
-                (16, 22),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.32,
-                fps_col,
-                1,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                frame,
-                sys_line,
-                (16, 38),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.32,
-                sys_col,
-                1,
-                cv2.LINE_AA,
+            short_src = "ST" if depth_source == "STEREO" else "MN"
+            _put_pip_text(
+                f"CAM {cam_fps:.0f}  |  AI {track_fps:.0f} FPS  [{short_src}]",
+                pad + inner_pad,
+                pad + int(round(98 * s)),
+                target_scale=0.92 * s,
+                thick=max(1, int(round(2 * s))),
+                col=fps_col,
             )
 
-            ph_bot = 40
-            by_pip = max(52, fh - ph_bot - 8)
+            # Bottom full-width PiP bar: Energy Factor + Z distance + thick force bar
+            ph_bot = max(28, int(round(66 * s)))
+            by_pip = max(pad + ph_top + 6, fh - ph_bot - pad)
             draw_rounded_glass_pill(
-                frame, 8, by_pip, pw, ph_bot, radius=8, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160)
-            )
-            cv2.putText(
                 frame,
-                f"EF:{self._dbg_speed_ema:.1f}m/s {acc_g:.1f}g [{ef_tag}]",
-                (16, by_pip + 13),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.31,
-                ef_col,
-                1,
-                cv2.LINE_AA,
+                pad,
+                by_pip,
+                pw,
+                ph_bot,
+                radius=rad,
+                bg_color=COLOR_GLASS_BG,
+                alpha=0.84,
+                border_color=(95, 130, 160),
             )
-            bar_x, bar_y, bar_w, bar_h = 16, by_pip + 18, pw - 16, 4
+            _put_pip_text(
+                f"EF {acc_g:.1f}g [{ef_tag}]  |  {z_readout}",
+                pad + inner_pad,
+                by_pip + int(round(34 * s)),
+                target_scale=0.84 * s,
+                thick=max(1, int(round(2 * s))),
+                col=ef_col,
+            )
+            bar_x = pad + inner_pad
+            bar_y = by_pip + int(round(46 * s))
+            bar_w = max_txt_w
+            bar_h = max(4, int(round(10 * s)))
             cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
             fill_w = int(bar_w * min(1.0, acc_g / 10.0))
             if fill_w > 0:
                 cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
-            short_src = "ST" if depth_source == "STEREO" else "MN"
-            cv2.putText(
-                frame,
-                f"{z_readout} [{short_src}]",
-                (16, by_pip + 34),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.30,
-                COLOR_TEXT_DIM,
-                1,
-                cv2.LINE_AA,
-            )
             return frame
 
         bones = summ.get("bones_cm") or {}
-        bw, bh = 296, 108
+        bw, bh = 310, 114
         bx, by = 16, max(120, fh - bh - 54)
         draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
 
@@ -712,7 +765,7 @@ class TrackingOverlay:
         cv2.putText(frame, f"Body:{pct_val}%{apose_tag} | {arm_s} | {leg_s}", (bx + 8, by + 45), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
         cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}{skin_tag}", (bx + 8, by + 62), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
         cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 79), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
-        cv2.putText(frame, sys_line, (bx + 8, by + 97), cv2.FONT_HERSHEY_SIMPLEX, 0.33, sys_col, 1, cv2.LINE_AA)
+        cv2.putText(frame, sys_line, (bx + 8, by + 101), cv2.FONT_HERSHEY_DUPLEX, 0.40, sys_col, 1, cv2.LINE_AA)
 
         return frame
 

@@ -274,22 +274,24 @@ class TestCpuSchedulerAndRelay(unittest.TestCase):
         )
         self.assertGreater(int(np.count_nonzero(out_normal)), 0)
 
-        # Compact PiP window (360x202) — debug overlay must render cleanly without overlap or errors
-        pip_frame = np.zeros((202, 360, 3), dtype=np.uint8)
-        pip_px = [(x * 0.5, y * 0.4, c) for (x, y, c) in joints_px]
-        out_pip = ov.draw_spatial_debug(
-            pip_frame,
-            kinect_joints=joints_3d,
-            body_cache_summary={"learning_pct": 85},
-            pixel_joints=pip_px,
-            cpu_usage_pct=67.2,
-            ram_usage_mb=225.0,
-            cam_fps=60.0,
-            track_fps=55.0,
-            pip_mode=True,
-        )
-        self.assertGreater(int(np.count_nonzero(out_pip[:48, :240])), 0)
-        self.assertGreater(int(np.count_nonzero(out_pip[140:, :240])), 0)
+        # Realistic PiP UI canvas (854x480 downscaled to 320x180 on screen) + compact 360x202
+        for pip_w, pip_h in ((854, 480), (360, 202)):
+            pip_frame = np.zeros((pip_h, pip_w, 3), dtype=np.uint8)
+            pip_px = [(x * (pip_w / 640.0), y * (pip_h / 480.0), c) for (x, y, c) in joints_px]
+            out_pip = ov.draw_spatial_debug(
+                pip_frame,
+                kinect_joints=joints_3d,
+                body_cache_summary={"learning_pct": 85},
+                pixel_joints=pip_px,
+                cpu_usage_pct=67.2,
+                ram_usage_mb=225.0,
+                cam_fps=60.0,
+                track_fps=55.0,
+                pip_mode=True,
+            )
+            # Top CPU/RAM banner and bottom EF/Z bar must both be rendered across the PiP width
+            self.assertGreater(int(np.count_nonzero(out_pip[: int(pip_h * 0.30), :])), 0)
+            self.assertGreater(int(np.count_nonzero(out_pip[int(pip_h * 0.70) :, :])), 0)
 
 
 if __name__ == "__main__":
