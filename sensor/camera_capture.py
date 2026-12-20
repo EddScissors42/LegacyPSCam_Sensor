@@ -438,7 +438,12 @@ class LatestFrameCamera:
                     pass
                 self.cap = None
 
+        if self._stop_event.is_set():
+            return False   # release() started meanwhile: never reopen a camera that is being closed
         ok = self._open_webcam_capture(prefer_dshow=prefer_dshow)
+        if self._stop_event.is_set():
+            self._release_webcam_cap()
+            return False
         if ok:
             self._stall_recovery_count += 1
             msg = (
@@ -503,6 +508,26 @@ class LatestFrameCamera:
         return float(frame[::16, ::16].mean()) < 1.0
 
     def _capture_loop(self):
+        try:
+            self._capture_loop_body()
+        finally:
+            # release() waits only 1.5 s for this thread and then leaves the capture object to it (a stuck
+            # read() or a stall recovery inside VideoCapture() can take longer). Free it here, or the webcam
+            # stays busy and the next session cannot open it until the app restarts.
+            if self._stop_event.is_set():
+                self._release_webcam_cap()
+
+    def _release_webcam_cap(self) -> None:
+        with _CAMERA_HW_LOCK:
+            if self.cap is not None:
+                self._restore_exposure()
+                try:
+                    self.cap.release()
+                except Exception:
+                    pass
+                self.cap = None
+
+    def _capture_loop_body(self):
         try:
             from sensor.cpu_scheduler import CpuScheduler
             CpuScheduler().configure_current_thread("capture")
@@ -971,12 +996,7 @@ class LatestFrameCamera:
                 pass
             self.fb_reader = None
         if not thread_still_alive:
-            with _CAMERA_HW_LOCK:
-                if self.cap:
-                    self._restore_exposure()
-                    try:
-                        self.cap.release()
-                    except Exception:
-                        pass
-                    self.cap = None
+            self._release_webcam_cap()
+        else:
+            self._log_camera_event("WARN", "Capture thread still busy after 1.5 s; it frees the camera when it exits.")
         print("[CAMERA] Câmera liberada com sucesso.")

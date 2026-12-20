@@ -64,6 +64,9 @@ Figures below come from synthetic motion with a known true position (unseen nois
 - Device and preset cards work from the keyboard, with a visible focus ring and accessible names. Minimum window height is now `540`.
 - **Camera discovery runs once:** startup no longer scans twice about a second apart, and the end of a session no longer rescans unless a device was plugged or unplugged meanwhile. The discovery log no longer shows a meaningless `Resolutions: 0`.
 
+### Webcam
+- **Webcam busy after stopping (`sensor/camera_capture.py`):** if a session was stopped while the capture thread was stuck in a read or reopening a stalled webcam (longer than the 1.5 s wait), nobody released the webcam and the next session could not open it. The capture thread now frees it when it exits, and a stall recovery no longer reopens the webcam once a release has started.
+
 ### PS4 Camera
 - **Camera locked after a stop (`sensor/ps4_backend/frame_streamer.py`):** stopping a session while the stream thread was still opening the camera (a firmware upload can take ~20 s) left the WinUSB handle open, and the next session could not open the camera until the app restarted. The thread now closes the device when it exits after a stop.
 - **Diagnostics in `session.log`:** firmware, WinUSB and stream errors were printed to a console the installed app does not have; they now also go to `session.log` (repeating ones at most every 5 s).
