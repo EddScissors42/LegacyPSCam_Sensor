@@ -59,6 +59,8 @@ LEGACYLAB_INPUT_ACTION_IDS: Dict[str, int] = {
     "FRIENDS": 0x8252D95F,
     "STICKERS": 0x7DC950B2,   # 2110345394 -> fig_qc_open / stickers & emoji wheel
     "EMOJI": 0x7DC950B2,
+    "FILTERS": 0x4539012A,    # 1161363754 -> Songs menu options / filters
+    "SONGSOPTIONS": 0x4539012A,
 }
 
 
@@ -274,23 +276,20 @@ class LegacyLabPhoneClient:
         return False
 
     def send_accel_sample(self, ax: float, ay: float, az: float) -> bool:
-        """Sends one 3-axis accelerometer Vec3d (`JD_PhoneScoringData`) when scoring is active."""
+        """Sends one 3-axis accelerometer sample inside Vector<Vec3d> (`JD_PhoneScoringData`)."""
         if not self.accel_enabled:
             return False
         return self.send_root_command(
             "JD_PhoneScoringData",
-            {"accelData": [round(float(ax), 4), round(float(ay), 4), round(float(az), 4)]},
+            {"accelData": [[round(float(ax), 4), round(float(ay), 4), round(float(az), 4)]]},
         )
 
     def send_accel_samples(self, samples: List[Tuple[float, float, float]]) -> bool:
-        """Sends 3-axis accelerometer samples (`JD_PhoneScoringData`) as individual Vec3d packets."""
+        """Sends a batch of 3-axis accelerometer samples (`Vector<Vec3d>`) when scoring is active."""
         if not samples or not self.accel_enabled:
             return False
-        ok = False
-        for x, y, z in samples:
-            if self.send_accel_sample(x, y, z):
-                ok = True
-        return ok
+        payload = [[round(float(x), 4), round(float(y), 4), round(float(z), 4)] for x, y, z in samples]
+        return self.send_root_command("JD_PhoneScoringData", {"accelData": payload})
 
     def send_scoring_mode_change(self, camera_enabled: bool) -> bool:
         """Responds to `JD_CameraScoringSelection_ConsoleCommandData` with Hand (0) or Camera (1)."""
@@ -398,13 +397,22 @@ class LegacyLabPhoneClient:
             return
 
         if cls == "JD_ProfilePhoneUiData":
-            col = obj.get("color") or [0.0, 0.44, 0.82, 1.0]
-            rgb = [
-                max(0, min(255, int(round(float(col[i]) * 255.0))))
-                for i in range(min(3, len(col)))
-            ]
-            if len(rgb) < 3:
-                rgb = [0, 112, 209]
+            col = obj.get("color")
+            rgb = None
+            if isinstance(col, (list, tuple)):
+                if len(col) >= 4:
+                    # UbiArt ITF::Color serializes as [A, R, G, B]
+                    rgb = [
+                        max(0, min(255, int(round(float(col[i]) * 255.0))))
+                        for i in (1, 2, 3)
+                    ]
+                elif len(col) == 3:
+                    rgb = [
+                        max(0, min(255, int(round(float(col[i]) * 255.0))))
+                        for i in (0, 1, 2)
+                    ]
+            if not rgb:
+                rgb = [255, 118, 20]
             prof = {
                 "name": str(obj.get("name") or self.phone_name),
                 "player_id": int(obj.get("playerId", 0)),
@@ -418,10 +426,25 @@ class LegacyLabPhoneClient:
             return
 
         if cls == "JD_PhoneDancerCard_ConsoleCommandData":
+            updated = False
             with self._lock:
-                self.profile.setdefault("name", str(obj.get("name") or self.phone_name))
+                if obj.get("name") and not self.profile.get("name"):
+                    self.profile["name"] = str(obj.get("name"))
+                    updated = True
                 if obj.get("avatar") and not self.profile.get("image"):
                     self.profile["image"] = str(obj.get("avatar"))
+                    updated = True
+                pcol = obj.get("playerColor")
+                if isinstance(pcol, int) and pcol > 0:
+                    self.profile["rgb"] = [
+                        (pcol >> 16) & 0xFF,
+                        (pcol >> 8) & 0xFF,
+                        pcol & 0xFF,
+                    ]
+                    updated = True
+                prof_copy = dict(self.profile)
+            if updated:
+                self._emit({"t": "ll_profile", "profile": prof_copy})
             return
 
         if cls == "JD_PhoneContext_ConsoleCommandData":

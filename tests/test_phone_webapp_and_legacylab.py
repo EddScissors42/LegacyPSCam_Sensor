@@ -225,6 +225,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertTrue(client.send_nav_action("SWEAT"))
             self.assertTrue(client.send_nav_action("GROUP"))
             self.assertTrue(client.send_nav_action("STICKERS"))
+            self.assertTrue(client.send_nav_action("FILTERS"))
             self.assertTrue(client.send_nav_action("BACK"))
             self.assertTrue(client.send_accel_samples([(0.1, 1.0, -0.2)]))
             self.assertTrue(client.send_scoring_mode_change(camera_enabled=True))
@@ -241,6 +242,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                     0xF7B9CB96 in inputs_sent
                     and 0x8252D95F in inputs_sent
                     and 0x7DC950B2 in inputs_sent
+                    and 0x4539012A in inputs_sent
                     and 0x93ACE78C in inputs_sent
                     and "JD_PhoneScoringData" in classes
                     and "JD_ScoringModeChange_PhoneCommandData" in classes
@@ -259,8 +261,15 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertIn(0xF7B9CB96, inputs_sent)  # SWEAT
             self.assertIn(0x8252D95F, inputs_sent)  # GROUP / Friends
             self.assertIn(0x7DC950B2, inputs_sent)  # STICKERS / Emoji
+            self.assertIn(0x4539012A, inputs_sent)  # FILTERS / Songs Options
             self.assertIn(0x93ACE78C, inputs_sent)  # BACK
             self.assertIn("JD_PhoneScoringData", classes)
+            scoring_msgs = [
+                m.get("root", {}).get("accelData")
+                for m in mock_srv.received_json
+                if m.get("root", {}).get("__class") == "JD_PhoneScoringData"
+            ]
+            self.assertEqual(scoring_msgs[-1], [[0.1, 1.0, -0.2]])
             self.assertIn("JD_ScoringModeChange_PhoneCommandData", classes)
         finally:
             ll_mod.discover_legacylab_server = orig_discover

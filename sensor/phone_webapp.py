@@ -47,6 +47,16 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_WEBAPP_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone WebApp)"
 _DEFAULT_PORT = 8445
 
+# Default Just Dance Legacy Lab player colors (P1 Orange, P2 Blue, P3 Pink, P4 Green, P5 Purple, P6 Yellow)
+SLOT_DEFAULT_RGB: List[List[int]] = [
+    [255, 118, 20],   # P1 Orange
+    [0, 140, 255],    # P2 Blue
+    [236, 72, 153],   # P3 Pink
+    [34, 197, 94],    # P4 Green
+    [168, 85, 247],   # P5 Purple
+    [234, 179, 8],    # P6 Yellow
+]
+
 
 def _ws_encode_server_frame(opcode: int, payload: bytes) -> bytes:
     hdr = bytearray([0x80 | (opcode & 0x0F)])
@@ -295,7 +305,8 @@ class PhoneWebAppServer:
                     "scoring_mode": str(ll_snap.get("scoring_mode") or "hand"),
                     "in_song": bool(ll_snap.get("accel_enabled", False)),
                     "profile_name": str((ll_snap.get("profile") or {}).get("name") or ""),
-                    "rgb": (ll_snap.get("profile") or {}).get("rgb") or [0, 112, 209],
+                    "rgb": (ll_snap.get("profile") or {}).get("rgb")
+                    or list(SLOT_DEFAULT_RGB[s.slot_idx % len(SLOT_DEFAULT_RGB)]),
                 })
         return {
             "running": self.running,
@@ -537,6 +548,7 @@ class PhoneWebAppServer:
             "t": "welcome",
             "slot": slot.slot_idx,
             "dark": self.dark_mode,
+            "default_rgb": list(SLOT_DEFAULT_RGB[slot.slot_idx % len(SLOT_DEFAULT_RGB)]),
             "ll": ll_cli.get_snapshot(),
         })
 
