@@ -414,29 +414,35 @@ O módulo `sensor.psmove_shared_memory` e as bibliotecas proxy in-process `tools
 - **Identificador (Tag):** `Local\LegacyPSMoveState`
 - **Tamanho Total:** Exatamente **128 bytes** (Little-Endian), divididos em dois blocos independentes de 64 bytes:
 
-#### Bloco Sensor → Jogo (`0x00 - 0x3F`, 64 bytes — Seqlock `<IIIIQffffffIIBBBB`)
+#### Bloco Sensor → Jogo (`0x00 - 0x3F`, 64 bytes — Seqlock `<IIIIQIBBHhhhhhhHH16s`)
 | Offset | Campo | Tipo | Descrição |
 |---|---|---|---|
 | `0x00 - 0x03` | `magic` | `uint32` | `0x314D5350` (`'PSM1'`). |
 | `0x04 - 0x07` | `version` | `uint32` | `1`. |
 | `0x08 - 0x0B` | `seq` | `uint32` | Contador seqlock (ímpar durante gravação, par ao concluir). |
-| `0x0C - 0x0F` | `active` | `uint32` | `1` quando o modo DS4 está ativo; `0` torna o PS Move virtual 100% invisível ao jogo. |
-| `0x10 - 0x17` | `timestamp_ms` | `uint64` | Timestamp Unix em milissegundos. |
-| `0x18 - 0x23` | `accel_x/y/z` | `3 × float32` | Aceleração em `G` já rotacionada para o referencial do PS Move. |
-| `0x24 - 0x2F` | `gyro_x/y/z` | `3 × float32` | Velocidade angular em `rad/s` já rotacionada (com subtração de zero-bias em repouso). |
-| `0x30 - 0x33` | `buttons` | `uint32` | Bitmask de botões PS Move (`Move`, `T`, `Cross`, `Circle`, `Square`, `Triangle`, `Start`, `Select`, `PS`). |
-| `0x34 - 0x37` | `trigger` | `uint32` | Valor analógico do gatilho `T` (`0..255`). |
-| `0x38` | `battery` | `uint8` | Nível codificado PS Move (`0..5`, `0xEE` carregando, `0xEF` cheio). |
-| `0x39 - 0x3B` | `reserved` | `3 × uint8` | Reservado (`0`). |
+| `0x0C - 0x0F` | `active` | `uint32` | `1` com o PS Move virtual presente e transmitindo; `0` o torna invisível ao jogo. |
+| `0x10 - 0x17` | `timestamp_ms` | `uint64` | Timestamp em milissegundos. |
+| `0x18 - 0x1B` | `buttons_mask` | `uint32` | Bytes 1–4 dos botões ZCM2 (`Move`, `T`, `Cross`, `Circle`, `Square`, `Triangle`, `Start`, `Select`, `PS`). |
+| `0x1C` | `trigger_analog` | `uint8` | Gatilho `T` analógico (`0..255`). |
+| `0x1D` | `battery_code` | `uint8` | Bateria PS Move (`0..5`, `0xEE` carregando, `0xEF` cheia). |
+| `0x1E - 0x1F` | `flags` | `uint16` | Bit `0x0001`: esconder o DS4 físico do jogo (DirectInput/HID). |
+| `0x20 - 0x25` | `accel_x/y/z` | `3 × int16` | Contagens ZCM2 já no referencial do PS Move (`4400` = 1 G). |
+| `0x26 - 0x2B` | `gyro_x/y/z` | `3 × int16` | Contagens ZCM2 (`1015` = 1 rad/s). |
+| `0x2C - 0x2D` | `hide_vid` | `uint16` | VID do DS4 físico a esconder quando `flags & 0x0001`. |
+| `0x2E - 0x2F` | `hide_pid` | `uint16` | PID do DS4 físico a esconder. |
+| `0x30 - 0x3F` | `reserved1` | `16 × uint8` | Reservado (`0`). |
 
-#### Bloco Jogo → Sensor (`0x40 - 0x7F`, 64 bytes — Feedback `<IBBBBIQ` + padding)
+#### Bloco Jogo → Sensor (`0x40 - 0x7F`, 64 bytes — Feedback `<IIBBBBIII40s`, escrito só pela `LegacyMove*.dll`)
 | Offset | Campo | Tipo | Descrição |
 |---|---|---|---|
-| `0x40 - 0x43` | `out_seq` | `uint32` | Sequência incrementada pela `LegacyMove*.dll` a cada `WriteFile` (`0x06`/`0x02`). |
-| `0x44 - 0x46` | `led_r/g/b` | `3 × uint8` | Cor RGB solicitada pelo jogo para a esfera luminosa do PS Move. |
-| `0x47` | `rumble` | `uint8` | Intensidade de vibração solicitada pelo jogo (`0..255`, ex.: Gold Moves). |
-| `0x48 - 0x4B` | `game_connected` | `uint32` | `1` enquanto o jogo mantém o handle virtual do PS Move aberto. |
-| `0x4C - 0x53` | `out_ts_ms` | `uint64` | Timestamp em milissegundos da última atualização do jogo. |
+| `0x40 - 0x43` | `fb_seq` | `uint32` | Incrementado a cada relatório de saída, conexão ou desconexão do jogo. |
+| `0x44 - 0x47` | `game_connected` | `uint32` | `1` enquanto o jogo mantém o handle de streaming aberto. |
+| `0x48 - 0x4A` | `led_r/g/b` | `3 × uint8` | Cor RGB da esfera pedida pelo jogo. |
+| `0x4B` | `rumble` | `uint8` | Intensidade de vibração pedida pelo jogo (`0..255`, ex.: Gold Moves). |
+| `0x4C - 0x4F` | `game_pid` | `uint32` | PID do processo do jogo. |
+| `0x50 - 0x53` | `input_reports` | `uint32` | Total de relatórios `0x01` entregues ao jogo. |
+| `0x54 - 0x57` | `output_reports` | `uint32` | Total de relatórios `0x06`/`0x02` recebidos do jogo. |
+| `0x58 - 0x7F` | `reserved2` | `40 × uint8` | Reservado. |
 
 ### 9.2 Rotação 3D da Pegada Vertical ("Joinha") & Relatório HID ZCM2 (49 Bytes)
 - **Transformação Própria ($\det = +1$):** `ds4_to_psmove_imu(accel_g, gyro_dps)` aplica `(move_x, move_y, move_z) = (+ds4_x, -ds4_z, +ds4_y)`, alinhando a barra de luz do DualShock 4 apontando para cima (`-Z_ds4`) com a esfera do PS Move (`+Y_move` = `+4400` counts/G em repouso) e o touchpad (`+Y_ds4`) com a face dos botões frontais (`+Z_move`).

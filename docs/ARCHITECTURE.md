@@ -267,7 +267,7 @@ flowchart TD
 
 ### 7. `kinect_shared_memory.py` — Ponte IPC Multi-Canal (`KinectBridge`)
 - **Responsabilidade:** Gerencia os canais de memória mapeada consumidos pelas proxies unificadas `Legacy20.dll` / `Legacy20_x64.dll`:
-  1. `KinectBody25SharedMemory` (`Local\LegacyWebcamKinectBody25`, 1.680 bytes, `JDB2`): 25 articulações Kinect v2 / Durango + orientações ósseas em quatérnios + UV exato da cabeça (1P/2P).
+  1. `KinectBody25SharedMemory` (`Local\LegacyWebcamKinectBody25`, 4.976 bytes, `JDB2` v2, 6 slots): 25 articulações Kinect v2 / Durango + orientações ósseas em quatérnios + UV exato da cabeça (1P/2P).
   2. `KinectSharedMemory` (`Local\LegacyWebcamKinectPose` `JDP1` 344B e `Local\LegacyWebcamKinectPoseV2` `JDP2` 664B): Coordenadas e confiança das 20 articulações corporais (compatibilidade de telemetria e fallback).
   3. `KinectImageSharedMemory` (`Local\LegacyWebcamKinectImage` `JMI1` e `Local\LegacyWebcamKinectImageV2` `JMI2`, 1.305.632 bytes): Frame de vídeo BGRA 640x480 e máscara de jogador 320x240 (player index mask) para a silhueta no HUD do jogo e seleção de dançarinos.
   4. `KinectCoachXSharedMemory` (`Local\LegacyWebcamKinectCoachX`, 28 bytes, `JXC1`): Posição horizontal do coach.

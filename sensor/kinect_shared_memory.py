@@ -1,6 +1,6 @@
 """
 Shared Memory IPC Bridge for Just Dance PC (Legacy Offline 2018).
-Provides atomic seqlock buffers consumed by Legacy10.dll / Kinect10.dll:
+Provides atomic seqlock buffers consumed by tools/Legacy20.dll / Legacy20_x64.dll (JDB2 + JMI1/JMI2):
 1. Pose Bridge V1: Local\\LegacyWebcamKinectPose (344 bytes, JDP1)
 2. Pose Bridge V2: Local\\LegacyWebcamKinectPoseV2 (664 bytes, JDP2, 1-2 Players)
 3. Image & Mask Bridge V1 & V2: Local\\LegacyWebcamKinectImage & V2 (1,305,632 bytes, JMI1 & JMI2)
@@ -437,7 +437,7 @@ def expand_joints20_to_body25(joints_20):
 
 class KinectBody25SharedMemory:
     """
-    Manages the 1,680-byte Kinect v2 / Durango 25-joint body memory buffer (JDB2)
+    Manages the 4,976-byte Kinect v2 / Durango 25-joint body memory buffer (JDB2 v2, 6 slots)
     consumed directly by tools/Legacy20_x64.dll (Kinect20.dll COM proxy).
     """
     def __init__(self, tagname=BODY25_SHARED_NAME):
@@ -982,7 +982,7 @@ class KinectBridge:
     ) -> bool:
         """
         Lock-isolated fast path (< 0.1 ms) writing ONLY the lightweight skeleton channels
-        (JDP1 344B, JDP2 664B, JDB2 1680B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
+        (JDP1 344B, JDP2 664B, JDB2 4976B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
         """
         with self._pose_lock:
             bodies = list(players_joints[:BODY25_MAX_PLAYERS]) if players_joints else []

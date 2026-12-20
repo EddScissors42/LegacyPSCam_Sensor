@@ -3,7 +3,7 @@
  * Native Kinect v2 / Xbox One "Durango" COM Proxy
  *
  * Bridges Legacy PSCam Sensor's lockless seqlock shared-memory channels:
- *   - Local\LegacyWebcamKinectBody25  (JDB2, 1,680 bytes, 1-2 Players x 25 Joints + 25 Orientations + Head UV)
+ *   - Local\LegacyWebcamKinectBody25  (JDB2 v2, 4,976 bytes, 6 slots x 25 Joints + 25 Orientations, Head UV in header)
  *   - Local\LegacyWebcamKinectImageV2 (JMI2, 1,305,632 bytes, 640x480 BGRA + 320x240 Player Index Mask)
  *   - Local\LegacyWebcamKinectImage   (JMI1, 1,305,632 bytes, 640x480 BGRA + 320x240 Binary Mask)
  *
