@@ -627,11 +627,13 @@ class LegacySensorQtGUI(
             show_hud_enabled=bool(self.cfg.get("show_hud", True)),
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+            webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", False)),
             on_show_hud_toggled=self._on_show_hud_toggled,
             on_open_logs=self._open_logs_folder,
             on_check_updates=self._on_manual_update_check,
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
+            on_webapp_controller_toggled=self._on_webapp_controller_toggled,
             on_connect_phone_telemetry=self._on_exp_connect_phone_telemetry,
             on_disconnect_phone_telemetry=self._on_exp_disconnect_phone_telemetry,
             on_experimental_opened=self._on_settings_experimental_opened,
@@ -654,6 +656,7 @@ class LegacySensorQtGUI(
 
         # Enforce themed palette on all combobox popup views preserving their native style
         self._refresh_combobox_views()
+        self._apply_webapp_controller_sidebar_mode(bool(self.cfg.get("webapp_controller_enabled", False)))
 
     def _refresh_combobox_views(self) -> None:
         popup_css = (
@@ -827,6 +830,29 @@ class LegacySensorQtGUI(
                 "Benchmarking GPU vs CPU..." if val else "Disabling GPU Acceleration...",
             )
         self._refresh_gpu_status_async(run_benchmark=val, log_result=True)
+
+    def _apply_webapp_controller_sidebar_mode(self, enabled: bool) -> None:
+        """
+        Toggles the sidebar between the classic separate Phone Camera + Phone Controller cards
+        and the experimental unified `Phone WebApp` ("Camera or Hand Tracking") card.
+        """
+        val = bool(enabled)
+        if hasattr(self, "card_phone_cam"):
+            self.card_phone_cam.lbl_title.setText("Phone WebApp" if val else "Phone Camera")
+            self.card_phone_cam.lbl_sub.setText(
+                "Camera or Hand Tracking" if val else "iPhone or Android Wi-Fi"
+            )
+        if hasattr(self, "card_phone_ctrl"):
+            self.card_phone_ctrl.setVisible(not val)
+        if val and self.cfg.get("camera_mode") == "phone_ctrl":
+            self._set_mode("phone_cam")
+
+    def _on_webapp_controller_toggled(self, enabled: bool) -> None:
+        """Persists Experimental WebApp Controller toggle and updates the sidebar cards live."""
+        val = bool(enabled)
+        self.cfg["webapp_controller_enabled"] = val
+        self._save_settings()
+        self._apply_webapp_controller_sidebar_mode(val)
 
     def _refresh_gpu_status_async(self, run_benchmark: bool = False, log_result: bool = False) -> None:
         """Probes/configures GPUAccelerator in a daemon thread so Qt 6 UI never blocks."""

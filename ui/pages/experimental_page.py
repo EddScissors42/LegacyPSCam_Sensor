@@ -34,8 +34,10 @@ class ExperimentalPage(QWidget):
         font_body: str = "Segoe UI",
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
+        webapp_controller_enabled: bool = False,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
+        on_webapp_controller_toggled: Optional[Callable[[bool], None]] = None,
         on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
@@ -47,6 +49,7 @@ class ExperimentalPage(QWidget):
         self.font_body = font_body
         self._on_dark_mode_toggled = on_dark_mode_toggled
         self._on_gpu_accel_toggled = on_gpu_accel_toggled
+        self._on_webapp_controller_toggled = on_webapp_controller_toggled
         self._on_connect_phone_telemetry = on_connect_phone_telemetry
         self._on_disconnect_phone_telemetry = on_disconnect_phone_telemetry
         self._on_back = on_back
@@ -60,6 +63,7 @@ class ExperimentalPage(QWidget):
         self._build_ui(
             dark_mode_enabled=bool(dark_mode_enabled),
             gpu_accel_enabled=bool(gpu_accel_enabled),
+            webapp_controller_enabled=bool(webapp_controller_enabled),
         )
         self.refresh_theme()
 
@@ -67,6 +71,7 @@ class ExperimentalPage(QWidget):
         self,
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
+        webapp_controller_enabled: bool = False,
     ) -> None:
         outer = QVBoxLayout(self)
         if self._embedded:
@@ -211,7 +216,42 @@ class ExperimentalPage(QWidget):
 
         col.addWidget(self.perf_card)
 
-        # Card 3 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
+        # Card 3 — Unified Phone WebApp Controller (Experimental)
+        self.webapp_ctrl_card = QFrame(col_widget)
+        self.webapp_ctrl_card.setProperty("class", "card")
+        wa_layout = QVBoxLayout(self.webapp_ctrl_card)
+        wa_layout.setContentsMargins(0, 0, 0, 4)
+        wa_layout.setSpacing(0)
+
+        hdr_wa = CardSectionHeader(
+            "Unified Phone Experience",
+            "Next-generation smartphone WebApp for camera & hand tracking",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.webapp_ctrl_card,
+        )
+        self._exp_theme_widgets.append(hdr_wa)
+        wa_layout.addWidget(hdr_wa)
+
+        row_wa = SettingRow(
+            "WebApp Controller",
+            "Replaces Phone Camera and Phone Controller with a unified Phone WebApp for Camera or Hand Tracking",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.webapp_ctrl_card,
+        )
+        self.chk_webapp_controller = ToggleSwitch("", row_wa)
+        self.chk_webapp_controller.setChecked(webapp_controller_enabled)
+        self.chk_webapp_controller.toggled.connect(self._handle_webapp_controller_toggled)
+        row_wa.control_layout.addWidget(self.chk_webapp_controller)
+        self.webapp_controller_block = row_wa
+        self._exp_theme_widgets.extend([row_wa, self.chk_webapp_controller])
+        wa_layout.addWidget(row_wa)
+
+        col.addWidget(self.webapp_ctrl_card)
+
+        # Card 4 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
         self.phone_telem_card = QFrame(col_widget)
         self.phone_telem_card.setProperty("class", "card")
         pt_layout = QVBoxLayout(self.phone_telem_card)
@@ -293,6 +333,16 @@ class ExperimentalPage(QWidget):
     def _handle_gpu_accel_toggled(self, checked: bool) -> None:
         if self._on_gpu_accel_toggled is not None:
             self._on_gpu_accel_toggled(bool(checked))
+
+    def _handle_webapp_controller_toggled(self, checked: bool) -> None:
+        if self._on_webapp_controller_toggled is not None:
+            self._on_webapp_controller_toggled(bool(checked))
+
+    def set_webapp_controller_checked(self, checked: bool) -> None:
+        """Synchronizes WebApp Controller toggle without re-emitting toggle callback."""
+        prev = self.chk_webapp_controller.blockSignals(True)
+        self.chk_webapp_controller.setChecked(bool(checked))
+        self.chk_webapp_controller.blockSignals(prev)
 
     def _handle_phone_telemetry_clicked(self) -> None:
         if self._phone_telem_connected:
