@@ -1,0 +1,281 @@
+"""
+Unit tests for Experimental Unified Phone WebApp (`sensor/phone_webapp.py`) and
+Native Legacy Lab WebSocket Controller Bridge (`sensor/legacylab_bridge.py`).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import socket
+import ssl
+import struct
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from assets import WEBAPP_PHONE_WEBAPP_HTML_PATH
+from sensor.legacylab_bridge import (
+    LEGACYLAB_WS_PATH,
+    LEGACYLAB_WS_PROTOCOL,
+    LegacyLabPhoneClient,
+)
+from sensor.phone_webapp import PhoneWebAppServer
+
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _ws_pack_server(opcode: int, payload: bytes) -> bytes:
+    hdr = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    if n < 126:
+        hdr.append(n)
+    elif n < 65536:
+        hdr.append(126)
+        hdr.extend(struct.pack("!H", n))
+    else:
+        hdr.append(127)
+        hdr.extend(struct.pack("!Q", n))
+    return bytes(hdr) + payload
+
+
+def _ws_read_client_frame(conn: socket.socket):
+    def rx(n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            c = conn.recv(n - len(buf))
+            if not c:
+                return b""
+            buf.extend(c)
+        return bytes(buf)
+
+    h = rx(2)
+    if len(h) < 2:
+        return None, b""
+    op = h[0] & 0x0F
+    masked = bool(h[1] & 0x80)
+    ln = h[1] & 0x7F
+    if ln == 126:
+        ln = struct.unpack("!H", rx(2))[0]
+    elif ln == 127:
+        ln = struct.unpack("!Q", rx(8))[0]
+    mask = rx(4) if masked else b""
+    p = rx(ln) if ln > 0 else b""
+    if masked and mask:
+        p = bytes(b ^ mask[i & 3] for i, b in enumerate(p))
+    return op, p
+
+
+class _MockLegacyLabServer:
+    """Minimal local RFC 6455 mock replicating Legacy Lab.exe's phone protocol."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.sock.settimeout(0.5)
+        self.port = self.sock.getsockname()[1]
+        self.running = True
+        self.received_json = []
+        self.received_pongs = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while self.running:
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(3.0)
+            req = b""
+            while b"\r\n\r\n" not in req:
+                c = conn.recv(4096)
+                if not c:
+                    return
+                req += c
+            text = req.decode("utf-8", errors="ignore")
+            if LEGACYLAB_WS_PATH not in text:
+                conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                return
+            ws_key = ""
+            for ln in text.split("\r\n"):
+                if ln.lower().startswith("sec-websocket-key:"):
+                    ws_key = ln.split(":", 1)[1].strip()
+            acc = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode()).digest()).decode()
+            conn.sendall(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {acc}\r\n"
+                    f"Sec-WebSocket-Protocol: {LEGACYLAB_WS_PROTOCOL}\r\n\r\n"
+                ).encode()
+            )
+            while self.running:
+                op, payload = _ws_read_client_frame(conn)
+                if op is None or op == 0x08:
+                    break
+                if op == 0x0A:
+                    self.received_pongs.append(payload)
+                    continue
+                if op == 0x01:
+                    obj = json.loads(payload.decode("utf-8"))
+                    self.received_json.append(obj)
+                    root = obj.get("root", {})
+                    cls = root.get("__class", "")
+                    if cls == "JD_PhoneDataCmdHandshakeHello":
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_PhoneDataCmdHandshakeContinue",
+                            "jdVersion": "jd2021",
+                            "protocolVersion": 4,
+                            "phoneID": 7,
+                            "platformName": "win32",
+                            "consoleName": "MOCK_PC",
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x09, b"PING_MSG#1\x00"))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_PhoneDataCmdSyncStart",
+                            "phoneID": 7,
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_ProfilePhoneUiData",
+                            "name": "TestDancer",
+                            "playerId": 0,
+                            "color": [0.0, 0.5, 1.0, 1.0],
+                            "image": "/resources/images/test/avatar.png",
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_InputCollectionPhoneData",
+                            "availableInput": {
+                                "DOWN": json.dumps({"root": {"__class": "JD_Input_PhoneCommandData", "input": 2467711647}}),
+                            },
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_CameraScoringSelection_ConsoleCommandData",
+                            "open": 1,
+                            "availability": 1,
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_EnableAccelValuesSending_ConsoleCommandData",
+                        }).encode()))
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        self.running = False
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
+    def test_legacylab_bridge_full_handshake_ping_camera_selection_and_scoring(self):
+        mock_srv = _MockLegacyLabServer()
+        events = []
+        client = LegacyLabPhoneClient(
+            phone_name="UnitTest Phone",
+            phone_uuid="unit-uuid-1",
+            host="127.0.0.1",
+            port=mock_srv.port,
+            on_event=lambda ev: events.append(ev),
+        )
+        # Skip UDP :6000 discovery so test always targets our local mock server
+        import sensor.legacylab_bridge as ll_mod
+        orig_discover = ll_mod.discover_legacylab_server
+        ll_mod.discover_legacylab_server = lambda *a, **kw: None
+        try:
+            client.start()
+            deadline = time.perf_counter() + 3.0
+            while time.perf_counter() < deadline:
+                snap = client.get_snapshot()
+                if snap["handshake_done"] and snap["accel_enabled"] and snap["camera_selection_open"]:
+                    break
+                time.sleep(0.02)
+
+            snap = client.get_snapshot()
+            self.assertTrue(snap["handshake_done"])
+            self.assertEqual(snap["phone_id"], 7)
+            self.assertEqual(snap["console_name"], "MOCK_PC")
+            self.assertEqual(snap["profile"]["name"], "TestDancer")
+            self.assertTrue(snap["camera_selection_open"])
+            self.assertTrue(snap["accel_enabled"])
+
+            # Verify PING -> PONG echo
+            self.assertIn(b"PING_MSG#1\x00", mock_srv.received_pongs)
+
+            # Dispatch cached nav command, accel batch, and game-driven Camera scoring mode selection
+            self.assertTrue(client.send_nav_action("DOWN"))
+            self.assertTrue(client.send_accel_samples([(0.1, 1.0, -0.2)]))
+            self.assertTrue(client.send_scoring_mode_change(camera_enabled=True))
+
+            deadline = time.perf_counter() + 2.0
+            while time.perf_counter() < deadline:
+                classes = [m.get("root", {}).get("__class") for m in mock_srv.received_json]
+                if (
+                    "JD_Input_PhoneCommandData" in classes
+                    and "JD_PhoneScoringData" in classes
+                    and "JD_ScoringModeChange_PhoneCommandData" in classes
+                ):
+                    break
+                time.sleep(0.02)
+
+            classes = [m.get("root", {}).get("__class") for m in mock_srv.received_json]
+            self.assertIn("JD_PhoneDataCmdHandshakeHello", classes)
+            self.assertIn("JD_Input_PhoneCommandData", classes)
+            self.assertIn("JD_PhoneScoringData", classes)
+            self.assertIn("JD_ScoringModeChange_PhoneCommandData", classes)
+        finally:
+            ll_mod.discover_legacylab_server = orig_discover
+            client.stop()
+            mock_srv.close()
+
+    def test_phone_webapp_server_http_auth_and_html_asset(self):
+        self.assertTrue(WEBAPP_PHONE_WEBAPP_HTML_PATH.is_file())
+        srv = PhoneWebAppServer(port=0)
+        self.assertTrue(srv.start())
+        try:
+            self.assertIsNotNone(srv._ssl_ctx, "PhoneWebAppServer must serve HTTPS for iOS/Android sensors & camera")
+            scheme = "https"
+            ctx = ssl._create_unverified_context() if scheme == "https" else None
+
+            # Unauthenticated request must return 403
+            with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                urllib.request.urlopen(f"{scheme}://127.0.0.1:{srv.actual_port}/", timeout=3.0, context=ctx)
+            self.assertEqual(err_ctx.exception.code, 403)
+
+            # Authenticated request returns 200 with unified Phone WebApp HTML
+            url_ok = f"{scheme}://127.0.0.1:{srv.actual_port}/?t={srv.session_token}"
+            with urllib.request.urlopen(url_ok, timeout=3.0, context=ctx) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn("Choose Scoring Mode", body)
+                self.assertIn("Camera Tracking", body)
+                self.assertIn("Hand Tracking", body)
+                self.assertNotIn("__TOKEN__", body)
+
+            st = srv.get_status()
+            self.assertTrue(st["running"])
+            self.assertEqual(st["max_slots"], 4)
+        finally:
+            srv.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

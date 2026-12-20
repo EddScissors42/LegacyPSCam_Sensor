@@ -43,10 +43,22 @@ class DeviceController:
             return self._is_connecting_ds4
 
     # =========================================================================
-    # PHONE CAMERA WEBAPP (WI-FI SMARTPHONE STREAM)
+    # PHONE CAMERA / UNIFIED PHONE WEBAPP (WI-FI HTTPS/WSS)
     # =========================================================================
+    def is_unified_webapp_enabled(self) -> bool:
+        return bool(self.cfg.get("webapp_controller_enabled", False))
+
     def ensure_phone_cam_server_started(self):
-        """Starts the local HTTPS/WSS server for smartphone camera if not running."""
+        """Starts PhoneWebAppServer (:8445) when experimental WebApp Controller is enabled, else PhoneCameraServer (:8443)."""
+        if self.is_unified_webapp_enabled():
+            from sensor.phone_webapp import get_phone_webapp_server
+            with self._phone_start_lock:
+                srv = get_phone_webapp_server()
+                srv.dark_mode = bool(self.cfg.get("dark_mode", False))
+                if not srv.running:
+                    srv.start()
+                return srv
+
         import sensor
         with self._phone_start_lock:
             srv = sensor.get_phone_camera_server(port=int(self.cfg.get("phone_cam_port", 8443)))
@@ -61,8 +73,15 @@ class DeviceController:
             return srv
 
     def is_phone_cam_server_running(self) -> bool:
-        """Non-blocking check for whether the Phone Camera server is already running."""
-        import sys
+        """Non-blocking check for whether the active Phone server is already running."""
+        if self.is_unified_webapp_enabled():
+            if "sensor.phone_webapp" not in sys.modules:
+                return False
+            try:
+                from sensor.phone_webapp import get_phone_webapp_server
+                return bool(get_phone_webapp_server().running)
+            except Exception:
+                return False
         if "sensor.phone_camera" not in sys.modules:
             return False
         try:
@@ -99,6 +118,10 @@ class DeviceController:
 
     def get_phone_cam_url(self, rotate_token: bool = False) -> str:
         srv = self.ensure_phone_cam_server_started()
+        if self.is_unified_webapp_enabled():
+            if rotate_token:
+                srv.regenerate_token()
+            return srv.get_url()
         if rotate_token:
             srv.rotate_session_token()
         return srv.get_connect_url()
@@ -126,7 +149,10 @@ class DeviceController:
         port = srv.actual_port
 
         def worker():
-            ok, msg = srv.ensure_windows_firewall_rule(port)
+            if hasattr(srv, "ensure_windows_firewall_rule"):
+                ok, msg = srv.ensure_windows_firewall_rule(port)
+            else:
+                ok, msg = srv.add_windows_firewall_rule(port)
             if callback:
                 callback(ok, msg)
 
@@ -158,10 +184,14 @@ class DeviceController:
         srv.configure_stream(width=w, height=h, fps=fps)
 
     def set_phone_cam_dark_mode(self, enabled: bool) -> None:
-        """Pushes PC Light/Dark theme live to the Phone Camera WebApp if running."""
+        """Pushes PC Light/Dark theme live to the active Phone WebApp if running."""
         if not self.is_phone_cam_server_running():
             return
         try:
+            if self.is_unified_webapp_enabled():
+                from sensor.phone_webapp import get_phone_webapp_server
+                get_phone_webapp_server().set_dark_mode(bool(enabled))
+                return
             import sensor
             srv = sensor.get_phone_camera_server()
             if hasattr(srv, "set_dark_mode"):
@@ -170,12 +200,46 @@ class DeviceController:
             pass
 
     def disconnect_phone_cam(self, rotate_token: bool = True):
+        if self.is_unified_webapp_enabled():
+            from sensor.phone_webapp import get_phone_webapp_server
+            get_phone_webapp_server().disconnect_all(rotate_token=rotate_token)
+            return
         import sensor
         srv = sensor.get_phone_camera_server()
         srv.disconnect_client(rotate_token=rotate_token)
 
     def get_phone_cam_status(self) -> Dict[str, Any]:
-        """Returns snapshot of Phone Camera server and client status."""
+        """Returns snapshot of Phone Camera (or Unified Phone WebApp) server and client status."""
+        if self.is_unified_webapp_enabled():
+            from sensor.phone_webapp import get_phone_webapp_server
+            st = get_phone_webapp_server().get_status()
+            conn_cnt = int(st.get("connected_count", 0))
+            slots = st.get("slots") or []
+            active = next((s for s in slots if s.get("connected")), None)
+            ll_ok = bool(st.get("legacylab_detected", False))
+            ll_name = st.get("legacylab_console") or "Legacy Lab"
+            if active is not None:
+                dev = active.get("profile_name") or active.get("device_name") or "Smartphone"
+                mode_lbl = "Camera" if active.get("scoring_mode") == "camera" else "Hand Tracking"
+                ll_lbl = f"Legacy Lab ({ll_name})" if active.get("ll_connected") else ("Legacy Lab Ready" if ll_ok else "Waiting for Legacy Lab")
+                info_txt = f"{dev} connected • {mode_lbl} • {ll_lbl}"
+            else:
+                info_txt = f"Ready ({ll_name} detected)" if ll_ok else "Waiting for Legacy Lab"
+            return {
+                "is_connected": conn_cnt > 0,
+                "info_text": info_txt,
+                "device_name": (active.get("device_name") if active else "Phone WebApp"),
+                "client_ip": "",
+                "client_lens": "user",
+                "width": 640,
+                "height": 480,
+                "fps": float(active.get("hz", 0.0)) if active else 0.0,
+                "target_fps": 60,
+                "streaming_active": bool(active.get("in_song", False)) if active else False,
+                "unified_webapp": True,
+                "legacylab_detected": ll_ok,
+            }
+
         import sensor
         srv = sensor.get_phone_camera_server()
         is_conn = bool(srv.is_client_connected)

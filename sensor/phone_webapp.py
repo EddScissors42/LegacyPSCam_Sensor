@@ -1,0 +1,714 @@
+"""
+Experimental Unified Phone WebApp Server (`WebApp Controller`, HTTPS/WSS :8445).
+
+Serves `assets/webapp/phone_webapp.html` to iPhone (Safari) and Android (Chrome) browsers over
+self-signed HTTPS/WSS and bridges each connected phone natively to `Legacy Lab.exe`'s built-in
+WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection!):
+  - Hand Tracking: native `JD_PhoneScoringData` accel stream, exact `JD_InputCollectionPhoneData`
+    navigation, live `JD_ProfilePhoneUiData` (name/color/avatar), `JD_PhoneContext`, exact
+    `JD_EnableAccelValuesSending` Auto Dance Lock, and `JD_Vibrate_ConsoleCommandData`.
+  - Game-Driven Mode Selection: forwards `JD_CameraScoringSelection_ConsoleCommandData` (`open=1`),
+    `JD_CalibrateCameraScoring_ConsoleCommandData`, and `JD_DisableCameraScoring_ConsoleCommandData`
+    so the user can select **Hand Tracking** or **Camera Tracking** right on the phone when
+    entering a song lobby (sending `JD_ScoringModeChange_PhoneCommandData` back to Legacy Lab).
+"""
+from __future__ import annotations
+
+import base64
+from collections import deque
+import hashlib
+import json
+import math
+import secrets
+import select
+import socket
+import ssl
+import struct
+import threading
+import time
+from typing import Any, Deque, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+from sensor.legacylab_bridge import (
+    LEGACYLAB_DEFAULT_WS_PORT,
+    LegacyLabPhoneClient,
+    discover_legacylab_server,
+    fetch_legacylab_resource,
+)
+from sensor.phone_camera import PhoneCameraServer, load_webapp_html
+from sensor.phone_controller import (
+    GOLD_MOVE_SFX_OFFSET_S,
+    load_gold_move_sfx_bytes,
+)
+from sensor.tls_manager import SelfSignedTLSManager
+
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_PHONE_WEBAPP_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone WebApp)"
+_DEFAULT_PORT = 8445
+
+
+def _ws_encode_server_frame(opcode: int, payload: bytes) -> bytes:
+    hdr = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    if n < 126:
+        hdr.append(n)
+    elif n < 65536:
+        hdr.append(126)
+        hdr.extend(struct.pack("!H", n))
+    else:
+        hdr.append(127)
+        hdr.extend(struct.pack("!Q", n))
+    return bytes(hdr) + payload
+
+
+class PhoneWebAppSlot:
+    """Per-player connection slot (P1..P4) bridging one smartphone WSS to one Legacy Lab WS."""
+
+    def __init__(self, slot_idx: int) -> None:
+        self.slot_idx = int(slot_idx)
+        self.reserved: bool = False
+        self.client_id: str = ""
+        self.client_sock: Optional[socket.socket] = None
+        self.ws_send_lock = threading.Lock()
+        self._ws_outbox: Deque[bytes] = deque(maxlen=128)
+        self.is_client_connected: bool = False
+        self.client_ip: str = ""
+        self.client_device_name: str = "Smartphone"
+        self.client_platform: str = "other"
+        self.sensors_active: bool = False
+        self.measured_hz: float = 0.0
+        self._hz_counter: int = 0
+        self._hz_last_time: float = time.perf_counter()
+        self.ll_client: Optional[LegacyLabPhoneClient] = None
+        self._accel_batch: List[Tuple[float, float, float]] = []
+        self._last_accel_flush: float = time.perf_counter()
+
+    def enqueue_json(self, payload: Dict[str, Any]) -> bool:
+        try:
+            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        except Exception:
+            return False
+        fr = _ws_encode_server_frame(0x01, raw)
+        with self.ws_send_lock:
+            if self.client_sock is None:
+                return False
+            self._ws_outbox.append(fr)
+            return True
+
+    def stop_legacylab(self) -> None:
+        cli = self.ll_client
+        self.ll_client = None
+        if cli is not None:
+            try:
+                cli.stop()
+            except Exception:
+                pass
+
+    def clear(self) -> None:
+        self.stop_legacylab()
+        self.reserved = False
+        self.client_id = ""
+        self.is_client_connected = False
+        self.sensors_active = False
+        self.client_ip = ""
+        self.client_device_name = "Smartphone"
+        self.client_platform = "other"
+        self.measured_hz = 0.0
+        self._accel_batch.clear()
+        with self.ws_send_lock:
+            self._ws_outbox.clear()
+
+
+class PhoneWebAppServer:
+    """
+    HTTPS/WSS daemon server (:8445) for the experimental Unified Phone WebApp (`WebApp Controller`).
+    Supports up to 4 phones simultaneously bridged natively to `Legacy Lab.exe`.
+    """
+
+    MAX_SLOTS: int = 4
+
+    def __init__(self, port: int = _DEFAULT_PORT) -> None:
+        self.preferred_port = int(port)
+        self.actual_port = int(port)
+        self.selected_ip: Optional[str] = None
+        self._tls_san_ips: List[str] = []
+        self.running: bool = False
+        self.dark_mode: bool = False
+        self._server_sock: Optional[socket.socket] = None
+        self._accept_thread: Optional[threading.Thread] = None
+        self._ssl_ctx: Optional[ssl.SSLContext] = None
+        self._lock = threading.RLock()
+        self._conn_sem = threading.Semaphore(16)
+        self.session_token: str = secrets.token_urlsafe(12)
+        self.slots: List[PhoneWebAppSlot] = [PhoneWebAppSlot(i) for i in range(self.MAX_SLOTS)]
+
+        # Cached Legacy Lab discovery status (polled lazily, non-blocking)
+        self._ll_info: Optional[Dict[str, Any]] = None
+        self._ll_probe_ts: float = 0.0
+
+    # --- LAN IP & Firewall helpers (reusing PhoneCameraServer utilities) ---
+    @staticmethod
+    def list_local_lan_ips() -> List[Dict[str, Any]]:
+        return PhoneCameraServer.list_local_lan_ips()
+
+    def get_active_ip(self) -> str:
+        ranked = self.list_local_lan_ips()
+        if self.selected_ip and any(r["ip"] == self.selected_ip for r in ranked):
+            return self.selected_ip
+        return ranked[0]["ip"] if ranked else "127.0.0.1"
+
+    def set_preferred_ip(self, ip: str) -> str:
+        ip = str(ip or "").strip()
+        with self._lock:
+            self.selected_ip = ip or None
+            if self.running and ip and ip not in self._tls_san_ips:
+                self._rebuild_tls_context()
+        return self.get_active_ip()
+
+    def get_url(self) -> str:
+        scheme = "https" if self._ssl_ctx is not None else "http"
+        return f"{scheme}://{self.get_active_ip()}:{self.actual_port}/?t={self.session_token}"
+
+    def regenerate_token(self) -> str:
+        with self._lock:
+            self.session_token = secrets.token_urlsafe(12)
+            return self.session_token
+
+    def set_dark_mode(self, enabled: bool) -> None:
+        self.dark_mode = bool(enabled)
+        for s in self.slots:
+            if s.is_client_connected:
+                s.enqueue_json({"t": "theme", "dark": self.dark_mode})
+
+    @staticmethod
+    def check_windows_firewall_rule(port: int) -> Dict[str, Any]:
+        return PhoneCameraServer.check_windows_firewall_rule(port)
+
+    @staticmethod
+    def add_windows_firewall_rule(port: int) -> Tuple[bool, str]:
+        return PhoneCameraServer.ensure_windows_firewall_rule(port)
+
+    def _rebuild_tls_context(self) -> None:
+        ranked = self.list_local_lan_ips()
+        ips = [r["ip"] for r in ranked[:8]]
+        if self.selected_ip and self.selected_ip not in ips:
+            ips.insert(0, self.selected_ip)
+        if "127.0.0.1" not in ips:
+            ips.append("127.0.0.1")
+        try:
+            primary_ip = ips[0] if ips else "127.0.0.1"
+            ctx = SelfSignedTLSManager.create_ssl_context(primary_ip, extra_ips=ips)
+            self._ssl_ctx = ctx
+            self._tls_san_ips = list(ips)
+        except Exception:
+            self._ssl_ctx = None
+            self._tls_san_ips = []
+
+    def start(self) -> bool:
+        with self._lock:
+            if self.running:
+                return True
+            self._rebuild_tls_context()
+
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bound_port = self.preferred_port
+            try:
+                srv.bind(("0.0.0.0", bound_port))
+            except OSError:
+                srv.bind(("0.0.0.0", 0))
+            bound_port = srv.getsockname()[1]
+            srv.listen(16)
+            srv.settimeout(0.5)
+            self._server_sock = srv
+            self.actual_port = int(bound_port)
+            self.running = True
+
+            self._accept_thread = threading.Thread(
+                target=self._accept_loop,
+                name="PhoneWebAppAccept",
+                daemon=True,
+            )
+            self._accept_thread.start()
+            scheme = "https" if self._ssl_ctx is not None else "http"
+            print(f"[PHONE-WEBAPP] Server listening on {scheme}://{self.get_active_ip()}:{self.actual_port}/?t=<redacted>")
+            return True
+
+    def stop(self) -> None:
+        with self._lock:
+            self.running = False
+            srv = self._server_sock
+            self._server_sock = None
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+        self.disconnect_all(rotate_token=False)
+        thr = self._accept_thread
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=1.5)
+        self._accept_thread = None
+
+    def disconnect_all(self, rotate_token: bool = True) -> None:
+        socks: List[socket.socket] = []
+        with self._lock:
+            for s in self.slots:
+                if s.client_sock is not None:
+                    socks.append(s.client_sock)
+                    s.client_sock = None
+                s.clear()
+            if rotate_token:
+                self.session_token = secrets.token_urlsafe(12)
+        for sk in socks:
+            try:
+                sk.close()
+            except Exception:
+                pass
+
+    def probe_legacylab(self, max_age_s: float = 2.0) -> Optional[Dict[str, Any]]:
+        now = time.perf_counter()
+        if (now - self._ll_probe_ts) >= max_age_s:
+            self._ll_probe_ts = now
+            self._ll_info = discover_legacylab_server("127.0.0.1", timeout_s=0.18)
+        return self._ll_info
+
+    def get_status(self) -> Dict[str, Any]:
+        ll_info = self.probe_legacylab(max_age_s=2.5)
+        slots_out = []
+        conn_cnt = 0
+        with self._lock:
+            for s in self.slots:
+                ll_snap = s.ll_client.get_snapshot() if s.ll_client is not None else {}
+                if s.is_client_connected:
+                    conn_cnt += 1
+                slots_out.append({
+                    "slot": s.slot_idx,
+                    "reserved": s.reserved,
+                    "connected": s.is_client_connected,
+                    "device_name": s.client_device_name,
+                    "platform": s.client_platform,
+                    "sensors_active": s.sensors_active,
+                    "hz": round(s.measured_hz, 1),
+                    "ll_connected": bool(ll_snap.get("handshake_done", False)),
+                    "scoring_mode": str(ll_snap.get("scoring_mode") or "hand"),
+                    "in_song": bool(ll_snap.get("accel_enabled", False)),
+                    "profile_name": str((ll_snap.get("profile") or {}).get("name") or ""),
+                    "rgb": (ll_snap.get("profile") or {}).get("rgb") or [0, 112, 209],
+                })
+        return {
+            "running": self.running,
+            "port": self.actual_port,
+            "connected_count": conn_cnt,
+            "max_slots": self.MAX_SLOTS,
+            "slots": slots_out,
+            "legacylab_detected": ll_info is not None,
+            "legacylab_console": str((ll_info or {}).get("consoleName") or ""),
+            "legacylab_port": int((ll_info or {}).get("port") or LEGACYLAB_DEFAULT_WS_PORT),
+        }
+
+    def _accept_loop(self) -> None:
+        while self.running:
+            srv = self._server_sock
+            if srv is None:
+                break
+            try:
+                raw_conn, addr = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not self._conn_sem.acquire(blocking=False):
+                try:
+                    raw_conn.close()
+                except Exception:
+                    pass
+                continue
+            threading.Thread(
+                target=self._handle_connection_guarded,
+                args=(raw_conn, addr[0]),
+                daemon=True,
+                name="PhoneWebAppConn",
+            ).start()
+
+    def _handle_connection_guarded(self, raw_conn: socket.socket, client_ip: str) -> None:
+        try:
+            self._handle_connection(raw_conn, client_ip)
+        finally:
+            try:
+                raw_conn.close()
+            except Exception:
+                pass
+            self._conn_sem.release()
+
+    def _handle_connection(self, raw_conn: socket.socket, client_ip: str) -> None:
+        raw_conn.settimeout(5.0)
+        conn: socket.socket = raw_conn
+        try:
+            first_byte = raw_conn.recv(1, socket.MSG_PEEK)
+            if not first_byte:
+                return
+            if first_byte[0] == 0x16 and self._ssl_ctx is not None:
+                conn = self._ssl_ctx.wrap_socket(raw_conn, server_side=True)
+                conn.settimeout(5.0)
+        except Exception:
+            return
+
+        req_buf = bytearray()
+        try:
+            while b"\r\n\r\n" not in req_buf and len(req_buf) < 16384:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                req_buf.extend(chunk)
+        except Exception:
+            return
+
+        sep = req_buf.find(b"\r\n\r\n")
+        if sep < 0:
+            return
+        head_bytes = bytes(req_buf[:sep])
+        leftover = bytes(req_buf[sep + 4 :])
+
+        lines = head_bytes.decode("utf-8", errors="ignore").split("\r\n")
+        if not lines:
+            return
+        parts = lines[0].split(" ")
+        if len(parts) < 2:
+            return
+        target = parts[1]
+        parsed = urlsplit(target)
+        path = parsed.path or "/"
+        qs = parse_qs(parsed.query)
+        token = (qs.get("t") or [""])[0]
+        cid = (qs.get("cid") or [""])[0]
+
+        headers: Dict[str, str] = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+
+        if token != self.session_token:
+            body = load_webapp_html("expired_session.html").encode("utf-8")
+            self._send_http(conn, 403, "Forbidden", "text/html; charset=utf-8", body)
+            return
+
+        # 1. WebSocket upgrade (/ws)
+        if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
+            ws_key = headers.get("sec-websocket-key", "")
+            if not ws_key:
+                self._send_http(conn, 400, "Bad Request", "text/plain", b"Missing Sec-WebSocket-Key")
+                return
+            accept = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n"
+                "\r\n"
+            ).encode("ascii")
+            conn.sendall(resp)
+            self._serve_websocket(conn, client_ip, cid, leftover)
+            return
+
+        # 2. Gold Move SFX route
+        if path == "/sfx/gold-move.mp3":
+            sfx = load_gold_move_sfx_bytes()
+            if sfx:
+                self._send_http(conn, 200, "OK", "audio/mpeg", sfx)
+            else:
+                self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
+            return
+
+        # 3. Authenticated Legacy Lab resource image proxy (/ll-asset/resources/...)
+        if path.startswith("/ll-asset/"):
+            rel = path[len("/ll-asset") :]
+            ll_info = self._ll_info or {}
+            ll_port = int(ll_info.get("port") or LEGACYLAB_DEFAULT_WS_PORT)
+            data, ctype = fetch_legacylab_resource(rel, host="127.0.0.1", port=ll_port)
+            if data:
+                self._send_http(conn, 200, "OK", ctype, data)
+            else:
+                self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
+            return
+
+        # 4. Unified Phone WebApp HTML
+        html = load_webapp_html("phone_webapp.html")
+        sfx_bytes = load_gold_move_sfx_bytes()
+        sfx_b64 = base64.b64encode(sfx_bytes).decode("ascii") if sfx_bytes else ""
+        html = (
+            html.replace("__TOKEN__", self.session_token)
+            .replace("__DARK_MODE__", "true" if self.dark_mode else "false")
+            .replace("__GOLD_SFX_MP3_B64__", sfx_b64)
+            .replace("__GOLD_SFX_OFFSET_S__", f"{GOLD_MOVE_SFX_OFFSET_S:.2f}")
+        )
+        self._send_http(conn, 200, "OK", "text/html; charset=utf-8", html.encode("utf-8"))
+
+    @staticmethod
+    def _send_http(conn: socket.socket, status: int, reason: str, ctype: str, body: bytes) -> None:
+        hdr = (
+            f"HTTP/1.1 {status} {reason}\r\n"
+            f"Content-Type: {ctype}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        ).encode("ascii")
+        try:
+            conn.sendall(hdr + body)
+        except Exception:
+            pass
+
+    def _allocate_slot(self, conn: socket.socket, client_ip: str, cid: str) -> Tuple[Optional[PhoneWebAppSlot], Optional[socket.socket]]:
+        clean_cid = str(cid or "").strip()
+        with self._lock:
+            chosen: Optional[PhoneWebAppSlot] = None
+            if clean_cid:
+                for s in self.slots:
+                    if s.reserved and s.client_id == clean_cid:
+                        chosen = s
+                        break
+            if chosen is None:
+                for s in self.slots:
+                    if not s.reserved:
+                        chosen = s
+                        break
+            if chosen is None:
+                return None, None
+            prev_sock = chosen.client_sock
+            chosen.reserved = True
+            chosen.client_id = clean_cid or f"ip:{client_ip}"
+            chosen.client_sock = conn
+            chosen.is_client_connected = True
+            chosen.client_ip = client_ip
+            return chosen, prev_sock
+
+    def _ensure_legacylab_client(self, slot: PhoneWebAppSlot) -> LegacyLabPhoneClient:
+        if slot.ll_client is not None:
+            return slot.ll_client
+
+        def _on_ll_event(ev: Dict[str, Any]) -> None:
+            # Rewrite Legacy Lab relative `/resources/...` avatar paths through our HTTPS proxy
+            if ev.get("t") == "ll_profile":
+                prof = dict(ev.get("profile") or {})
+                img = str(prof.get("image") or "")
+                if img.startswith("/resources/"):
+                    prof["image_url"] = f"/ll-asset{img}?t={self.session_token}"
+                ev = {"t": "ll_profile", "profile": prof}
+            slot.enqueue_json(ev)
+
+        ll_info = self.probe_legacylab(max_age_s=1.0) or {}
+        ll_port = int(ll_info.get("port") or LEGACYLAB_DEFAULT_WS_PORT)
+        cli = LegacyLabPhoneClient(
+            phone_name=slot.client_device_name,
+            phone_uuid=slot.client_id or f"webapp-p{slot.slot_idx + 1}",
+            host="127.0.0.1",
+            port=ll_port,
+            on_event=_on_ll_event,
+        )
+        slot.ll_client = cli
+        cli.start()
+        return cli
+
+    def _serve_websocket(self, conn: socket.socket, client_ip: str, cid: str, initial_buf: bytes) -> None:
+        conn.settimeout(8.0)
+        read_buf = bytearray(initial_buf)
+        slot, prev_sock = self._allocate_slot(conn, client_ip, cid)
+        if slot is None:
+            try:
+                conn.sendall(_ws_encode_server_frame(0x08, struct.pack("!H", 4409) + b"All 4 slots full"))
+            except Exception:
+                pass
+            return
+
+        with slot.ws_send_lock:
+            slot._ws_outbox.clear()
+        if prev_sock is not None and prev_sock is not conn:
+            try:
+                prev_sock.close()
+            except Exception:
+                pass
+
+        # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
+        ll_cli = self._ensure_legacylab_client(slot)
+        slot.enqueue_json({
+            "t": "welcome",
+            "slot": slot.slot_idx,
+            "dark": self.dark_mode,
+            "ll": ll_cli.get_snapshot(),
+        })
+
+        def _drain_outbox() -> bool:
+            pending: List[bytes] = []
+            with slot.ws_send_lock:
+                if slot._ws_outbox:
+                    pending = list(slot._ws_outbox)
+                    slot._ws_outbox.clear()
+            for fr in pending:
+                try:
+                    conn.sendall(fr)
+                except Exception:
+                    return False
+            return True
+
+        def _recv_exact(n: int) -> Optional[bytes]:
+            deadline = time.perf_counter() + 8.0
+            while len(read_buf) < n:
+                if not _drain_outbox():
+                    return None
+                has_ssl_pending = bool(getattr(conn, "pending", lambda: 0)())
+                if not has_ssl_pending:
+                    rlist, _, _ = select.select([conn], [], [], 0.015)
+                    if not rlist:
+                        if time.perf_counter() > deadline:
+                            return None
+                        continue
+                chunk = conn.recv(max(4096, n - len(read_buf)))
+                if not chunk:
+                    return None
+                read_buf.extend(chunk)
+                deadline = time.perf_counter() + 8.0
+            out = bytes(read_buf[:n])
+            del read_buf[:n]
+            return out
+
+        try:
+            while self.running:
+                hdr = _recv_exact(2)
+                if not hdr:
+                    break
+                op = hdr[0] & 0x0F
+                masked = bool(hdr[1] & 0x80)
+                ln = hdr[1] & 0x7F
+                if ln == 126:
+                    ext = _recv_exact(2)
+                    if not ext:
+                        break
+                    ln = struct.unpack("!H", ext)[0]
+                elif ln == 127:
+                    ext = _recv_exact(8)
+                    if not ext:
+                        break
+                    ln = struct.unpack("!Q", ext)[0]
+                if ln > 65536:
+                    break
+                mask_key = _recv_exact(4) if masked else b""
+                payload = _recv_exact(ln) if ln > 0 else b""
+                if payload is None:
+                    break
+                if masked and mask_key:
+                    payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+                if op == 0x08:
+                    break
+                if op == 0x09:
+                    with slot.ws_send_lock:
+                        slot._ws_outbox.append(_ws_encode_server_frame(0x0A, payload))
+                    _drain_outbox()
+                    continue
+                if op == 0x01:
+                    try:
+                        msg = json.loads(payload.decode("utf-8", errors="ignore"))
+                        if isinstance(msg, dict):
+                            self._process_phone_message(slot, msg)
+                    except Exception:
+                        pass
+                _drain_outbox()
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                if slot.client_sock is conn:
+                    slot.client_sock = None
+                    slot.is_client_connected = False
+                    slot.sensors_active = False
+                    slot.measured_hz = 0.0
+
+    def _process_phone_message(self, slot: PhoneWebAppSlot, msg: Dict[str, Any]) -> None:
+        mtype = str(msg.get("t") or "").strip().lower()
+        if mtype == "ping":
+            return
+        if mtype == "hello":
+            dev = str(msg.get("device") or "Smartphone")[:48]
+            plat = str(msg.get("platform") or "other").strip().lower()
+            slot.client_device_name = dev
+            slot.client_platform = plat if plat in ("ios", "android") else "other"
+            if slot.ll_client is not None:
+                slot.ll_client.phone_name = dev
+            return
+
+        ll = slot.ll_client
+        if ll is None:
+            return
+
+        if mtype == "nav":
+            action = str(msg.get("a") or "").strip()
+            if action:
+                ll.send_nav_action(action)
+            return
+
+        if mtype == "scoring_mode":
+            want_cam = bool(msg.get("camera", False))
+            ll.send_scoring_mode_change(want_cam)
+            return
+
+        if mtype == "cam_calib":
+            stage = str(msg.get("stage") or "").strip().lower()
+            if stage == "started":
+                ll.send_camera_calibration_started()
+            elif stage == "done":
+                ll.send_camera_calibration_done()
+            return
+
+        if mtype == "coach":
+            try:
+                ll.send_change_coach(int(msg.get("id", 0)))
+            except Exception:
+                pass
+            return
+
+        if mtype == "imu":
+            now = time.perf_counter()
+            try:
+                ax = float(msg.get("ax", 0.0))
+                ay = float(msg.get("ay", 1.0))
+                az = float(msg.get("az", 0.0))
+            except (TypeError, ValueError):
+                return
+            if not all(math.isfinite(v) for v in (ax, ay, az)):
+                return
+            slot.sensors_active = True
+            slot._hz_counter += 1
+            el = now - slot._hz_last_time
+            if el >= 0.5:
+                slot.measured_hz = slot._hz_counter / el
+                slot._hz_counter = 0
+                slot._hz_last_time = now
+
+            if ll.accel_enabled:
+                slot._accel_batch.append((ax, ay, az))
+                if len(slot._accel_batch) >= 3 or (now - slot._last_accel_flush) >= 0.045:
+                    ll.send_accel_samples(slot._accel_batch)
+                    slot._accel_batch.clear()
+                    slot._last_accel_flush = now
+
+
+_GLOBAL_PHONE_WEBAPP_SERVER: Optional[PhoneWebAppServer] = None
+_GLOBAL_LOCK = threading.Lock()
+
+
+def get_phone_webapp_server(port: int = _DEFAULT_PORT) -> PhoneWebAppServer:
+    global _GLOBAL_PHONE_WEBAPP_SERVER
+    with _GLOBAL_LOCK:
+        if _GLOBAL_PHONE_WEBAPP_SERVER is None:
+            _GLOBAL_PHONE_WEBAPP_SERVER = PhoneWebAppServer(port=port)
+        return _GLOBAL_PHONE_WEBAPP_SERVER
+
+
+__all__ = [
+    "PhoneWebAppSlot",
+    "PhoneWebAppServer",
+    "get_phone_webapp_server",
+]

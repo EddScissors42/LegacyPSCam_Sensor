@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>Legacy PSCam — Phone WebApp</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --card-sub: #f8fafc;
+    --border: rgba(15, 23, 42, 0.10);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #0070d1;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --player-rgb: 0, 112, 209;
+  }
+  body.dark {
+    --bg: #0b1120;
+    --card: #111827;
+    --card-sub: #1e293b;
+    --border: rgba(255, 255, 255, 0.10);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+  }
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)) 14px;
+    gap: 10px;
+  }
+  /* Header Player Pill */
+  .top-pill {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    background: var(--card);
+    border: 2px solid rgba(var(--player-rgb), 0.75);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  }
+  .avatar {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: rgba(var(--player-rgb), 0.16);
+    border: 2px solid rgb(var(--player-rgb));
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+  .pill-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .pill-name {
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill-status {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .mode-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(var(--player-rgb), 0.14);
+    color: rgb(var(--player-rgb));
+    white-space: nowrap;
+  }
+  /* Top action bar */
+  .top-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .rect-btn {
+    flex: 1;
+    height: 42px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .rect-btn:active {
+    transform: scale(0.97);
+    background: var(--card-sub);
+  }
+  .rect-btn.hidden {
+    display: none;
+  }
+  /* Main Touchpad */
+  .touchpad {
+    flex: 1;
+    position: relative;
+    border-radius: 22px;
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.04);
+  }
+  .touch-hint {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    text-align: center;
+    padding: 0 20px;
+    transition: opacity 0.6s ease;
+    pointer-events: none;
+  }
+  .touch-hint.faded {
+    opacity: 0;
+  }
+  .ripple {
+    position: absolute;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: rgba(var(--player-rgb), 0.25);
+    transform: translate(-50%, -50%) scale(0.4);
+    animation: rip 0.35s ease-out forwards;
+    pointer-events: none;
+  }
+  @keyframes rip {
+    to { transform: translate(-50%, -50%) scale(2.1); opacity: 0; }
+  }
+  /* Dance Lock Overlay */
+  .dance-lock {
+    display: none;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    border-radius: 22px;
+    background: var(--card);
+    border: 2px solid rgb(var(--player-rgb));
+    padding: 20px;
+    text-align: center;
+  }
+  .dance-lock.active {
+    display: flex;
+  }
+  .dance-title {
+    font-size: 22px;
+    font-weight: 800;
+    color: rgb(var(--player-rgb));
+  }
+  .dance-sub {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  /* Camera Preview View (when Camera Tracking selected via Legacy Lab) */
+  .camera-view {
+    display: none;
+    flex: 1;
+    position: relative;
+    border-radius: 22px;
+    background: #020617;
+    overflow: hidden;
+    border: 2px solid rgb(var(--player-rgb));
+  }
+  .camera-view.active {
+    display: flex;
+    flex-direction: column;
+  }
+  .camera-view video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+  }
+  .camera-hud {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    right: 12px;
+    display: flex;
+    gap: 8px;
+  }
+  /* Bottom Action Bar */
+  .bottom-bar {
+    display: flex;
+    gap: 10px;
+  }
+  .btn-primary {
+    flex: 1;
+    height: 50px;
+    border-radius: 14px;
+    border: none;
+    background: rgb(var(--player-rgb));
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .btn-secondary {
+    flex: 1;
+    height: 50px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  /* Game-Driven Hand vs Camera Scoring Selection Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 50;
+  }
+  .modal-backdrop.open {
+    display: flex;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 360px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+  }
+  .modal-title {
+    font-size: 18px;
+    font-weight: 800;
+    text-align: center;
+  }
+  .modal-sub {
+    font-size: 13px;
+    color: var(--muted);
+    text-align: center;
+    margin-bottom: 4px;
+  }
+  .choice-btn {
+    padding: 16px;
+    border-radius: 16px;
+    border: 1.5px solid var(--border);
+    background: var(--card-sub);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .choice-btn:active {
+    transform: scale(0.98);
+    border-color: rgb(var(--player-rgb));
+  }
+  .choice-title {
+    font-size: 16px;
+    font-weight: 800;
+    margin-bottom: 3px;
+  }
+  .choice-desc {
+    font-size: 12px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top-pill" id="topPill">
+    <img class="avatar" id="avatarImg" alt="" style="display:none;" />
+    <div class="pill-info">
+      <div class="pill-name" id="playerName">Phone WebApp</div>
+      <div class="pill-status" id="statusText">Connecting to PC...</div>
+    </div>
+    <div class="mode-badge" id="modeBadge">Hand</div>
+  </div>
+
+  <div class="top-actions" id="topActions">
+    <button class="rect-btn hidden" id="btnFilters" data-nav="FILTERS">Filters</button>
+    <button class="rect-btn hidden" id="btnSweat" data-nav="SWEAT">Sweat</button>
+    <button class="rect-btn hidden" id="btnGroup" data-nav="GROUP">Group</button>
+    <button class="rect-btn" id="btnPause" data-nav="PAUSE">Pause</button>
+  </div>
+
+  <div class="touchpad" id="touchpad">
+    <div class="touch-hint" id="touchHint">Swipe to navigate • Tap to select</div>
+  </div>
+
+  <div class="dance-lock" id="danceLock">
+    <div class="dance-title">Ready to Dance!</div>
+    <div class="dance-sub">Hold your phone firmly in your right hand.</div>
+    <button class="btn-secondary" id="btnLockPause" style="max-width:220px; width:100%;">Pause Song</button>
+  </div>
+
+  <div class="camera-view" id="cameraView">
+    <video id="camVideo" autoplay playsinline muted></video>
+    <div class="camera-hud">
+      <button class="btn-secondary" id="btnCamBackHand">Switch to Hand</button>
+      <button class="btn-primary" id="btnCamCalibDone">Ready</button>
+    </div>
+  </div>
+
+  <div class="bottom-bar" id="bottomBar">
+    <button class="btn-secondary" id="btnBack" data-nav="BACK">Back</button>
+    <button class="btn-primary" id="btnSelect" data-nav="SELECT">Select</button>
+  </div>
+</div>
+
+<!-- Game-Driven Scoring Mode Selection Modal (JD_CameraScoringSelection_ConsoleCommandData) -->
+<div class="modal-backdrop" id="modeModal">
+  <div class="modal-card">
+    <div class="modal-title">Choose Scoring Mode</div>
+    <div class="modal-sub">Legacy Lab supports Camera or Hand tracking for this song.</div>
+    <button class="choice-btn" id="btnChooseHand">
+      <div class="choice-title">Hand Tracking</div>
+      <div class="choice-desc">Hold your phone in your right hand to score with motion sensors.</div>
+    </button>
+    <button class="choice-btn" id="btnChooseCamera">
+      <div class="choice-title">Camera Tracking (On-Device)</div>
+      <div class="choice-desc">Place your phone facing you for full-body camera tracking.</div>
+    </button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const TOKEN = "__TOKEN__";
+  const DARK_INIT = __DARK_MODE__;
+  const GOLD_B64 = "__GOLD_SFX_MP3_B64__";
+  const GOLD_OFFSET_S = parseFloat("__GOLD_SFX_OFFSET_S__") || 2.3;
+
+  if (DARK_INIT) document.body.classList.add("dark");
+
+  const playerNameEl = document.getElementById("playerName");
+  const statusEl = document.getElementById("statusText");
+  const avatarEl = document.getElementById("avatarImg");
+  const modeBadgeEl = document.getElementById("modeBadge");
+  const touchpadEl = document.getElementById("touchpad");
+  const touchHintEl = document.getElementById("touchHint");
+  const danceLockEl = document.getElementById("danceLock");
+  const cameraViewEl = document.getElementById("cameraView");
+  const camVideoEl = document.getElementById("camVideo");
+  const bottomBarEl = document.getElementById("bottomBar");
+  const topActionsEl = document.getElementById("topActions");
+  const modeModalEl = document.getElementById("modeModal");
+
+  const btnFilters = document.getElementById("btnFilters");
+  const btnSweat = document.getElementById("btnSweat");
+  const btnGroup = document.getElementById("btnGroup");
+  const btnBack = document.getElementById("btnBack");
+
+  let ws = null;
+  let reconnectTimer = null;
+  let sensorsUnlocked = false;
+  let danceLocked = false;
+  let cameraActive = false;
+  let camStream = null;
+  let wakeLock = null;
+  let goldAudio = null;
+
+  // Persistent client ID so phone reclaims same Legacy Lab slot on screen lock
+  let cid = localStorage.getItem("lpscam_webapp_cid");
+  if (!cid) {
+    cid = "wa-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem("lpscam_webapp_cid", cid);
+  }
+
+  const ua = navigator.userAgent || "";
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const platform = isIOS ? "ios" : (/Android/i.test(ua) ? "android" : "other");
+  const deviceLabel = isIOS ? "iPhone" : (/Android/i.test(ua) ? "Android" : "Phone");
+
+  function setPlayerRgb(rgb) {
+    if (Array.isArray(rgb) && rgb.length >= 3) {
+      document.documentElement.style.setProperty("--player-rgb", `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`);
+    }
+  }
+
+  function wsSend(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 4096) {
+      ws.send(JSON.stringify(obj));
+    }
+  }
+
+  // Wake Lock to keep screen awake during dance sessions
+  async function requestWakeLock() {
+    try {
+      if ("wakeLock" in navigator) {
+        wakeLock = await navigator.wakeLock.request("screen");
+      }
+    } catch (_) {}
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") requestWakeLock();
+  });
+
+  // Gold Move SFX audio (for iOS where vibrate is blocked)
+  function initGoldAudio() {
+    if (goldAudio || !GOLD_B64) return;
+    try {
+      const bin = atob(GOLD_B64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const blob = new Blob([arr], { type: "audio/mpeg" });
+      goldAudio = new Audio(URL.createObjectURL(blob));
+      goldAudio.preload = "auto";
+    } catch (_) {}
+  }
+
+  function unlockSensorsAndAudio() {
+    requestWakeLock();
+    initGoldAudio();
+    if (goldAudio) {
+      goldAudio.muted = true;
+      goldAudio.play().then(() => { goldAudio.pause(); goldAudio.muted = false; }).catch(() => {});
+    }
+    if (sensorsUnlocked) return;
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      DeviceMotionEvent.requestPermission().then((res) => {
+        if (res === "granted") startMotionListener();
+      }).catch(() => {});
+    } else {
+      startMotionListener();
+    }
+  }
+
+  function startMotionListener() {
+    if (sensorsUnlocked) return;
+    sensorsUnlocked = true;
+    window.addEventListener("devicemotion", (e) => {
+      const a = e.accelerationIncludingGravity || e.acceleration;
+      if (!a) return;
+      const g = 9.80665;
+      const ax = (a.x || 0) / g;
+      const ay = (a.y || 0) / g;
+      const az = (a.z || 0) / g;
+      wsSend({ t: "imu", ax: +ax.toFixed(4), ay: +ay.toFixed(4), az: +az.toFixed(4) });
+    }, { passive: true });
+  }
+
+  function setDanceLock(active) {
+    danceLocked = !!active;
+    if (cameraActive) return;
+    danceLockEl.classList.toggle("active", danceLocked);
+    touchpadEl.style.display = danceLocked ? "none" : "flex";
+    bottomBarEl.style.display = danceLocked ? "none" : "flex";
+    topActionsEl.style.display = danceLocked ? "none" : "flex";
+  }
+
+  async function enterCameraView() {
+    cameraActive = true;
+    modeBadgeEl.textContent = "Camera";
+    modeModalEl.classList.remove("open");
+    touchpadEl.style.display = "none";
+    danceLockEl.classList.remove("active");
+    bottomBarEl.style.display = "none";
+    topActionsEl.style.display = "none";
+    cameraViewEl.classList.add("active");
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      camVideoEl.srcObject = camStream;
+      wsSend({ t: "cam_calib", stage: "started" });
+    } catch (err) {
+      statusEl.textContent = "Camera permission denied";
+    }
+  }
+
+  function exitCameraView() {
+    cameraActive = false;
+    modeBadgeEl.textContent = "Hand";
+    cameraViewEl.classList.remove("active");
+    if (camStream) {
+      camStream.getTracks().forEach((tr) => tr.stop());
+      camStream = null;
+      camVideoEl.srcObject = null;
+    }
+    setDanceLock(danceLocked);
+  }
+
+  function applyLegacyLabSnapshot(snap) {
+    if (!snap) return;
+    if (snap.handshake_done) {
+      statusEl.textContent = `Connected • ${snap.console_name || "Legacy Lab"}`;
+    } else {
+      statusEl.textContent = "Waiting for Legacy Lab...";
+    }
+    if (snap.profile && snap.profile.name) {
+      playerNameEl.textContent = snap.profile.name;
+      setPlayerRgb(snap.profile.rgb);
+    }
+    if (snap.context) applyContext(snap.context);
+    setDanceLock(!!snap.accel_enabled);
+    if (snap.camera_selection_open) {
+      modeModalEl.classList.add("open");
+    }
+  }
+
+  function applyContext(ctx) {
+    btnFilters.classList.toggle("hidden", !ctx.songsoptions);
+    btnSweat.classList.toggle("hidden", !ctx.sweat);
+    btnGroup.classList.toggle("hidden", !ctx.group);
+    btnBack.style.opacity = ctx.back ? "1" : "0.55";
+  }
+
+  function handleServerMessage(msg) {
+    const t = msg.t;
+    if (t === "theme") {
+      document.body.classList.toggle("dark", !!msg.dark);
+    } else if (t === "welcome") {
+      document.body.classList.toggle("dark", !!msg.dark);
+      applyLegacyLabSnapshot(msg.ll);
+    } else if (t === "ll_connected") {
+      applyLegacyLabSnapshot(msg.snapshot);
+    } else if (t === "ll_disconnected") {
+      statusEl.textContent = "Waiting for Legacy Lab...";
+      setDanceLock(false);
+      modeModalEl.classList.remove("open");
+      if (cameraActive) exitCameraView();
+    } else if (t === "ll_profile") {
+      const p = msg.profile || {};
+      if (p.name) playerNameEl.textContent = p.name;
+      if (p.rgb) setPlayerRgb(p.rgb);
+      if (p.image_url) {
+        avatarEl.src = p.image_url;
+        avatarEl.style.display = "block";
+      }
+    } else if (t === "ll_context") {
+      applyContext(msg.context || {});
+    } else if (t === "ll_dance_lock") {
+      setDanceLock(!!msg.active);
+    } else if (t === "ll_vibrate") {
+      const dur = Math.max(40, Math.min(800, Number(msg.duration_ms) || 150));
+      if (navigator.vibrate) {
+        navigator.vibrate(dur);
+      } else if (isIOS && dur >= 350 && goldAudio) {
+        try {
+          goldAudio.currentTime = GOLD_OFFSET_S;
+          goldAudio.play().catch(() => {});
+        } catch (_) {}
+      }
+    } else if (t === "ll_camera_selection") {
+      modeModalEl.classList.toggle("open", !!msg.open);
+    } else if (t === "ll_camera_calibration") {
+      if (msg.start) enterCameraView();
+    } else if (t === "ll_camera_disabled") {
+      modeModalEl.classList.remove("open");
+      if (cameraActive) exitCameraView();
+    }
+  }
+
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${location.host}/ws?t=${encodeURIComponent(TOKEN)}&cid=${encodeURIComponent(cid)}`;
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      statusEl.textContent = "Connected to PC • Linking Legacy Lab...";
+      wsSend({ t: "hello", device: deviceLabel, platform });
+    };
+    ws.onmessage = (ev) => {
+      try {
+        handleServerMessage(JSON.parse(ev.data));
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      statusEl.textContent = "Reconnecting...";
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connectWS, 300);
+    };
+  }
+
+  // Touchpad swipe + tap navigation
+  let startX = 0, startY = 0, lastStepX = 0, lastStepY = 0, swiped = false;
+  let edgeTimer = null, edgeDir = null;
+  const FIRST_PX = 16, STEP_PX = 34;
+
+  function spawnRipple(x, y) {
+    const rect = touchpadEl.getBoundingClientRect();
+    const r = document.createElement("div");
+    r.className = "ripple";
+    r.style.left = (x - rect.left) + "px";
+    r.style.top = (y - rect.top) + "px";
+    touchpadEl.appendChild(r);
+    setTimeout(() => r.remove(), 380);
+  }
+
+  function clearEdgeRepeat() {
+    if (edgeTimer) { clearInterval(edgeTimer); edgeTimer = null; }
+    edgeDir = null;
+  }
+
+  touchpadEl.addEventListener("pointerdown", (e) => {
+    unlockSensorsAndAudio();
+    touchHintEl.classList.add("faded");
+    startX = lastStepX = e.clientX;
+    startY = lastStepY = e.clientY;
+    swiped = false;
+    clearEdgeRepeat();
+    wsSend({ t: "nav", a: "TOUCH_ON" });
+  });
+
+  touchpadEl.addEventListener("pointermove", (e) => {
+    if (!e.buttons && e.pointerType === "mouse") return;
+    const dx = e.clientX - lastStepX;
+    const dy = e.clientY - lastStepY;
+    const thresh = swiped ? STEP_PX : FIRST_PX;
+    if (Math.abs(dx) >= thresh || Math.abs(dy) >= thresh) {
+      const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "RIGHT" : "LEFT") : (dy > 0 ? "DOWN" : "UP");
+      wsSend({ t: "nav", a: dir });
+      swiped = true;
+      lastStepX = e.clientX;
+      lastStepY = e.clientY;
+      edgeDir = dir;
+    }
+    // Edge hold repeat
+    const rect = touchpadEl.getBoundingClientRect();
+    const nearEdge = (
+      e.clientX < rect.left + 26 || e.clientX > rect.right - 26 ||
+      e.clientY < rect.top + 26 || e.clientY > rect.bottom - 26
+    );
+    if (nearEdge && edgeDir && !edgeTimer) {
+      edgeTimer = setInterval(() => {
+        if (edgeDir) wsSend({ t: "nav", a: edgeDir });
+      }, 145);
+    } else if (!nearEdge && edgeTimer) {
+      clearEdgeRepeat();
+    }
+  });
+
+  touchpadEl.addEventListener("pointerup", (e) => {
+    clearEdgeRepeat();
+    wsSend({ t: "nav", a: "TOUCH_OFF" });
+    if (!swiped && Math.hypot(e.clientX - startX, e.clientY - startY) < 14) {
+      spawnRipple(e.clientX, e.clientY);
+      wsSend({ t: "nav", a: "SELECT" });
+    }
+  });
+  touchpadEl.addEventListener("pointercancel", () => {
+    clearEdgeRepeat();
+    wsSend({ t: "nav", a: "TOUCH_OFF" });
+  });
+
+  // Buttons
+  document.querySelectorAll("[data-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unlockSensorsAndAudio();
+      wsSend({ t: "nav", a: btn.getAttribute("data-nav") });
+    });
+  });
+
+  document.getElementById("btnLockPause").addEventListener("click", () => {
+    unlockSensorsAndAudio();
+    wsSend({ t: "nav", a: "PAUSE" });
+  });
+
+  document.getElementById("btnChooseHand").addEventListener("click", () => {
+    unlockSensorsAndAudio();
+    modeModalEl.classList.remove("open");
+    wsSend({ t: "scoring_mode", camera: false });
+  });
+
+  document.getElementById("btnChooseCamera").addEventListener("click", () => {
+    unlockSensorsAndAudio();
+    modeModalEl.classList.remove("open");
+    wsSend({ t: "scoring_mode", camera: true });
+    enterCameraView();
+  });
+
+  document.getElementById("btnCamBackHand").addEventListener("click", () => {
+    wsSend({ t: "scoring_mode", camera: false });
+    exitCameraView();
+  });
+
+  document.getElementById("btnCamCalibDone").addEventListener("click", () => {
+    wsSend({ t: "cam_calib", stage: "done" });
+  });
+
+  // Keepalive ping
+  setInterval(() => wsSend({ t: "ping" }), 4000);
+
+  connectWS();
+})();
+</script>
+</body>
+</html>
