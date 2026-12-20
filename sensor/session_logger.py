@@ -702,6 +702,11 @@ class SessionLogger:
 
     def _telemetry_writer_loop(self) -> None:
         """Background worker thread draining the telemetry queue to disk without dropping rows on stop."""
+        try:
+            from sensor.cpu_scheduler import CpuScheduler
+            CpuScheduler().configure_current_thread("telemetry")
+        except Exception:
+            pass
         last_flush = time.perf_counter()
 
         while True:

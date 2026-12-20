@@ -29,7 +29,7 @@ LegacyPSCam_Sensor/
 │   ├── engine/                 # Orquestração interna do motor de rastreamento
 │   │   ├── tracker.py          # SkalitzTracker / PoseTracker (StageZoneROI c/ histerese, Parallel 2P e orquestração 1P/2P)
 │   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), MaskBuildJob / compose_mask_jobs, 20/25 joints Durango e JMI2
-│   │   ├── async_pipeline.py   # Pipeline multi-core (FrameBufferPool Zero-Copy, AsyncPoseWorker, AsyncBridgeImageWorker c/ Mask Offload & Ping-Pong, AsyncGPUCameraWorker)
+│   │   ├── async_pipeline.py   # Pipeline multi-core (FrameBufferPool Zero-Copy, AsyncPoseWorker c/ 1P 2-Worker Relay FIFO, AsyncBridgeImageWorker c/ Mask Offload & Ping-Pong, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
 │   ├── kinematics/             # Cinemática, calibração métrica, guardas de braço e filtros anti-jitter
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
@@ -75,7 +75,8 @@ LegacyPSCam_Sensor/
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
 │   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
-│   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + preview OpenCV + hotkeys)
+│   ├── cpu_scheduler.py        # Escalonador anti-contenção Windows (detecção P/E-cores, prioridade por thread e afinidade de threads auxiliares)
+│   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + CpuScheduler + preview OpenCV + hotkeys)
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, extração de assets & changelog)
 │   ├── auto_updater.py         # Motor de Auto-Update in-app (SHA-256 obrigatório, anti-Zip-Slip, swap atômico .bak + relançamento onefile/onedir)
 │   └── config_manager.py       # Gerenciamento de configurações e resolução de caminhos (%APPDATA% / logs / portable)

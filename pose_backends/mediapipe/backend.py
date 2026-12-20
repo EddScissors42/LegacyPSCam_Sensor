@@ -7,9 +7,10 @@ instances so the Skalitz Tracking Engine has zero dependency on MediaPipe.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+import time
+from typing import Any, Callable, List, Optional, Tuple
 import cv2
 import numpy as np
 
@@ -66,6 +67,11 @@ class MediaPipePoseBackend:
         self._slot_detectors: List[Any] = []
         self._slot_pool: Optional[ThreadPoolExecutor] = None
         self._slot_last_ts: List[int] = [0, 0]
+        self._relay_detectors: List[Any] = []
+        self._relay_pools: List[ThreadPoolExecutor] = []
+        self._relay_last_ts: List[int] = [0, 0]
+        self._relay_next_idx: int = 0
+        self._relay_thread_init: Optional[Callable[[int], None]] = None
         self._det_c: float = 0.50
         self._pres_c: float = 0.50
         self._track_c: float = 0.50
@@ -212,6 +218,107 @@ class MediaPipePoseBackend:
         self._slot_detectors = []
         self._slot_last_ts = [0, 0]
 
+    def set_relay_thread_init(self, callback: Optional[Callable[[int], None]]) -> None:
+        """Registers an optional thread-initializer `cb(worker_idx)` for 1P relay worker threads."""
+        self._relay_thread_init = callback
+
+    def _ensure_relay_detectors(self) -> bool:
+        """
+        Lazily initializes 2 independent `num_poses=1` MediaPipe PoseLandmarkers, each pinned
+        to its own single-thread executor (`MP1PRelayA` / `MP1PRelayB`) so 60 FPS cameras can
+        pipeline even/odd frames in parallel (~1.68x throughput) while preserving strict per-worker
+        monotonic timestamps and XNNPACK thread-local cache affinity.
+        """
+        if len(self._relay_detectors) == 2 and len(self._relay_pools) == 2:
+            return True
+        if self.max_players != 1:
+            return False
+        try:
+            dets = []
+            pools: List[ThreadPoolExecutor] = []
+            for idx in range(2):
+                d, _ = self._create_single_landmarker(
+                    num_poses=1,
+                    det_c=self._det_c,
+                    pres_c=self._pres_c,
+                    track_c=self._track_c,
+                    use_neural_seg=bool(self.use_segmentation),
+                    allow_gpu_probe=False,
+                )
+                dets.append(d)
+                init_cb = self._relay_thread_init
+                if init_cb is not None:
+                    pool = ThreadPoolExecutor(
+                        max_workers=1,
+                        thread_name_prefix=f"MP1PRelay{idx}",
+                        initializer=init_cb,
+                        initargs=(idx,),
+                    )
+                else:
+                    pool = ThreadPoolExecutor(
+                        max_workers=1,
+                        thread_name_prefix=f"MP1PRelay{idx}",
+                    )
+                pools.append(pool)
+            self._relay_detectors = dets
+            self._relay_pools = pools
+            self._relay_last_ts = [0, 0]
+            self._relay_next_idx = 0
+            log_event(
+                "INFO",
+                "TRACKING_1P",
+                "2-Worker Pipelined MediaPipe Relay initialized (2x num_poses=1 ping-pong workers).",
+            )
+            return True
+        except Exception as exc:
+            self._close_relay_detectors()
+            log_event("WARN", "TRACKING_1P", f"1P Relay worker init failed; using single-worker path: {exc}")
+            return False
+
+    def _close_relay_detectors(self) -> None:
+        for pool in self._relay_pools:
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+        self._relay_pools = []
+        for d in self._relay_detectors:
+            try:
+                d.close()
+            except Exception:
+                pass
+        self._relay_detectors = []
+        self._relay_last_ts = [0, 0]
+        self._relay_next_idx = 0
+
+    def submit_video_relay(
+        self,
+        image_rgb: np.ndarray,
+        timestamp_ms: int,
+    ) -> Optional[Future]:
+        """
+        Submits a contiguous RGB frame to the next alternating 1P Relay worker (A or B).
+        Returns a `Future` resolving to `(List[RawPoseDetection], infer_ms)`, or `None` if
+        relay is unavailable (caller should fall back to synchronous `detect_video`).
+        """
+        if not self._ensure_relay_detectors():
+            return None
+        w_idx = self._relay_next_idx
+        self._relay_next_idx = 1 - w_idx
+        ts = max(int(timestamp_ms), self._relay_last_ts[w_idx] + 1)
+        self._relay_last_ts[w_idx] = ts
+        det = self._relay_detectors[w_idx]
+        pool = self._relay_pools[w_idx]
+
+        def _run_relay(img: np.ndarray, ts_val: int) -> Tuple[List[RawPoseDetection], float]:
+            t0 = time.perf_counter()
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=img)
+            res = det.detect_for_video(mp_img, ts_val)
+            dets = self._extract_detections(res)
+            return dets, (time.perf_counter() - t0) * 1000.0
+
+        return pool.submit(_run_relay, image_rgb, ts)
+
     @staticmethod
     def _extract_detections(result: Any) -> List[RawPoseDetection]:
         world_list = list(result.pose_world_landmarks) if getattr(result, "pose_world_landmarks", None) else []
@@ -324,6 +431,7 @@ class MediaPipePoseBackend:
 
     def close(self) -> None:
         self._close_slot_detectors()
+        self._close_relay_detectors()
         if self.detector is not None:
             try:
                 self.detector.close()

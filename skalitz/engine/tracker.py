@@ -9,6 +9,7 @@ Durango 25-joint / Kinect 20-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import time
 from pathlib import Path
@@ -87,6 +88,25 @@ class _RemappedSegMask:
 
     def numpy_view(self) -> np.ndarray:
         return self._arr
+
+
+@dataclass
+class PendingRelayJob:
+    """In-flight 1P MediaPipe Relay job awaiting FIFO completion in `finalize_relay_job`."""
+
+    future: Any
+    frame_bgr: np.ndarray
+    frame_left: Optional[np.ndarray]
+    sample_bgr: Optional[np.ndarray]
+    primary_eye: str
+    w: int
+    h: int
+    roi_box: Optional[Tuple[float, float, float, float]]
+    dt_infer: Optional[float]
+    now_perf: float
+    capture_ts: Optional[float]
+    t_infer_start: float
+    is_acquiring_empty_room: bool
 
 
 class SkalitzTracker:
@@ -182,6 +202,9 @@ class SkalitzTracker:
         self.frames_stage_roi: int = 0
         self.frames_parallel_2p: int = 0
         self.frames_fullframe: int = 0
+        self.frames_relay_1p: int = 0
+        self._relay_rgb_ring: List[Optional[np.ndarray]] = [None, None]
+        self._relay_ring_idx: int = 0
         # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load)
         self._adaptive_tier_idx = 0
         self._infer_ms_ema: Optional[float] = None
@@ -356,14 +379,16 @@ class SkalitzTracker:
         self._parallel_2p_miss_cooldown = 0
 
     def get_turbo_stats(self) -> dict:
-        """Returns live StageZoneROI & Parallel 2P usage ratios for session diagnostics."""
+        """Returns live StageZoneROI, 1P Relay & Parallel 2P usage ratios for session diagnostics."""
         total = max(1, int(self.frames_stage_roi + self.frames_parallel_2p + self.frames_fullframe))
         return {
             "frames_stage_roi": int(self.frames_stage_roi),
             "frames_parallel_2p": int(self.frames_parallel_2p),
             "frames_fullframe": int(self.frames_fullframe),
+            "frames_relay_1p": int(self.frames_relay_1p),
             "stage_roi_pct": round((self.frames_stage_roi / float(total)) * 100.0, 1),
             "parallel_2p_pct": round((self.frames_parallel_2p / float(total)) * 100.0, 1),
+            "relay_1p_pct": round((self.frames_relay_1p / float(total)) * 100.0, 1),
         }
 
     def build_body_mask(self, norm_landmarks, width: int, height: int) -> np.ndarray:
@@ -1176,6 +1201,139 @@ class SkalitzTracker:
         else:
             self.frames_fullframe += 1
 
+        return self._finalize_detections(
+            result=result,
+            frame_bgr=frame_bgr,
+            frame_left=frame_left,
+            sample_bgr=sample_bgr,
+            primary_eye=primary_eye,
+            w=w,
+            h=h,
+            roi_box=(None if used_parallel_2p else self._active_roi_box),
+            dt_infer=dt_infer,
+            now_perf=now_perf,
+            capture_ts=capture_ts,
+            t_infer_start=t_infer_start,
+            is_acquiring_empty_room=is_acquiring_empty_room,
+            on_pose_ready=on_pose_ready,
+            offload_mask=offload_mask,
+        )
+
+    def prepare_relay_job(
+        self,
+        frame_bgr,
+        frame_left=None,
+        primary_eye: str = "right",
+        capture_ts: Optional[float] = None,
+    ) -> Optional[PendingRelayJob]:
+        """
+        Phase 1 of 1P 2-Worker Pipelined Relay: runs fast ROI/RGB preprocessing into a
+        ping-pong buffer and immediately dispatches MediaPipe inference to Worker A or B.
+        Returns `PendingRelayJob` for FIFO finalization, or `None` if relay is unavailable.
+        """
+        if self.max_players != 1 or self.backend is None or not hasattr(self.backend, "submit_video_relay"):
+            return None
+        frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
+        if frame_bgr is None or not hasattr(frame_bgr, "shape"):
+            return None
+        h, w = frame_bgr.shape[:2]
+
+        t_infer_start = time.perf_counter()
+        sample_bgr = self._prepare_inference_buffer(frame_bgr)
+        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
+
+        # Copy downscaled RGB buffer into alternating ring slot so the next frame's
+        # `_prepare_inference_buffer` never overwrites data being read by the in-flight worker.
+        ring_idx = self._relay_ring_idx
+        self._relay_ring_idx = 1 - ring_idx
+        ring_buf = self._relay_rgb_ring[ring_idx]
+        if ring_buf is None or ring_buf.shape != self._infer_rgb.shape or ring_buf.dtype != self._infer_rgb.dtype:
+            ring_buf = np.empty_like(self._infer_rgb)
+            self._relay_rgb_ring[ring_idx] = ring_buf
+        np.copyto(ring_buf, self._infer_rgb)
+
+        fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
+        if fut is None:
+            return None
+
+        active_slots = self.slots[: self.max_players]
+        is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
+        return PendingRelayJob(
+            future=fut,
+            frame_bgr=frame_bgr,
+            frame_left=frame_left,
+            sample_bgr=sample_bgr,
+            primary_eye=primary_eye,
+            w=w,
+            h=h,
+            roi_box=self._active_roi_box,
+            dt_infer=dt_infer,
+            now_perf=now_perf,
+            capture_ts=capture_ts,
+            t_infer_start=t_infer_start,
+            is_acquiring_empty_room=is_acquiring_empty_room,
+        )
+
+    def finalize_relay_job(
+        self,
+        job: PendingRelayJob,
+        on_pose_ready: Optional[Any] = None,
+        offload_mask: bool = False,
+    ) -> MultiPoseFrame:
+        """
+        Phase 2 of 1P 2-Worker Pipelined Relay: awaits the worker's Future in strict FIFO order
+        and completes candidate filtering, stereo depth, kinematics, and pose-first IPC.
+        """
+        try:
+            result, infer_ms = job.future.result()
+        except Exception:
+            result, infer_ms = [], 0.0
+        get_gpu_accelerator().record_inference_time(float(infer_ms))
+
+        self.frames_relay_1p += 1
+        if job.roi_box is not None:
+            self.frames_stage_roi += 1
+        else:
+            self.frames_fullframe += 1
+
+        return self._finalize_detections(
+            result=result,
+            frame_bgr=job.frame_bgr,
+            frame_left=job.frame_left,
+            sample_bgr=job.sample_bgr,
+            primary_eye=job.primary_eye,
+            w=job.w,
+            h=job.h,
+            roi_box=job.roi_box,
+            dt_infer=job.dt_infer,
+            now_perf=job.now_perf,
+            capture_ts=job.capture_ts,
+            t_infer_start=job.t_infer_start,
+            is_acquiring_empty_room=job.is_acquiring_empty_room,
+            on_pose_ready=on_pose_ready,
+            offload_mask=offload_mask,
+        )
+
+    def _finalize_detections(
+        self,
+        *,
+        result: Any,
+        frame_bgr: np.ndarray,
+        frame_left: Optional[np.ndarray],
+        sample_bgr: Optional[np.ndarray],
+        primary_eye: str,
+        w: int,
+        h: int,
+        roi_box: Optional[Tuple[float, float, float, float]],
+        dt_infer: Optional[float],
+        now_perf: float,
+        capture_ts: Optional[float],
+        t_infer_start: float,
+        is_acquiring_empty_room: bool,
+        on_pose_ready: Optional[Any] = None,
+        offload_mask: bool = False,
+    ) -> MultiPoseFrame:
+        active_slots = self.slots[: self.max_players]
         if capture_ts is not None:
             raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
             if self._pipeline_latency_ms_ema is None:
@@ -1186,7 +1344,7 @@ class SkalitzTracker:
             result,
             w,
             h,
-            roi_box=(None if used_parallel_2p else self._active_roi_box),
+            roi_box=roi_box,
             acquiring=is_acquiring_empty_room,
         )
 

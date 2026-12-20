@@ -222,39 +222,13 @@ class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
 
 def set_realtime_process_qos(enable: bool = True) -> None:
     """
-    Prevents Windows 11 EcoQoS / Thread Director from demoting the sensor process to throttled
-    E-cores (~13 FPS) when Just Dance Legacy runs fullscreen in the foreground.
-    Raises priority to HIGH_PRIORITY_CLASS and disables ProcessPowerThrottling during active
-    tracking, cleanly restoring NORMAL_PRIORITY_CLASS when the session ends.
+    Delegates process QoS to `sensor.cpu_scheduler.CpuScheduler.configure_process_qos`
+    (ABOVE_NORMAL_PRIORITY_CLASS + Windows 11 EcoQoS opt-out during active tracking,
+    cleanly restoring NORMAL_PRIORITY_CLASS on exit).
     """
-    if os.name != "nt":
-        return
     try:
-        k32 = ctypes.windll.kernel32
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        hproc = k32.GetCurrentProcess()
-
-        k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        k32.SetPriorityClass.restype = wintypes.BOOL
-        # HIGH_PRIORITY_CLASS = 0x80, NORMAL_PRIORITY_CLASS = 0x20
-        k32.SetPriorityClass(hproc, 0x00000080 if enable else 0x00000020)
-
-        # ProcessPowerThrottling = 4, PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
-        # ControlMask=1, StateMask=0 explicitly opts out of Windows 11 Efficiency Mode throttling.
-        if hasattr(k32, "SetProcessInformation"):
-            k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-            k32.SetProcessInformation.restype = wintypes.BOOL
-            state = _PROCESS_POWER_THROTTLING_STATE(
-                Version=1,
-                ControlMask=1 if enable else 0,
-                StateMask=0,
-            )
-            k32.SetProcessInformation(hproc, 4, ctypes.byref(state), ctypes.sizeof(state))
-
-        # Keep CPU awake during active dance session (ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
-        k32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
-        k32.SetThreadExecutionState.restype = wintypes.DWORD
-        k32.SetThreadExecutionState(0x80000001 if enable else 0x80000000)
+        from sensor.cpu_scheduler import CpuScheduler
+        CpuScheduler.configure_process_qos(enable=enable)
     except Exception:
         pass
 
@@ -599,13 +573,45 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     except Exception:
         _phone_ref_srv = None
 
+    # Configure hybrid-aware CPU anti-contention scheduler (keeps Core 0/1 free for Just Dance,
+    # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
+    from sensor.cpu_scheduler import CpuScheduler
+    cpu_scheduler = CpuScheduler()
+    cpu_scheduler.configure_current_thread("preview")
+
+    logical_cores = os.cpu_count() or 4
+    enable_1p_relay = (
+        bool(config.get("relay_1p_enabled", True))
+        and max_players == 1
+        and float(target_fps) >= 50.0
+        and logical_cores >= 6
+    )
+    if enable_1p_relay and getattr(tracker, "backend", None) is not None:
+        if hasattr(tracker.backend, "set_relay_thread_init"):
+            tracker.backend.set_relay_thread_init(
+                lambda w_idx: cpu_scheduler.configure_current_thread("relay_a" if w_idx == 0 else "relay_b")
+            )
+    try:
+        session_logger.log_event(
+            "INFO",
+            "SCHEDULER",
+            f"CPU anti-contention scheduler active: {cpu_scheduler.get_topology_summary()} | "
+            f"relay_1p={'ON' if enable_1p_relay else 'OFF'}",
+        )
+    except Exception:
+        pass
+
     # Launch decoupled multi-core workers:
     # - Optional Thread 5 (AsyncGPUCameraWorker): lightweight parallel OpenCL BGRA prep (30Hz iGPU Eco Cap)
     # - Thread 3 (AsyncBridgeImageWorker): 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
-    # - Thread 2 (AsyncPoseWorker): MediaPipe + Stereo + Filters + Gesture + <0.1ms write_pose_only()
+    # - Thread 2 (AsyncPoseWorker): MediaPipe (+ optional 2-worker 1P relay) + Stereo + Filters + Gesture + <0.1ms write_pose_only()
     gpu_aux_worker = None
     if getattr(gpu_accel, "is_opencl_aux_active", False):
-        gpu_aux_worker = AsyncGPUCameraWorker(gpu_accel, session_logger=session_logger)
+        gpu_aux_worker = AsyncGPUCameraWorker(
+            gpu_accel,
+            session_logger=session_logger,
+            thread_init_cb=cpu_scheduler.configure_current_thread,
+        )
         gpu_aux_worker.start()
         try:
             session_logger.log_event(
@@ -618,7 +624,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
 
-    image_worker = AsyncBridgeImageWorker(bridge, gpu_aux_worker=gpu_aux_worker)
+    image_worker = AsyncBridgeImageWorker(
+        bridge,
+        gpu_aux_worker=gpu_aux_worker,
+        thread_init_cb=cpu_scheduler.configure_current_thread,
+    )
     image_worker.start()
     pose_worker = AsyncPoseWorker(
         camera=camera,
@@ -632,6 +642,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         max_players=max_players,
         stop_event=stop_event,
         gpu_aux_worker=gpu_aux_worker,
+        enable_1p_relay=enable_1p_relay,
+        thread_init_cb=cpu_scheduler.configure_current_thread,
     )
     pose_worker.start()
 
@@ -888,6 +900,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 cv2.setNumThreads(_prev_cv2_threads)
             except Exception:
                 pass
+        try:
+            cpu_scheduler.restore_current_thread()
+        except Exception:
+            pass
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
         try:
@@ -938,6 +954,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "frame_pool_reuses": pool_reuses,
                 "stage_roi_pct": turbo_stats.get("stage_roi_pct", 0.0),
                 "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
+                "relay_1p_pct": turbo_stats.get("relay_1p_pct", 0.0),
                 "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
                 "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
                 "gpu_aux_jobs": gpu_aux_worker.jobs_completed if gpu_aux_worker else 0,

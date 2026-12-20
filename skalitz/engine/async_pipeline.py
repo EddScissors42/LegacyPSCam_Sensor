@@ -172,9 +172,11 @@ class AsyncGPUCameraWorker:
         *,
         base_cap_hz: Optional[int] = None,
         slow_threshold_ms: Optional[float] = None,
+        thread_init_cb: Optional[Any] = None,
     ) -> None:
         self._gpu_accel = gpu_accel
         self._logger = session_logger
+        self._thread_init_cb = thread_init_cb
         is_igpu = (getattr(getattr(gpu_accel, "caps", None), "device_type", "iGPU") == "iGPU")
         default_hz = int(getattr(getattr(gpu_accel, "caps", None), "aux_cap_hz", 30 if is_igpu else 60))
         self.base_cap_hz: int = max(10, int(base_cap_hz if base_cap_hz is not None else default_hz))
@@ -261,6 +263,11 @@ class AsyncGPUCameraWorker:
         return pkt is not None and (time.perf_counter() - pkt.timestamp) <= max_age_s
 
     def _loop(self) -> None:
+        if self._thread_init_cb is not None:
+            try:
+                self._thread_init_cb("gpu_aux")
+            except Exception:
+                pass
         while True:
             with self._cond:
                 while self._running and self._pending is None:
@@ -352,9 +359,16 @@ class AsyncBridgeImageWorker:
     Optionally consumes GPU-prepared 640x480 BGRA frames from `AsyncGPUCameraWorker`.
     """
 
-    def __init__(self, bridge: Any, gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None) -> None:
+    def __init__(
+        self,
+        bridge: Any,
+        gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None,
+        *,
+        thread_init_cb: Optional[Any] = None,
+    ) -> None:
         self._bridge = bridge
         self._gpu_aux_worker = gpu_aux_worker
+        self._thread_init_cb = thread_init_cb
         self._cond = threading.Condition()
         self._pending: Optional[tuple] = None
         self._running = False
@@ -448,6 +462,11 @@ class AsyncBridgeImageWorker:
     def _loop(self) -> None:
         from skalitz.engine.player_slot import compose_mask_jobs
 
+        if self._thread_init_cb is not None:
+            try:
+                self._thread_init_cb("ipc_image")
+            except Exception:
+                pass
         while True:
             with self._cond:
                 while self._running and self._pending is None:
@@ -584,6 +603,8 @@ class AsyncPoseWorker:
         max_players: int = 1,
         stop_event: Optional[threading.Event] = None,
         gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None,
+        enable_1p_relay: bool = False,
+        thread_init_cb: Optional[Any] = None,
     ) -> None:
         self._camera = camera
         self._tracker = tracker
@@ -596,6 +617,8 @@ class AsyncPoseWorker:
         self._max_players = max_players
         self._external_stop = stop_event
         self._gpu_aux_worker = gpu_aux_worker
+        self._enable_1p_relay = bool(enable_1p_relay)
+        self._thread_init_cb = thread_init_cb
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -672,16 +695,378 @@ class AsyncPoseWorker:
         return self._stop_local.is_set() or (self._external_stop is not None and self._external_stop.is_set())
 
     def _loop(self) -> None:
+        if self._thread_init_cb is not None:
+            try:
+                self._thread_init_cb("pose")
+            except Exception:
+                pass
         track_fps_counter = 0
         track_fps_last_time = time.time()
         telemetry_prev_hand = None
         preview_resize_buf: Optional[np.ndarray] = None
         use_split_ipc = hasattr(self._bridge, "write_pose_only")
+        use_mask_offload = bool(use_split_ipc and self._image_worker is not None)
+        relay_active = bool(
+            self._enable_1p_relay
+            and self._max_players == 1
+            and hasattr(self._tracker, "prepare_relay_job")
+            and hasattr(self._tracker, "finalize_relay_job")
+        )
+        in_flight: Optional[Tuple[Any, np.ndarray, float]] = None
+
+        def _make_pose_ready_cb(_fw: int, _fh: int, published_flag: List[bool]):
+            def _on_pose_ready(players_out, t_mask: int) -> None:
+                if not (use_split_ipc and self._image_worker is not None):
+                    return
+                if t_mask > 0:
+                    p3d = [
+                        pf.kinect_joints if (pf is not None and pf.tracked) else None
+                        for pf in players_out
+                    ]
+                    pb25 = [
+                        pf.body25 if (pf is not None and pf.tracked) else None
+                        for pf in players_out
+                    ]
+                    h_uv = None
+                    p0 = players_out[0] if players_out else None
+                    if (
+                        p0 is not None
+                        and p0.tracked
+                        and p0.pixel_joints
+                        and len(p0.pixel_joints) > 3
+                        and _fw > 0
+                        and _fh > 0
+                    ):
+                        hx_raw, hy_raw, h_conf = p0.pixel_joints[3]
+                        if h_conf > 0.05:
+                            h_uv = (
+                                max(0.0, min(1.0, float(_fw - 1 - hx_raw) / float(_fw))),
+                                max(0.0, min(1.0, float(hy_raw) / float(_fh))),
+                            )
+                    self._bridge.write_pose_only(
+                        p3d,
+                        tracked_mask=t_mask,
+                        players_body25=pb25,
+                        head_uv=h_uv,
+                    )
+                else:
+                    self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                published_flag[0] = True
+
+            return _on_pose_ready
+
+        def _publish_result(
+            frame: np.ndarray,
+            cam_fps: float,
+            multi_res: Any,
+            pose_published_early: bool,
+            t_cpu_start: float,
+        ) -> None:
+            nonlocal track_fps_counter, track_fps_last_time, telemetry_prev_hand, preview_resize_buf
+            is_tracked = bool(multi_res.any_tracked)
+            primary_p = multi_res.primary_player
+            kinect_joints = primary_p.kinect_joints if primary_p else None
+            body_mask = multi_res.player_index_mask
+            pending_mask_jobs = getattr(multi_res, "pending_mask_jobs", None)
+
+            # 2. Track FPS measurement
+            track_fps_counter += 1
+            self.total_frames += 1
+            now = time.time()
+            dt = now - track_fps_last_time
+            if dt >= 1.0:
+                self.measured_track_fps = track_fps_counter / dt
+                track_fps_counter = 0
+                track_fps_last_time = now
+
+            with self._vis_lock:
+                preview_fg = self._preview_fg
+                need_bg_thumb = self._need_bg_thumb
+
+            skip_bgra_tick = (
+                (not preview_fg)
+                and (not need_bg_thumb)
+                and (preview_resize_buf is not None)
+                and is_tracked
+                and (multi_res.tracked_mask > 0)
+                and (self.total_frames % 2 == 1)
+            )
+
+            fh, fw = frame.shape[:2]
+            gpu_has_bgra = (
+                self._gpu_aux_worker is not None
+                and hasattr(self._gpu_aux_worker, "has_ready_bgra")
+                and self._gpu_aux_worker.has_ready_bgra()
+            )
+            display_slot: Optional[ManagedFrameBuffer] = None
+            if not preview_fg:
+                prev_w, prev_h = 640, 480
+                if not skip_bgra_tick and not (not need_bg_thumb and gpu_has_bgra):
+                    display_slot = self._frame_pool.acquire((prev_h, prev_w, 3), np.uint8)
+                    if fw != prev_w or fh != prev_h:
+                        if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
+                            preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
+                        cv2.resize(frame, (prev_w, prev_h), dst=preview_resize_buf, interpolation=cv2.INTER_LINEAR)
+                        cv2.flip(preview_resize_buf, 1, dst=display_slot.array)
+                    else:
+                        cv2.flip(frame, 1, dst=display_slot.array)
+                    display_frame = display_slot.array
+                else:
+                    display_frame = preview_resize_buf
+            else:
+                if fw > 800:
+                    prev_w = 800
+                    prev_h = max(200, (int(round(fh * (800.0 / float(fw)))) // 2) * 2)
+                    if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
+                        preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
+                    cv2.resize(frame, (prev_w, prev_h), dst=preview_resize_buf, interpolation=cv2.INTER_LINEAR)
+                    work_frame = preview_resize_buf
+                else:
+                    prev_w, prev_h = fw, fh
+                    work_frame = frame
+                display_slot = self._frame_pool.acquire(work_frame.shape, work_frame.dtype)
+                cv2.flip(work_frame, 1, dst=display_slot.array)
+                display_frame = display_slot.array
+
+            sx_prev = prev_w / float(max(1, fw))
+            sy_prev = prev_h / float(max(1, fh))
+
+            # Mirror mask & 2D preview coordinates AFTER un-mirrored MediaPipe inference
+            if body_mask is not None:
+                display_mask = cv2.flip(body_mask, 1)
+            elif pending_mask_jobs is not None and self._image_worker is not None and is_tracked:
+                display_mask = self._image_worker.get_latest_display_mask()
+            else:
+                display_mask = None
+            display_players_px = [
+                [
+                    (int(round((fw - 1 - p[0]) * sx_prev)), int(round(p[1] * sy_prev)), p[2])
+                    for p in pf.pixel_joints
+                ]
+                if (pf is not None and pf.tracked and pf.pixel_joints)
+                else None
+                for pf in multi_res.players
+            ]
+            display_players_hand_details = []
+            for pf in multi_res.players:
+                raw_hd = getattr(pf, "pixel_hand_details", None) if (pf is not None and pf.tracked) else None
+                if isinstance(raw_hd, dict):
+                    mir_hd = {}
+                    for side in ("left", "right"):
+                        sd = raw_hd.get(side)
+                        if isinstance(sd, dict):
+                            msd = {"state": int(sd.get("state", 2)), "conf": int(sd.get("conf", 0))}
+                            for k in ("index", "pinky", "thumb"):
+                                pt = sd.get(k)
+                                if pt is not None and len(pt) >= 3:
+                                    msd[k] = (
+                                        int(round((fw - 1 - pt[0]) * sx_prev)),
+                                        int(round(pt[1] * sy_prev)),
+                                        float(pt[2]),
+                                    )
+                            mir_hd[side] = msd
+                    display_players_hand_details.append(mir_hd)
+                else:
+                    display_players_hand_details.append(None)
+
+            gesture_info = self._gesture.update_multi(display_players_px, is_tracked=is_tracked)
+
+            # 3. Publish Skeleton IMMEDIATELY (<0.1ms) and offload 1.23MB BGRA image to AsyncBridgeImageWorker!
+            players_3d = [
+                pf.kinect_joints if (pf is not None and pf.tracked) else None
+                for pf in multi_res.players
+            ]
+            players_body25 = [
+                pf.body25 if (pf is not None and pf.tracked) else None
+                for pf in multi_res.players
+            ]
+            head_uv = None
+            if (
+                display_players_px
+                and display_players_px[0] is not None
+                and len(display_players_px[0]) > 3
+                and prev_w > 0
+                and prev_h > 0
+            ):
+                hx_px, hy_px, h_conf = display_players_px[0][3]
+                if h_conf > 0.05:
+                    head_uv = (
+                        max(0.0, min(1.0, float(hx_px) / float(prev_w))),
+                        max(0.0, min(1.0, float(hy_px) / float(prev_h))),
+                    )
+
+            if is_tracked and multi_res.tracked_mask > 0:
+                if use_split_ipc and self._image_worker is not None:
+                    if not pose_published_early:
+                        self._bridge.write_pose_only(
+                            players_3d,
+                            tracked_mask=multi_res.tracked_mask,
+                            players_body25=players_body25,
+                            head_uv=head_uv,
+                        )
+                    self._image_worker.submit(
+                        display_frame,
+                        display_mask if pending_mask_jobs is None else None,
+                        tracked=True,
+                        tracked_mask=multi_res.tracked_mask,
+                        skip_bgra=skip_bgra_tick,
+                        mask_jobs=pending_mask_jobs,
+                        managed_frame=display_slot,
+                    )
+                else:
+                    self._bridge.write_multi(
+                        players_3d,
+                        display_frame,
+                        display_mask,
+                        tracked_mask=multi_res.tracked_mask,
+                        skip_bgra=skip_bgra_tick,
+                        players_body25=players_body25,
+                        head_uv=head_uv,
+                    )
+            else:
+                if use_split_ipc and self._image_worker is not None:
+                    if not pose_published_early:
+                        self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                    self._image_worker.submit(
+                        display_frame,
+                        None,
+                        tracked=False,
+                        tracked_mask=0,
+                        skip_bgra=skip_bgra_tick,
+                        managed_frame=display_slot,
+                    )
+                else:
+                    self._bridge.write_multi(
+                        [None, None],
+                        display_frame,
+                        None,
+                        tracked_mask=0,
+                        skip_bgra=skip_bgra_tick,
+                        players_body25=[None, None],
+                    )
+
+            # 4. Non-blocking dance & GPU telemetry recording
+            hand_speed = 0.0
+            try:
+                idx_sh, idx_el, idx_wr, idx_hd = (8, 9, 10, 11)
+                h_pos = _extract_joint_xyz(kinect_joints[idx_hd]) if (kinect_joints and len(kinect_joints) > idx_hd) else (0.0, 0.0, 0.0)
+                s_r = _extract_joint_xyz(kinect_joints[idx_sh]) if (kinect_joints and len(kinect_joints) > idx_sh) else (0.0, 0.0, 0.0)
+                e_r = _extract_joint_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
+                w_r = _extract_joint_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
+                j_count = sum(1 for j in kinect_joints if _extract_joint_conf(j) > 0.3) if kinect_joints else 0
+                now_telemetry = time.perf_counter()
+                rel_hand = (h_pos[0] - s_r[0], h_pos[1] - s_r[1], h_pos[2] - s_r[2])
+                if is_tracked and telemetry_prev_hand is not None:
+                    prev_rel, prev_t = telemetry_prev_hand
+                    sample_dt = now_telemetry - prev_t
+                    if 0.012 <= sample_dt <= 0.15:
+                        hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel, strict=False))) / sample_dt
+                telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
+                self._logger.record_telemetry_sample(
+                    ts_ms=int(time.time() * 1000),
+                    source="camera",
+                    song_name=None,
+                    coach_id=0,
+                    is_tracked=is_tracked,
+                    ax=0.0,
+                    ay=0.0,
+                    az=0.0,
+                    speed_mps=hand_speed,
+                    hand_pos=h_pos,
+                    shoulder_r=s_r,
+                    elbow_r=e_r,
+                    wrist_r=w_r,
+                    joints_tracked_count=j_count,
+                    cam_fps=cam_fps,
+                    infer_fps=self.measured_track_fps,
+                    game_feedback="",
+                    gpu_backend=self._gpu_accel.active_backend,
+                    gpu_preproc_ms=self._gpu_accel.last_preproc_ms,
+                    infer_ms=self._gpu_accel.last_infer_ms,
+                )
+                self._logger.log_throttled(
+                    "gpu_telem_periodic",
+                    "INFO",
+                    "GPU-TELEM",
+                    f"backend={self._gpu_accel.active_backend}, neural={self._gpu_accel.caps.neural_backend}, "
+                    f"preproc_ema={self._gpu_accel.preproc_ms_ema:.2f}ms, infer_ema={self._gpu_accel.infer_ms_ema:.2f}ms, "
+                    f"frames_gpu={self._gpu_accel.frames_gpu}, frames_cpu={self._gpu_accel.frames_cpu}, "
+                    f"fallbacks={self._gpu_accel.fallback_count}",
+                    interval_s=15.0,
+                )
+            except Exception as e:
+                try:
+                    self._logger.log_throttled(
+                        "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
+                    )
+                except Exception:
+                    pass
+
+            # 5. Report pure pose+IPC CPU latency (strictly decoupled from preview rendering!)
+            tracking_cpu_ms = (time.perf_counter() - t_cpu_start) * 1000.0
+            if hasattr(self._tracker, "report_loop_cpu_ms"):
+                self._tracker.report_loop_cpu_ms(tracking_cpu_ms)
+
+            # 6. Publish latest snapshot for the OpenCV preview thread (ZERO-COPY via FrameBufferPool!)
+            pkt_managed = display_slot.retain() if display_slot is not None else None
+            pkt_display = pkt_managed.array if pkt_managed is not None else display_frame
+            # When mask comes from AsyncBridgeImageWorker's ping-pong double-buffer, no copy needed!
+            pkt_mask = (
+                display_mask
+                if (pending_mask_jobs is not None or not preview_fg or display_mask is None)
+                else display_mask.copy()
+            )
+            primary_calib = bool(
+                getattr(primary_p, "is_calibrated", getattr(self._tracker.calibrator, "is_calibrated", False))
+                if primary_p is not None
+                else getattr(self._tracker.calibrator, "is_calibrated", False)
+            )
+            primary_tier = (
+                getattr(primary_p, "calibration_tier", getattr(self._tracker.calibrator, "calibration_tier", "none"))
+                if primary_p is not None
+                else getattr(self._tracker.calibrator, "calibration_tier", "none")
+            )
+            old_pkt: Optional[RenderPacket] = None
+            with self._packet_lock:
+                old_pkt = self._latest_packet
+                self._packet_seq += 1
+                self._latest_packet = RenderPacket(
+                    seq=self._packet_seq,
+                    raw_frame=frame,
+                    display_frame=pkt_display,
+                    display_mask=pkt_mask,
+                    fw=fw,
+                    fh=fh,
+                    prev_w=prev_w,
+                    prev_h=prev_h,
+                    players_px=display_players_px,
+                    players_hand_details=display_players_hand_details,
+                    gesture_info=gesture_info,
+                    is_tracked=is_tracked,
+                    tracked_mask=int(multi_res.tracked_mask),
+                    kinect_joints=kinect_joints,
+                    cam_fps=float(cam_fps),
+                    track_fps=float(self.measured_track_fps),
+                    hand_speed=float(hand_speed),
+                    primary_calibrated=primary_calib,
+                    primary_tier=primary_tier,
+                    _managed_display=pkt_managed,
+                )
+            if old_pkt is not None and old_pkt._managed_display is not None:
+                old_pkt._managed_display.release()
+            if display_slot is not None:
+                display_slot.release()
 
         try:
             while not self._is_stopping():
                 if self._recalibrate_event.is_set():
                     self._recalibrate_event.clear()
+                    if in_flight is not None:
+                        try:
+                            in_flight[0].future.result(timeout=0.5)
+                        except Exception:
+                            pass
+                        in_flight = None
                     try:
                         self._tracker.recalibrate()
                     except Exception:
@@ -693,8 +1078,21 @@ class AsyncPoseWorker:
                 else:
                     ret, frame, cam_fps = self._camera.read(only_new=True)
                 if not ret or frame is None:
+                    if in_flight is not None and getattr(in_flight[0].future, "done", lambda: False)():
+                        prev_job, prev_frame, prev_cam_fps = in_flight
+                        in_flight = None
+                        t_fin = time.perf_counter()
+                        pub_flag = [False]
+                        pfh, pfw = prev_frame.shape[:2]
+                        multi_res = self._tracker.finalize_relay_job(
+                            prev_job,
+                            on_pose_ready=_make_pose_ready_cb(pfw, pfh, pub_flag) if use_mask_offload else None,
+                            offload_mask=use_mask_offload,
+                        )
+                        _publish_result(prev_frame, prev_cam_fps, multi_res, pub_flag[0], t_fin)
+                        continue
                     if hasattr(self._camera, "wait_for_new_frame"):
-                        self._camera.wait_for_new_frame(timeout=0.012)
+                        self._camera.wait_for_new_frame(timeout=0.010)
                     else:
                         time.sleep(0.0015)
                     continue
@@ -723,53 +1121,49 @@ class AsyncPoseWorker:
                             if st_data:
                                 frame_secondary = st_data.get("left_bgr")
 
-                # 1. MediaPipe + Stereo + Kinematics on pristine RAW un-mirrored frame
-                # Pose-First IPC callback publishes skeleton (<0.1 ms) BEFORE mask building & preview resize/flip!
-                fh, fw = frame.shape[:2]
                 capture_ts = getattr(self._camera, "last_read_capture_ts", None)
-                pose_published_early = False
 
-                def _on_pose_ready(players_out, t_mask: int, _fw: int = fw, _fh: int = fh) -> None:
-                    nonlocal pose_published_early
-                    if not (use_split_ipc and self._image_worker is not None):
-                        return
-                    any_t = t_mask > 0
-                    if any_t:
-                        p3d = [
-                            pf.kinect_joints if (pf is not None and pf.tracked) else None
-                            for pf in players_out
-                        ]
-                        pb25 = [
-                            pf.body25 if (pf is not None and pf.tracked) else None
-                            for pf in players_out
-                        ]
-                        h_uv = None
-                        p0 = players_out[0] if players_out else None
-                        if (
-                            p0 is not None
-                            and p0.tracked
-                            and p0.pixel_joints
-                            and len(p0.pixel_joints) > 3
-                            and _fw > 0
-                            and _fh > 0
-                        ):
-                            hx_raw, hy_raw, h_conf = p0.pixel_joints[3]
-                            if h_conf > 0.05:
-                                h_uv = (
-                                    max(0.0, min(1.0, float(_fw - 1 - hx_raw) / float(_fw))),
-                                    max(0.0, min(1.0, float(hy_raw) / float(_fh))),
-                                )
-                        self._bridge.write_pose_only(
-                            p3d,
-                            tracked_mask=t_mask,
-                            players_body25=pb25,
-                            head_uv=h_uv,
+                # 1A. 2-Worker Pipelined Relay (1P @ 60 FPS): submit frame N immediately,
+                # then finalize & publish frame N-1 in strict FIFO order while N infers in parallel!
+                if relay_active:
+                    new_job = self._tracker.prepare_relay_job(
+                        frame,
+                        frame_left=frame_secondary,
+                        primary_eye=self._ps4_eye,
+                        capture_ts=capture_ts,
+                    )
+                    if new_job is not None:
+                        if in_flight is not None:
+                            prev_job, prev_frame, prev_cam_fps = in_flight
+                            in_flight = (new_job, frame, cam_fps)
+                            pub_flag = [False]
+                            pfh, pfw = prev_frame.shape[:2]
+                            multi_res = self._tracker.finalize_relay_job(
+                                prev_job,
+                                on_pose_ready=_make_pose_ready_cb(pfw, pfh, pub_flag) if use_mask_offload else None,
+                                offload_mask=use_mask_offload,
+                            )
+                            _publish_result(prev_frame, prev_cam_fps, multi_res, pub_flag[0], t_loop_cpu_start)
+                        else:
+                            in_flight = (new_job, frame, cam_fps)
+                        continue
+                    elif in_flight is not None:
+                        # Drain previous relay job before falling back to sync path
+                        prev_job, prev_frame, prev_cam_fps = in_flight
+                        in_flight = None
+                        pub_flag = [False]
+                        pfh, pfw = prev_frame.shape[:2]
+                        multi_res = self._tracker.finalize_relay_job(
+                            prev_job,
+                            on_pose_ready=_make_pose_ready_cb(pfw, pfh, pub_flag) if use_mask_offload else None,
+                            offload_mask=use_mask_offload,
                         )
-                    else:
-                        self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
-                    pose_published_early = True
+                        _publish_result(prev_frame, prev_cam_fps, multi_res, pub_flag[0], t_loop_cpu_start)
 
-                use_mask_offload = bool(use_split_ipc and self._image_worker is not None)
+                # 1B. Standard synchronous path (30 FPS, <=4 cores, or 2P Duo)
+                fh, fw = frame.shape[:2]
+                pub_flag = [False]
+                _on_pose_ready = _make_pose_ready_cb(fw, fh, pub_flag)
                 try:
                     multi_res = self._tracker.process_frame_multi(
                         frame,
@@ -780,7 +1174,6 @@ class AsyncPoseWorker:
                         offload_mask=use_mask_offload,
                     )
                 except TypeError:
-                    # Backwards compatibility with mock/custom trackers in tests without `offload_mask`
                     try:
                         multi_res = self._tracker.process_frame_multi(
                             frame,
@@ -793,301 +1186,16 @@ class AsyncPoseWorker:
                         multi_res = self._tracker.process_frame_multi(
                             frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
                         )
-                is_tracked = bool(multi_res.any_tracked)
-                primary_p = multi_res.primary_player
-                kinect_joints = primary_p.kinect_joints if primary_p else None
-                body_mask = multi_res.player_index_mask
-                pending_mask_jobs = getattr(multi_res, "pending_mask_jobs", None)
-
-                # 2. Track FPS measurement
-                track_fps_counter += 1
-                self.total_frames += 1
-                now = time.time()
-                dt = now - track_fps_last_time
-                if dt >= 1.0:
-                    self.measured_track_fps = track_fps_counter / dt
-                    track_fps_counter = 0
-                    track_fps_last_time = now
-
-                with self._vis_lock:
-                    preview_fg = self._preview_fg
-                    need_bg_thumb = self._need_bg_thumb
-
-                skip_bgra_tick = (
-                    (not preview_fg)
-                    and (not need_bg_thumb)
-                    and (preview_resize_buf is not None)
-                    and is_tracked
-                    and (multi_res.tracked_mask > 0)
-                    and (self.total_frames % 2 == 1)
-                )
-
-                fh, fw = frame.shape[:2]
-                gpu_has_bgra = (
-                    self._gpu_aux_worker is not None
-                    and hasattr(self._gpu_aux_worker, "has_ready_bgra")
-                    and self._gpu_aux_worker.has_ready_bgra()
-                )
-                display_slot: Optional[ManagedFrameBuffer] = None
-                if not preview_fg:
-                    prev_w, prev_h = 640, 480
-                    if not skip_bgra_tick and not (not need_bg_thumb and gpu_has_bgra):
-                        display_slot = self._frame_pool.acquire((prev_h, prev_w, 3), np.uint8)
-                        if fw != prev_w or fh != prev_h:
-                            if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                                preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                            cv2.resize(frame, (prev_w, prev_h), dst=preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                            cv2.flip(preview_resize_buf, 1, dst=display_slot.array)
-                        else:
-                            cv2.flip(frame, 1, dst=display_slot.array)
-                        display_frame = display_slot.array
-                    else:
-                        display_frame = preview_resize_buf
-                else:
-                    if fw > 800:
-                        prev_w = 800
-                        prev_h = max(200, (int(round(fh * (800.0 / float(fw)))) // 2) * 2)
-                        if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
-                            preview_resize_buf = np.empty((prev_h, prev_w, 3), dtype=np.uint8)
-                        cv2.resize(frame, (prev_w, prev_h), dst=preview_resize_buf, interpolation=cv2.INTER_LINEAR)
-                        work_frame = preview_resize_buf
-                    else:
-                        prev_w, prev_h = fw, fh
-                        work_frame = frame
-                    display_slot = self._frame_pool.acquire(work_frame.shape, work_frame.dtype)
-                    cv2.flip(work_frame, 1, dst=display_slot.array)
-                    display_frame = display_slot.array
-
-                sx_prev = prev_w / float(max(1, fw))
-                sy_prev = prev_h / float(max(1, fh))
-
-                # Mirror mask & 2D preview coordinates AFTER un-mirrored MediaPipe inference
-                if body_mask is not None:
-                    display_mask = cv2.flip(body_mask, 1)
-                elif pending_mask_jobs is not None and self._image_worker is not None and is_tracked:
-                    display_mask = self._image_worker.get_latest_display_mask()
-                else:
-                    display_mask = None
-                display_players_px = [
-                    [
-                        (int(round((fw - 1 - p[0]) * sx_prev)), int(round(p[1] * sy_prev)), p[2])
-                        for p in pf.pixel_joints
-                    ]
-                    if (pf is not None and pf.tracked and pf.pixel_joints)
-                    else None
-                    for pf in multi_res.players
-                ]
-                display_players_hand_details = []
-                for pf in multi_res.players:
-                    raw_hd = getattr(pf, "pixel_hand_details", None) if (pf is not None and pf.tracked) else None
-                    if isinstance(raw_hd, dict):
-                        mir_hd = {}
-                        for side in ("left", "right"):
-                            sd = raw_hd.get(side)
-                            if isinstance(sd, dict):
-                                msd = {"state": int(sd.get("state", 2)), "conf": int(sd.get("conf", 0))}
-                                for k in ("index", "pinky", "thumb"):
-                                    pt = sd.get(k)
-                                    if pt is not None and len(pt) >= 3:
-                                        msd[k] = (
-                                            int(round((fw - 1 - pt[0]) * sx_prev)),
-                                            int(round(pt[1] * sy_prev)),
-                                            float(pt[2]),
-                                        )
-                                mir_hd[side] = msd
-                        display_players_hand_details.append(mir_hd)
-                    else:
-                        display_players_hand_details.append(None)
-
-                gesture_info = self._gesture.update_multi(display_players_px, is_tracked=is_tracked)
-
-                # 3. Publish Skeleton IMMEDIATELY (<0.1ms) and offload 1.23MB BGRA image to AsyncBridgeImageWorker!
-                players_3d = [
-                    pf.kinect_joints if (pf is not None and pf.tracked) else None
-                    for pf in multi_res.players
-                ]
-                players_body25 = [
-                    pf.body25 if (pf is not None and pf.tracked) else None
-                    for pf in multi_res.players
-                ]
-                head_uv = None
-                if (
-                    display_players_px
-                    and display_players_px[0] is not None
-                    and len(display_players_px[0]) > 3
-                    and prev_w > 0
-                    and prev_h > 0
-                ):
-                    hx_px, hy_px, h_conf = display_players_px[0][3]
-                    if h_conf > 0.05:
-                        head_uv = (
-                            max(0.0, min(1.0, float(hx_px) / float(prev_w))),
-                            max(0.0, min(1.0, float(hy_px) / float(prev_h))),
-                        )
-
-                if is_tracked and multi_res.tracked_mask > 0:
-                    if use_split_ipc and self._image_worker is not None:
-                        if not pose_published_early:
-                            self._bridge.write_pose_only(
-                                players_3d,
-                                tracked_mask=multi_res.tracked_mask,
-                                players_body25=players_body25,
-                                head_uv=head_uv,
-                            )
-                        self._image_worker.submit(
-                            display_frame,
-                            display_mask if pending_mask_jobs is None else None,
-                            tracked=True,
-                            tracked_mask=multi_res.tracked_mask,
-                            skip_bgra=skip_bgra_tick,
-                            mask_jobs=pending_mask_jobs,
-                            managed_frame=display_slot,
-                        )
-                    else:
-                        self._bridge.write_multi(
-                            players_3d,
-                            display_frame,
-                            display_mask,
-                            tracked_mask=multi_res.tracked_mask,
-                            skip_bgra=skip_bgra_tick,
-                            players_body25=players_body25,
-                            head_uv=head_uv,
-                        )
-                else:
-                    if use_split_ipc and self._image_worker is not None:
-                        if not pose_published_early:
-                            self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
-                        self._image_worker.submit(
-                            display_frame,
-                            None,
-                            tracked=False,
-                            tracked_mask=0,
-                            skip_bgra=skip_bgra_tick,
-                            managed_frame=display_slot,
-                        )
-                    else:
-                        self._bridge.write_multi(
-                            [None, None],
-                            display_frame,
-                            None,
-                            tracked_mask=0,
-                            skip_bgra=skip_bgra_tick,
-                            players_body25=[None, None],
-                        )
-
-                # 4. Non-blocking dance & GPU telemetry recording
-                hand_speed = 0.0
-                try:
-                    idx_sh, idx_el, idx_wr, idx_hd = (8, 9, 10, 11)
-                    h_pos = _extract_joint_xyz(kinect_joints[idx_hd]) if (kinect_joints and len(kinect_joints) > idx_hd) else (0.0, 0.0, 0.0)
-                    s_r = _extract_joint_xyz(kinect_joints[idx_sh]) if (kinect_joints and len(kinect_joints) > idx_sh) else (0.0, 0.0, 0.0)
-                    e_r = _extract_joint_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
-                    w_r = _extract_joint_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
-                    j_count = sum(1 for j in kinect_joints if _extract_joint_conf(j) > 0.3) if kinect_joints else 0
-                    now_telemetry = time.perf_counter()
-                    rel_hand = (h_pos[0] - s_r[0], h_pos[1] - s_r[1], h_pos[2] - s_r[2])
-                    if is_tracked and telemetry_prev_hand is not None:
-                        prev_rel, prev_t = telemetry_prev_hand
-                        sample_dt = now_telemetry - prev_t
-                        if 0.012 <= sample_dt <= 0.15:
-                            hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel, strict=False))) / sample_dt
-                    telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
-                    self._logger.record_telemetry_sample(
-                        ts_ms=int(time.time() * 1000),
-                        source="camera",
-                        song_name=None,
-                        coach_id=0,
-                        is_tracked=is_tracked,
-                        ax=0.0,
-                        ay=0.0,
-                        az=0.0,
-                        speed_mps=hand_speed,
-                        hand_pos=h_pos,
-                        shoulder_r=s_r,
-                        elbow_r=e_r,
-                        wrist_r=w_r,
-                        joints_tracked_count=j_count,
-                        cam_fps=cam_fps,
-                        infer_fps=self.measured_track_fps,
-                        game_feedback="",
-                        gpu_backend=self._gpu_accel.active_backend,
-                        gpu_preproc_ms=self._gpu_accel.last_preproc_ms,
-                        infer_ms=self._gpu_accel.last_infer_ms,
-                    )
-                    self._logger.log_throttled(
-                        "gpu_telem_periodic",
-                        "INFO",
-                        "GPU-TELEM",
-                        f"backend={self._gpu_accel.active_backend}, neural={self._gpu_accel.caps.neural_backend}, "
-                        f"preproc_ema={self._gpu_accel.preproc_ms_ema:.2f}ms, infer_ema={self._gpu_accel.infer_ms_ema:.2f}ms, "
-                        f"frames_gpu={self._gpu_accel.frames_gpu}, frames_cpu={self._gpu_accel.frames_cpu}, "
-                        f"fallbacks={self._gpu_accel.fallback_count}",
-                        interval_s=15.0,
-                    )
-                except Exception as e:
-                    try:
-                        self._logger.log_throttled(
-                            "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
-                        )
-                    except Exception:
-                        pass
-
-                # 5. Report pure pose+IPC CPU latency (strictly decoupled from preview rendering!)
-                tracking_cpu_ms = (time.perf_counter() - t_loop_cpu_start) * 1000.0
-                if hasattr(self._tracker, "report_loop_cpu_ms"):
-                    self._tracker.report_loop_cpu_ms(tracking_cpu_ms)
-
-                # 6. Publish latest snapshot for the OpenCV preview thread (ZERO-COPY via FrameBufferPool!)
-                pkt_managed = display_slot.retain() if display_slot is not None else None
-                pkt_display = pkt_managed.array if pkt_managed is not None else display_frame
-                # When mask comes from AsyncBridgeImageWorker's ping-pong double-buffer, no copy needed!
-                pkt_mask = (
-                    display_mask
-                    if (pending_mask_jobs is not None or not preview_fg or display_mask is None)
-                    else display_mask.copy()
-                )
-                primary_calib = bool(
-                    getattr(primary_p, "is_calibrated", getattr(self._tracker.calibrator, "is_calibrated", False))
-                    if primary_p is not None
-                    else getattr(self._tracker.calibrator, "is_calibrated", False)
-                )
-                primary_tier = (
-                    getattr(primary_p, "calibration_tier", getattr(self._tracker.calibrator, "calibration_tier", "none"))
-                    if primary_p is not None
-                    else getattr(self._tracker.calibrator, "calibration_tier", "none")
-                )
-                old_pkt: Optional[RenderPacket] = None
-                with self._packet_lock:
-                    old_pkt = self._latest_packet
-                    self._packet_seq += 1
-                    self._latest_packet = RenderPacket(
-                        seq=self._packet_seq,
-                        raw_frame=frame,
-                        display_frame=pkt_display,
-                        display_mask=pkt_mask,
-                        fw=fw,
-                        fh=fh,
-                        prev_w=prev_w,
-                        prev_h=prev_h,
-                        players_px=display_players_px,
-                        players_hand_details=display_players_hand_details,
-                        gesture_info=gesture_info,
-                        is_tracked=is_tracked,
-                        tracked_mask=int(multi_res.tracked_mask),
-                        kinect_joints=kinect_joints,
-                        cam_fps=float(cam_fps),
-                        track_fps=float(self.measured_track_fps),
-                        hand_speed=float(hand_speed),
-                        primary_calibrated=primary_calib,
-                        primary_tier=primary_tier,
-                        _managed_display=pkt_managed,
-                    )
-                if old_pkt is not None and old_pkt._managed_display is not None:
-                    old_pkt._managed_display.release()
-                if display_slot is not None:
-                    display_slot.release()
+                _publish_result(frame, cam_fps, multi_res, pub_flag[0], t_loop_cpu_start)
         except Exception as exc:
             self.last_error = exc
+        finally:
+            if in_flight is not None:
+                try:
+                    in_flight[0].future.result(timeout=0.5)
+                except Exception:
+                    pass
+                in_flight = None
 
 
 __all__ = [

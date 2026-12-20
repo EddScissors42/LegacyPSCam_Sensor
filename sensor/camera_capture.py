@@ -334,6 +334,11 @@ class LatestFrameCamera:
         return float(frame[::16, ::16].mean()) < 1.0
 
     def _capture_loop(self):
+        try:
+            from sensor.cpu_scheduler import CpuScheduler
+            CpuScheduler().configure_current_thread("capture")
+        except Exception:
+            pass
         while self.running:
             ret = False
             frame = None

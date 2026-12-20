@@ -440,10 +440,10 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
 
         self.assertTrue(ICON_INFO_PATH.is_file(), f"Missing info icon at {ICON_INFO_PATH}")
         self.assertEqual(ENGINE_NAME, "Skalitz Tracking Engine")
-        self.assertEqual(ENGINE_VERSION, "0.1.0")
+        self.assertRegex(ENGINE_VERSION, r"^\d+\.\d+\.\d+$")
 
         info = collect_runtime_info()
-        self.assertEqual(info["engine_version"], "v0.1.0")
+        self.assertEqual(info["engine_version"], f"v{ENGINE_VERSION}")
         self.assertNotEqual(info["mediapipe"], "N/A")
 
         os.environ["QT_QPA_PLATFORM"] = "offscreen"

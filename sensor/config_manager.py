@@ -61,6 +61,7 @@ DEFAULT_CONFIG = {
     "dancer_lock_color_thresh": 0.35,
     "dancer_lock_roi_focus": True,
     "stage_zone_roi_enabled": True,
+    "relay_1p_enabled": True,
     "arm_raise_gesture_enabled": True,
     "arm_raise_hold_seconds": 2.0,
     "ds4_hand": "right",
