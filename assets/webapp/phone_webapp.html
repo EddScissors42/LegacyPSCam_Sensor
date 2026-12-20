@@ -834,7 +834,7 @@
         </div>
         <div class="pad-lock-copy">
           <div class="pad-lock-title">Touchpad Locked</div>
-          <div class="pad-lock-sub" id="padLockSub">Hold your phone in your right hand to dance</div>
+          <div class="pad-lock-sub" id="padLockSub">Hold your phone firmly</div>
         </div>
       </div>
     </div>
@@ -921,8 +921,6 @@
 (() => {
   const TOKEN = "__TOKEN__";
   const DARK_INIT = __DARK_MODE__;
-  const GOLD_B64 = "__GOLD_SFX_MP3_B64__";
-  const GOLD_OFFSET_S = parseFloat("__GOLD_SFX_OFFSET_S__") || 2.3;
 
   if (DARK_INIT) document.body.classList.add("dark");
 
@@ -979,9 +977,10 @@
   let camCalibSteadySince = 0;
   let camCalibActive = false;
   let camCalibDoneSent = false;
-  let goldAudio = null;
   let hzCount = 0;
   let hzLastT = performance.now();
+  let imuLastSendT = 0;
+  const IMU_MIN_INTERVAL_MS = 15.5; // Normalize 90/120Hz phones to ~60Hz for UbiArt scoring sync
 
   let cid = localStorage.getItem("lpscam_webapp_cid");
   if (!cid) {
@@ -1017,24 +1016,17 @@
     if (document.visibilityState === "visible") requestWakeLock();
   });
 
-  function initGoldAudio() {
-    if (goldAudio || !GOLD_B64) return;
-    try {
-      const bin = atob(GOLD_B64);
-      const arr = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      goldAudio = new Audio(URL.createObjectURL(new Blob([arr], { type: "audio/mpeg" })));
-      goldAudio.preload = "auto";
-    } catch (_) {}
-  }
-
   function startMotionListener() {
     if (sensorsUnlocked) return;
     sensorsUnlocked = true;
     sensorBanner.classList.remove("visible");
     window.addEventListener("devicemotion", (e) => {
+      if (cameraActive) return;
       const a = e.accelerationIncludingGravity || e.acceleration;
-      if (!a) return;
+      if (!a || (a.x == null && a.y == null && a.z == null)) return;
+      const now = performance.now();
+      if (now - imuLastSendT < IMU_MIN_INTERVAL_MS) return;
+      imuLastSendT = now;
       // Native JD_PhoneScoringData uses iOS CoreMotion convention (upright = [0, -1, 0] G):
       // iOS Safari already reports negative gravity (-9.81 m/s^2); Android Chrome reports +9.81 so invert Android.
       const gInv = 1.0 / 9.80665;
@@ -1044,7 +1036,6 @@
       const az = (a.z || 0) * gInv * sign;
       wsSend({ t: "imu", ax: +ax.toFixed(4), ay: +ay.toFixed(4), az: +az.toFixed(4) });
       hzCount++;
-      const now = performance.now();
       if (now - hzLastT >= 500) {
         const hz = Math.round((hzCount * 1000) / (now - hzLastT));
         hzLabel.textContent = hz + " Hz";
@@ -1056,11 +1047,6 @@
 
   function enableTracking() {
     requestWakeLock();
-    initGoldAudio();
-    if (goldAudio) {
-      goldAudio.muted = true;
-      goldAudio.play().then(() => { goldAudio.pause(); goldAudio.muted = false; }).catch(() => {});
-    }
     if (sensorsUnlocked) return;
     if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
       DeviceMotionEvent.requestPermission().then((res) => {
@@ -1082,7 +1068,7 @@
     if (padLockSubEl) {
       padLockSubEl.textContent = cameraInSong
         ? "Camera tracking active"
-        : "Hold your phone in your right hand to dance";
+        : "Hold your phone firmly";
     }
     document.body.classList.toggle("dance-locked", !!active);
   }
@@ -1481,11 +1467,6 @@
       const dur = Math.max(40, Math.min(800, Number(msg.duration_ms) || 150));
       if (navigator.vibrate) {
         navigator.vibrate(dur);
-      } else if (isIOS && dur >= 350 && goldAudio) {
-        try {
-          goldAudio.currentTime = GOLD_OFFSET_S;
-          goldAudio.play().catch(() => {});
-        } catch (_) {}
       }
     } else if (t === "ll_camera_selection") {
       modeModalEl.classList.toggle("open", !!msg.open);

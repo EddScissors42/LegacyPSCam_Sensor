@@ -70,6 +70,7 @@ from ui.icons import (
     generate_phone_ctrl_icons_pil,
     generate_tab_icons_pil,
     generate_controller_tab_icon_pil,
+    generate_phone_tab_icon_pil,
     generate_mode_icons_pil,
     generate_status_icons_pil,
     generate_reload_icon_pil,
@@ -492,6 +493,14 @@ class LegacySensorQtGUI(
         except Exception as e:
             print(f"[WARN] Failed to load controller tab icons: {e}")
             self.pix_ctrl_act = self.pix_ctrl_inact = QPixmap()
+
+        try:
+            p_ph_tab_act, p_ph_tab_inact = generate_phone_tab_icon_pil(size=(18, 18), scale=4, dark_mode=dark)
+            self.pix_phone_tab_act = pil_to_qpixmap(p_ph_tab_act, dpr=4.0)
+            self.pix_phone_tab_inact = pil_to_qpixmap(p_ph_tab_inact, dpr=4.0)
+        except Exception as e:
+            print(f"[WARN] Failed to load phone tab icons: {e}")
+            self.pix_phone_tab_act = self.pix_phone_tab_inact = QPixmap()
 
         try:
             p_modes = generate_mode_icons_pil(size=(15, 15), scale=4, dark_mode=dark)

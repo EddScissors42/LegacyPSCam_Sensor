@@ -195,6 +195,54 @@ def generate_controller_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: b
     return ctrl_act, ctrl_inact
 
 
+def generate_phone_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: bool = False):
+    """
+    Renders supersampled PIL.Image RGBA icons for the 'Phone' top navigation tab (WebApp mode).
+    Uses the same active/inactive ink colors as other top navigation tabs so it stays crisp
+    on both Light and Dark mode tab pills.
+    Returns (phone_tab_act, phone_tab_inact).
+    """
+    base_dir = Path(__file__).resolve().parent
+    svg_candidates = [
+        base_dir.parent / "assets" / "icons" / "device_phone.svg",
+        base_dir.parent / "assets" / "icons" / "phone.svg",
+        base_dir / "assets" / "icons" / "device_phone.svg",
+    ]
+    svg_path = next((p for p in svg_candidates if p.exists()), None)
+
+    act_hex = "#F2F4F8" if dark_mode else "#0F172A"
+    inact_hex = "#9BA3B4" if dark_mode else "#64748B"
+    ph_act = render_svg_icon_pil(svg_path, size=size, color_hex=act_hex, scale=scale) if svg_path else None
+    ph_inact = render_svg_icon_pil(svg_path, size=size, color_hex=inact_hex, scale=scale) if svg_path else None
+
+    if ph_act is None or ph_inact is None:
+        w, h = size[0] * scale, size[1] * scale
+
+        def make_tab_phone(col):
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            lw = max(1, int(1.6 * scale))
+            d.rounded_rectangle(
+                [int(w * 0.24), int(h * 0.08), int(w * 0.76), int(h * 0.92)],
+                radius=int(2.6 * scale),
+                outline=col,
+                width=lw,
+            )
+            d.line(
+                [(int(w * 0.42), int(h * 0.80)), (int(w * 0.58), int(h * 0.80))],
+                fill=col,
+                width=lw,
+            )
+            return img
+
+        if ph_act is None:
+            ph_act = make_tab_phone((242, 244, 248, 255) if dark_mode else (15, 23, 42, 255))
+        if ph_inact is None:
+            ph_inact = make_tab_phone((155, 163, 180, 255) if dark_mode else (100, 116, 139, 255))
+
+    return ph_act, ph_inact
+
+
 def generate_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the sidebar navigation:

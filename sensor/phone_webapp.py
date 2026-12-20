@@ -37,10 +37,6 @@ from sensor.legacylab_bridge import (
     fetch_legacylab_resource,
 )
 from sensor.phone_camera import PhoneCameraServer, load_webapp_html
-from sensor.phone_controller import (
-    GOLD_MOVE_SFX_OFFSET_S,
-    load_gold_move_sfx_bytes,
-)
 from sensor.tls_manager import SelfSignedTLSManager
 
 
@@ -541,6 +537,10 @@ class PhoneWebAppServer:
 
     def _handle_connection(self, raw_conn: socket.socket, client_ip: str) -> None:
         raw_conn.settimeout(5.0)
+        try:
+            raw_conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
         conn: socket.socket = raw_conn
         is_tls = False
         try:
@@ -645,16 +645,7 @@ class PhoneWebAppServer:
                 self._serve_websocket(conn, client_ip, cid, leftover)
                 return
 
-            # 2. Gold Move SFX route
-            if path == "/sfx/gold-move.mp3":
-                sfx = load_gold_move_sfx_bytes()
-                if sfx:
-                    self._send_http(conn, 200, "OK", "audio/mpeg", sfx)
-                else:
-                    self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
-                return
-
-            # 2.5. Local LAN MediaPipe Pose Full / Lite models (.task) streamed in 64KB chunks
+            # 2. Local LAN MediaPipe Pose Full / Lite models (.task) streamed in 64KB chunks
             if path in ("/models/pose_landmarker_full.task", "/models/pose_landmarker_lite.task"):
                 model_path = (
                     _resolve_pose_model_lite_path()
@@ -703,13 +694,9 @@ class PhoneWebAppServer:
 
             # 4. Unified Phone WebApp HTML
             html = load_webapp_html("phone_webapp.html")
-            sfx_bytes = load_gold_move_sfx_bytes()
-            sfx_b64 = base64.b64encode(sfx_bytes).decode("ascii") if sfx_bytes else ""
             html = (
                 html.replace("__TOKEN__", expected_token)
                 .replace("__DARK_MODE__", "true" if self.dark_mode else "false")
-                .replace("__GOLD_SFX_MP3_B64__", sfx_b64)
-                .replace("__GOLD_SFX_OFFSET_S__", f"{GOLD_MOVE_SFX_OFFSET_S:.2f}")
             )
             self._send_http(conn, 200, "OK", "text/html; charset=utf-8", html.encode("utf-8"))
         finally:

@@ -240,8 +240,8 @@ class UICameraHandlersMixin:
         if is_unified_webapp:
             self.btn_tab_video.setText("  Phone")
             self.btn_tab_video.setFixedSize(116, 42)
-            tab_pix_act = getattr(self, "pix_phone_act", self.pix_gear_act)
-            tab_pix_inact = getattr(self, "pix_phone_inact", self.pix_gear_inact)
+            tab_pix_act = getattr(self, "pix_phone_tab_act", self.pix_gear_act)
+            tab_pix_inact = getattr(self, "pix_phone_tab_inact", self.pix_gear_inact)
         else:
             self.btn_tab_video.setText("  Video Settings")
             self.btn_tab_video.setFixedSize(148, 42)
