@@ -308,6 +308,12 @@ class LatestFrameCamera:
                     f"{self.actual_w}x{self.actual_h}@{self.actual_fps:.1f}fps"
                 )
             else:
+                if self.fb_reader is not None:
+                    try:
+                        self.fb_reader.close()
+                    except Exception:
+                        pass
+                    self.fb_reader = None
                 raise RuntimeError(f"Não foi possível abrir a câmera índice {self.camera_index}.")
 
         self._start_capture_thread()

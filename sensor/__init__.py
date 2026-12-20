@@ -3,9 +3,8 @@ Legacy PSCam Sensor - Sensor & Tracking Engine Module.
 Unifies camera capture, MediaPipe AI tracking (1P & 2P), IPC shared memory,
 and OpenCV HUD overlay.
 """
-# Internal tracking engine identity & version (incremented whenever Skalitz Tracking Engine evolves)
-ENGINE_NAME = "Skalitz Tracking Engine"
-ENGINE_VERSION = "0.1.0"
+# Internal tracking engine identity & version (sourced from version.py)
+from version import ENGINE_NAME as ENGINE_NAME, ENGINE_VERSION as ENGINE_VERSION
 
 # Python 3.15 lazy-import compatibility normalization for concurrent.futures
 try:

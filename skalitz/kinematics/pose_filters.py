@@ -1054,14 +1054,18 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
             max_post_vz = self.CONFIRMED_LIMB_Z_MPS + 0.05       # 3.85 m/s
             max_post_dv_xy = self.MAX_OUT_ACCEL_XY_COH_MPS2 * dt_sec
             max_post_dv_z = self.MAX_OUT_ACCEL_Z_COH_MPS2 * dt_sec
+            prev_leads = getattr(self, "_prev_lead", None)
             for j_idx in (6, 7, 10, 11):
                 prev_j = self.prev_joints[j_idx]
+                pl = prev_leads[j_idx] if (prev_leads is not None and j_idx < len(prev_leads)) else (0.0, 0.0, 0.0)
+                prev_out_ref = (prev_j[0] + pl[0], prev_j[1] + pl[1], prev_j[2] + pl[2])
                 povel_j = self.prev_out_vel[j_idx] if (self.prev_out_vel is not None and j_idx < len(self.prev_out_vel)) else (0.0, 0.0, 0.0)
                 for is_out, t_list in ((False, smoothed), (True, output_joints)):
+                    ref_j = prev_out_ref if is_out else prev_j
                     cur_j = t_list[j_idx]
-                    ivx = (cur_j[0] - prev_j[0]) * inv_dt
-                    ivy = (cur_j[1] - prev_j[1]) * inv_dt
-                    ivz = (cur_j[2] - prev_j[2]) * inv_dt
+                    ivx = (cur_j[0] - ref_j[0]) * inv_dt
+                    ivy = (cur_j[1] - ref_j[1]) * inv_dt
+                    ivz = (cur_j[2] - ref_j[2]) * inv_dt
                     clamped_post = False
                     # 1) Acceleration ceiling (XY and Z)
                     dvx_p = ivx - povel_j[0]
@@ -1089,9 +1093,9 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
                         clamped_post = True
                     if clamped_post:
                         t_list[j_idx] = (
-                            prev_j[0] + ivx * dt_sec,
-                            prev_j[1] + ivy * dt_sec,
-                            prev_j[2] + ivz * dt_sec,
+                            ref_j[0] + ivx * dt_sec,
+                            ref_j[1] + ivy * dt_sec,
+                            ref_j[2] + ivz * dt_sec,
                             cur_j[3],
                         )
                     if not is_out:
@@ -1106,18 +1110,26 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
                 pj = self.prev_joints[k]
                 oj = output_joints[k]
                 sj = smoothed[k]
-                blended_out.append((
+                b_out = (
                     pj[0] + progress * (oj[0] - pj[0]),
                     pj[1] + progress * (oj[1] - pj[1]),
                     pj[2] + progress * (oj[2] - pj[2]),
                     oj[3],
-                ))
-                blended_sm.append((
+                )
+                b_sm = (
                     pj[0] + progress * (sj[0] - pj[0]),
                     pj[1] + progress * (sj[1] - pj[1]),
                     pj[2] + progress * (sj[2] - pj[2]),
                     sj[3],
-                ))
+                )
+                blended_out.append(b_out)
+                blended_sm.append(b_sm)
+                if k < len(next_out_vel):
+                    next_out_vel[k] = (
+                        (b_sm[0] - pj[0]) * inv_dt,
+                        (b_sm[1] - pj[1]) * inv_dt,
+                        (b_sm[2] - pj[2]) * inv_dt,
+                    )
             output_joints = blended_out
             smoothed = blended_sm
             self._reacquire_blend_rem = max(0.0, self._reacquire_blend_rem - dt_sec)

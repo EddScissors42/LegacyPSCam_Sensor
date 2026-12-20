@@ -227,12 +227,11 @@ class AsyncGPUCameraWorker:
         if frame_bgr is None:
             return False
         now = time.perf_counter()
-        min_interval = 1.0 / float(max(1, self.active_cap_hz))
-        if (now - self._last_submit_ts) < min_interval:
-            return False
-
         with self._cond:
             if not self._running:
+                return False
+            min_interval = 1.0 / float(max(1, self.active_cap_hz))
+            if (now - self._last_submit_ts) < min_interval:
                 return False
             self._last_submit_ts = now
             self._pending = (int(frame_seq), frame_bgr)
@@ -249,11 +248,15 @@ class AsyncGPUCameraWorker:
             pkt = self._latest_pkt
             if pkt is not None and (now - pkt.timestamp) <= max_age_s:
                 self.cache_hits += 1
-                if hasattr(self._gpu_accel, "aux_cache_hits"):
+                if hasattr(self._gpu_accel, "record_aux_cache_hit"):
+                    self._gpu_accel.record_aux_cache_hit()
+                elif hasattr(self._gpu_accel, "aux_cache_hits"):
                     self._gpu_accel.aux_cache_hits += 1
                 return pkt.bgra_640x480
         self.cache_misses += 1
-        if hasattr(self._gpu_accel, "aux_cache_misses"):
+        if hasattr(self._gpu_accel, "record_aux_cache_miss"):
+            self._gpu_accel.record_aux_cache_miss()
+        elif hasattr(self._gpu_accel, "aux_cache_misses"):
             self._gpu_accel.aux_cache_misses += 1
         return None
 
@@ -304,12 +307,18 @@ class AsyncGPUCameraWorker:
                 # Contention Guard: back off to 15 Hz if GPU is busy (e.g. fullscreen Just Dance on iGPU)
                 if elapsed_ms > self.slow_threshold_ms:
                     self._slow_streak += 1
-                    if self._slow_streak >= 5 and self.active_cap_hz > 15:
-                        self.active_cap_hz = 15
-                        self._throttle_until = now + 10.0
-                        self._slow_streak = 0
-                        self.throttled_events += 1
-                        if hasattr(self._gpu_accel, "aux_throttled_events"):
+                    throttled_now = False
+                    with self._cond:
+                        if self._slow_streak >= 5 and self.active_cap_hz > 15:
+                            self.active_cap_hz = 15
+                            self._throttle_until = now + 10.0
+                            self._slow_streak = 0
+                            self.throttled_events += 1
+                            throttled_now = True
+                    if throttled_now:
+                        if hasattr(self._gpu_accel, "record_aux_throttled"):
+                            self._gpu_accel.record_aux_throttled()
+                        elif hasattr(self._gpu_accel, "aux_throttled_events"):
                             self._gpu_accel.aux_throttled_events += 1
                         if self._logger is not None:
                             try:
@@ -325,8 +334,9 @@ class AsyncGPUCameraWorker:
                                 pass
                 else:
                     self._slow_streak = 0
-                    if self.active_cap_hz < self.base_cap_hz and now >= self._throttle_until:
-                        self.active_cap_hz = self.base_cap_hz
+                    with self._cond:
+                        if self.active_cap_hz < self.base_cap_hz and now >= self._throttle_until:
+                            self.active_cap_hz = self.base_cap_hz
             except Exception as exc:
                 self._error_streak += 1
                 if self._logger is not None:

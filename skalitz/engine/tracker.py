@@ -950,6 +950,8 @@ class SkalitzTracker:
                 if roi_box is not None:
                     n_lm, seg_obj = self._remap_crop_detection(n_lm, seg_obj, roi_box)
                     norm_list[idx] = n_lm
+                    if idx < len(seg_list):
+                        seg_list[idx] = seg_obj
                 is_plausible, score = is_plausible_human_dancer(
                     n_lm, w, h, acquiring=acquiring, seg_mask_obj=seg_obj
                 )

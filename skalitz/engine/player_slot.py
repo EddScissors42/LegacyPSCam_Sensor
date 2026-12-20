@@ -1035,6 +1035,7 @@ class PlayerSlotState:
                             margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
                             cadence=eff_cadence,
                             align_to_right=(not is_left_pri),
+                            frame_token=id(rectified_stereo) if rectified_stereo is not None else None,
                         )
                         self._cached_stereo_bg_mask = stereo_bg_mask
                     elif sgbm_paused:
@@ -1214,6 +1215,11 @@ class PlayerSlotState:
             px_ank_r,
             px_foot_r,
         ]
+
+        if getattr(self.wrist_flow, "last_optical_unswapped", False) and len(pixel_joints) >= 12:
+            # Mirror optical wrist un-swap into 2D preview wrists/hands so HUD matches 3D Kinect skeleton
+            pixel_joints[6], pixel_joints[10] = pixel_joints[10], pixel_joints[6]
+            pixel_joints[7], pixel_joints[11] = pixel_joints[11], pixel_joints[7]
 
         pixel_joints = self.hand_filter.apply_pixel(pixel_joints)
         pixel_joints = self.smoother.apply_pixel(pixel_joints, frame_w=w, frame_h=h, dt=dt_infer)
@@ -1522,10 +1528,10 @@ class PlayerSlotState:
 
                 my_anat_cache = None
                 if neural_mask is not None and norm_lm is not None:
-                    nz_ys = np.nonzero(neural_mask)[0]
-                    if nz_ys.size >= 60:
-                        ny_min = int(nz_ys.min())
-                        ny_max = int(nz_ys.max())
+                    row_any = np.flatnonzero(neural_mask.any(axis=1))
+                    if row_any.size > 0 and int(np.count_nonzero(neural_mask)) >= 60:
+                        ny_min = int(row_any[0])
+                        ny_max = int(row_any[-1])
                         ext_ys = []
                         for j_idx in (
                             NOSE, LEFT_ELBOW, RIGHT_ELBOW, LEFT_WRIST, RIGHT_WRIST,

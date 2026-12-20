@@ -556,6 +556,31 @@ static BOOL CALLBACK Hook_Di8_EnumCallback(const void* lpddi, LPVOID pvRef) {
     return ctx->origCb(lpddi, ctx->origRef);
 }
 
+struct Di8VtableHookEntry {
+    void**            vtable;
+    Fn_Di8EnumDevices origFn;
+};
+static constexpr int kMaxDi8Vtables = 4;
+static Di8VtableHookEntry g_di8Vtables[kMaxDi8Vtables] = {};
+static int g_di8VtableCount = 0;
+
+static Fn_Di8EnumDevices ResolveOrigDi8EnumDevices(void* pThis) {
+    void** vt = pThis ? *reinterpret_cast<void***>(pThis) : nullptr;
+    EnterCriticalSection(&g_lock);
+    Fn_Di8EnumDevices found = nullptr;
+    for (int i = 0; i < g_di8VtableCount; ++i) {
+        if (g_di8Vtables[i].vtable == vt) {
+            found = g_di8Vtables[i].origFn;
+            break;
+        }
+    }
+    if (!found) {
+        found = g_origDi8EnumDevices;
+    }
+    LeaveCriticalSection(&g_lock);
+    return found;
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Di8_EnumDevices(
     void* pThis,
     DWORD dwDevType,
@@ -563,12 +588,13 @@ static HRESULT STDMETHODCALLTYPE Hook_Di8_EnumDevices(
     LPVOID pvRef,
     DWORD dwFlags
 ) {
-    if (!g_origDi8EnumDevices) return E_FAIL;
+    Fn_Di8EnumDevices origFn = ResolveOrigDi8EnumDevices(pThis);
+    if (!origFn || origFn == &Hook_Di8_EnumDevices) return E_FAIL;
     if (!lpCallback) {
-        return g_origDi8EnumDevices(pThis, dwDevType, lpCallback, pvRef, dwFlags);
+        return origFn(pThis, dwDevType, lpCallback, pvRef, dwFlags);
     }
     Di8EnumFilterCtx ctx = { lpCallback, pvRef };
-    return g_origDi8EnumDevices(pThis, dwDevType, &Hook_Di8_EnumCallback, &ctx, dwFlags);
+    return origFn(pThis, dwDevType, &Hook_Di8_EnumCallback, &ctx, dwFlags);
 }
 
 static HRESULT WINAPI Hook_DirectInput8Create(
@@ -581,16 +607,34 @@ static HRESULT WINAPI Hook_DirectInput8Create(
     if (!g_origDirectInput8Create) return E_FAIL;
     HRESULT hr = g_origDirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter);
     if (SUCCEEDED(hr) && ppvOut != nullptr && *ppvOut != nullptr) {
-        // Patch IDirectInput8::EnumDevices (vtable index 4, identical for ANSI/Unicode x86/x64)
+        // Patch IDirectInput8::EnumDevices (vtable index 4) under g_lock, keeping per-vtable
+        // originals so IDirectInput8A and IDirectInput8W can coexist safely without racing.
         void** vtable = *reinterpret_cast<void***>(*ppvOut);
-        if (vtable != nullptr && vtable[4] != reinterpret_cast<void*>(&Hook_Di8_EnumDevices)) {
-            DWORD oldProt = 0;
-            if (VirtualProtect(&vtable[4], sizeof(void*), PAGE_READWRITE, &oldProt)) {
-                g_origDi8EnumDevices = reinterpret_cast<Fn_Di8EnumDevices>(vtable[4]);
-                MemoryBarrier();
-                InterlockedExchangePointer(&vtable[4], reinterpret_cast<void*>(&Hook_Di8_EnumDevices));
-                VirtualProtect(&vtable[4], sizeof(void*), oldProt, &oldProt);
+        if (vtable != nullptr) {
+            EnterCriticalSection(&g_lock);
+            bool alreadyPatched = false;
+            for (int i = 0; i < g_di8VtableCount; ++i) {
+                if (g_di8Vtables[i].vtable == vtable) {
+                    alreadyPatched = true;
+                    break;
+                }
             }
+            if (!alreadyPatched && vtable[4] != reinterpret_cast<void*>(&Hook_Di8_EnumDevices)) {
+                DWORD oldProt = 0;
+                if (VirtualProtect(&vtable[4], sizeof(void*), PAGE_READWRITE, &oldProt)) {
+                    Fn_Di8EnumDevices origFn = reinterpret_cast<Fn_Di8EnumDevices>(vtable[4]);
+                    if (g_di8VtableCount < kMaxDi8Vtables) {
+                        g_di8Vtables[g_di8VtableCount++] = { vtable, origFn };
+                    }
+                    if (!g_origDi8EnumDevices) {
+                        g_origDi8EnumDevices = origFn;
+                    }
+                    MemoryBarrier();
+                    InterlockedExchangePointer(&vtable[4], reinterpret_cast<void*>(&Hook_Di8_EnumDevices));
+                    VirtualProtect(&vtable[4], sizeof(void*), oldProt, &oldProt);
+                }
+            }
+            LeaveCriticalSection(&g_lock);
         }
     }
     return hr;
@@ -1492,22 +1536,28 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     if (hStop != nullptr) {
         SetEvent(hStop);
     }
+    bool threadStopped = true;
     if (hThread != nullptr) {
-        WaitForSingleObject(hThread, 1000);
+        threadStopped = (WaitForSingleObject(hThread, 1500) == WAIT_OBJECT_0);
         SafeCloseHandle(hThread);
     }
-    if (hStop != nullptr) {
+    if (threadStopped && hStop != nullptr) {
         SafeCloseHandle(hStop);
     }
 
     bool stillStreamingSamePlayer = false;
     if (closingSlotIdx >= 0 && closingSlotIdx < kMaxVirtHandles) {
         EnterCriticalSection(&g_lock);
-        g_virtHandles[closingSlotIdx].hStopEvent = nullptr;
-        g_virtHandles[closingSlotIdx].hPacerThread = nullptr;
-        g_virtHandles[closingSlotIdx].closing = false;
-        g_virtHandles[closingSlotIdx].inUse = false;
-        InterlockedDecrement(&g_activeVirtCount);
+        if (threadStopped) {
+            g_virtHandles[closingSlotIdx].hStopEvent = nullptr;
+            g_virtHandles[closingSlotIdx].hPacerThread = nullptr;
+            g_virtHandles[closingSlotIdx].closing = false;
+            g_virtHandles[closingSlotIdx].inUse = false;
+            InterlockedDecrement(&g_activeVirtCount);
+        } else {
+            // Keep slot pinned (closing=true, inUse=true) so Hook_CreateFileW cannot UAF it
+            g_virtHandles[closingSlotIdx].hPacerThread = nullptr;
+        }
         for (int i = 0; i < kMaxVirtHandles; ++i) {
             if (g_virtHandles[i].inUse && !g_virtHandles[i].closing &&
                 g_virtHandles[i].isStreaming && g_virtHandles[i].playerSlot == closingPlayerSlot) {

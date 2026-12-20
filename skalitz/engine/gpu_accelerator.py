@@ -423,6 +423,18 @@ class GPUAccelerator:
             self.aux_ms_ema = 0.0
             self._last_error = ""
 
+    def record_aux_cache_hit(self) -> None:
+        with self._lock:
+            self.aux_cache_hits += 1
+
+    def record_aux_cache_miss(self) -> None:
+        with self._lock:
+            self.aux_cache_misses += 1
+
+    def record_aux_throttled(self) -> None:
+        with self._lock:
+            self.aux_throttled_events += 1
+
     def prepare_ipc_bgra_opencl(
         self,
         frame_bgr: np.ndarray,
@@ -436,6 +448,8 @@ class GPUAccelerator:
         in parallel with CPU MediaPipe pose inference, offloading BGRA conversion off the CPU.
         Returns (bgra_640x480_uint8, mean_luma, elapsed_ms).
         """
+        if not self.is_opencl_aux_active or not cv2.ocl.useOpenCL():
+            raise RuntimeError("OpenCL auxiliary worker is inactive")
         t0 = time.perf_counter()
         fh, fw = frame_bgr.shape[:2]
         u_work = cv2.UMat(frame_bgr)

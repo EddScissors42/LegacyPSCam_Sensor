@@ -64,6 +64,7 @@ class MediaPipePoseBackend:
         self.gpu_acceleration_enabled = bool(gpu_acceleration_enabled)
         self._gpu_accelerator = gpu_accelerator
         self.detector: Optional[Any] = None
+        self._main_last_ts: int = 0
         self._slot_detectors: List[Any] = []
         self._slot_pool: Optional[ThreadPoolExecutor] = None
         self._slot_last_ts: List[int] = [0, 0]
@@ -344,8 +345,10 @@ class MediaPipePoseBackend:
     def detect_video(self, image_rgb: np.ndarray, timestamp_ms: int) -> List[RawPoseDetection]:
         if self.detector is None:
             return []
+        ts = max(int(timestamp_ms), self._main_last_ts + 1)
+        self._main_last_ts = ts
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
-        result = self.detector.detect_for_video(mp_image, int(timestamp_ms))
+        result = self.detector.detect_for_video(mp_image, ts)
         return self._extract_detections(result)
 
     def detect_video_crops(
@@ -406,7 +409,12 @@ class MediaPipePoseBackend:
         for fut, snapped in futs:
             try:
                 out.append((fut.result(), snapped))
-            except Exception:
+            except Exception as exc:
+                try:
+                    from skalitz.logging_bridge import log_throttled
+                    log_throttled("mp_crop_err", "WARN", "TRACKING_2P", f"MediaPipe 2P crop inference error: {exc}", interval_s=5.0)
+                except Exception:
+                    pass
                 out.append((None, snapped))
         return out
 
@@ -439,6 +447,7 @@ class MediaPipePoseBackend:
             except Exception:
                 pass
             self.detector = None
+        self._main_last_ts = 0
 
 
 __all__ = [

@@ -296,7 +296,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     target_height = config.get("target_height_m", 1.75)
     show_hud = config.get("show_hud", True)
     camera_orientation = int(config.get("camera_orientation", 0))
-    ps4_eye = "right"
+    raw_ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
+    ps4_eye = raw_ps4_eye if raw_ps4_eye in ("left", "right") else "right"
     ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
     max_players = max(1, min(2, int(config.get("max_players", 1))))
 
@@ -998,11 +999,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     )
                     if save_pitch is not None or save_floor is not None:
                         from sensor.config_manager import ConfigManager
-                        ConfigManager().update_room_calibration(
+                        cm = ConfigManager()
+                        cm.update_room_calibration(
                             room_key,
                             pitch_deg=save_pitch,
                             floor_y_norm=save_floor,
                         )
+                        # Sync back into caller's live config dict so GUI save() never erases it
+                        if isinstance(config, dict):
+                            config["room_calibration_cache"] = dict(cm.config.get("room_calibration_cache") or {})
             except Exception:
                 pass
         if local_kinect_emulator is not None and started_emulator_locally:

@@ -273,7 +273,7 @@ class CreditsInfoPage(QWidget):
 
         # Card 1 — Unofficial Disclaimer (top, right above Credits)
         c_disc, l_disc = self._make_card("disclaimerCard")
-        self.lbl_dh = QLabel("UNOFFICIAL COMMUNITY PROJECT")
+        self.lbl_dh = QLabel("UNOFFICIAL PROJECT")
         self.lbl_dh.setFont(QFont(self.font_heading, 9, QFont.Weight.Bold))
         l_disc.addWidget(self.lbl_dh)
 
@@ -293,7 +293,6 @@ class CreditsInfoPage(QWidget):
         self._add_kicker(l_cred, "Credits")
         self.lbl_cred = QLabel(
             "<b>Created by</b> Edd<br>"
-            "<b>Inspired by</b> Legacy Sensor by <b>itsVexor</b><br>"
             "<b>License</b> MIT Open Source"
         )
         self.lbl_cred.setWordWrap(True)
@@ -330,7 +329,7 @@ class CreditsInfoPage(QWidget):
         c_tools, l_tools = self._make_card()
         self._add_kicker(l_tools, "Other Tools")
         self.lbl_tools = QLabel(
-            "<b>Zero-File Game Bridge</b> — Connects directly to Just Dance PC in memory "
+            "<b>Zero-File Game Bridge</b> - Connects directly to Legacy in memory "
             "(Kinect &amp; PlayStation Move) without replacing any files in your game folder."
         )
         self.lbl_tools.setWordWrap(True)

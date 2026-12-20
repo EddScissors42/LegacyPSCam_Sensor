@@ -649,15 +649,16 @@ class TrackingOverlay:
             fh, fw = frame.shape[:2]
             mh, mw = mask.shape[:2]
 
-            # Find tight bounding box in mask space to restrict upscaling/blending to the player ROI
-            ys, xs = np.nonzero(mask)
-            if ys.size == 0:
+            # Find tight bounding box in mask space via 1D row/col projections (zero full 2D int64 allocs)
+            row_any = np.flatnonzero(mask.any(axis=1))
+            if row_any.size == 0:
                 return frame
+            col_any = np.flatnonzero(mask.any(axis=0))
             pad_m = 4
-            mx0 = max(0, int(xs.min()) - pad_m)
-            my0 = max(0, int(ys.min()) - pad_m)
-            mx1 = min(mw, int(xs.max()) + 1 + pad_m)
-            my1 = min(mh, int(ys.max()) + 1 + pad_m)
+            mx0 = max(0, int(col_any[0]) - pad_m)
+            my0 = max(0, int(row_any[0]) - pad_m)
+            mx1 = min(mw, int(col_any[-1]) + 1 + pad_m)
+            my1 = min(mh, int(row_any[-1]) + 1 + pad_m)
 
             # Map tight ROI to frame coordinates
             sx = fw / float(mw)
@@ -1342,7 +1343,7 @@ class TrackingOverlay:
         bot_y = max(60, fh - bot_h - 12)
         draw_rounded_glass_pill(frame, bot_x, bot_y, bot_w, bot_h, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.78, border_color=COLOR_GLASS_BORDER)
 
-        controls_text = "[C] Calibrate  |  [H] HUD  |  [P] PiP  |  [Q/ESC] Exit"
+        controls_text = "[C] Calibrate | [O] Rotate |  [H] HUD  |  [P] PiP  |  [Q/ESC] Exit"
         t_sz = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)[0]
         tx = bot_x + (bot_w - t_sz[0]) // 2
         cv2.putText(frame, controls_text, (tx, bot_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (225, 230, 240), 1, cv2.LINE_AA)
@@ -1505,7 +1506,7 @@ class TrackingOverlay:
                 radius=12, bg_color=(16, 20, 28), alpha=0.88, border_color=(0, 140, 255)
             )
             cv2.putText(frame, "[!] SENSOR IMU BLOCKED / FROZEN (0G)", (wx + 24, wy + 26), cv2.FONT_HERSHEY_DUPLEX, 0.46, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-            cv2.putText(frame, "Generic Bluetooth driver blocked motion. Connect via USB cable!", (wx + 24, wy + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.35, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+            cv2.putText(frame, "Generic Bluetooth driver blocked motion.", (wx + 24, wy + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.35, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
         else:
             # Clean Non-Pulsating Motion Force Circle (stable frosted glass disc)
             base_r = 44

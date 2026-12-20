@@ -535,6 +535,54 @@ try {{
 
     # onedir portable swap (preserves portable.txt, config.json, logs/, Firmware/)
     # Uses Copy-Item (not Move-Item) so staging on C:\ works seamlessly for installs on D:\ or USB.
+    # Compute a deterministic SHA-256 manifest of all executable/native payloads inside `_internal`
+    # so elevated swaps verify `_internal` integrity too (closing DLL-hijack TOCTOU).
+    internal_dir = staged.staged_path / "_internal"
+    internal_manifest_entries = []
+    if internal_dir.is_dir():
+        for fpath in sorted(internal_dir.rglob("*"), key=lambda p: p.relative_to(internal_dir).as_posix().lower()):
+            if fpath.is_file() and fpath.suffix.lower() in (".dll", ".pyd", ".exe", ".task"):
+                rel_posix = fpath.relative_to(internal_dir).as_posix().lower()
+                fsha = _compute_file_sha256(fpath)
+                internal_manifest_entries.append(f"{rel_posix}={fsha}")
+    internal_manifest_block = ""
+    if internal_manifest_entries:
+        expected_internal_sha = hashlib.sha256(
+            "\n".join(internal_manifest_entries).encode("utf-8")
+        ).hexdigest()
+        internal_manifest_block = f"""    if (Test-Path -LiteralPath $StagedInternal) {{
+        $ExpectedInternalSha256 = '{expected_internal_sha}'
+        $rootNorm = [System.IO.Path]::GetFullPath($StagedInternal).TrimEnd('\\') + '\\'
+        $shaMan = [System.Security.Cryptography.SHA256]::Create()
+        try {{
+            $entries = New-Object System.Collections.Generic.List[string]
+            $payloadFiles = Get-ChildItem -LiteralPath $StagedInternal -Recurse -File | Where-Object {{
+                $_.Extension.ToLowerInvariant() -in @('.dll', '.pyd', '.exe', '.task')
+            }} | ForEach-Object {{
+                $rel = $_.FullName.Substring($rootNorm.Length).Replace('\\', '/').ToLowerInvariant()
+                [PSCustomObject]@{{ Rel = $rel; Full = $_.FullName }}
+            }} | Sort-Object -Property Rel
+            foreach ($pf in $payloadFiles) {{
+                $fsP = [System.IO.File]::OpenRead($pf.Full)
+                try {{
+                    $hP = ([System.BitConverter]::ToString($shaMan.ComputeHash($fsP))).Replace('-', '').ToLowerInvariant()
+                }} finally {{
+                    $fsP.Dispose()
+                }}
+                $entries.Add(($pf.Rel + '=' + $hP))
+            }}
+            $manBytes = [System.Text.Encoding]::UTF8.GetBytes(($entries -join "`n"))
+            $ActualInternalSha256 = ([System.BitConverter]::ToString($shaMan.ComputeHash($manBytes))).Replace('-', '').ToLowerInvariant()
+        }} finally {{
+            $shaMan.Dispose()
+        }}
+        if ($ActualInternalSha256 -ne $ExpectedInternalSha256) {{
+            throw "Staged _internal payload manifest SHA-256 mismatch (possible tampering)."
+        }}
+        Write-UpdateLog "Staged _internal manifest SHA-256 verified OK."
+    }}
+"""
+
     return f"""$ErrorActionPreference = 'Stop'
 $TargetPid = {int(current_pid)}
 $TargetDir = '{_esc(target_dir)}'
@@ -551,7 +599,7 @@ $StageRoot = '{_esc(staged.staging_root)}'
 $movedExe = $false
 $movedInternal = $false
 try {{
-{sha_check_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
+{sha_check_block}{internal_manifest_block}    if (Test-Path -LiteralPath $BackupExe) {{ Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $BackupInternal) {{ Remove-Item -LiteralPath $BackupInternal -Recurse -Force -ErrorAction SilentlyContinue }}
     if (Test-Path -LiteralPath $TargetExe) {{
         Invoke-WithRetry -Label 'Move target exe to backup' -Action {{

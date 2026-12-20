@@ -1159,6 +1159,18 @@
     }
   }
 
+  function isSafeImageUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return false;
+    const u = rawUrl.trim();
+    if (!u) return false;
+    return (
+      u.startsWith("/ll-asset/") ||
+      u.startsWith("https://") ||
+      u.startsWith("http://") ||
+      u.startsWith("data:image/")
+    );
+  }
+
   function applySnapshot(snap) {
     if (!snap) return;
     if (snap.handshake_done) {
@@ -1171,7 +1183,7 @@
     if (snap.profile) {
       if (snap.profile.name) playerNameEl.textContent = snap.profile.name;
       if (snap.profile.rgb) setPlayerRgb(snap.profile.rgb);
-      if (snap.profile.image_url) {
+      if (isSafeImageUrl(snap.profile.image_url)) {
         avatarImg.src = snap.profile.image_url;
         avatarImg.style.display = "block";
         playerDot.style.display = "none";
@@ -1208,7 +1220,7 @@
       const p = msg.profile || {};
       if (p.name) playerNameEl.textContent = p.name;
       if (p.rgb) setPlayerRgb(p.rgb);
-      if (p.image_url) {
+      if (isSafeImageUrl(p.image_url)) {
         avatarImg.src = p.image_url;
         avatarImg.style.display = "block";
         playerDot.style.display = "none";
@@ -1242,25 +1254,79 @@
     }
   }
 
+  let wsGen = 0;
+  let reconnectDelayMs = 300;
+  let pageUnloading = false;
+
   function connectWS() {
+    if (kickedByPc || pageUnloading) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    const myGen = ++wsGen;
+    if (ws) {
+      try {
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        ws.close();
+      } catch (_) {}
+      ws = null;
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/ws?t=${encodeURIComponent(TOKEN)}&cid=${encodeURIComponent(cid)}`);
-    ws.onopen = () => {
+    const sock = new WebSocket(`${proto}//${location.host}/ws?t=${encodeURIComponent(TOKEN)}&cid=${encodeURIComponent(cid)}`);
+    ws = sock;
+    sock.onopen = () => {
+      if (myGen !== wsGen) {
+        try { sock.close(); } catch (_) {}
+        return;
+      }
+      reconnectDelayMs = 300;
       connPill.textContent = "Linking...";
       connPill.className = "conn-pill warn";
       wsSend({ t: "hello", device: deviceLabel, platform });
     };
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (myGen !== wsGen) return;
       try { handleMsg(JSON.parse(ev.data)); } catch (_) {}
     };
-    ws.onclose = () => {
-      if (kickedByPc) return;
+    sock.onerror = () => {
+      if (myGen !== wsGen) return;
+      try { sock.close(); } catch (_) {}
+    };
+    sock.onclose = (ev) => {
+      if (myGen !== wsGen) return;
+      if (ws === sock) ws = null;
+      const code = ev ? ev.code : 0;
+      if (kickedByPc || pageUnloading || code === 4001 || code === 4401 || code === 4403 || code === 4409) {
+        kickedByPc = true;
+        connPill.textContent = code === 4409 ? "Slots Full" : "Disconnected";
+        connPill.className = "conn-pill err";
+        setDanceLock(false);
+        return;
+      }
       connPill.textContent = "Reconnecting";
       connPill.className = "conn-pill err";
+      const delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(4000, Math.round(reconnectDelayMs * 1.8));
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connectWS, 300);
+      reconnectTimer = setTimeout(connectWS, delay);
     };
   }
+
+  function cleanupBeforeUnload() {
+    pageUnloading = true;
+    clearTimeout(reconnectTimer);
+    if (cameraActive) {
+      try { exitCameraView(); } catch (_) {}
+    }
+    if (ws) {
+      try {
+        ws.onclose = null;
+        ws.close(1000, "pagehide");
+      } catch (_) {}
+      ws = null;
+    }
+  }
+  window.addEventListener("pagehide", cleanupBeforeUnload);
+  window.addEventListener("beforeunload", cleanupBeforeUnload);
 
   // Swipe Trackpad + Edge Hold Repeat
   let startX = 0, startY = 0, lastX = 0, lastY = 0, swiped = false;

@@ -645,6 +645,7 @@ class DS4Controller:
         self._device_path: str = ""
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self._close_handles_on_exit: bool = False
         self._lock = threading.RLock()
         self._input_len: int = 64
         self._output_len: int = 32
@@ -1040,6 +1041,9 @@ class DS4Controller:
         worker_stopped = (worker is None or not worker.is_alive())
         with self._lock:
             self._thread = None
+            if not worker_stopped:
+                # Delegate handle cleanup to _worker_loop finally so kernel handles never leak on join timeout
+                self._close_handles_on_exit = True
             if self._handle and worker_stopped:
                 try:
                     # Handle is now uncontended; safely turn off lightbar and rumble
@@ -1248,9 +1252,10 @@ class DS4Controller:
         finally:
             unexpected_disconnect = False
             with self._lock:
-                # Close leaked handles if loop exited due to unexpected physical disconnect
-                if not self._stop_event.is_set():
-                    unexpected_disconnect = True
+                # Close handles on unexpected physical disconnect OR when disconnect() join timed out
+                if not self._stop_event.is_set() or self._close_handles_on_exit:
+                    unexpected_disconnect = not self._stop_event.is_set()
+                    self._close_handles_on_exit = False
                     for attr in ("_handle", "_read_event", "_write_event"):
                         h = getattr(self, attr, None)
                         if h:
@@ -1793,11 +1798,13 @@ class DS4ImuAntiAliasFilter:
 
 
 _global_ds4_controller: Optional[DS4Controller] = None
+_global_ds4_lock = threading.Lock()
 
 
 def get_ds4_controller() -> DS4Controller:
     """Returns the process-wide singleton DS4Controller instance."""
     global _global_ds4_controller
-    if _global_ds4_controller is None:
-        _global_ds4_controller = DS4Controller()
-    return _global_ds4_controller
+    with _global_ds4_lock:
+        if _global_ds4_controller is None:
+            _global_ds4_controller = DS4Controller()
+        return _global_ds4_controller

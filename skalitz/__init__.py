@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import importlib
 
-ENGINE_NAME = "Skalitz Tracking Engine"
-ENGINE_VERSION = "0.2.0"
+try:
+    from version import ENGINE_NAME, ENGINE_VERSION
+except ImportError:
+    ENGINE_NAME = "Skalitz Tracking Engine"
+    ENGINE_VERSION = "0.1.1"
 
 _LAZY_EXPORTS = {
     # Contracts & logging

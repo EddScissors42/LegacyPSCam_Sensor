@@ -360,31 +360,32 @@ class CameraManager:
                 cameras.append(CameraInfo(idx, f"{name} ({display_res})", is_pscam=is_ps))
         else:
             limit = max_probe if max_probe is not None else max(len(pnp_names), 2)
-            for idx in range(limit):
-                cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(idx)
-                if not cap.isOpened() and os.name != "nt":
-                    cap = cv2.VideoCapture(idx)
+            with _CAMERA_HW_LOCK:
+                for idx in range(limit):
+                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(idx)
+                    if not cap.isOpened() and os.name != "nt":
+                        cap = cv2.VideoCapture(idx)
 
-                if cap.isOpened():
-                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    ret = True
-                    if w <= 0 or h <= 0:
-                        ret, _ = cap.read()
+                    if cap.isOpened():
                         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    cap.release()
+                        ret = True
+                        if w <= 0 or h <= 0:
+                            ret, _ = cap.read()
+                            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        cap.release()
 
-                    if ret or w > 0:
-                        name = pnp_names[idx] if idx < len(pnp_names) else f"Video Device #{idx}"
-                        name = re.sub(r"[\s\xa0]+", " ", name).strip()
-                        is_ps = any(k in name.lower() for k in ["ps4", "playstation", "ov580", "pscam"]) or (
-                            w == 1280 and h in (400, 800) and CameraManager.is_pscam_running()
-                        )
-                        if is_ps and "ps4" not in name.lower() and "playstation" not in name.lower():
-                            name = f"PlayStation 4 Camera ({name})"
-                        display_res = "1280x800" if is_ps else (f"{w}x{h}" if w > 0 and h > 0 else "640x480")
-                        cameras.append(CameraInfo(idx, f"{name} ({display_res})", is_pscam=is_ps))
+                        if ret or w > 0:
+                            name = pnp_names[idx] if idx < len(pnp_names) else f"Video Device #{idx}"
+                            name = re.sub(r"[\s\xa0]+", " ", name).strip()
+                            is_ps = any(k in name.lower() for k in ["ps4", "playstation", "ov580", "pscam"]) or (
+                                w == 1280 and h in (400, 800) and CameraManager.is_pscam_running()
+                            )
+                            if is_ps and "ps4" not in name.lower() and "playstation" not in name.lower():
+                                name = f"PlayStation 4 Camera ({name})"
+                            display_res = "1280x800" if is_ps else (f"{w}x{h}" if w > 0 and h > 0 else "640x480")
+                            cameras.append(CameraInfo(idx, f"{name} ({display_res})", is_pscam=is_ps))
 
         # Ensure PS4 Camera is listed if Native WinUSB backend (or legacy fallback) detects hardware
         if not any(c.is_pscam for c in cameras) and os.name == "nt":

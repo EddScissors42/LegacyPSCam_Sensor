@@ -244,7 +244,7 @@ class PS4DriverInstaller:
                     data = b"".join(chunks)
                 else:
                     _emit(45, f"Downloading {cls.ZADIG_FILENAME}...")
-                    data = resp.read()
+                    data = resp.read(20_000_001)
 
             _emit(94, "Verifying executable integrity (PE header & SHA-256)...")
             if len(data) < 1_000_000 or len(data) > 20_000_000 or data[:2] != b"MZ":
@@ -907,9 +907,12 @@ try {{
         """Best-effort elevated removal of the local code-signing certificate installed by this app."""
         if os.name != "nt":
             return
+        tmp_dir: Optional[Path] = None
         try:
+            import secrets
             import tempfile
-            ps1 = Path(tempfile.gettempdir()) / f"legacy_pscam_rmcert_{os.getpid()}.ps1"
+            tmp_dir = Path(tempfile.mkdtemp(prefix="legacy_pscam_rmcert_"))
+            ps1 = tmp_dir / f"rmcert_{secrets.token_hex(8)}.ps1"
             ps1.write_text(PS4DriverInstaller._build_remove_local_cert_ps1(), encoding="utf-8")
             sys_root = os.environ.get("SystemRoot", r"C:\Windows")
             ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
@@ -948,9 +951,15 @@ try {{
                     kernel32.WaitForSingleObject(sei.hProcess, 10000)
                 finally:
                     kernel32.CloseHandle(sei.hProcess)
-            ps1.unlink(missing_ok=True)
         except Exception:
             pass
+        finally:
+            if tmp_dir is not None:
+                try:
+                    import shutil
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                except Exception:
+                    pass
 
     @staticmethod
     def uninstall_own_driver() -> tuple[bool, str]:

@@ -535,7 +535,10 @@ class PhoneCameraServer:
         if sys.platform != "win32":
             return True, "Firewall configuration is only required on Windows."
 
-        safe_rule = str(rule_name or _FIREWALL_RULE_NAME).replace('"', "")
+        import re as _re
+        safe_rule = _re.sub(r"[^A-Za-z0-9 ()_.-]", "", str(rule_name or _FIREWALL_RULE_NAME)).strip()
+        if not safe_rule:
+            safe_rule = _FIREWALL_RULE_NAME
         cmd_str = (
             f'netsh advfirewall firewall delete rule name="{safe_rule}" >nul 2>&1 & '
             f'netsh advfirewall firewall add rule name="{safe_rule}" '

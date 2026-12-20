@@ -217,9 +217,11 @@ class StereoDepthEngine:
         # Cadenced confirmed-background depth mask cache (10 Hz async worker -> < 0.1 ms on 60 FPS main loop)
         self._bg_mask_cache: Optional[np.ndarray] = None
         self._bg_depth_cache: Optional[np.ndarray] = None
+        self._bg_depth_gen: int = 0
         self._bg_depth_align_right: Optional[bool] = None
         self._bg_derived_masks: Dict[Tuple[int, int, int, int, bool], np.ndarray] = {}
         self._bg_mask_tick: int = 0
+        self._bg_last_frame_token: Optional[int] = None
         self._bg_mask_ref_z: Optional[float] = None
         self._bg_lock = threading.Lock()
         self._bg_event = threading.Event()
@@ -276,9 +278,11 @@ class StereoDepthEngine:
         with self._bg_lock:
             self._bg_mask_cache = None
             self._bg_depth_cache = None
+            self._bg_depth_gen += 1
             self._bg_depth_align_right = None
             self._bg_derived_masks.clear()
             self._bg_mask_tick = 0
+            self._bg_last_frame_token = None
             self._bg_mask_ref_z = None
             self._bg_pending_job = None
 
@@ -326,11 +330,16 @@ class StereoDepthEngine:
                 )
                 with self._bg_lock:
                     self._bg_depth_cache = depth_map
+                    self._bg_depth_gen += 1
                     self._bg_depth_align_right = bool(align_to_right)
                     self._bg_derived_masks.clear()
                     self._bg_worker_completed += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    from skalitz.logging_bridge import log_throttled
+                    log_throttled("stereo_bg_worker_err", "WARN", "STEREO", f"Stereo SGBM background worker error: {exc}", interval_s=5.0)
+                except Exception:
+                    pass
             finally:
                 with self._bg_lock:
                     if self._bg_pending_job is None:
@@ -822,6 +831,7 @@ class StereoDepthEngine:
         cadence: int = 6,
         align_to_right: bool = True,
         async_mode: bool = True,
+        frame_token: Optional[int] = None,
     ) -> Optional[np.ndarray]:
         """
         Cadenced Depth-Gated Background Mask for PlayStation 4 Camera (10 Hz @ 60 FPS).
@@ -834,14 +844,19 @@ class StereoDepthEngine:
         align_flag = bool(align_to_right)
         with self._bg_lock:
             depth_cache = self._bg_depth_cache
+            depth_gen = self._bg_depth_gen
             depth_align = self._bg_depth_align_right
+            same_stereo_frame = (frame_token is not None and self._bg_last_frame_token == frame_token)
             tick = self._bg_mask_tick
-            self._bg_mask_tick = tick + 1
+            if not same_stereo_frame:
+                if frame_token is not None:
+                    self._bg_last_frame_token = frame_token
+                self._bg_mask_tick = tick + 1
 
         need_refresh = (
             depth_cache is None
             or depth_align != align_flag
-            or (tick % step == 0)
+            or (not same_stereo_frame and (tick % step == 0))
         )
         if need_refresh:
             self.calibrator.update_resolution(rect_left.shape[1], rect_left.shape[0])
@@ -860,6 +875,8 @@ class StereoDepthEngine:
                 )
                 with self._bg_lock:
                     self._bg_depth_cache = depth_cache
+                    self._bg_depth_gen += 1
+                    depth_gen = self._bg_depth_gen
                     self._bg_depth_align_right = align_flag
                     self._bg_derived_masks.clear()
             else:
@@ -875,15 +892,18 @@ class StereoDepthEngine:
         # Derive per-player mask cleanly from shared raw depth map (cached per 5cm Z bucket)
         mask_key = (int(round(pz * 20.0)), int(target_w), int(target_h), int(round(margin_m * 100.0)), align_flag)
         with self._bg_lock:
-            derived = self._bg_derived_masks.get(mask_key)
-        if derived is not None:
-            return derived
+            if self._bg_depth_gen == depth_gen:
+                derived = self._bg_derived_masks.get(mask_key)
+                if derived is not None:
+                    return derived
 
         bg_mask = self._threshold_depth_map_to_bg_mask(
             depth_cache, pz=pz, target_w=target_w, target_h=target_h, margin_m=margin_m
         )
         with self._bg_lock:
-            self._bg_derived_masks[mask_key] = bg_mask
+            # Only cache derived mask if the underlying SGBM depth generation has not advanced
+            if self._bg_depth_gen == depth_gen:
+                self._bg_derived_masks[mask_key] = bg_mask
             self._bg_mask_cache = bg_mask
             self._bg_mask_ref_z = pz
         return bg_mask

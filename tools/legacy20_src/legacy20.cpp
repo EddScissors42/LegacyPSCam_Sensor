@@ -699,13 +699,14 @@ class LegacyBodyIndexFrame final : public ComBase<IBodyIndexFrame> {
 public:
     LegacyBodyIndexFrame(
         IBodyIndexFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240,
-        bool isV2, bool tracked, BYTE* pooledBuf = nullptr
-    ) : m_src(src), m_relTime(relTime) {
+        bool isV2, bool tracked, BYTE* pooledBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
+    ) : m_src(src), m_relTime(relTime), m_poolInUseFlag(poolInUseFlag) {
         if (m_src) m_src->AddRef();
         if (pooledBuf) {
             m_buf = pooledBuf;
             m_ownsBuf = false;
         } else {
+            m_poolInUseFlag = nullptr;
             m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             m_ownsBuf = (m_buf != nullptr);
         }
@@ -732,6 +733,7 @@ public:
     }
     ~LegacyBodyIndexFrame() override {
         if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_poolInUseFlag) InterlockedExchange(m_poolInUseFlag, 0);
         if (m_src) m_src->Release();
     }
 
@@ -760,6 +762,7 @@ private:
     IBodyIndexFrameSource* m_src;
     TIMESPAN               m_relTime;
     BYTE*                  m_buf = nullptr;
+    volatile LONG*         m_poolInUseFlag = nullptr;
     bool                   m_ownsBuf = false;
 };
 
@@ -767,13 +770,14 @@ class LegacyDepthFrame final : public ComBase<IDepthFrame> {
 public:
     LegacyDepthFrame(
         IDepthFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240,
-        bool isV2, bool tracked, UINT16 depthMm, UINT16* pooledBuf = nullptr
-    ) : m_src(src), m_relTime(relTime) {
+        bool isV2, bool tracked, UINT16 depthMm, UINT16* pooledBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
+    ) : m_src(src), m_relTime(relTime), m_poolInUseFlag(poolInUseFlag) {
         if (m_src) m_src->AddRef();
         if (pooledBuf) {
             m_buf = pooledBuf;
             m_ownsBuf = false;
         } else {
+            m_poolInUseFlag = nullptr;
             m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             m_ownsBuf = (m_buf != nullptr);
         }
@@ -797,6 +801,7 @@ public:
     }
     ~LegacyDepthFrame() override {
         if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_poolInUseFlag) InterlockedExchange(m_poolInUseFlag, 0);
         if (m_src) m_src->Release();
     }
 
@@ -827,6 +832,7 @@ private:
     IDepthFrameSource* m_src;
     TIMESPAN           m_relTime;
     UINT16*            m_buf = nullptr;
+    volatile LONG*     m_poolInUseFlag = nullptr;
     bool               m_ownsBuf = false;
 };
 
@@ -835,13 +841,14 @@ public:
     LegacyInfraredFrame(
         IInfraredFrameSource* src, TIMESPAN relTime,
         const uint8_t* bgra640x480, const uint8_t* mask320x240, bool isV2, bool tracked,
-        UINT16* pooledBuf = nullptr
-    ) : m_src(src), m_relTime(relTime) {
+        UINT16* pooledBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
+    ) : m_src(src), m_relTime(relTime), m_poolInUseFlag(poolInUseFlag) {
         if (m_src) m_src->AddRef();
         if (pooledBuf) {
             m_buf = pooledBuf;
             m_ownsBuf = false;
         } else {
+            m_poolInUseFlag = nullptr;
             m_buf = static_cast<UINT16*>(VirtualAlloc(nullptr, K2_DEPTH_PIXELS * sizeof(UINT16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             m_ownsBuf = (m_buf != nullptr);
         }
@@ -876,6 +883,7 @@ public:
     }
     ~LegacyInfraredFrame() override {
         if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_poolInUseFlag) InterlockedExchange(m_poolInUseFlag, 0);
         if (m_src) m_src->Release();
     }
 
@@ -904,6 +912,7 @@ private:
     IInfraredFrameSource* m_src;
     TIMESPAN              m_relTime;
     UINT16*               m_buf = nullptr;
+    volatile LONG*        m_poolInUseFlag = nullptr;
     bool                  m_ownsBuf = false;
 };
 
@@ -911,13 +920,15 @@ class LegacyColorFrame final : public ComBase<IColorFrame> {
 public:
     LegacyColorFrame(
         IColorFrameSource* src, TIMESPAN relTime, const uint8_t* bgra640x480,
-        BYTE* pooledBuf = nullptr, BYTE* pooledFullBuf = nullptr
-    ) : m_src(src), m_relTime(relTime), m_pooledFullBuf(pooledFullBuf) {
+        BYTE* pooledBuf = nullptr, BYTE* pooledFullBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
+    ) : m_src(src), m_relTime(relTime), m_pooledFullBuf(pooledFullBuf), m_poolInUseFlag(poolInUseFlag) {
         if (m_src) m_src->AddRef();
         if (pooledBuf) {
             m_buf = pooledBuf;
             m_ownsBuf = false;
         } else {
+            m_pooledFullBuf = nullptr;
+            m_poolInUseFlag = nullptr;
             m_buf = static_cast<BYTE*>(VirtualAlloc(nullptr, IPC_BGRA_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             m_ownsBuf = (m_buf != nullptr);
         }
@@ -929,6 +940,7 @@ public:
     ~LegacyColorFrame() override {
         if (m_ownsFullBuf && m_fullBuf) VirtualFree(m_fullBuf, 0, MEM_RELEASE);
         if (m_ownsBuf && m_buf) VirtualFree(m_buf, 0, MEM_RELEASE);
+        if (m_poolInUseFlag) InterlockedExchange(m_poolInUseFlag, 0);
         if (m_src) m_src->Release();
     }
 
@@ -1108,6 +1120,7 @@ private:
     BYTE*              m_buf = nullptr;
     BYTE*              m_fullBuf = nullptr;
     BYTE*              m_pooledFullBuf = nullptr;
+    volatile LONG*     m_poolInUseFlag = nullptr;
     bool               m_ownsBuf = false;
     bool               m_ownsFullBuf = false;
 };
@@ -1326,17 +1339,20 @@ public:
         m_pacerThread = nullptr;
         LeaveCriticalSection(&m_cs);
 
+        bool threadStopped = true;
         if (hThread) {
-            WaitForSingleObject(hThread, 500);
+            threadStopped = (WaitForSingleObject(hThread, 1500) == WAIT_OBJECT_0);
             CloseHandle(hThread);
         }
-        m_availEvents.closeAll(&m_cs);
-        m_bodyEvents.closeAll(&m_cs);
-        m_bodyIdxEvents.closeAll(&m_cs);
-        m_depthEvents.closeAll(&m_cs);
-        m_colorEvents.closeAll(&m_cs);
-        m_irEvents.closeAll(&m_cs);
-        m_multiEvents.closeAll(&m_cs);
+        if (threadStopped) {
+            m_availEvents.closeAll(&m_cs);
+            m_bodyEvents.closeAll(&m_cs);
+            m_bodyIdxEvents.closeAll(&m_cs);
+            m_depthEvents.closeAll(&m_cs);
+            m_colorEvents.closeAll(&m_cs);
+            m_irEvents.closeAll(&m_cs);
+            m_multiEvents.closeAll(&m_cs);
+        }
 
         EnterCriticalSection(&m_cs);
         m_shmBody25.close();
@@ -1344,6 +1360,8 @@ public:
         m_shmImgV1.close();
         m_hasPoseSeq = false;
         m_hasLastPose[0] = m_hasLastPose[1] = false;
+        m_lastGoodMask = 0;
+        m_seqlockMissStreak = 0;
         LeaveCriticalSection(&m_cs);
         return S_OK;
     }
@@ -1395,6 +1413,11 @@ public:
             mask = buf.hdr.tracked_mask;
             floorY = buf.hdr.floor_y;
             resolveCoherentBody25(buf.hdr.seq, buf.hdr.timestamp_ms, mask, buf.slots, resolved);
+            m_seqlockMissStreak = 0;
+            m_lastGoodMask = mask;
+            m_lastGoodFloorY = floorY;
+            m_lastGoodSlots[0] = resolved[0];
+            m_lastGoodSlots[1] = resolved[1];
             if (mask & 1u) {
                 float minZ = 10.0f, maxZ = 0.0f;
                 for (int j = 0; j < 25; ++j) {
@@ -1430,7 +1453,16 @@ public:
                 CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
                 m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
             }
+        } else if (m_seqlockMissStreak < 6 && m_lastGoodMask != 0u) {
+            // Brief seqlock contention (< 200ms): hold last coherent Body25 frame instead of dropping player
+            m_seqlockMissStreak++;
+            mask = m_lastGoodMask;
+            floorY = m_lastGoodFloorY;
+            resolved[0] = m_lastGoodSlots[0];
+            resolved[1] = m_lastGoodSlots[1];
         } else {
+            m_seqlockMissStreak = 6;
+            m_lastGoodMask = 0u;
             m_hasLastPose[0] = m_hasLastPose[1] = false;
             if (m_mapper) {
                 CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
@@ -1490,14 +1522,22 @@ public:
         return m_cachedImgOk;
     }
 
+    static int tryClaimPoolSlot(volatile LONG flags[2], int preferred) {
+        if (InterlockedCompareExchange(&flags[preferred], 1, 0) == 0) return preferred;
+        int alt = 1 - preferred;
+        if (InterlockedCompareExchange(&flags[alt], 1, 0) == 0) return alt;
+        return -1; // Both pooled slots are still live -> frame falls back to dedicated VirtualAlloc
+    }
+
     IBodyIndexFrame* acquireBodyIndexFrame(IBodyIndexFrameSource* src, LONG tick) {
         EnterCriticalSection(&m_cs);
         bool ok = ensureImageSnapshotLocked(tick, false, true);
-        int slot = static_cast<int>(tick & 1);
+        int slot = tryClaimPoolSlot(m_poolBodyIdxInUse, static_cast<int>(tick & 1));
         IBodyIndexFrame* f = new LegacyBodyIndexFrame(
             src, tickToRelativeTime(tick),
             ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0,
-            m_poolBodyIdx[slot]
+            slot >= 0 ? m_poolBodyIdx[slot] : nullptr,
+            slot >= 0 ? &m_poolBodyIdxInUse[slot] : nullptr
         );
         LeaveCriticalSection(&m_cs);
         return f;
@@ -1506,11 +1546,12 @@ public:
     IDepthFrame* acquireDepthFrame(IDepthFrameSource* src, LONG tick) {
         EnterCriticalSection(&m_cs);
         bool ok = ensureImageSnapshotLocked(tick, false, true);
-        int slot = static_cast<int>(tick & 1);
+        int slot = tryClaimPoolSlot(m_poolDepthInUse, static_cast<int>(tick & 1));
         IDepthFrame* f = new LegacyDepthFrame(
             src, tickToRelativeTime(tick),
             ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0, m_lastDepthMm,
-            m_poolDepth[slot]
+            slot >= 0 ? m_poolDepth[slot] : nullptr,
+            slot >= 0 ? &m_poolDepthInUse[slot] : nullptr
         );
         LeaveCriticalSection(&m_cs);
         return f;
@@ -1519,10 +1560,12 @@ public:
     IColorFrame* acquireColorFrame(IColorFrameSource* src, LONG tick) {
         EnterCriticalSection(&m_cs);
         bool ok = ensureImageSnapshotLocked(tick, true, false);
-        int slot = static_cast<int>(tick & 1);
+        int slot = tryClaimPoolSlot(m_poolColorInUse, static_cast<int>(tick & 1));
         IColorFrame* f = new LegacyColorFrame(
             src, tickToRelativeTime(tick), ok ? m_tmpBgra : nullptr,
-            m_poolColor[slot], m_poolColorFull[slot]
+            slot >= 0 ? m_poolColor[slot] : nullptr,
+            slot >= 0 ? m_poolColorFull[slot] : nullptr,
+            slot >= 0 ? &m_poolColorInUse[slot] : nullptr
         );
         LeaveCriticalSection(&m_cs);
         return f;
@@ -1531,12 +1574,13 @@ public:
     IInfraredFrame* acquireInfraredFrame(IInfraredFrameSource* src, LONG tick) {
         EnterCriticalSection(&m_cs);
         bool ok = ensureImageSnapshotLocked(tick, true, true);
-        int slot = static_cast<int>(tick & 1);
+        int slot = tryClaimPoolSlot(m_poolIrInUse, static_cast<int>(tick & 1));
         IInfraredFrame* f = new LegacyInfraredFrame(
             src, tickToRelativeTime(tick),
             ok ? m_tmpBgra : nullptr, ok ? m_tmpMask : nullptr,
             m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0,
-            m_poolIr[slot]
+            slot >= 0 ? m_poolIr[slot] : nullptr,
+            slot >= 0 ? &m_poolIrInUse[slot] : nullptr
         );
         LeaveCriticalSection(&m_cs);
         return f;
@@ -1781,6 +1825,10 @@ private:
     SharedJoint            m_lastRaw[2][25] = {};
     SharedJoint            m_lastVel[2][25] = {};
     SharedJoint            m_lastDelivered[2][25] = {};
+    Body25Slot             m_lastGoodSlots[2] = {};
+    uint32_t               m_lastGoodMask     = 0;
+    float                  m_lastGoodFloorY   = 0.90f;
+    int                    m_seqlockMissStreak = 0;
 
     ShmChannel             m_shmBody25;
     ShmChannel             m_shmImgV2;
@@ -1801,6 +1849,10 @@ private:
     UINT16*                m_poolIr[2]        = {nullptr, nullptr};
     BYTE*                  m_poolColor[2]     = {nullptr, nullptr};
     BYTE*                  m_poolColorFull[2] = {nullptr, nullptr};
+    volatile LONG          m_poolBodyIdxInUse[2] = {0, 0};
+    volatile LONG          m_poolDepthInUse[2]   = {0, 0};
+    volatile LONG          m_poolIrInUse[2]      = {0, 0};
+    volatile LONG          m_poolColorInUse[2]   = {0, 0};
     LegacyCoordinateMapper* m_mapper = nullptr;
 };
 

@@ -695,15 +695,8 @@ class PS4CameraBackend:
 
                         if hdr12:
                             fid = b1 & 0x01
-                            if not frame_pts_valid:
-                                frame_pts = (
-                                    iso_buf[off + 2]
-                                    | (iso_buf[off + 3] << 8)
-                                    | (iso_buf[off + 4] << 16)
-                                    | (iso_buf[off + 5] << 24)
-                                )
-                                frame_pts_valid = True
-
+                            # Check FID boundary FIRST so the completed frame publishes with its own PTS,
+                            # and the first packet of the new frame immediately captures the new frame's PTS.
                             if last_fid >= 0 and fid != last_fid:
                                 if write_pos >= frame_bytes:
                                     try:
@@ -713,6 +706,15 @@ class PS4CameraBackend:
                                 write_pos = 0
                                 frame_pts_valid = False
                             last_fid = fid
+
+                            if not frame_pts_valid:
+                                frame_pts = (
+                                    iso_buf[off + 2]
+                                    | (iso_buf[off + 3] << 8)
+                                    | (iso_buf[off + 4] << 16)
+                                    | (iso_buf[off + 5] << 24)
+                                )
+                                frame_pts_valid = True
 
                         plen = length - strip
                         if 0 < plen <= max_accum and (off + strip + plen) <= total_buf_size:
@@ -757,13 +759,15 @@ class PS4CameraBackend:
                     api.kernel32.CancelIoEx(self.usb_dev.h_file, None)
                 except Exception:
                     pass
-            # Drain all pending overlapped URBs before unregistering/freeing iso_buf & event handles
+            # Drain all pending overlapped URBs with bounded wait (never hang indefinitely on USB stall)
             dummy_bytes = wintypes.ULONG(0)
             for i in range(num_urb):
                 if urb_submitted[i]:
                     try:
+                        if events[i]:
+                            api.kernel32.WaitForSingleObject(events[i], 300)
                         api.winusb.WinUsb_GetOverlappedResult(
-                            h_vs, ctypes.byref(ovs[i]), ctypes.byref(dummy_bytes), True
+                            h_vs, ctypes.byref(ovs[i]), ctypes.byref(dummy_bytes), False
                         )
                     except Exception:
                         pass
