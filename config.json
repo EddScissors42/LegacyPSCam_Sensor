@@ -1,6 +1,7 @@
 {
     "camera_mode": "pscam",
     "camera_index": 0,
+    "webcam_index": -1,
     "camera_orientation": 0,
     "ps4_camera_backend": "native",
     "ps4_eye": "right",

@@ -308,6 +308,16 @@ class InertialCoastingFilter:
 
         return True, coasted_3d, coasted_2d, coasted_mask
 
+    def peek(self, **coast_kwargs):
+        """
+        Like `coast()`, but leaves the state untouched: projects the pose for a tick on which the
+        player was deliberately not inferred (3P/4P checkerboard), which is not a dropout.
+        """
+        saved = dict(self.__dict__)
+        result = self.coast(**coast_kwargs)
+        self.__dict__.update(saved)
+        return result
+
 
 class DancerIdentityLock:
     """

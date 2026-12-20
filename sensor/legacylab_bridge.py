@@ -179,6 +179,7 @@ class LegacyLabPhoneClient:
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._running = False
+        self._stop_event = threading.Event()
 
         # Live session state reported by Legacy Lab
         self.connected: bool = False
@@ -203,6 +204,7 @@ class LegacyLabPhoneClient:
             if self._running:
                 return True
             self._running = True
+            self._stop_event.clear()
             self.last_error = ""
             self._thread = threading.Thread(
                 target=self._run_loop,
@@ -212,15 +214,22 @@ class LegacyLabPhoneClient:
             self._thread.start()
             return True
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = True) -> None:
+        """
+        Stops the session. With `wait=False` only signals the owning thread, which sends the close
+        frame and closes its own socket (for callers on the UI thread or holding server locks).
+        """
         with self._lock:
             self._running = False
+        self._stop_event.set()
         # Enqueue close frame for the owning loop thread (never call sendall() cross-thread)
         try:
             with self._outbox_lock:
                 self._outbox.append(_ws_encode_client_frame(0x08, struct.pack("!H", 1000)))
         except Exception:
             pass
+        if not wait:
+            return
         thr = self._thread
         if thr is not None and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=1.5)
@@ -853,7 +862,7 @@ class LegacyLabPhoneClient:
                 if was_conn:
                     self._emit({"t": "ll_disconnected"})
             if self._running:
-                time.sleep(1.5)
+                self._stop_event.wait(1.5)
 
 
 __all__ = [

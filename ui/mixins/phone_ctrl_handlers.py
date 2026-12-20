@@ -36,6 +36,13 @@ class UIPhoneCtrlHandlersMixin:
     def _finish_phone_ctrl_server_start(self):
         if getattr(self, "_is_closing", False):
             return
+        if not self.controller.devices.is_phone_ctrl_server_running():
+            for name in ("lbl_pctrl_inline_qr", "lbl_pctrl_qr"):
+                lbl = getattr(self, name, None)
+                if lbl is not None:
+                    lbl.setWordWrap(True)
+                    lbl.setText("Could not start the phone server. Click New QR Code to try again.")
+            return
         self._populate_phone_ctrl_ip_combo()
         self._refresh_phone_ctrl_qr()
         self._refresh_phone_ctrl_firewall_button()
@@ -219,7 +226,7 @@ class UIPhoneCtrlHandlersMixin:
 
     def _on_disconnect_phone_ctrl(self):
         """Disconnects all connected phone controllers and rotates the pairing token."""
-        if getattr(self, "is_tracking_active", False) and self.cfg.get("camera_mode") == "phone_ctrl":
+        if self._active_session_mode() == "phone_ctrl":
             self.controller.session.stop_tracking()
         try:
             self.controller.devices.disconnect_phone_ctrl(rotate_token=True)

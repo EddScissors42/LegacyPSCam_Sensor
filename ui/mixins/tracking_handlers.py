@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 import threading
 
-from PySide6.QtCore import QTimer, Slot
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from ui.theme import CALIB_PRESETS, PALETTE
@@ -308,6 +308,12 @@ class UITrackingHandlersMixin:
     # =========================================================================
     # TRACKING SESSION LIFECYCLE
     # =========================================================================
+    def _active_session_mode(self):
+        """Device mode of the RUNNING session (the sidebar selection may differ), or None when idle."""
+        if not getattr(self, "is_tracking_active", False):
+            return None
+        return getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
+
     def _start_tracking(self):
         if self.is_tracking_active or getattr(self, "_is_preparing_tracking", False):
             return
@@ -346,8 +352,10 @@ class UITrackingHandlersMixin:
 
         self._save_settings()
 
+        self._tracking_session_mode = str(mode)
         started = self.controller.start_tracking()
         if not started:
+            self._tracking_session_mode = None
             self._update_start_button_state()
             return
 
@@ -359,12 +367,15 @@ class UITrackingHandlersMixin:
     def _on_tracking_finished(self, success: bool, err_msg: str):
         if getattr(self, "_is_closing", False):
             return
+        mode = getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
+        self._tracking_session_mode = None
         self.is_tracking_active = False
         self._update_start_button_state()
-        self.showNormal()
+        # Clear only the minimized flag so a maximized window comes back maximized
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
         self.activateWindow()
         self._refresh_cameras()
-        mode = self.cfg.get("camera_mode", "pscam")
         if mode == "phone_cam":
             self._update_phone_cam_status()
             if not bool(self.controller.devices.get_phone_cam_status().get("is_connected", False)):

@@ -253,7 +253,16 @@ class _AdaptiveSmootherArmGuardsMixin:
         swapped_cost = _d3(out[5], prev[9]) + _d3(out[6], prev[10]) + _d3(out[9], prev[5]) + _d3(out[10], prev[6])
         swap_min_straight = 0.30 if spin_active else 0.38
         swap_ratio = 0.60 if spin_active else 0.48
-        if straight_cost > swap_min_straight and swapped_cost < straight_cost * swap_ratio:
+        # If the raw arms already fit their own shoulders clearly better than the swapped ones, it is
+        # `prev` that is wrong (e.g. acquired with flipped labels): un-swapping would lock the error in.
+        raw_fits_shoulders = (
+            _d3(out[9], out[4]) + _d3(out[5], out[8]) > _d3(out[5], out[4]) + _d3(out[9], out[8]) + 0.10
+        )
+        if (
+            straight_cost > swap_min_straight
+            and swapped_cost < straight_cost * swap_ratio
+            and not raw_fits_shoulders
+        ):
             out[5], out[9] = out[9], out[5]
             out[6], out[10] = out[10], out[6]
             out[7], out[11] = out[11], out[7]

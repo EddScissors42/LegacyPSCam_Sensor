@@ -658,6 +658,10 @@ class AsyncPoseWorker:
     the 1.23 MB BGRA image shared-memory writer (`AsyncBridgeImageWorker`).
     """
 
+    # The game-side DLL keeps serving the last body for as long as `tracked_mask` stays set, so a
+    # dead camera must be reported explicitly. Above any normal low-light/Wi-Fi frame gap.
+    CAMERA_STALL_S = 0.75
+
     def __init__(
         self,
         *,
@@ -791,6 +795,30 @@ class AsyncPoseWorker:
             and hasattr(self._tracker, "finalize_relay_job")
         )
         in_flight: Optional[Tuple[Any, np.ndarray, float]] = None
+        last_frame_perf = time.perf_counter()
+        stall_published = True  # Nothing has been published yet
+        wake_camera = getattr(self._camera, "wake_waiters", None)
+
+        def _publish_camera_stall() -> None:
+            empty_slots = [None] * self._max_players
+            if use_split_ipc:
+                self._bridge.write_pose_only(empty_slots, tracked_mask=0, players_body25=empty_slots)
+                if self._image_worker is not None:
+                    self._image_worker.submit(None, None, tracked=False, tracked_mask=0, skip_bgra=True)
+            else:
+                self._bridge.write_multi(
+                    empty_slots, None, None, tracked_mask=0, skip_bgra=True, players_body25=empty_slots
+                )
+            try:
+                self._logger.log_throttled(
+                    "camera_stall",
+                    "WARN",
+                    "PIPELINE",
+                    f"No camera frame for {self.CAMERA_STALL_S:.2f}s; player reported as not tracked.",
+                    interval_s=5.0,
+                )
+            except Exception:
+                pass
 
         def _make_pose_ready_cb(_fw: int, _fh: int, published_flag: List[bool]):
             def _on_pose_ready(players_out, t_mask: int) -> None:
@@ -1192,6 +1220,13 @@ class AsyncPoseWorker:
                         )
                         _publish_result(prev_frame, prev_cam_fps, multi_res, pub_flag[0], t_fin)
                         continue
+                    if (
+                        not stall_published
+                        and in_flight is None
+                        and (time.perf_counter() - last_frame_perf) >= self.CAMERA_STALL_S
+                    ):
+                        stall_published = True
+                        _publish_camera_stall()
                     if hasattr(self._camera, "wait_for_new_frame"):
                         self._camera.wait_for_new_frame(timeout=0.010)
                     else:
@@ -1199,6 +1234,8 @@ class AsyncPoseWorker:
                     continue
 
                 t_loop_cpu_start = time.perf_counter()
+                last_frame_perf = t_loop_cpu_start
+                stall_published = False
                 # Dispatch raw frame to 5th-thread GPU Camera Assist BEFORE CPU MediaPipe inference
                 # so the GPU prepares 640x480 BGRA in parallel while the CPU runs neural inference!
                 if self._gpu_aux_worker is not None:
@@ -1234,6 +1271,8 @@ class AsyncPoseWorker:
                         capture_ts=capture_ts,
                     )
                     if new_job is not None:
+                        if wake_camera is not None and hasattr(new_job.future, "add_done_callback"):
+                            new_job.future.add_done_callback(lambda _fut: wake_camera())
                         if in_flight is not None:
                             prev_job, prev_frame, prev_cam_fps = in_flight
                             in_flight = (new_job, frame, cam_fps)

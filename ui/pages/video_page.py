@@ -455,7 +455,7 @@ class UIVideoPageMixin:
         self.lbl_phone_qr_img = QLabel(self.qr_frame_box)
         self.lbl_phone_qr_img.setFixedSize(154, 154)
         self.lbl_phone_qr_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_phone_qr_img.setStyleSheet("background: transparent; border: none;")
+        self.lbl_phone_qr_img.setStyleSheet("background: transparent; border: none; color: #1E293B; font-size: 11px;")
         qr_box_layout.addWidget(self.lbl_phone_qr_img)
         qr_left_col.addWidget(self.qr_frame_box)
 

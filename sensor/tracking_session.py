@@ -4,6 +4,7 @@ Coordinates camera stream, MediaPipe pose processing (1P & 2P),
 shared memory output, and OpenCV HUD preview window.
 """
 import os
+import threading
 import time
 import math
 import cv2
@@ -398,6 +399,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             ps4_eye=ps4_eye,
             ps4_backend_mode=ps4_backend_mode,
             is_phone_cam=(mode == "phone_cam"),
+            anti_motion_blur=bool(config.get("anti_motion_blur_enabled", True)),
+            shutter_exposure_ev=int(config.get("shutter_exposure_ev", -7)),
         )
     ):
         camera = prewarmed_camera
@@ -1046,6 +1049,46 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     return True
 
 
+class _DS4AutoReconnect:
+    """Reconnects a dropped DualShock 4 during a session, off-thread, with 1-8 s backoff."""
+
+    def __init__(self, ds4, clock=time.monotonic) -> None:
+        self._ds4 = ds4
+        self._clock = clock
+        self._thread = None
+        self._backoff_s = 1.0
+        self._next_ts = 0.0
+        self._closed = threading.Event()
+
+    def poll(self) -> bool:
+        """Call once per loop. Returns True when a reconnect attempt was started."""
+        if self._ds4.is_connected:
+            self._backoff_s = 1.0
+            self._next_ts = 0.0
+            return False
+        now = self._clock()
+        if self._closed.is_set() or now < self._next_ts or (self._thread is not None and self._thread.is_alive()):
+            return False
+        self._next_ts = now + self._backoff_s
+        self._backoff_s = min(8.0, self._backoff_s * 2.0)
+        self._thread = threading.Thread(target=self._attempt, daemon=True, name="DS4AutoReconnect")
+        self._thread.start()
+        return True
+
+    def _attempt(self) -> None:
+        try:
+            if self._ds4.connect(permissive=self._ds4.permissive_mode) and not self._closed.is_set():
+                self._ds4.set_psmove_streaming(True)
+                print("[INFO] DualShock 4 reconnected automatically.")
+        except Exception as exc:
+            print(f"[WARN] DualShock 4 auto-reconnect failed: {exc}")
+
+    def close(self) -> None:
+        self._closed.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+
 def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     """
     Dedicated motion tracking loop for the Sony DualShock 4 controller over Bluetooth/USB.
@@ -1120,6 +1163,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     ds4_rumble_samples = 0
     ds4_peak_rumble_game = 0
     ds4_peak_rumble_ctrl = 0
+    auto_reconnect = _DS4AutoReconnect(ds4)
 
     try:
         from sensor.session_logger import get_session_logger
@@ -1144,6 +1188,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
             if stop_event is not None and stop_event.is_set():
                 break
 
+            auto_reconnect.poll()
             st = ds4.state
             ax, ay, az = st.accel_g
             tot_g = math.sqrt(ax * ax + ay * ay + az * az)
@@ -1267,6 +1312,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     except Exception as e:
         print(f"[ERROR] Exception in DualShock 4 tracking loop: {e}")
     finally:
+        auto_reconnect.close()
         ds4.set_psmove_legacy2018_buttons(False)
         ds4.set_psmove_streaming(False)
         psmove_bridge.write_inactive()

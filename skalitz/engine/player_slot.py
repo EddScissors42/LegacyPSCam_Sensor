@@ -193,6 +193,17 @@ class PlayerSlotState:
         self._cached_stereo_bg_mask: Optional[np.ndarray] = None
         # Deferred mask build inputs when pose-first IPC publishing is active
         self._deferred_mask_args: Optional[tuple] = None
+        # Seconds since the filters last saw a real detection / since the coasting state last advanced
+        self._dt_since_detection: float = 0.0
+        self._dt_since_advance: float = 0.0
+
+    def elapsed_dt(self, dt: Optional[float]) -> Optional[float]:
+        """Time since this slot's last real detection, given the current tick's `dt`."""
+        return self._add_dt(dt, self._dt_since_detection)
+
+    @staticmethod
+    def _add_dt(dt: Optional[float], pending: float) -> Optional[float]:
+        return (float(dt or 0.0) + pending) if pending > 0.0 else dt
 
     @property
     def is_currently_tracked(self) -> bool:
@@ -221,6 +232,8 @@ class PlayerSlotState:
         self._stereo_tick = 0
         self._cached_stereo_bg_mask = None
         self._deferred_mask_args = None
+        self._dt_since_detection = 0.0
+        self._dt_since_advance = 0.0
         if reset_identity:
             self.identity_profile.reset()
 
@@ -230,7 +243,7 @@ class PlayerSlotState:
         self.arm_ik.reset()
         self.smoother.reset(preserve_reacquire=True)
         self.camera_x_tracker.reset()
-        self.camera_y_tracker.reset()
+        self.camera_y_tracker.reset(preserve_baseline=True)
         self.person_lock.reset(preserve_identity=True)
         with self._mask_lock:
             self._seg_prob_ema = None
@@ -241,6 +254,8 @@ class PlayerSlotState:
         self._stereo_tick = 0
         self._cached_stereo_bg_mask = None
         self._deferred_mask_args = None
+        self._dt_since_detection = 0.0
+        self._dt_since_advance = 0.0
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -283,18 +298,19 @@ class PlayerSlotState:
         skeleton smoothly by 1 frame (~16 ms) without consuming coasting budget or marking the
         player as lost.
         """
+        tick_dt = float(dt or 0.0)
+        dt = self._add_dt(dt, self._dt_since_advance)
+        self._dt_since_detection += tick_dt
+        self._dt_since_advance = (self._dt_since_advance + tick_dt) if is_staggered_hold else 0.0
         with self._mask_lock:
             if is_staggered_hold:
-                saved_lost_since = getattr(self.person_lock.coasting, "_lost_since", None)
-                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coasting.peek(
                     dt=dt,
                     frame_w=frame_w,
                     frame_h=frame_h,
                     max_ms_override=650.0,
                     damping_override=0.82,
                 )
-                if hasattr(self.person_lock.coasting, "_lost_since"):
-                    self.person_lock.coasting._lost_since = saved_lost_since
             elif is_crowded:
                 is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
                     dt=dt,
@@ -408,6 +424,13 @@ class PlayerSlotState:
                 return self.handle_missing(dt=dt_infer, frame_w=w, frame_h=h)
 
         self.last_norm_landmarks = norm_lm
+
+        # The filters were not updated on missed/held ticks: feeding them a single-frame dt would
+        # overestimate speed and make the spike guards reject a genuine fast swing.
+        dt_advance = self._add_dt(dt_infer, self._dt_since_advance)
+        dt_infer = self.elapsed_dt(dt_infer)
+        self._dt_since_detection = 0.0
+        self._dt_since_advance = 0.0
 
         def get_joint(idx: int) -> Tuple[float, float, float, float]:
             wl = world_lm[idx]
@@ -770,7 +793,8 @@ class PlayerSlotState:
         mono_room_z = None
         if stereo_depths is None and self.calibrator.stereo_baseline_z is None:
             base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
-            mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer)
+            mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer, aspect_ratio=(float(w) / float(h)) if h > 0 else None
+            )
         kinect_space = self.calibrator.transform(
             anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z
         )
@@ -976,7 +1000,7 @@ class PlayerSlotState:
             )
 
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
-            snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_infer
+            snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_advance
         )
 
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0

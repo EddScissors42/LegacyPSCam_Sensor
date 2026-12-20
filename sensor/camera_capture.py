@@ -139,6 +139,9 @@ class LatestFrameCamera:
         self._pts_ticks_per_sec: Optional[float] = None
         self._pts_locked_ts: Optional[float] = None
         self._pts_cal_samples: list[tuple[int, float]] = []
+        self._pts_anchor_host: Optional[float] = None
+        self._pts_ticks_since_anchor = 0
+        self._external_wake = False
         self.frame_seq = 0
         self.last_consumed_seq = 0
         self.actual_w = target_w
@@ -302,16 +305,18 @@ class LatestFrameCamera:
             # Original exposure/gain values are saved and restored cleanly on release().
             if self.anti_motion_blur and not self.is_pscam:
                 try:
-                    self._saved_exposure_props = {
-                        "auto_exp": cap.get(cv2.CAP_PROP_AUTO_EXPOSURE),
-                        "exp": cap.get(cv2.CAP_PROP_EXPOSURE),
-                        "gain": cap.get(cv2.CAP_PROP_GAIN),
-                    }
+                    # Keep the user's original values across stall recoveries: the driver retains our
+                    # manual exposure after a reopen, so re-reading here would save the locked values.
+                    if self._saved_exposure_props is None:
+                        self._saved_exposure_props = {
+                            "auto_exp": cap.get(cv2.CAP_PROP_AUTO_EXPOSURE),
+                            "exp": cap.get(cv2.CAP_PROP_EXPOSURE),
+                        }
                     # OpenCV DSHOW/MSMF manual exposure mode (0.25 = manual on DSHOW/MSMF)
                     cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
                     cap.set(cv2.CAP_PROP_EXPOSURE, float(self.shutter_exposure_ev))
                 except Exception:
-                    self._saved_exposure_props = None
+                    pass
 
             self.cap = cap
             self.actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_w
@@ -334,6 +339,22 @@ class LatestFrameCamera:
         print(f"[CAMERA] {msg}")
         self._log_camera_event("INFO", msg)
         return True
+
+    def _restore_exposure(self) -> None:
+        """Restores the exposure mode/value the webcam had before the Anti-Motion-Blur lock."""
+        saved = self._saved_exposure_props
+        self._saved_exposure_props = None
+        if saved is None or self.cap is None:
+            return
+        try:
+            # Exposure value first (only accepted in manual mode), then the original mode
+            exp = saved.get("exp")
+            if exp is not None:
+                self.cap.set(cv2.CAP_PROP_EXPOSURE, float(exp))
+            ae = saved.get("auto_exp")
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, float(ae) if (ae is not None and ae >= 0) else 0.75)
+        except Exception:
+            pass
 
     def _recover_webcam_stream(self, *, prefer_dshow: bool = False, reason: str = "stall") -> bool:
         """
@@ -569,24 +590,46 @@ class LatestFrameCamera:
     def _apply_hw_pts_cadence_lock(self, hw_pts: int, host_perf: float) -> float:
         """
         Stabilizes PS4 Camera capture timestamps using the OV580 32-bit hardware PTS clock.
-        Auto-calibrates the UVC clock rate against `perf_counter()` over the first 8 frames
-        and softly phase-locks within +-20 ms of host time so USB scheduling jitter never
-        corrupts velocity/energy derivatives in 60 FPS dance tracking.
+        The UVC clock rate gets a first estimate over 8 frames and is then refined on every frame
+        over the whole baseline since the anchor: a single 8-frame fit under 4 ms of USB jitter is
+        up to 10% off, which makes the phase lock drift and re-lock repeatedly. Until the baseline
+        reaches 1 s the host-side `TimestampPLL` provides the timestamps. Strictly monotonic.
         """
+        prev_ts = self._pts_locked_ts
+        ts = self._pts_cadence_step(hw_pts, host_perf)
+        if prev_ts is not None:
+            ts = max(ts, prev_ts + 1e-4)
+        self._pts_locked_ts = ts
+        return ts
+
+    def _pts_restart_anchor(self, host_perf: float) -> None:
+        self._pts_anchor_host = host_perf
+        self._pts_ticks_since_anchor = 0
+
+    def _pts_cadence_step(self, hw_pts: int, host_perf: float) -> float:
+        pll = getattr(self, "_ts_pll", None)
+        if pll is None:
+            pll = self._ts_pll = TimestampPLL(nominal_fps=float(getattr(self, "target_fps", 60) or 60))
+        pll_ts = pll.update(host_perf)
         pts32 = int(hw_pts) & 0xFFFFFFFF
         prev = self._pts_prev_raw
         self._pts_prev_raw = pts32
 
         if prev is None or self._pts_locked_ts is None:
-            self._pts_locked_ts = host_perf
             self._pts_cal_samples = [(pts32, host_perf)]
-            return host_perf
+            self._pts_restart_anchor(host_perf)
+            return pll_ts
 
         delta_ticks = (pts32 - prev) & 0xFFFFFFFF
         # Reject wrap-around / discontinuity (> ~1.0s jump or duplicate PTS)
         if delta_ticks == 0 or delta_ticks > 0x7FFFFFFF:
-            self._pts_locked_ts = host_perf
-            return host_perf
+            self._pts_restart_anchor(host_perf)
+            return pll_ts
+
+        if getattr(self, "_pts_anchor_host", None) is None:
+            self._pts_restart_anchor(self._pts_cal_samples[0][1] if self._pts_cal_samples else host_perf)
+        self._pts_ticks_since_anchor += delta_ticks
+        baseline_s = host_perf - self._pts_anchor_host
 
         if self._pts_ticks_per_sec is None:
             self._pts_cal_samples.append((pts32, host_perf))
@@ -598,23 +641,28 @@ class LatestFrameCamera:
                     rate = float(dp_cal) / dt_cal
                     if 1_000.0 <= rate <= 120_000_000.0:
                         self._pts_ticks_per_sec = rate
-            self._pts_locked_ts = host_perf
-            return host_perf
+            return pll_ts
 
         hw_dt = float(delta_ticks) / self._pts_ticks_per_sec
         if not (0.002 <= hw_dt <= 0.25):
-            self._pts_locked_ts = host_perf
-            return host_perf
+            # Pause, or the device clock restarted after a USB reconnect: the old baseline is void
+            self._pts_restart_anchor(host_perf)
+            return pll_ts
+
+        if baseline_s < 1.0:
+            return pll_ts
+        rate = float(self._pts_ticks_since_anchor) / baseline_s
+        if 1_000.0 <= rate <= 120_000_000.0:
+            self._pts_ticks_per_sec = rate
+            hw_dt = float(delta_ticks) / rate
 
         predicted = self._pts_locked_ts + hw_dt
         err = host_perf - predicted
         if abs(err) > 0.025:
             # Hard re-lock after pause/stall
-            self._pts_locked_ts = host_perf
-        else:
-            # Gentle 5% PLL drift correction
-            self._pts_locked_ts = predicted + 0.05 * err
-        return self._pts_locked_ts
+            return pll_ts
+        # Gentle 5% PLL drift correction
+        return predicted + 0.05 * err
 
     def wait_for_new_frame(self, timeout: float = 0.015) -> bool:
         """
@@ -626,8 +674,23 @@ class LatestFrameCamera:
                 return False
             if self.latest_frame is not None and self.frame_seq != self.last_consumed_seq:
                 return True
+            if self._external_wake:
+                self._external_wake = False
+                return False
             self._new_frame_event.clear()
-        return bool(self._new_frame_event.wait(timeout=max(0.001, float(timeout))))
+        self._new_frame_event.wait(timeout=max(0.001, float(timeout)))
+        with self.lock:
+            self._external_wake = False
+            return self.latest_frame is not None and self.frame_seq != self.last_consumed_seq
+
+    def wake_waiters(self) -> None:
+        """
+        Ends the current (or next) `wait_for_new_frame` early. Used when an in-flight relay
+        inference finishes, so its pose is published now instead of at the next poll.
+        """
+        with self.lock:
+            self._external_wake = True
+            self._new_frame_event.set()
 
     def read(self, only_new=False):
         """
@@ -776,6 +839,8 @@ class LatestFrameCamera:
         ps4_eye: str = DEFAULT_EYE,
         ps4_backend_mode: str = "native",
         is_phone_cam: bool = False,
+        anti_motion_blur: Optional[bool] = None,
+        shutter_exposure_ev: Optional[int] = None,
     ) -> bool:
         """
         Checks whether this running camera instance matches target requirements and can be adopted immediately.
@@ -792,6 +857,16 @@ class LatestFrameCamera:
             return False
         if int(self.orientation) != int(orientation):
             return False
+        if not self.is_phone_cam:
+            if anti_motion_blur is not None and self.anti_motion_blur != bool(anti_motion_blur):
+                return False
+            if (
+                shutter_exposure_ev is not None
+                and self.anti_motion_blur
+                and not self.is_pscam
+                and self.shutter_exposure_ev != max(-11, min(-2, int(shutter_exposure_ev)))
+            ):
+                return False
         if self.is_pscam:
             if str(self.ps4_eye).lower() != str(ps4_eye or DEFAULT_EYE).lower():
                 return False
@@ -828,16 +903,7 @@ class LatestFrameCamera:
         if not thread_still_alive:
             with _CAMERA_HW_LOCK:
                 if self.cap:
-                    if self._saved_exposure_props is not None:
-                        try:
-                            ae = self._saved_exposure_props.get("auto_exp")
-                            if ae is not None and ae >= 0:
-                                self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, float(ae))
-                            else:
-                                self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
-                        except Exception:
-                            pass
-                        self._saved_exposure_props = None
+                    self._restore_exposure()
                     try:
                         self.cap.release()
                     except Exception:

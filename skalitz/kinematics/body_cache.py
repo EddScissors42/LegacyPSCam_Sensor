@@ -440,6 +440,7 @@ class SessionBodyCache:
         self.last_switch_detected: bool = False
         # Monocular apparent-scale room depth state (1D One-Euro)
         self._mono_scale_ref: Optional[float] = None
+        self._mono_torso_ratio: Optional[float] = None  # Learned upright torso height / shoulder width
         self._mono_scale_samples: int = 0
         self._mono_z_ema: Optional[float] = None
         self._mono_z_prev_target: Optional[float] = None
@@ -465,6 +466,7 @@ class SessionBodyCache:
         self._switch_streak = 0
         self.last_switch_detected = False
         self._mono_scale_ref = None
+        self._mono_torso_ratio = None
         self._mono_scale_samples = 0
         self._mono_z_ema = None
         self._mono_z_prev_target = None
@@ -724,6 +726,7 @@ class SessionBodyCache:
         norm_lm: Any,
         base_z: float = 2.20,
         dt: Optional[float] = None,
+        aspect_ratio: Optional[float] = None,
     ) -> Optional[float]:
         """
         Monocular apparent-scale room depth estimator (< 0.05 ms/frame) for Webcams & Phone Cameras.
@@ -746,6 +749,16 @@ class SessionBodyCache:
             hip_cy = 0.5 * (float(hip_l.y) + float(hip_r.y))
             torso_h = max(0.0, hip_cy - sh_cy)
             live_scale = max(torso_h, sh_w * 1.35)
+            if aspect_ratio:
+                # Bowing shortens the torso but not the shoulders. Once this dancer's own proportion is
+                # known (first upright frames), the shoulders keep a bow from reading as "moved away".
+                sh_w_h = math.hypot((float(sh_r.x) - float(sh_l.x)) * float(aspect_ratio), float(sh_r.y) - float(sh_l.y))
+                if self._mono_scale_samples < 25 and sh_w_h > 0.03:
+                    ratio = torso_h / sh_w_h
+                    if 1.0 <= ratio <= 1.65:
+                        self._mono_torso_ratio = min(ratio, self._mono_torso_ratio or ratio)
+                if self._mono_torso_ratio is not None:
+                    live_scale = max(live_scale, 0.92 * self._mono_torso_ratio * sh_w_h)
         else:
             live_scale = sh_w * 1.35
 

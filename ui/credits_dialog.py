@@ -226,14 +226,16 @@ class CreditsInfoPage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         scroll_host = QWidget()
-        scroll_host.setStyleSheet("background: transparent;")
+        scroll_host.setObjectName("scrollHost")
+        scroll_host.setStyleSheet("QWidget#scrollHost { background: transparent; }")
         host_lay = QHBoxLayout(scroll_host)
         host_lay.setContentsMargins(0, 0, 0, 0)
         host_lay.addStretch(1)
 
         col_widget = QWidget(scroll_host)
         col_widget.setMaximumWidth(740)
-        col_widget.setStyleSheet("background: transparent;")
+        col_widget.setObjectName("scrollColumn")
+        col_widget.setStyleSheet("QWidget#scrollColumn { background: transparent; }")
         col = QVBoxLayout(col_widget)
         col.setContentsMargins(4, 4, 8, 8)
         col.setSpacing(14)

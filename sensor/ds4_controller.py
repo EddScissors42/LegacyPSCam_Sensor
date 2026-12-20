@@ -59,6 +59,7 @@ DIGCF_DEVICEINTERFACE = 0x00000010
 SONY_VID = 0x054C
 DS4_PID_V1 = 0x05C4
 DS4_PID_V2 = 0x09CC
+DUALSENSE_PIDS = (0x0CE6, 0x0DF2)  # DualSense, DualSense Edge
 
 # Target Vendor and Product IDs for Official Sony DS4, Licensed Third-Party & Known Clone Chips
 KNOWN_DS4_TARGETS: Dict[str, Tuple[str, ...]] = {
@@ -1182,6 +1183,8 @@ class DS4Controller:
         """Constructs and sends Output Report (Report 0x05 for USB/BT or Report 0x11 for BT Extended)."""
         if not self._handle:
             return False
+        if extract_vid_pid_from_path(self._device_path)[1] in DUALSENSE_PIDS:
+            return False  # DualSense uses a different output format; DS4 reports would be rejected
 
         # DS4 over USB exclusively uses 32-byte Output Report 0x05.
         # Bluetooth DS4 uses either 32-byte Report 0x05 or 78-byte Report 0x11.
@@ -1311,6 +1314,9 @@ class DS4Controller:
         imu_lpf = DS4ImuAntiAliasFilter(cutoff_hz=35.0)
         dpad_flick = DS4DpadFlickController()
         conn_vid, conn_pid = extract_vid_pid_from_path(self._device_path)
+        is_dualsense = conn_vid == SONY_VID and conn_pid in DUALSENSE_PIDS
+        last_acc_counts: Optional[Tuple[int, int, int]] = None
+        stall_neutralized = False
         last_psmove_pub = 0.0
         last_psmove_btn_mask = -1
         last_psmove_trig = -1
@@ -1349,6 +1355,21 @@ class DS4Controller:
                     if w == WAIT_TIMEOUT:
                         _kernel32.CancelIoEx(h_cur, ctypes.byref(read_ov))
                         _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), True)
+                        # Link stalled for 200 ms: stop the game from replaying the last swing's gyro
+                        if self._psmove_streaming and last_acc_counts is not None and not stall_neutralized:
+                            stall_neutralized = True
+                            last_psmove_btn_mask = -1
+                            psmove_bridge.write_state(
+                                active=True,
+                                accel_counts=last_acc_counts,
+                                gyro_counts=(0, 0, 0),
+                                buttons_mask=0,
+                                trigger_analog=0,
+                                battery_code=max(0, last_psmove_batt),
+                                flags=PSMOVE_FLAG_HIDE_DS4,
+                                hide_vid=conn_vid,
+                                hide_pid=conn_pid,
+                            )
                         continue
                     if w != WAIT_OBJECT_0:
                         break
@@ -1367,9 +1388,20 @@ class DS4Controller:
 
             now = time.perf_counter()
             rep_id = data[0]
+            stall_neutralized = False
 
             # Determine button/trigger offsets and default motion offset based on report ID
-            if rep_id == 0x01:
+            if (rep_id == 0x01 and is_dualsense and len(data) >= 54) or (rep_id == 0x31 and len(data) >= 55):
+                # DualSense full report: same body, shifted one byte by the Bluetooth sequence tag.
+                # (Its short Bluetooth 0x01 report matches the DS4 basic layout below.)
+                base = 1 if rep_id == 0x01 else 2
+                dpad_byte = data[base + 7]
+                btn_byte1 = data[base + 8]
+                btn_byte2 = data[base + 9]
+                r2_analog_raw = data[base + 5]
+                batt_byte = data[base + 52]
+                default_offset = base + 15
+            elif rep_id == 0x01:
                 # Standard USB / Bluetooth basic report
                 dpad_byte = data[5] if len(data) > 5 else 0x08
                 btn_byte1 = data[6] if len(data) > 6 else 0
@@ -1385,14 +1417,6 @@ class DS4Controller:
                 r2_analog_raw = data[11] if len(data) > 11 else -1
                 batt_byte = data[32] if len(data) > 32 else 0
                 default_offset = 15
-            elif rep_id == 0x31:
-                # DualSense / modern PS protocol
-                dpad_byte = data[8] if len(data) > 8 else 0x08
-                btn_byte1 = data[9] if len(data) > 9 else 0
-                btn_byte2 = data[10] if len(data) > 10 else 0
-                r2_analog_raw = data[6] if len(data) > 6 else -1
-                batt_byte = data[53] if len(data) > 53 else 0
-                default_offset = 16
             elif len(data) >= 64:
                 # Raw report without Report ID (data[0] is Stick X)
                 dpad_byte = data[4] if len(data) > 4 else 0x08
@@ -1583,6 +1607,7 @@ class DS4Controller:
                             filt_gyro,
                             grip=self.psmove_grip,
                         )
+                        last_acc_counts = acc_counts
                         psmove_bridge.write_state(
                             active=True,
                             accel_counts=acc_counts,
@@ -1724,7 +1749,11 @@ class DS4Controller:
                 last_out_refresh = now
                 with self._lock:
                     if self._handle and not self._stop_event.is_set():
-                        self._send_output_report(self.led_r, self.led_g, self.led_b)
+                        # Carry the active rumble, or the keepalive would cut it short
+                        hb_rumble = int(last_applied_output[3])
+                        self._send_output_report(
+                            self.led_r, self.led_g, self.led_b, rumble_small=hb_rumble, rumble_large=hb_rumble
+                        )
 
     def _handle_button_press(self, btn: str) -> None:
         """Dispatches physical DualShock 4 button press callbacks and logs to session telemetry."""

@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 DEFAULT_CONFIG = {
     "camera_mode": "pscam",  # "pscam", "webcam", "phone_cam", "phone_ctrl", or "ds4"
     "camera_index": 0,
+    "webcam_index": -1,  # Last webcam picked by the user (-1 = none); survives PlayStation Camera mode
     "camera_orientation": 0,
     "ps4_camera_backend": "native",  # "native" (WinUSB direct) or "pscam4win" (legacy fallback)
     "ps4_eye": "right",              # "right" (default) or "left"
@@ -325,6 +326,7 @@ class ConfigManager:
         _enum_str("ds4_hand", cls._VALID_DS4_HANDS)
 
         _int_range("camera_index", 0, 64)
+        _int_range("webcam_index", -1, 64)
         _int_range("camera_orientation", 0, 270, allowed_set=cls._VALID_ORIENTATIONS)
         _int_range("phone_cam_port", 0, 65535)
         _int_range("phone_ctrl_port", 0, 65535)
@@ -404,6 +406,9 @@ class ConfigManager:
         if not overrides:
             return
         sanitized = self._sanitize_loaded_config(overrides)
+        if "camera_index" in sanitized:
+            # An explicit --camera must win over the remembered webcam
+            sanitized.setdefault("webcam_index", sanitized["camera_index"])
         for key, val in sanitized.items():
             if key not in self._cli_original_values:
                 self._cli_original_values[key] = self.config.get(key, DEFAULT_CONFIG.get(key))

@@ -255,6 +255,7 @@ class LegacySensorQtGUI(
     ps4_driver_progress_signal = Signal(int, str)
     ps4_driver_info_signal = Signal(dict)
     ps4_driver_manage_done_signal = Signal(str, bool, str)
+    ps4_driver_install_done_signal = Signal(object)
     manual_update_check_signal = Signal(object)
 
     def __init__(
@@ -271,7 +272,7 @@ class LegacySensorQtGUI(
         super().__init__(parent)
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(960, 640)
-        self.setMinimumSize(920, 500)
+        self.setMinimumSize(920, 540)
         win_icon = ICON_APP_ICO_PATH if (ICON_APP_ICO_PATH and ICON_APP_ICO_PATH.exists()) else ICON_PSCAMERA_PATH
         if win_icon and win_icon.exists():
             self.setWindowIcon(QIcon(str(win_icon)))
@@ -347,6 +348,7 @@ class LegacySensorQtGUI(
         self.ps4_driver_progress_signal.connect(self._on_ps4_driver_progress)
         self.ps4_driver_info_signal.connect(self._on_ps4_driver_info_ready)
         self.ps4_driver_manage_done_signal.connect(self._on_ps4_driver_manage_done)
+        self.ps4_driver_install_done_signal.connect(self._finish_install_ps4_driver)
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
@@ -1299,6 +1301,13 @@ class LegacySensorQtGUI(
             app = QApplication.instance()
             if app is not None:
                 app.quit()
+            return
+        QMessageBox.warning(
+            self,
+            "Update Not Installed",
+            "The update could not be started, so nothing was changed.\n\n"
+            "If Windows asked for permission, choose Yes and try again.",
+        )
 
     def _on_manual_update_check(self) -> None:
         """Triggered from Settings -> General -> Check for Updates."""
@@ -1322,7 +1331,7 @@ class LegacySensorQtGUI(
                 self.settings_page.set_update_check_status("Up to date", enabled=True)
         else:
             if hasattr(self, "settings_page"):
-                self.settings_page.set_update_check_status("Check for Updates", enabled=True)
+                self.settings_page.set_update_check_status("Check Failed - Retry", enabled=True)
 
     # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE
@@ -1331,7 +1340,18 @@ class LegacySensorQtGUI(
         self.controller.periodic_check()
 
     def _save_settings(self):
-        self.controller.save_settings()
+        if self.controller.save_settings() is False and not getattr(self, "_save_error_shown", False):
+            self._save_error_shown = True
+            box = QMessageBox(
+                QMessageBox.Icon.Warning,
+                "Settings Not Saved",
+                "Your settings could not be written to disk and will be lost when the app closes.\n\n"
+                "Check that the disk is not full and that config.json is not read-only.",
+                QMessageBox.StandardButton.Ok,
+                self,
+            )
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.open()
 
     def closeEvent(self, event):
         self._is_closing = True

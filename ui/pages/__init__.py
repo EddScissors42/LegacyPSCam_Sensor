@@ -40,7 +40,10 @@ class UIPagesMixin(
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        scroll.viewport().setStyleSheet("background: transparent; border: none;")
+        # Scoped to the viewport: an unscoped sheet cascades and strips borders from every child
+        scroll.viewport().setStyleSheet(
+            "QWidget#qt_scrollarea_viewport { background: transparent; border: none; }"
+        )
         scroll.setWidget(page_widget)
         return scroll
 

@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # 21 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, phone_webapp_and_legacylab, ps4_camera_enhancements, relay_and_cpu_scheduler, smooth_dll_and_zero_copy, mediapipe_turbo, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts, p0_audit_fixes, p1_audit_fixes)
+├── tests/                      # 28 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, phone_webapp_and_legacylab, ps4_camera_enhancements, relay_and_cpu_scheduler, smooth_dll_and_zero_copy, mediapipe_turbo, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts, p0_audit_fixes, p1_audit_fixes, capture_resilience, reliability_fixes, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)

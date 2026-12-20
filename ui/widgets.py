@@ -138,7 +138,53 @@ class SlidingStackedWidget(QStackedWidget):
         return True
 
 
-class DeviceNavCard(QFrame):
+def _is_keyboard_focus(widget, event) -> bool:
+    """True for Tab navigation. A window being opened also focuses its first widget, which must not show a ring."""
+    return widget.window().isActiveWindow() and event.reason() in (
+        Qt.FocusReason.TabFocusReason,
+        Qt.FocusReason.BacktabFocusReason,
+    )
+
+
+class _KeyboardCardMixin:
+    """Tab focus, Enter/Space activation and a visible focus ring for clickable QFrame cards."""
+
+    _focus_radius = 11.0
+    _kbd_focus = False
+
+    def _init_keyboard(self, name: str) -> None:
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(name)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and not event.isAutoRepeat():
+            self._activate()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        self._kbd_focus = _is_keyboard_focus(self, event)
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        self._kbd_focus = False
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._kbd_focus:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(PALETTE["text_main"]), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), self._focus_radius, self._focus_radius)
+            painter.end()
+
+
+class DeviceNavCard(_KeyboardCardMixin, QFrame):
     """
     Interactive rounded navigation card for the sidebar (PlayStation Camera / Standard Webcam / DualShock 4).
     Displays a crisp 38x26 icon on the left and two-line title/subtitle on the right.
@@ -156,6 +202,7 @@ class DeviceNavCard(QFrame):
 
         self.setFixedHeight(58)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._init_keyboard(title)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -266,11 +313,14 @@ class DeviceNavCard(QFrame):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            self._activate()
         super().mousePressEvent(event)
 
+    def _activate(self) -> None:
+        self.clicked.emit()
 
-class CalibPresetCard(QFrame):
+
+class CalibPresetCard(_KeyboardCardMixin, QFrame):
     """Interactive card for calibration presets (Balanced, Competitive)."""
     clicked = Signal(str)
 
@@ -295,6 +345,7 @@ class CalibPresetCard(QFrame):
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(112)
+        self._init_keyboard(str(pdata["title"]))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -404,8 +455,11 @@ class CalibPresetCard(QFrame):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.preset_id)
+            self._activate()
         super().mousePressEvent(event)
+
+    def _activate(self) -> None:
+        self.clicked.emit(self.preset_id)
 
 
 class SettingBlock(QFrame):
@@ -605,7 +659,20 @@ class ToggleSwitch(QCheckBox):
         self._track_w = 40
         self._track_h = 22
         self._hovered = False
+        self._kbd_focus = False
         self.setFixedSize(self._track_w, self._track_h)
+        if isinstance(parent, SettingRow):
+            self.setAccessibleName(parent.lbl_title.text())
+
+    def focusInEvent(self, event):
+        self._kbd_focus = _is_keyboard_focus(self, event)
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        self._kbd_focus = False
+        super().focusOutEvent(event)
+        self.update()
 
     def sizeHint(self) -> QSize:
         return QSize(self._track_w, self._track_h)
@@ -644,6 +711,10 @@ class ToggleSwitch(QCheckBox):
         painter.setPen(QPen(border_color, 1.0))
         painter.setBrush(track_color)
         painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
+        if self._kbd_focus:
+            painter.setPen(QPen(QColor(PALETTE["text_main"]), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), radius - 1.0, radius - 1.0)
 
         knob_d = h - 6.0
         knob_x = (w - knob_d - 3.0) if checked else 3.0

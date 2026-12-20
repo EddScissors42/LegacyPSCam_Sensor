@@ -55,15 +55,21 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ### 2.2 Webcams USB e Integradas
 - Captura assíncrona dedicada (`LatestFrameCamera`) com despertar orientado a eventos (`wait_for_new_frame`, eliminando *polling jitter* de 1,5–3 ms), negociação explícita MSMF (`OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0`) + MJPG com log de backend/FourCC real e fallback automático para DirectShow se o MSMF travar sem entregar o 1º frame em 2 s, auto-recuperação automática de travamento USB no meio da sessão (`>= 20` leituras falhas ou `> 2,5 s` sem frames), pre-warming em standby (`~12 FPS`, `< 0.4%` CPU) e rotação em tempo real (`0°`, `90°`, `180°`, `270°` / tecla `[O]`).
 
+- **Câmera travada:** após `0,75 s` sem frames novos, o jogo é avisado de que o jogador não está rastreado (em vez de manter o último corpo congelado) até a captura se recuperar. A exposição original da webcam é restaurada ao fechar, inclusive após recuperação USB. A última webcam escolhida é lembrada (`webcam_index`) mesmo depois de usar a PlayStation Camera.
+
 ### 2.3 Phone Camera via Wi-Fi WebApp (`sensor/phone_camera.py` & `assets/webapp/`)
 - **Sem Aplicativo Externo:** Gera QR Code ISO/IEC 18004 puro em Python para emparelhamento instantâneo em navegadores Android e iOS via HTTPS/WSS local.
 - **Segurança TLS por Instalação (`sensor/tls_manager.py`):** Gera chave RSA-2048 exclusiva em `%APPDATA%\LegacyPSCam_Sensor\tls\device_key.pem` e certificado X.509v3 multi-IP SAN (`TLSv1.2+`, 365 dias).
 - **Resiliência de Rede & Firewall:** Prioriza adaptadores físicos Wi-Fi/Ethernet acima de VPNs/adapters virtuais, oferece seletor de IP no card do QR Code e botão `Allow Firewall` sob demanda.
+- **Reconexão:** a página detecta link Wi-Fi morto (`10 s` sem resposta do PC) e reconecta ao voltar a ficar visível.
 - **Cool Mode Térmico (Android):** Ativo por padrão no Android com teto de encode `480×360`, Auto-Dim após 15 s, governador térmico adaptativo (`24 → 20 → 15 FPS`), Standby Frio desligando o `MediaStream` após 25 s ociosos e aviso visual reativo de orientação horizontal.
 
 ### 2.4 DualShock 4 & Controles Compatíveis (`sensor/ds4_controller.py`)
 - Driver HID nativo (USB e Bluetooth, reports `0x01` e `0x11` com CRC-32) compatível com Sony DS4, controles licenciados (Hori, Nacon, Razer, Astro, Scuf) e réplicas/clones (ShanWan, DragonRise).
 - Pegada vertical ergonômica ("joinha") alinhada via rotação própria 3D `(move_x, move_y, move_z) = (+ds4_x, -ds4_z, +ds4_y)`, auto-calibração de zero-bias do giroscópio em repouso, travamento de escala IMU, alerta visual imediato de sensor IMU congelado (`0G`) e suporte automático exclusivo no **Legacy 2018** aos botões completos de face e menu (`X`, `○`, `△`, `□`, `Share`, `Options`, `PS`) no relatório PS Move ZCM2 (mantendo-os suprimidos no **Legacy Lab** para evitar duplo disparo com o controle físico).
+
+- **Perda de sinal:** sem reports HID por `200 ms`, o giroscópio é zerado e os botões são soltos (o mesmo vale para o Phone Controller: giro zerado após `150 ms` sem pacotes). Se o controle cair durante a sessão, a reconexão é automática, com intervalo de 1 a 8 s.
+- **DualSense (`0CE6` / `0DF2`):** movimento e botões usam o layout próprio do controle (USB `0x01` e Bluetooth `0x31`), validado apenas com dados sintéticos. Light bar e vibração não são suportados.
 
 ---
 
@@ -74,6 +80,8 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
   - `HandAnchorFilter` com centro de palma (`INDEX + PINKY`) e guardas contra estiramento/colapso do punho, além de roll real de palma e estimativa de `HandState` (`Open`/`Closed`/`Lasso`/`Unknown`) no canal Durango `JDB2`.
   - `AdaptiveSmoother` (One-Euro 3D contínuo em tempo com compensação de `dt`, damping desacoplado XY/Z, supressão de Z-flips monoculares de 1 frame, boost de ataque *jerk* em golpes secos, phase-lead adaptativo universal com **projeção angular em arco rígido** para eliminar *overshoot* tangencial em giros de braço, **3D Spin Continuity Solver** contra inversões `Left ↔ Right` em giros 360°, âncora de oclusão no referencial dos ombros e separação de camadas em cruzamentos frontais).
   - `SkeletonCalibrator` multi-tier (`full_body`, `flexible_torso`, `upper_body`) com `CameraSpaceXTracker`, `CameraSpaceYTracker` (Floor-Plane Lock + **compensação balística de saltos `9,81 m/s²`**), `apply_slot_snap` contínuo e **memória de sala fixa** (auto-save de `camera_pitch_deg` e `floor_y_norm` por câmera com re-adaptação automática caso a câmera mude de lugar).
+  - **Recuperação de perdas:** após falhas curtas, os filtros recebem o tempo real decorrido; a referência de altura em pé sobrevive a perdas de até `3 s` e é reaprendida após `1,5 s` parado em pé; braços adquiridos com esquerda/direita trocadas se corrigem sozinhos.
+  - **Profundidade sem estéreo:** a cabeça acompanha o corpo (diferença máxima de `0,12 m`) e curvar o tronco não é interpretado como afastar-se da câmera.
   - **Anti-Motion-Blur Shutter Lock & PLL de Timestamps (`sensor/camera_capture.py`, `sensor/ps4_backend/usb_device.py`):** Trava exposição rápida (`anti_motion_blur_enabled=True` por padrão, desativável na aba **Video** com restauração automática da exposição original ao fechar) e aplica filtro **PLL de 2ª ordem** (`TimestampPLL`) sobre os timestamps de captura para eliminar jitter de agendador do Windows (`±4 ms` → `< 0,3 ms`) preservando *frame drops* reais.
   - `SessionBodyCache` efêmero por sessão com A-Pose auto-lock, Soft Rigid-Limb Solver e assinatura HSV pele/camiseta continuamente revalidada.
 - **Cirurgia de Braços Pós-MediaPipe (`skalitz/kinematics/arm_surgery.py`):**
@@ -87,6 +95,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ## 4. Interface Gráfica, Performance & Diagnóstico
 
 - **Painel PlayStation em Qt 6 (`ui/`):** Arquitetura MVP (`ui/controllers/`, `ui/pages/`, `ui/mixins/`) com barra lateral agrupada em **Camera Devices** e **Hand Controllers**, cards modernos com cabeçalhos destacados (`CardSectionHeader`), linhas agrupadas (`SettingRow`), seletores em pílula segmentada (`SegmentedControl`), switches (`ToggleSwitch`), telas de pareamento limpas focadas em QR Code (sem URL exposta), grade 2×2 de **Quality Presets** (**Performance**, **Balanced [RECOMMENDED]**, **High**, **Custom**), menu unificado **Settings** com 3 abas (**General** com *Display Stats Overlay*, *Open Logs Folder* e *Check for Updates*; **Experimental** com **Dark Mode** ao vivo persistido em `config.json` e *GPU Assist*; **About** com créditos e versões) e tema festivo automático na inicialização entre `30/11` e `02/01`.
+- **Teclado e avisos:** cards de dispositivo e de preset aceitam `Tab`, `Enter` e `Espaço`, com anel de foco visível; falhas ao salvar configurações, buscar ou aplicar atualizações e iniciar o servidor do celular são informadas na janela. Altura mínima: `540 px`.
 - **Janela de Rastreamento & Atalhos (`skalitz/overlay.py`, `sensor/tracking_session.py`):**
   - Silhueta sombreada com contorno neon, esqueleto estilo Kinect v2 (incluindo nó de pescoço e indicadores sutis de detecção de pulso, palma e dedos/estado da mão), anel radial de progresso do gesto `[ENTER]` e cápsulas translúcidas de HUD.
   - Atalhos ao vivo: `[C]` Recalibrar, `[H]` Ciclar HUD, `[D]` Overlay Debug Espacial (com uso de CPU % e RAM MB em tempo real, preservado em layout compacto também no modo PiP), `[P]` Picture-in-Picture Always-On-Top, `[O]` Rotacionar câmera, `[Q/ESC]` Encerrar.

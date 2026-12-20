@@ -430,7 +430,11 @@ function Write-UpdateLog([string]$Msg) {{
         $logDir = Split-Path -Parent $UpdateLog
         if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {{ [System.IO.Directory]::CreateDirectory($logDir) | Out-Null }}
         $line = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Msg"
-        Add-Content -LiteralPath $UpdateLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+        # Retry briefly: a reader (antivirus, log viewer) holding the file would silently lose the line
+        for ($w = 0; $w -lt 10; $w++) {{
+            try {{ Add-Content -LiteralPath $UpdateLog -Value $line -Encoding UTF8 -ErrorAction Stop; break }}
+            catch {{ Start-Sleep -Milliseconds 30 }}
+        }}
     }} catch {{}}
 }}
 function Invoke-WithRetry([scriptblock]$Action, [string]$Label, [int]$MaxAttempts = 20, [int]$DelayMs = 300) {{
@@ -478,6 +482,11 @@ function Invoke-WithRetry([scriptblock]$Action, [string]$Label, [int]$MaxAttempt
             'Write-UpdateLog "Relaunching updated application..."\n'
             '    Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir'
         )
+
+    # The app already exited: after a failed swap bring the (restored) previous version back
+    relaunch_on_failure_cmd = (
+        "if (Test-Path -LiteralPath $TargetExe) { try { " + relaunch_cmd.replace("\n    ", "; ") + " } catch {} }"
+    )
 
     wait_loop = f"""$WaitPids = @({wait_pids_ps})
 Write-UpdateLog "Updater started (mode={staged.install_mode}, tag={_esc(staged.tag_name)}, target=$TargetExe, waitPids=$($WaitPids -join ','))"
@@ -527,6 +536,7 @@ try {{
         Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
         Write-UpdateLog "Rollback restored original executable."
     }}
+    {relaunch_on_failure_cmd}
     throw
 }} finally {{
     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
@@ -637,6 +647,7 @@ try {{
         Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
     }}
     Write-UpdateLog "Rollback completed."
+    {relaunch_on_failure_cmd}
     throw
 }} finally {{
     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
@@ -678,7 +689,8 @@ def launch_update_helper(
             log_path=eff_log_path,
             relaunch=relaunch,
         ),
-        encoding="utf-8",
+        # BOM required: Windows PowerShell 5.1 reads BOM-less scripts as ANSI and corrupts accented paths
+        encoding="utf-8-sig",
     )
 
     sys_root = os.environ.get("SystemRoot", r"C:\Windows")

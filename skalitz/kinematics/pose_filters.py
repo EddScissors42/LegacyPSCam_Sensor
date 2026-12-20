@@ -311,7 +311,8 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         if preserve_reacquire and self.prev_joints is not None:
             self._reacquire_from_joints = [tuple(j) for j in self.prev_joints]
             self._reacquire_saved_ts = time.perf_counter()
-        else:
+        elif not preserve_reacquire:
+            # (a transient reset repeats on every missing frame and must keep the first saved pose)
             self._reacquire_from_joints = None
             self._reacquire_saved_ts = None
         self._reacquire_blend_rem = 0.0

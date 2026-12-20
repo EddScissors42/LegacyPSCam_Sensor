@@ -1117,6 +1117,7 @@ class MultiPlayerAssociator:
                 cx, cy, sh_w, bbox, sig, is_crowded=is_crowded, dt=dt, now=now_t
             )
             self.was_crowded = is_crowded
+            self.last_crowded_slots = [is_crowded, is_crowded]
             self.swap_audit_streak = 0
             self.last_assignments = dict(assignments)
             return assignments, is_crowded

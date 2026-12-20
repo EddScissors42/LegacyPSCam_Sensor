@@ -89,6 +89,9 @@ def build_main_stylesheet(
         QPushButton[class="btn_secondary"]:pressed {{
             background-color: {p["btn_sec_pressed"]};
         }}
+        QPushButton[class="btn_secondary"]:focus {{
+            border-color: {p["ps_blue"]};
+        }}
         QPushButton[class="btn_secondary"]:disabled {{
             background-color: {p["input_bg"]};
             color: {p["text_muted"]};

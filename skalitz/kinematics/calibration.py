@@ -8,6 +8,7 @@ CameraSpaceYTracker), and Coach Slot Snap.
 from __future__ import annotations
 
 import math
+import time
 from typing import Optional
 
 import numpy as np
@@ -54,6 +55,8 @@ class SkeletonCalibrator:
         Tier 2: Flexible Torso (Head to Hips)
         Tier 3: Upper-Body / Desk framing (Head to Shoulders)
     """
+    HEAD_Z_LEASH_M = 0.12  # Max depth gap between the damped head and the body
+
     def __init__(self, target_height_m=1.75, cfg=None):
         self.target_height_m = float(target_height_m)
         self.cfg = cfg or {}
@@ -520,6 +523,10 @@ class SkeletonCalibrator:
                     if abs(diff_h) > 0.025:
                         clamped_step = max(-0.015, min(0.015, diff_h))
                         self._head_z_ema = self._head_z_ema + 0.08 * clamped_step
+                    # The damping above hides face-box zoom; the head must still follow the body in depth
+                    self._head_z_ema = max(
+                        baseline_z - self.HEAD_Z_LEASH_M, min(baseline_z + self.HEAD_Z_LEASH_M, self._head_z_ema)
+                    )
                 k_z = self._head_z_ema
 
             out.append((k_x, k_y, k_z, conf))
@@ -635,6 +642,8 @@ class CameraSpaceYTracker:
     REF_DT = 1.0 / 30.0
     NOMINAL_TORSO_M = 0.50
     GRAVITY_MPS2 = 9.81
+    BASELINE_KEEP_S = 3.0     # A dropout shorter than this keeps the standing reference
+    STILL_STAND_S = 1.5       # Standing still this long re-learns the standing reference
 
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
@@ -647,11 +656,22 @@ class CameraSpaceYTracker:
         self._vel_y = 0.0
         self._was_airborne = False
         self._airborne_vy = 0.0
+        self._baseline_lost_ts = None
+        self._still_s = 0.0
+        self._still_hip_y = None
 
-    def reset(self):
-        self.base_hip_y = None
-        self.base_sh_y = None
-        self.base_torso_h = None
+    def reset(self, preserve_baseline=False):
+        """`preserve_baseline` keeps the standing reference so re-acquiring mid-squat is not read as standing."""
+        if preserve_baseline and self.base_hip_y is not None:
+            if self._baseline_lost_ts is None:
+                self._baseline_lost_ts = time.perf_counter()
+        else:
+            self.base_hip_y = None
+            self.base_sh_y = None
+            self.base_torso_h = None
+            self._baseline_lost_ts = None
+        self._still_s = 0.0
+        self._still_hip_y = None
         self.offset = 0.0
         self.valid = False
         self._prev_target = 0.0
@@ -684,6 +704,10 @@ class CameraSpaceYTracker:
             else:
                 dt_sec = self.REF_DT
 
+            if not self.valid and self._baseline_lost_ts is not None:
+                self.valid = (time.perf_counter() - self._baseline_lost_ts) <= self.BASELINE_KEEP_S
+                self._baseline_lost_ts = None
+
             if not self.valid or self.base_hip_y is None or self.base_sh_y is None or self.base_torso_h is None:
                 if hip_vis < 0.30 or torso_h < 0.07:
                     return 0.0
@@ -709,6 +733,28 @@ class CameraSpaceYTracker:
             ankle_lift_m = 0.0
             is_airborne = False
             feet_planted = False
+
+            # Upright with extended legs and motionless: this IS the standing pose, whatever the old
+            # reference says (dancer moved closer/farther). Squats, floor sits and bows never qualify.
+            standing = False
+            if hip_vis >= 0.30 and len(norm) > RIGHT_ANKLE:
+                a_l, a_r = norm[LEFT_ANKLE], norm[RIGHT_ANKLE]
+                if min(float(getattr(a_l, 'visibility', 1.0)), float(getattr(a_r, 'visibility', 1.0))) >= 0.45:
+                    leg_h = 0.5 * (float(a_l.y) + float(a_r.y)) - hip_y
+                    sh_dx = abs(float(sh_l.x) - float(sh_r.x))
+                    standing = (
+                        abs(float(a_l.y) - float(a_r.y)) <= 0.05
+                        and torso_h >= 0.07
+                        and torso_h >= 1.1 * sh_dx * float(aspect_ratio or (4.0 / 3.0))
+                        and leg_h >= 1.4 * torso_h
+                    )
+            if standing and self._still_hip_y is not None and abs(hip_y - self._still_hip_y) <= 0.012:
+                self._still_s += dt_sec
+            else:
+                self._still_s = 0.0
+                self._still_hip_y = hip_y
+            standing_still = self._still_s >= self.STILL_STAND_S
+
             if floor_lock_on and floor_y_norm is not None and len(norm) > RIGHT_ANKLE:
                 ank_l, ank_r = norm[LEFT_ANKLE], norm[RIGHT_ANKLE]
                 ank_vis = min(
@@ -727,6 +773,13 @@ class CameraSpaceYTracker:
                             is_airborne = True
                     if abs(mid_foot_y - float(floor_y_norm)) <= 0.035 and abs(ank_l_y - ank_r_y) <= 0.05:
                         feet_planted = True
+
+            if standing_still:
+                is_airborne = False
+                still_alpha = dt_adjusted_alpha(0.05, dt_sec, self.REF_DT)
+                self.base_hip_y += still_alpha * (hip_y - self.base_hip_y)
+                self.base_sh_y += still_alpha * (sh_y - self.base_sh_y)
+                self.base_torso_h += still_alpha * (torso_h - self.base_torso_h)
 
             if hip_vis >= 0.30 and torso_h >= 0.07:
                 raw_dy = (self.base_hip_y - hip_y) * meters_per_norm

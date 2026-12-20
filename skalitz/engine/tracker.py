@@ -1217,7 +1217,9 @@ class SkalitzTracker:
                     # Keep identity profile position/velocity warm during checkerboard ticks
                     feats = extract_detection_features(sample_bgr, n_lm)
                     if feats is not None:
-                        slot.identity_profile.update(*feats, is_crowded=s_crowded, dt=dt_infer, now=now_perf)
+                        slot.identity_profile.update(
+                            *feats, is_crowded=s_crowded, dt=slot.elapsed_dt(dt_infer), now=now_perf
+                        )
                     other_nlms = [
                         (direct_slot_dets[oi][1] if oi in direct_slot_dets else active_slots[oi].last_norm_landmarks)
                         for oi in range(len(active_slots))

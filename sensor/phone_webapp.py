@@ -227,7 +227,7 @@ class PhoneWebAppSlot:
         self.ll_client = None
         if cli is not None:
             try:
-                cli.stop()
+                cli.stop(wait=False)
             except Exception:
                 pass
 
@@ -615,14 +615,29 @@ class PhoneWebAppServer:
                     pass
                 return
 
-            if self._is_auth_rate_limited(client_ip):
-                self._send_http(conn, 429, "Too Many Requests", "text/plain", b"Too many authentication failures")
+            if path == "/favicon.ico":
+                self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
                 return
 
             with self._lock:
                 expected_token = self.session_token
-            if not token or not secrets.compare_digest(token, expected_token):
+            if not token or not secrets.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8")):
+                # Only bad tokens are limited: an old tab retrying must not lock out a fresh QR code
+                if self._is_auth_rate_limited(client_ip):
+                    self._send_http(conn, 429, "Too Many Requests", "text/plain", b"Too many authentication failures")
+                    return
                 self._record_auth_failure(client_ip)
+                ws_key = headers.get("sec-websocket-key", "")
+                if path == "/ws" and ws_key:
+                    # A 403 reaches page JavaScript as a generic 1006 and it would retry forever;
+                    # close code 4403 tells it the session is over. No slot or data is exposed.
+                    accept = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode("ascii", "ignore")).digest())
+                    conn.sendall(
+                        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+                        + _ws_encode_server_frame(0x08, struct.pack("!H", 4403) + b"Session expired")
+                    )
+                    return
                 body = load_webapp_html("expired_session.html").encode("utf-8")
                 self._send_http(conn, 403, "Forbidden", "text/html; charset=utf-8", body)
                 return

@@ -178,7 +178,7 @@ class UIPhoneHandlersMixin:
         self._update_phone_cam_status()
 
     def _on_disconnect_phone_cam(self):
-        if self.is_tracking_active and self.cfg.get("camera_mode") == "phone_cam":
+        if self._active_session_mode() == "phone_cam":
             self.controller.session.stop_tracking()
         self.controller.devices.disconnect_phone_cam(rotate_token=True)
         self._refresh_phone_cam_qr(rotate_token=False)

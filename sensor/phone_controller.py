@@ -1054,6 +1054,9 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
+    # Phones stream IMU at ~60 Hz; beyond this age the last gyro sample is no longer motion
+    STALE_GYRO_S = 0.15
+
     def _feedback_poll_loop(self) -> None:
         """
         Polls Just Dance RGB Player Color, BPM song-beat Auto Dance Lock state, & Gold Move rumble
@@ -1087,6 +1090,11 @@ class PhoneControllerServer:
                     if not macro_busy:
                         if connected or recently_active:
                             if (now - last_pkt) >= 0.045 and (sensors_on or recently_active):
+                                # Keep the slot alive, but never replay a stale swing as endless rotation
+                                if (now - last_pkt) > self.STALE_GYRO_S:
+                                    filt_gyro = (0.0, 0.0, 0.0)
+                                if not recently_active:
+                                    btns, trig = {}, 0
                                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(
                                     filt_accel, filt_gyro, sensitivity=sens
                                 )

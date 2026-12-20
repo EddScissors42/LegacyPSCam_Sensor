@@ -869,6 +869,9 @@ let videoFrameCallbackId = null;
 let lastCaptureTs = 0;
 let lastBpDropTs = 0;
 let lastWsRxTs = 0;
+let lastPingTs = 0;
+let reconnectTimer = null;
+const WS_SILENCE_LIMIT_MS = 10000;
 let avgEncodeMs = 12;
 let avgDrawMs = 2;
 let camFrameCount = 0;
@@ -1150,13 +1153,43 @@ function startHeartbeat() {
     if (manualDisconnect || document.hidden || !ws || ws.readyState !== WebSocket.OPEN) return;
     // Send lightweight keepalive whenever no video/text traffic left the phone in the last 2s
     // (covers both Standby Cool Sleep and temporary camera stalls during lens switches!)
-    if ((Date.now() - lastWsTxTs) >= 1900) {
+    // and every 4s while streaming, so the pong proves that the link is still alive.
+    const now = Date.now();
+    if ((now - lastWsRxTs) > WS_SILENCE_LIMIT_MS) {
+      // Half-open link (Wi-Fi drop): the browser may take minutes to report it
+      const dead = ws;
+      ws = null;
+      try { dead.close(); } catch (e) {}
+      handleSocketDrop(1006);
+      return;
+    }
+    if ((now - lastWsTxTs) >= 1900 || (now - lastPingTs) >= 4000) {
+      lastPingTs = now;
       wsSendSafe(JSON.stringify({ type: "ping", ts_ms: Date.now() }));
     }
   }, 2000);
 }
 
+function handleSocketDrop(code) {
+  stopCaptureLoop();
+  if (manualDisconnect || code === 1000 || code === 4001) {
+    shutdownSession("Session ended. Scan the current QR Code on PC to connect again.", false);
+    return;
+  }
+  if (document.hidden || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+    shutdownSession("Connection closed. Scan the QR Code on PC to reconnect.", true);
+    return;
+  }
+  reconnectAttempts++;
+  const retryDelay = Math.min(3500, 1200 + reconnectAttempts * 400);
+  setStatus("warn", `Reconnecting (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connectWebSocket, retryDelay);
+}
+
 function connectWebSocket() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
   if (manualDisconnect || document.hidden) return;
   const proto = (location.protocol === "https:") ? "wss:" : "ws:";
   const tokenQuery = sessionToken ? `?t=${encodeURIComponent(sessionToken)}` : "";
@@ -1224,19 +1257,7 @@ function connectWebSocket() {
   sock.onclose = (ev) => {
     // Ignore stale close events from a superseded socket
     if (ws !== sock) return;
-    stopCaptureLoop();
-    if (manualDisconnect || ev.code === 1000 || ev.code === 4001) {
-      shutdownSession("Session ended. Scan the current QR Code on PC to connect again.", false);
-      return;
-    }
-    if (document.hidden || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-      shutdownSession("Connection closed. Scan the QR Code on PC to reconnect.", true);
-      return;
-    }
-    reconnectAttempts++;
-    const retryDelay = Math.min(3500, 1200 + reconnectAttempts * 400);
-    setStatus("warn", `Reconnecting (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
-    setTimeout(connectWebSocket, retryDelay);
+    handleSocketDrop(ev.code);
   };
 
   sock.onerror = () => {
@@ -1270,6 +1291,9 @@ document.addEventListener("visibilitychange", () => {
     // Re-acquire screen WakeLock (browsers automatically release it on tab hide)
     if (!manualDisconnect) {
       requestWakeLock();
+      lastWsRxTs = Date.now();
+      // A retry that fired while the page was hidden was dropped: resume it now
+      if (!reconnectTimer && (!ws || ws.readyState >= WebSocket.CLOSING)) connectWebSocket();
     }
     if (!manualDisconnect && streamingActive && ws && ws.readyState === WebSocket.OPEN) {
       if (!stream || cameraSleeping) {

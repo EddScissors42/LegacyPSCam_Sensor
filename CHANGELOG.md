@@ -5,6 +5,37 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### Tracking
+- **Arms no longer stay crossed after a bad first detection (`skalitz/kinematics/arm_guards.py`):** if MediaPipe swapped left/right on the acquisition frame, the un-swap guard kept "correcting" every later (correct) frame. It now yields when the raw arms already fit their own shoulders.
+- **3P/4P lag removed (`skalitz/engine/player_slot.py`, `skalitz/vision/person_lock.py`):** the alternating "hold" tick was treated as a dropout, blending every real frame. Holds now project the pose without touching the coasting state (synthetic 2 Hz arm swing: `173 ms` → `8 ms` lag).
+- **Short dropouts (`skalitz/engine/player_slot.py`):** filters receive the time actually elapsed since the last detection, so a fast swing is no longer rejected as a spike on return.
+- **Vertical reference (`skalitz/kinematics/calibration.py`):** survives dropouts under 3 s (re-acquiring mid-squat no longer leaves the skeleton floating) and is re-learned after standing still for 1.5 s.
+- **Depth:** the head follows the body (`≤ 0.12 m` gap), and bowing is no longer read as stepping away from a camera without stereo (`skalitz/kinematics/body_cache.py`).
+- **Re-acquisition blend and 2P overlap flag** now take effect (`pose_filters.py`, `player_reid.py`).
+
+### Capture & Latency
+- **Wake on inference completion (`skalitz/engine/async_pipeline.py`, `sensor/camera_capture.py`):** the 60 FPS relay publishes as soon as a pose is ready instead of on the next camera frame (synthetic benchmark: `-1.4 ms` at 8 ms inference, `-3.6 ms` at 12 ms, unchanged at 20 ms).
+- **OV580 hardware clock:** the tick rate is refined continuously instead of being fixed by the first samples.
+- **Camera stall:** after `0.75 s` without frames the game is told that the player is not tracked, instead of keeping a frozen body.
+- **Webcam exposure** is restored on close even after a mid-session USB recovery, and a pre-warmed camera honours the current Anti-Motion-Blur options.
+
+### Connections
+- **Updater on accented Windows paths (`sensor/auto_updater.py`):** the helper script is written with a BOM; a failed swap relaunches the previous version.
+- **Phone Controller / DualShock 4:** rotation is zeroed when packets stop, instead of repeating the last swing; DS4 reconnects by itself during a session (1–8 s backoff); the lightbar keepalive no longer cuts rumble.
+- **DualSense:** reports use their own layout (synthetic tests only, not verified on hardware).
+- **Phone WebApp:** an old tab no longer locks out a fresh QR Code; expired sessions close with code `4403`; removing a phone no longer freezes the window.
+- **Phone Camera page:** detects a dead Wi-Fi link (`10 s`) and reconnects when the page becomes visible again.
+
+### Desktop UI
+- Driver installation result reaches the window; browsing another device card no longer stops the running session; the chosen webcam is remembered (`webcam_index`).
+- Cards and dropdowns recovered their borders and backgrounds; tab names follow the selected device; a maximized window stays maximized after tracking.
+- A declined update keeps the app running and explains why; failed update checks, unsaved settings and phone-server failures are now reported.
+- Device and preset cards work from the keyboard, with a visible focus ring and accessible names. Minimum window height is now `540`.
+
+---
+
 ## v0.14.1
 
 ### Unified 3-Tab Settings Menu, Branding & Desktop UI Polish

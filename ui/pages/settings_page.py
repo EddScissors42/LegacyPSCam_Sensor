@@ -225,17 +225,22 @@ class SettingsPage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.viewport().setStyleSheet("background: transparent; border: none;")
+        # Scoped to the viewport: an unscoped sheet cascades and strips borders from every child
+        scroll.viewport().setStyleSheet(
+            "QWidget#qt_scrollarea_viewport { background: transparent; border: none; }"
+        )
 
         scroll_host = QWidget()
-        scroll_host.setStyleSheet("background: transparent;")
+        scroll_host.setObjectName("scrollHost")
+        scroll_host.setStyleSheet("QWidget#scrollHost { background: transparent; }")
         host_lay = QHBoxLayout(scroll_host)
         host_lay.setContentsMargins(0, 0, 0, 0)
         host_lay.addStretch(1)
 
         col_widget = QWidget(scroll_host)
         col_widget.setMaximumWidth(740)
-        col_widget.setStyleSheet("background: transparent;")
+        col_widget.setObjectName("scrollColumn")
+        col_widget.setStyleSheet("QWidget#scrollColumn { background: transparent; }")
         col = QVBoxLayout(col_widget)
         col.setContentsMargins(4, 4, 8, 8)
         col.setSpacing(14)
@@ -634,6 +639,7 @@ class SettingsPage(QWidget):
             f"background-color: {PALETTE['bg_sidebar_btn']}; color: {PALETTE['text_main']}; "
             f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 8px; padding: 0 14px; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"
+            f"QPushButton:focus {{ border: 1px solid {PALETTE['ps_blue']}; }}"
             f"QPushButton:disabled {{ color: {PALETTE['text_dim']}; }}"
         )
         self.btn_logs_folder.setStyleSheet(action_btn_css)
@@ -648,6 +654,7 @@ class SettingsPage(QWidget):
                 f"background-color: {PALETTE['bg_sidebar_btn']}; color: #DC2626; "
                 f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 8px; padding: 0 14px; }}"
                 f"QPushButton:hover {{ background-color: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.45); }}"
+                f"QPushButton:focus {{ border: 1px solid {PALETTE['ps_blue']}; }}"
                 f"QPushButton:disabled {{ color: {PALETTE['text_dim']}; border-color: {PALETTE['border_subtle']}; }}"
             )
             self.btn_ps4_uninstall.setStyleSheet(uninstall_btn_css)

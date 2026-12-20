@@ -368,6 +368,8 @@ class UICameraHandlersMixin:
             self._switch_tab("video")
             if hasattr(self, "btn_start"):
                 self.btn_start.setText("START TRACKING")
+        # _switch_tab() returns early when the tab is unchanged, but its label depends on the mode
+        self._apply_tab_styles(self.active_tab)
         self._update_start_button_state()
         if persist:
             self._save_settings()
@@ -542,11 +544,14 @@ class UICameraHandlersMixin:
             if webcams:
                 for c in webcams:
                     self.cb_cameras.addItem(str(c))
-                current_idx = self.cfg.get("camera_index", 0)
+                # `camera_index` is shared with PlayStation Camera mode, which overwrites it
+                saved_idx = int(self.cfg.get("webcam_index", -1))
+                current_idx = saved_idx if saved_idx >= 0 else self.cfg.get("camera_index", 0)
                 selected_idx = 0
                 for i, c in enumerate(webcams):
                     if c.index == current_idx:
                         selected_idx = i
+                        self.cfg["webcam_index"] = c.index
                         break
                 self.cb_cameras.setCurrentIndex(selected_idx)
                 self.cfg["camera_index"] = webcams[selected_idx].index
@@ -663,6 +668,8 @@ class UICameraHandlersMixin:
         for c in self.camera_list:
             if str(c) == sel_text:
                 self.cfg["camera_index"] = c.index
+                if not c.is_pscam:
+                    self.cfg["webcam_index"] = c.index
                 self._save_settings()
                 self._schedule_camera_warmup(300)
                 break
@@ -801,14 +808,10 @@ class UICameraHandlersMixin:
             if getattr(self, "_is_closing", False):
                 return
             try:
-                QtCore.QMetaObject.invokeMethod(
-                    self,
-                    "_finish_install_ps4_driver",
-                    Qt.ConnectionType.QueuedConnection,
-                    QtCore.Q_ARG(object, res),
-                )
-            except (RuntimeError, Exception):
-                pass
+                # PySide6 has no QMetaType for `object`, so invokeMethod(Q_ARG(object, ...)) raises
+                self.ps4_driver_install_done_signal.emit(res)
+            except RuntimeError:
+                pass  # Window already destroyed
 
         threading.Thread(target=_worker, daemon=True, name="PS4DriverInstallThread").start()
 

@@ -57,12 +57,12 @@ class SensorAppController(QObject):
     # =========================================================================
     # HIGH-LEVEL FACADE ACTIONS
     # =========================================================================
-    def save_settings(self):
-        """Persists current configuration to JSON file."""
+    def save_settings(self) -> bool:
+        """Persists current configuration to JSON file. Returns False if it could not be written."""
         try:
-            self.cfg_mgr.save()
+            return self.cfg_mgr.save() is not False
         except Exception:
-            pass
+            return False
 
     def release_staged_prewarmed_camera(self) -> None:
         """Releases any staged pre-warmed camera handle not adopted by a tracking session."""
@@ -334,11 +334,21 @@ class SensorAppController(QObject):
         return True
 
     def apply_staged_update(self, staged_update) -> bool:
-        """Stops active sensors/emulators cleanly and launches the atomic Windows update helper."""
+        """
+        Launches the atomic Windows update helper, then stops sensors/emulators cleanly.
+        The helper waits for this process to exit, so cleanup only happens once it is running:
+        if the launch fails (e.g. UAC declined) the app keeps working.
+        """
         from sensor.auto_updater import launch_update_helper
 
-        self.cleanup()
-        return bool(launch_update_helper(staged_update))
+        try:
+            launched = bool(launch_update_helper(staged_update))
+        except Exception as exc:
+            print(f"[ERROR] Failed to launch update helper: {exc}")
+            launched = False
+        if launched:
+            self.cleanup()
+        return launched
 
     def open_release_url(self, url: str) -> bool:
         """Opens a validated official GitHub Release URL in the user's default browser."""
