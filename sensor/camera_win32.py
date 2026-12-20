@@ -7,9 +7,30 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
+
+
+def hidden_subprocess_kwargs() -> Dict[str, Any]:
+    """
+    Returns Windows `subprocess` keyword arguments (`creationflags=CREATE_NO_WINDOW` +
+    `STARTUPINFO(STARTF_USESHOWWINDOW, SW_HIDE)`) so helper processes never flash a
+    console or PowerShell window on Windows 10/11 (including Windows Terminal hosts).
+    """
+    if os.name != "nt":
+        return {}
+    kwargs: Dict[str, Any] = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    si_cls = getattr(subprocess, "STARTUPINFO", None)
+    if si_cls is not None:
+        si = si_cls()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = si
+    return kwargs
 
 
 def is_process_running_win32(name_substring: str) -> Optional[bool]:
@@ -130,14 +151,16 @@ def get_hardware_snapshot() -> tuple[str, ...]:
         return ()
 
 
-def get_windows_camera_names_win32() -> list[str]:
+def get_windows_camera_names_win32() -> Optional[list[str]]:
     """
     Enumerates active Windows video capture device friendly names directly via Win32 SetupAPI
     (`KSCATEGORY_VIDEO_CAMERA` and `GUID_DEVCLASS_CAMERA` with `DIGCF_PRESENT`).
     Executes in ~2-5ms in-process without spawning PowerShell (~645ms).
+    Returns a list (possibly empty `[]` when 0 cameras are attached) on success, or `None` if
+    SetupAPI is unavailable / raised an error so callers only fall back on actual failure.
     """
     if os.name != "nt":
-        return []
+        return None
     try:
         import ctypes
         from ctypes import wintypes
@@ -246,7 +269,7 @@ def get_windows_camera_names_win32() -> list[str]:
 
         return names
     except Exception:
-        return []
+        return None
 
 
 def launch_elevated_win32(exe_path: Path) -> tuple[bool, str]:

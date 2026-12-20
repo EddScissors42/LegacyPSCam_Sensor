@@ -12,6 +12,7 @@ Features:
   and hardware/session coordination in `ui/controllers/`.
 """
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -33,7 +34,7 @@ except Exception:
 from PySide6.QtCore import Qt, QTimer, QSize, QPointF, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QComboBox, QFrame
+    QLabel, QPushButton, QComboBox, QFrame, QMessageBox
 )
 from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor
 
@@ -252,6 +253,8 @@ class LegacySensorQtGUI(
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
     ps4_driver_progress_signal = Signal(int, str)
+    ps4_driver_info_signal = Signal(dict)
+    ps4_driver_manage_done_signal = Signal(str, bool, str)
     manual_update_check_signal = Signal(object)
 
     def __init__(
@@ -342,6 +345,8 @@ class LegacySensorQtGUI(
         self.phone_firewall_signal.connect(self._on_phone_firewall_finished)
         self.phone_server_ready_signal.connect(self._on_phone_server_ready)
         self.ps4_driver_progress_signal.connect(self._on_ps4_driver_progress)
+        self.ps4_driver_info_signal.connect(self._on_ps4_driver_info_ready)
+        self.ps4_driver_manage_done_signal.connect(self._on_ps4_driver_manage_done)
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
@@ -640,6 +645,9 @@ class LegacySensorQtGUI(
             on_show_hud_toggled=self._on_show_hud_toggled,
             on_open_logs=self._open_logs_folder,
             on_check_updates=self._on_manual_update_check,
+            on_repair_ps4_driver=self._on_settings_repair_ps4_driver,
+            on_uninstall_ps4_driver=self._on_settings_uninstall_ps4_driver,
+            on_open_ps4_driver_folder=self._on_settings_open_ps4_driver_folder,
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
             on_webapp_controller_toggled=self._on_webapp_controller_toggled,
@@ -788,6 +796,125 @@ class LegacySensorQtGUI(
             self.settings_page.switch_tab(tab_id, animate=False)
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(1)
+        self._refresh_ps4_driver_info_async()
+
+    def _refresh_ps4_driver_info_async(self, use_cache: bool = False) -> None:
+        """Queries PlayStation 4 Camera WinUSB driver & firmware paths off the UI thread."""
+        import threading
+
+        def _worker():
+            try:
+                from sensor.ps4_backend.driver_installer import PS4DriverInstaller
+                info = PS4DriverInstaller.get_driver_install_info(use_cache=use_cache)
+            except Exception as exc:
+                info = {
+                    "installed": False,
+                    "is_own": False,
+                    "winusb_active": False,
+                    "driver_path": "",
+                    "firmware_path": "",
+                    "firmware_present": False,
+                    "status_label": f"Check failed ({exc})",
+                }
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.ps4_driver_info_signal.emit(info)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, name="PS4DriverInfoProbe", daemon=True).start()
+
+    def _on_ps4_driver_info_ready(self, info: dict) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        if hasattr(self, "settings_page"):
+            self.settings_page.set_ps4_driver_info(info)
+
+    def _on_settings_open_ps4_driver_folder(self) -> None:
+        info = getattr(getattr(self, "settings_page", None), "_ps4_driver_info", {}) or {}
+        target = str(info.get("driver_path") or "").strip()
+        if not target or not os.path.isdir(target):
+            fw = str(info.get("firmware_path") or "").strip()
+            if fw:
+                target = str(Path(fw).parent)
+        if not target or not os.path.isdir(target):
+            QMessageBox.information(
+                self,
+                "Driver Folder Not Found",
+                "No installed PlayStation 4 Camera driver folder was found on this PC.",
+            )
+            return
+        try:
+            os.startfile(target)
+        except Exception as exc:
+            QMessageBox.warning(self, "Open Folder", f"Could not open folder:\n{exc}")
+
+    def _on_settings_repair_ps4_driver(self) -> None:
+        import threading
+
+        if hasattr(self, "settings_page"):
+            self.settings_page.set_ps4_driver_info(busy_text="Repairing WinUSB driver (UAC prompt may appear)...")
+
+        def _worker():
+            try:
+                from sensor.ps4_backend.driver_installer import PS4DriverInstaller
+                res = PS4DriverInstaller.install_or_repair_driver_detailed(force_reinstall=True)
+                ok = bool(res.get("ok", False))
+                msg = str(res.get("message") or ("Driver repaired successfully." if ok else "Driver repair failed."))
+            except Exception as exc:
+                ok, msg = False, f"Repair error: {exc}"
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.ps4_driver_manage_done_signal.emit("repair", ok, msg)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, name="PS4DriverRepair", daemon=True).start()
+
+    def _on_settings_uninstall_ps4_driver(self) -> None:
+        import threading
+
+        reply = QMessageBox.question(
+            self,
+            "Uninstall PlayStation 4 Camera Driver",
+            "Remove Legacy PSCam Sensor's WinUSB driver package (legacy_pscam_device.inf) and local signing certificate?\n\n"
+            "Windows built-in WinUSB.sys and third-party drivers will not be affected.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        if hasattr(self, "settings_page"):
+            self.settings_page.set_ps4_driver_info(busy_text="Uninstalling driver package (UAC prompt may appear)...")
+
+        def _worker():
+            try:
+                from sensor.ps4_backend.driver_installer import PS4DriverInstaller
+                ok, msg = PS4DriverInstaller.uninstall_own_driver()
+            except Exception as exc:
+                ok, msg = False, f"Uninstall error: {exc}"
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.ps4_driver_manage_done_signal.emit("uninstall", ok, msg)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, name="PS4DriverUninstall", daemon=True).start()
+
+    def _on_ps4_driver_manage_done(self, action: str, ok: bool, msg: str) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        self._refresh_ps4_driver_info_async(use_cache=False)
+        try:
+            self._update_pscam_status()
+        except Exception:
+            pass
+        title = "PS4 Camera Driver Repair" if action == "repair" else "PS4 Camera Driver Uninstall"
+        if ok:
+            QMessageBox.information(self, title, msg)
+        else:
+            QMessageBox.warning(self, title, msg)
 
     def _close_settings_page(self) -> None:
         """Slides back from Settings to the main application shell."""

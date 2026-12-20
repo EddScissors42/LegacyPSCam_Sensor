@@ -551,13 +551,13 @@ class PhoneCameraServer:
 
         if is_admin:
             try:
-                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                from sensor.camera_win32 import hidden_subprocess_kwargs
                 proc = subprocess.run(
                     ["cmd.exe", "/c", cmd_str],
                     capture_output=True,
                     text=True,
                     timeout=8,
-                    creationflags=creationflags,
+                    **hidden_subprocess_kwargs(),
                 )
                 if proc.returncode == 0:
                     return True, f"Windows Firewall rule enabled for TCP port {port_int} (Private & Public Wi-Fi)."

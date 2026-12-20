@@ -337,6 +337,69 @@ class TestP0AuditFixes(unittest.TestCase):
         self.assertIsNotNone(ts_u32.SetWindowPos.argtypes)
         self.assertEqual(len(ts_u32.SetWindowPos.argtypes), 7)
 
+    def test_zero_cameras_does_not_spawn_powershell_and_hidden_kwargs(self):
+        import subprocess
+        from unittest import mock
+        from sensor.camera_manager import CameraManager
+        from sensor.camera_win32 import hidden_subprocess_kwargs
+
+        if os.name == "nt":
+            kw = hidden_subprocess_kwargs()
+            self.assertEqual(kw.get("creationflags"), subprocess.CREATE_NO_WINDOW)
+            si = kw.get("startupinfo")
+            self.assertIsNotNone(si)
+            self.assertTrue(bool(si.dwFlags & subprocess.STARTF_USESHOWWINDOW))
+            self.assertEqual(si.wShowWindow, 0)
+
+        with mock.patch("sensor.camera_manager.get_windows_camera_names_win32", return_value=[]), \
+             mock.patch("sensor.camera_manager.subprocess.run") as m_run:
+            names = CameraManager.get_windows_camera_names()
+            if os.name == "nt":
+                self.assertEqual(names, [])
+                m_run.assert_not_called()
+
+    def test_ps4_driver_install_info_and_settings_page_card(self):
+        from sensor.ps4_backend.driver_installer import PS4DriverInstaller
+        from PySide6.QtWidgets import QApplication
+        from ui.pages.settings_page import SettingsPage
+
+        info = PS4DriverInstaller.get_driver_install_info(use_cache=True)
+        for k in ("installed", "is_own", "winusb_active", "driver_path", "firmware_path", "firmware_present", "status_label"):
+            self.assertIn(k, info)
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _app = QApplication.instance() or QApplication([])
+        page = SettingsPage()
+        try:
+            page.set_ps4_driver_info({
+                "installed": True,
+                "is_own": True,
+                "winusb_active": False,
+                "driver_path": r"C:\Windows\System32\DriverStore\FileRepository\legacy_pscam_device.inf_amd64_test",
+                "firmware_path": r"C:\ProgramData\LegacySensor\Firmware\firmware.bin",
+                "firmware_present": True,
+                "status_label": "Installed (Legacy PSCam WinUSB)",
+            })
+            self.assertIn("legacy_pscam_device.inf_amd64_test", page.lbl_ps4_driver_path.text())
+            self.assertTrue(page.btn_ps4_open_folder.isEnabled())
+            self.assertTrue(page.btn_ps4_uninstall.isEnabled())
+            self.assertEqual(page.btn_ps4_repair.text(), "Repair")
+
+            page.set_ps4_driver_info({
+                "installed": False,
+                "is_own": False,
+                "winusb_active": False,
+                "driver_path": "",
+                "firmware_path": "",
+                "firmware_present": False,
+                "status_label": "Not installed",
+            })
+            self.assertFalse(page.btn_ps4_open_folder.isEnabled())
+            self.assertFalse(page.btn_ps4_uninstall.isEnabled())
+            self.assertEqual(page.btn_ps4_repair.text(), "Install")
+        finally:
+            page.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

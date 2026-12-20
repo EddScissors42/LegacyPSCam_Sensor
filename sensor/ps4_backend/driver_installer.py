@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Optional
 
+from ..camera_win32 import hidden_subprocess_kwargs
 from .constants import (
     VID_OMNIVISION,
     PID_BOOTLOADER,
@@ -74,6 +75,81 @@ class PS4DriverInstaller:
             cls._fast_store_ts = 0.0
             cls._inf_cache_data = None
             cls._inf_cache_ts = 0.0
+
+    @classmethod
+    def find_driver_store_package_path(cls) -> tuple[str, bool]:
+        """
+        Locates the exact staged WinUSB INF folder inside `System32\\DriverStore\\FileRepository`
+        using Win32 `FindFirstFileW` NTFS B-tree prefix seek (~1ms, zero subprocesses).
+        Returns `(full_folder_path, is_own_package)`.
+        """
+        if os.name != "nt":
+            return "", False
+
+        sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+        repo_dir = f"{sys_root}\\System32\\DriverStore\\FileRepository"
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.FindFirstFileW.restype = wintypes.HANDLE
+            k32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+            k32.FindClose.restype = wintypes.BOOL
+            k32.FindClose.argtypes = [wintypes.HANDLE]
+
+            fd = _WIN32_FIND_DATAW()
+            invalid_handle = wintypes.HANDLE(-1).value
+            for inf_name in COMPATIBLE_INF_FILENAMES:
+                pattern = f"{repo_dir}\\{inf_name}_*"
+                h_find = k32.FindFirstFileW(pattern, ctypes.byref(fd))
+                if h_find and h_find != invalid_handle and h_find != 0 and h_find != -1:
+                    folder_name = str(fd.cFileName or "").strip()
+                    k32.FindClose(h_find)
+                    if folder_name:
+                        return f"{repo_dir}\\{folder_name}", (inf_name == OWN_INF_FILENAME)
+        except Exception:
+            pass
+        return "", False
+
+    @classmethod
+    def get_driver_install_info(cls, use_cache: bool = True) -> dict:
+        """
+        Returns a structured snapshot of the PlayStation 4 Camera WinUSB driver and OV580
+        firmware installation status and file-system paths for Settings -> General.
+        """
+        driver_path, is_own = cls.find_driver_store_package_path()
+        winusb_active = bool(find_ps4_device_paths()) if os.name == "nt" else False
+        installed = bool(driver_path) or winusb_active or cls.has_driver_store_package_fast(use_cache=use_cache)
+
+        firmware_path = ""
+        firmware_present = False
+        try:
+            from .firmware_manager import PS4FirmwareManager
+            found_fw = PS4FirmwareManager.find_local_firmware()
+            if found_fw is not None and found_fw.is_file():
+                firmware_path = str(found_fw)
+                firmware_present = True
+            else:
+                firmware_path = str(PS4FirmwareManager.get_primary_firmware_path())
+        except Exception:
+            pass
+
+        if driver_path and is_own:
+            status_label = "Installed (Legacy PSCam WinUSB)"
+        elif driver_path:
+            status_label = "Installed (Compatible WinUSB)"
+        elif winusb_active:
+            status_label = "Installed (Active WinUSB / Zadig)"
+        else:
+            status_label = "Not installed"
+
+        return {
+            "installed": installed,
+            "is_own": is_own,
+            "winusb_active": winusb_active,
+            "driver_path": driver_path,
+            "firmware_path": firmware_path,
+            "firmware_present": firmware_present,
+            "status_label": status_label,
+        }
 
     @classmethod
     def has_driver_store_package_fast(cls, use_cache: bool = True) -> bool:
@@ -271,8 +347,8 @@ class PS4DriverInstaller:
             res = subprocess.run(
                 [str(pnputil_exe), "/scan-devices"],
                 capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
                 timeout=8,
+                **hidden_subprocess_kwargs(),
             )
             return res.returncode == 0
         except Exception:
@@ -326,8 +402,8 @@ class PS4DriverInstaller:
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
-                creationflags=subprocess.CREATE_NO_WINDOW,
                 timeout=6,
+                **hidden_subprocess_kwargs(),
             )
             output = res.stdout or ""
         except Exception:

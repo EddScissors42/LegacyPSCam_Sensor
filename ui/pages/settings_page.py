@@ -46,6 +46,9 @@ class SettingsPage(QWidget):
         on_show_hud_toggled: Optional[Callable[[bool], None]] = None,
         on_open_logs: Optional[Callable[[], None]] = None,
         on_check_updates: Optional[Callable[[], None]] = None,
+        on_repair_ps4_driver: Optional[Callable[[], None]] = None,
+        on_uninstall_ps4_driver: Optional[Callable[[], None]] = None,
+        on_open_ps4_driver_folder: Optional[Callable[[], None]] = None,
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
         on_webapp_controller_toggled: Optional[Callable[[bool], None]] = None,
@@ -67,7 +70,11 @@ class SettingsPage(QWidget):
         self._on_show_hud_toggled = on_show_hud_toggled
         self._on_open_logs = on_open_logs
         self._on_check_updates = on_check_updates
+        self._on_repair_ps4_driver = on_repair_ps4_driver
+        self._on_uninstall_ps4_driver = on_uninstall_ps4_driver
+        self._on_open_ps4_driver_folder = on_open_ps4_driver_folder
         self._on_webapp_controller_toggled = on_webapp_controller_toggled
+        self._ps4_driver_info: dict = {}
         self._on_experimental_opened = on_experimental_opened
         self._on_back = on_back
         self.active_tab: str = "general"
@@ -314,7 +321,82 @@ class SettingsPage(QWidget):
         ph_lay.addWidget(row_legacy_ph)
         col.addWidget(self.general_phone_card)
 
-        # Card 3 — Diagnostics & Updates
+        # Card 3 — PlayStation 4 Camera Driver Management
+        self.general_ps4_driver_card = QFrame(col_widget)
+        self.general_ps4_driver_card.setProperty("class", "card")
+        ps4_drv_lay = QVBoxLayout(self.general_ps4_driver_card)
+        ps4_drv_lay.setContentsMargins(0, 0, 0, 8)
+        ps4_drv_lay.setSpacing(0)
+
+        hdr_ps4_drv = CardSectionHeader(
+            "PlayStation 4 Camera Driver",
+            "Inspect WinUSB driver location, repair installation, or remove driver package",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.general_ps4_driver_card,
+        )
+        self._general_theme_widgets.append(hdr_ps4_drv)
+        ps4_drv_lay.addWidget(hdr_ps4_drv)
+
+        row_ps4_loc = SettingRow(
+            "Driver Status & Path",
+            "Checking PlayStation 4 Camera driver status...",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=self.general_ps4_driver_card,
+        )
+        self.lbl_ps4_driver_status = row_ps4_loc.lbl_subtitle
+        self.btn_ps4_open_folder = QPushButton("Open Folder", row_ps4_loc)
+        self.btn_ps4_open_folder.setProperty("class", "btn_secondary")
+        self.btn_ps4_open_folder.setFixedHeight(34)
+        self.btn_ps4_open_folder.setEnabled(False)
+        self.btn_ps4_open_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._on_open_ps4_driver_folder is not None:
+            self.btn_ps4_open_folder.clicked.connect(self._on_open_ps4_driver_folder)
+        row_ps4_loc.control_layout.addWidget(self.btn_ps4_open_folder)
+        self._general_theme_widgets.append(row_ps4_loc)
+        ps4_drv_lay.addWidget(row_ps4_loc)
+
+        ps4_path_wrap = QWidget(self.general_ps4_driver_card)
+        ps4_path_lay = QVBoxLayout(ps4_path_wrap)
+        ps4_path_lay.setContentsMargins(16, 4, 16, 6)
+        ps4_path_lay.setSpacing(2)
+        self.lbl_ps4_driver_path = QLabel("Path: Detecting...", ps4_path_wrap)
+        self.lbl_ps4_driver_path.setWordWrap(True)
+        self.lbl_ps4_driver_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ps4_path_lay.addWidget(self.lbl_ps4_driver_path)
+        ps4_drv_lay.addWidget(ps4_path_wrap)
+
+        row_ps4_maint = SettingRow(
+            "Driver Maintenance",
+            "Reinstall/repair WinUSB association or uninstall Legacy PSCam's driver package",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.general_ps4_driver_card,
+        )
+        self.btn_ps4_repair = QPushButton("Repair", row_ps4_maint)
+        self.btn_ps4_repair.setProperty("class", "btn_secondary")
+        self.btn_ps4_repair.setFixedHeight(34)
+        self.btn_ps4_repair.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._on_repair_ps4_driver is not None:
+            self.btn_ps4_repair.clicked.connect(self._on_repair_ps4_driver)
+        row_ps4_maint.control_layout.addWidget(self.btn_ps4_repair)
+
+        self.btn_ps4_uninstall = QPushButton("Uninstall", row_ps4_maint)
+        self.btn_ps4_uninstall.setProperty("class", "btn_secondary")
+        self.btn_ps4_uninstall.setFixedHeight(34)
+        self.btn_ps4_uninstall.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._on_uninstall_ps4_driver is not None:
+            self.btn_ps4_uninstall.clicked.connect(self._on_uninstall_ps4_driver)
+        row_ps4_maint.control_layout.addWidget(self.btn_ps4_uninstall)
+
+        self._general_theme_widgets.append(row_ps4_maint)
+        ps4_drv_lay.addWidget(row_ps4_maint)
+        col.addWidget(self.general_ps4_driver_card)
+
+        # Card 4 — Diagnostics & Updates
         self.general_diag_card = QFrame(col_widget)
         self.general_diag_card.setProperty("class", "card")
         diag_lay = QVBoxLayout(self.general_diag_card)
@@ -391,6 +473,42 @@ class SettingsPage(QWidget):
         prev = self.chk_legacy_phone_modes.blockSignals(True)
         self.chk_legacy_phone_modes.setChecked(bool(checked))
         self.chk_legacy_phone_modes.blockSignals(prev)
+
+    def set_ps4_driver_info(self, info: Optional[dict] = None, busy_text: str = "") -> None:
+        """Updates the PlayStation 4 Camera Driver card status, path box, and action buttons."""
+        if info is not None:
+            self._ps4_driver_info = dict(info)
+        cur = self._ps4_driver_info or {}
+        is_busy = bool(busy_text)
+
+        if is_busy:
+            self.lbl_ps4_driver_status.setText(str(busy_text))
+        else:
+            status_lbl = str(cur.get("status_label") or "Not installed")
+            fw_note = "OV580 firmware cached" if cur.get("firmware_present") else "OV580 firmware downloads on first use"
+            self.lbl_ps4_driver_status.setText(f"{status_lbl} · {fw_note}")
+
+        drv_path = str(cur.get("driver_path") or "").strip()
+        fw_path = str(cur.get("firmware_path") or "").strip()
+        if drv_path:
+            path_txt = f"Driver: {drv_path}"
+            if fw_path and cur.get("firmware_present"):
+                path_txt += f"\nFirmware: {fw_path}"
+            self.lbl_ps4_driver_path.setText(path_txt)
+            self.lbl_ps4_driver_path.setToolTip(path_txt)
+        elif fw_path and cur.get("firmware_present"):
+            path_txt = f"Driver: Not installed in DriverStore\nFirmware: {fw_path}"
+            self.lbl_ps4_driver_path.setText(path_txt)
+            self.lbl_ps4_driver_path.setToolTip(path_txt)
+        else:
+            self.lbl_ps4_driver_path.setText("Driver: Not installed in Windows DriverStore")
+            self.lbl_ps4_driver_path.setToolTip("")
+
+        has_folder = bool(drv_path) or bool(fw_path and cur.get("firmware_present"))
+        self.btn_ps4_open_folder.setEnabled((not is_busy) and has_folder)
+        self.btn_ps4_repair.setEnabled(not is_busy)
+        self.btn_ps4_repair.setText("Working..." if is_busy else ("Repair" if cur.get("installed") else "Install"))
+        self.btn_ps4_uninstall.setEnabled((not is_busy) and bool(cur.get("is_own")))
 
     def switch_tab(self, tab_id: str, animate: bool = True) -> None:
         """Switches smoothly between 'general', 'experimental', and 'about' tabs."""
@@ -520,6 +638,25 @@ class SettingsPage(QWidget):
         )
         self.btn_logs_folder.setStyleSheet(action_btn_css)
         self.btn_check_updates.setStyleSheet(action_btn_css)
+        if hasattr(self, "btn_ps4_open_folder"):
+            self.btn_ps4_open_folder.setStyleSheet(action_btn_css)
+        if hasattr(self, "btn_ps4_repair"):
+            self.btn_ps4_repair.setStyleSheet(action_btn_css)
+        if hasattr(self, "btn_ps4_uninstall"):
+            uninstall_btn_css = (
+                f"QPushButton {{ font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; "
+                f"background-color: {PALETTE['bg_sidebar_btn']}; color: #DC2626; "
+                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 8px; padding: 0 14px; }}"
+                f"QPushButton:hover {{ background-color: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.45); }}"
+                f"QPushButton:disabled {{ color: {PALETTE['text_dim']}; border-color: {PALETTE['border_subtle']}; }}"
+            )
+            self.btn_ps4_uninstall.setStyleSheet(uninstall_btn_css)
+        if hasattr(self, "lbl_ps4_driver_path"):
+            self.lbl_ps4_driver_path.setStyleSheet(
+                f"font-family: 'Consolas', '{self.font_body}'; font-size: 10.5px; "
+                f"color: {PALETTE['text_muted']}; background-color: {PALETTE['input_bg']}; "
+                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 8px; padding: 6px 10px;"
+            )
         self.experimental_tab.refresh_theme()
         self.about_tab.refresh_theme()
         self.btn_back.setStyleSheet(

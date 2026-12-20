@@ -18,6 +18,7 @@ from .camera_capture import LatestFrameCamera, _CAMERA_HW_LOCK
 from .camera_win32 import (
     get_hardware_snapshot,
     get_windows_camera_names_win32,
+    hidden_subprocess_kwargs,
     is_process_running_win32,
     launch_elevated_win32,
 )
@@ -82,9 +83,9 @@ class CameraManager:
             output = subprocess.check_output(
                 ["tasklist", "/FI", "IMAGENAME eq PSCam4WinTray.exe"],
                 stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 encoding="utf-8",
                 errors="ignore",
+                **hidden_subprocess_kwargs(),
             )
             return "pscam" in output.lower()
         except Exception:
@@ -282,24 +283,29 @@ class CameraManager:
         """
         if os.name == "nt":
             win32_names = get_windows_camera_names_win32()
-            if win32_names:
+            if win32_names is not None:
                 return win32_names
 
         names = []
-        # Fallback Method 1: WinRT DeviceInformation helper script (detects Virtual Cameras & UVC)
+        sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+        ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+        if not Path(ps_exe).is_file():
+            ps_exe = "powershell"
+
+        # Fallback Method 1: WinRT DeviceInformation helper script (only if Win32 SetupAPI failed)
         base = Path(__file__).resolve().parent
         candidates = [base / "tools" / "get_cameras.ps1", base.parent / "tools" / "get_cameras.ps1"]
         ps1_path = next((c for c in candidates if c.exists()), base.parent / "tools" / "get_cameras.ps1")
         if ps1_path.exists():
             try:
                 res = subprocess.run(
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1_path)],
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(ps1_path)],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="ignore",
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                     timeout=4,
+                    **hidden_subprocess_kwargs(),
                 )
                 if res.returncode == 0:
                     lines = [re.sub(r"[\s\xa0]+", " ", l).strip() for l in res.stdout.strip().splitlines() if l.strip()]
@@ -308,11 +314,14 @@ class CameraManager:
             except Exception:
                 pass
 
-        # Fallback Method 2: PowerShell PnP
+        # Fallback Method 2: PowerShell PnP (only if Win32 SetupAPI failed)
         try:
             cmd = [
-                "powershell",
+                ps_exe,
                 "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-PnpDevice -Class Camera -Status OK | Select-Object -Property FriendlyName | ConvertTo-Json",
             ]
@@ -322,8 +331,8 @@ class CameraManager:
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 timeout=4,
+                **hidden_subprocess_kwargs(),
             )
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout)
