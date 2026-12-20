@@ -453,7 +453,12 @@ class AsyncBridgeImageWorker:
                 held_managed = self._ext_frame_pool.acquire(frame_bgr.shape, frame_bgr.dtype)
                 np.copyto(held_managed.array, frame_bgr)
                 frame_payload = held_managed.array
-        mask_payload = player_index_mask.copy() if player_index_mask is not None else None
+        # Skip redundant mask copy when deferred `mask_jobs` will build a fresh mask off-thread
+        mask_payload = (
+            player_index_mask.copy()
+            if (player_index_mask is not None and not mask_jobs)
+            else None
+        )
 
         stale_managed: Optional[ManagedFrameBuffer] = None
         with self._cond:

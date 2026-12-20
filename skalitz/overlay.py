@@ -235,6 +235,7 @@ class TrackingOverlay:
         self._dbg_energy_ema = 0.0
         self._dbg_accel_g_ema = 0.0
         self._dbg_filtered_vr = None
+        self._p_mask_buf: Optional[np.ndarray] = None
 
     def toggle_debug(self) -> bool:
         """Toggles the spatial debug overlay ([D] key: floor grid, top-down X/Z radar, body cache)."""
@@ -860,13 +861,16 @@ class TrackingOverlay:
             # Legacy binary mask (255) -> draw as Player 1 (Blue)
             return self.draw_player_silhouette(frame, player_index_mask, color=COLOR_P1_SILHOUETTE, alpha=alpha)
 
+        if self._p_mask_buf is None or self._p_mask_buf.shape != player_index_mask.shape:
+            self._p_mask_buf = np.empty(player_index_mask.shape, dtype=np.uint8)
+
         active_slots = (0,) if max_val < 2 else (0, 1)
         for slot_idx in active_slots:
             p_idx = slot_idx + 1
-            p_mask = ((player_index_mask == p_idx).astype(np.uint8)) * 255
-            if np.any(p_mask):
+            cv2.compare(player_index_mask, p_idx, cv2.CMP_EQ, dst=self._p_mask_buf)
+            if cv2.countNonZero(self._p_mask_buf) > 0:
                 pal = PLAYER_PALETTES[slot_idx]
-                frame = self.draw_player_silhouette(frame, p_mask, color=pal["silhouette"], alpha=alpha)
+                frame = self.draw_player_silhouette(frame, self._p_mask_buf, color=pal["silhouette"], alpha=alpha)
         return frame
 
     @staticmethod

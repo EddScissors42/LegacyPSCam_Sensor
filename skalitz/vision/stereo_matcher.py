@@ -233,6 +233,7 @@ class StereoDepthEngine:
         self._bg_worker_completed: int = 0
         self._sgbm_lock = threading.Lock()
         self._supports_slot_index = True
+        self._supports_skip_non_arm_lk = True
         # Clean un-occluded arm patch memory keyed by (slot_index, joint_id) for 2P-safe arm rescue
         self._arm_patch_cache: Dict[Any, Tuple[np.ndarray, float]] = {}
         # Velocity-guided disparity prior cache keyed by (slot_index, joint_id): (disp_px, vel_disp_px_s, ts)
@@ -359,6 +360,7 @@ class StereoDepthEngine:
         vertical_tol_px: int = 4,
         primary_eye: str = "right",
         slot_index: int = 0,
+        skip_non_arm_lk: bool = False,
     ) -> Dict[int, Tuple[float, float, float, float]]:
         """
         Sub-Pixel Stereo Triangulator for MediaPipe Landmarks (Coarse 2D Epipolar Band + PyrLK Refinement).
@@ -497,12 +499,15 @@ class StereoDepthEngine:
             u_s_final = float(u_s_start + mx + eff_p_sz) + sub_dx
             v_s_final = float(v_s_start + my + eff_p_sz) + sub_dy
 
-            # Local ROI Pyramidal Lucas-Kanade sub-pixel refinement (avoids full-frame pyramid cost)
+            # Local ROI Pyramidal Lucas-Kanade sub-pixel refinement (avoids full-frame pyramid cost).
+            # When `skip_non_arm_lk=True` (multi-player), torso/leg joints keep 2D parabolic sub-pixel
+            # (~0.1 px accuracy) while PyrLK focuses strictly on high-speed arm joints (elbows/wrists).
             u_s_int = int(round(u_s_final))
             v_s_int = int(round(v_s_final))
             lk_r = eff_p_sz + 2
             if (
-                u_p >= lk_r and u_p < w - lk_r and v_p >= lk_r and v_p < h - lk_r
+                (not skip_non_arm_lk or is_arm_joint)
+                and u_p >= lk_r and u_p < w - lk_r and v_p >= lk_r and v_p < h - lk_r
                 and u_s_int >= lk_r and u_s_int < w - lk_r and v_s_int >= lk_r and v_s_int < h - lk_r
             ):
                 roi_p = np.ascontiguousarray(mono_pri[v_p - lk_r : v_p + lk_r + 1, u_p - lk_r : u_p + lk_r + 1])

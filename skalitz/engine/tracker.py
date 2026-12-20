@@ -198,6 +198,7 @@ class SkalitzTracker:
         self._slot_stage_rois: List[Optional[Tuple[float, float, float, float]]] = [None, None]
         self._slot_roi_oversize: List[int] = [0, 0]
         self._parallel_2p_miss_cooldown: int = 0
+        self._parallel_2p_partial_streak: int = 0
         # Turbo pipeline telemetry counters
         self.frames_stage_roi: int = 0
         self.frames_parallel_2p: int = 0
@@ -218,11 +219,16 @@ class SkalitzTracker:
     def _apply_quality_settings(self, cfg: dict) -> bool:
         """
         Applies `infer_quality_mode` ('low' | 'auto' | 'high') and `segmentation_mode`
-        ('fast' | 'accurate') from config. Returns True if segmentation mode changed.
+        ('fast' | 'accurate' | 'geometric') from config. Returns True if segmentation mode changed.
         """
         prev_seg = getattr(self, "segmentation_mode", "accurate")
         raw_seg = str(cfg.get("segmentation_mode", "accurate")).strip().lower()
-        self.segmentation_mode = "fast" if raw_seg in ("fast", "geometric", "off", "false", "0") else "accurate"
+        if raw_seg == "fast":
+            self.segmentation_mode = "fast"
+        elif raw_seg in ("geometric", "off", "false", "0"):
+            self.segmentation_mode = "geometric"
+        else:
+            self.segmentation_mode = "accurate"
 
         raw_q = str(cfg.get("infer_quality_mode", "auto")).strip().lower()
         if raw_q not in ("low", "auto", "high"):
@@ -279,7 +285,7 @@ class SkalitzTracker:
         self.slots[0].last_norm_landmarks = val
 
     def _init_detector(self):
-        use_neural_seg = True
+        use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "geometric")
         if self.backend is not None:
             if not self._injected_backend:
                 self.backend.reconfigure(
@@ -352,11 +358,12 @@ class SkalitzTracker:
             reinit_needed = True
 
         if reinit_needed:
+            use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "geometric")
             if self.backend is not None:
                 self.backend.reconfigure(
                     max_players=self.max_players,
                     detection_confidence=self.detection_confidence,
-                    use_segmentation=True,
+                    use_segmentation=use_neural_seg,
                     infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
                     segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
                     gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
@@ -799,12 +806,18 @@ class SkalitzTracker:
         ]
 
         remapped_seg = seg_obj
-        if seg_obj is not None:
+        seg_mode = getattr(self, "segmentation_mode", "accurate")
+        if seg_mode == "geometric":
+            remapped_seg = None
+        elif seg_obj is not None:
             try:
                 seg_view = seg_obj.numpy_view()
                 if seg_view.ndim == 3:
                     seg_view = seg_view[:, :, 0]
-                mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
+                if seg_mode == "fast":
+                    mw, mh = PlayerSlotState.FAST_MASK_W, PlayerSlotState.FAST_MASK_H
+                else:
+                    mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
                 full_prob = np.zeros((mh, mw), dtype=np.float32)
                 x0 = max(0, min(mw - 1, int(round(rx0 * mw))))
                 x1 = max(x0 + 1, min(mw, int(round(rx1 * mw))))
@@ -818,11 +831,20 @@ class SkalitzTracker:
 
         return remapped_lm, remapped_seg
 
-    def _prepare_inference_buffer(self, frame_bgr):
+    def _prepare_inference_buffer(
+        self,
+        frame_bgr,
+        *,
+        dst_rgb: Optional[np.ndarray] = None,
+        dst_bgr: Optional[np.ndarray] = None,
+        isolated_dst: bool = False,
+    ):
         """
         Pre-downscales raw (un-mirrored) BGR frame into pre-allocated RGB buffer for MediaPipe,
         applying Dynamic Body ROI cropping (1P) or peripheral ROI attenuation. Returns full-frame
         `sample_bgr` for appearance sampling.
+        When `dst_rgb` (and optional `dst_bgr`) are supplied (e.g. 1P Relay ring slots), writes
+        directly into those target buffers to avoid a second full-frame `np.copyto`.
         """
         h, w = frame_bgr.shape[:2]
         if self.max_players >= 2:
@@ -859,33 +881,39 @@ class SkalitzTracker:
         gpu_acc = get_gpu_accelerator()
         is_luma_probe_frame = (getattr(self, "_luma_check_counter", 0) % 15 == 0)
         fused_lut = None if is_luma_probe_frame else getattr(self, "_low_light_lut", None)
+        target_rgb = dst_rgb if (isolated_dst or dst_rgb is not None) else self._infer_rgb
+        target_bgr = dst_bgr if (isolated_dst or dst_bgr is not None) else self._infer_bgr
         if sw > max_infer_w:
             infer_w = max_infer_w
             infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
             need_bgr = (roi_box is None)
             # Mild downscale (< 1.5x) uses faster INTER_LINEAR (~2x faster than INTER_AREA with identical BlazePose accuracy)
             interp = cv2.INTER_LINEAR if (sw / float(infer_w)) < 1.5 else cv2.INTER_AREA
-            self._infer_bgr, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
+            out_bgr, out_rgb, _ = gpu_acc.preprocess_for_inference(
                 src_bgr,
                 infer_w,
                 infer_h,
                 gamma_lut=fused_lut,
-                dst_bgr=self._infer_bgr if need_bgr else None,
-                dst_rgb=self._infer_rgb,
+                dst_bgr=target_bgr if need_bgr else None,
+                dst_rgb=target_rgb,
                 need_bgr=need_bgr,
                 interpolation=interp,
             )
-            sample_bgr = frame_bgr if roi_box is not None else self._infer_bgr
+            if not isolated_dst and dst_bgr is None:
+                self._infer_bgr = out_bgr
+            self._infer_rgb = out_rgb
+            sample_bgr = frame_bgr if roi_box is not None else out_bgr
         else:
-            _, self._infer_rgb, _ = gpu_acc.preprocess_for_inference(
+            _, out_rgb, _ = gpu_acc.preprocess_for_inference(
                 src_bgr,
                 sw,
                 sh,
                 gamma_lut=fused_lut,
                 dst_bgr=None,
-                dst_rgb=self._infer_rgb,
+                dst_rgb=target_rgb,
                 need_bgr=False,
             )
+            self._infer_rgb = out_rgb
             sample_bgr = frame_bgr
 
         self._apply_low_light_gamma(self._infer_rgb, lut_already_applied=(fused_lut is not None))
@@ -1074,6 +1102,7 @@ class SkalitzTracker:
                 interval_s=2.0,
             )
 
+        shared_luma_cache: dict[str, Optional[np.ndarray]] = {"snap": None, "gray": None}
         for s_idx, slot in enumerate(active_slots):
             if s_idx in assignments:
                 d_idx = assignments[s_idx]
@@ -1107,6 +1136,8 @@ class SkalitzTracker:
                     rectified_stereo=rectified_stereo,
                     defer_mask=defer_mask,
                     segmentation_mode=self.segmentation_mode,
+                    shared_luma_cache=shared_luma_cache,
+                    multi_player_mode=(self.max_players >= 2),
                 )
             else:
                 was_active = slot.identity_profile.active
@@ -1160,7 +1191,6 @@ class SkalitzTracker:
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
-        sample_bgr = self._prepare_inference_buffer(frame_bgr)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
         active_slots = self.slots[: self.max_players]
@@ -1168,14 +1198,33 @@ class SkalitzTracker:
 
         t_det_start = time.perf_counter()
         used_parallel_2p = False
+        prepared_full_buf = False
+        sample_bgr = frame_bgr
         result: Any = []
         if self.backend is not None:
             p2_crops = self._compute_parallel_2p_crops()
             if p2_crops is not None:
-                crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
-                remapped_parallel: List[RawPoseDetection] = []
-                if len(crop_out) == 2 and crop_out[0][0] is not None and crop_out[1][0] is not None:
-                    for det_slot, snapped_box in crop_out:
+                if getattr(self.backend, "supports_bgr_crops", False) is True:
+                    # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
+                    # (skips full-frame 640px resize + BGR2RGB conversion completely!)
+                    self._active_roi_box = None
+                    crop_out = self.backend.detect_video_crops(
+                        frame_bgr,
+                        timestamp_ms,
+                        p2_crops,
+                        max_crop_w=256,
+                        src_is_bgr=True,
+                    )
+                else:
+                    sample_bgr = self._prepare_inference_buffer(frame_bgr)
+                    prepared_full_buf = True
+                    crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
+
+                valid_crop_pairs = [(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None]
+                if len(crop_out) == 2 and len(valid_crop_pairs) == 2:
+                    self._parallel_2p_partial_streak = 0
+                    remapped_parallel: List[RawPoseDetection] = []
+                    for det_slot, snapped_box in valid_crop_pairs:
                         r_nlm, r_seg = self._remap_crop_detection(
                             det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
                         )
@@ -1188,13 +1237,41 @@ class SkalitzTracker:
                         )
                     result = remapped_parallel
                     used_parallel_2p = True
+                elif len(valid_crop_pairs) >= 1 and self._parallel_2p_partial_streak < 1:
+                    # Partial miss (e.g. 1 player stepped outside crop): keep valid detections on THIS
+                    # frame to avoid a ~55 ms synchronous double-inference spike, let the missing slot
+                    # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
+                    self._parallel_2p_partial_streak += 1
+                    self._parallel_2p_miss_cooldown = 4
+                    self._slot_stage_rois = [None, None]
+                    self._slot_roi_oversize = [0, 0]
+                    remapped_partial: List[RawPoseDetection] = []
+                    for det_slot, snapped_box in valid_crop_pairs:
+                        r_nlm, r_seg = self._remap_crop_detection(
+                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
+                        )
+                        remapped_partial.append(
+                            RawPoseDetection(
+                                world_landmarks=det_slot.world_landmarks,
+                                norm_landmarks=r_nlm,
+                                segmentation_mask=r_seg,
+                            )
+                        )
+                    result = remapped_partial
+                    used_parallel_2p = True
                 else:
-                    # One player moved out of their crop -> immediate seamless fallback to full-frame num_poses=2
+                    # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
+                    self._parallel_2p_partial_streak = 0
                     self._parallel_2p_miss_cooldown = 4
                     self._slot_stage_rois = [None, None]
                     self._slot_roi_oversize = [0, 0]
             if not used_parallel_2p:
+                if not prepared_full_buf:
+                    sample_bgr = self._prepare_inference_buffer(frame_bgr)
+                    prepared_full_buf = True
                 result = self.backend.detect_video(self._infer_rgb, timestamp_ms)
+        else:
+            sample_bgr = self._prepare_inference_buffer(frame_bgr)
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
 
         if used_parallel_2p:
@@ -1242,31 +1319,21 @@ class SkalitzTracker:
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
-        sample_bgr = self._prepare_inference_buffer(frame_bgr)
-        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
-
-        # Copy downscaled RGB (and aliased downscaled BGR, if used) into alternating ring slots so
-        # the next frame's `_prepare_inference_buffer` never overwrites Frame N-1's data in-flight.
+        # Write directly into the alternating ping-pong ring buffers (zero extra np.copyto!)
+        # so the next frame's `_prepare_inference_buffer` never overwrites Frame N-1 in flight.
         ring_idx = self._relay_ring_idx
         self._relay_ring_idx = 1 - ring_idx
-        ring_buf = self._relay_rgb_ring[ring_idx]
-        if ring_buf is None or ring_buf.shape != self._infer_rgb.shape or ring_buf.dtype != self._infer_rgb.dtype:
-            ring_buf = np.empty_like(self._infer_rgb)
-            self._relay_rgb_ring[ring_idx] = ring_buf
-        np.copyto(ring_buf, self._infer_rgb)
-
-        job_sample_bgr = sample_bgr
-        if sample_bgr is self._infer_bgr and self._infer_bgr is not None:
-            bgr_ring_buf = self._relay_bgr_ring[ring_idx]
-            if (
-                bgr_ring_buf is None
-                or bgr_ring_buf.shape != sample_bgr.shape
-                or bgr_ring_buf.dtype != sample_bgr.dtype
-            ):
-                bgr_ring_buf = np.empty_like(sample_bgr)
-                self._relay_bgr_ring[ring_idx] = bgr_ring_buf
-            np.copyto(bgr_ring_buf, sample_bgr)
-            job_sample_bgr = bgr_ring_buf
+        sample_bgr = self._prepare_inference_buffer(
+            frame_bgr,
+            dst_rgb=self._relay_rgb_ring[ring_idx],
+            dst_bgr=self._relay_bgr_ring[ring_idx],
+            isolated_dst=True,
+        )
+        ring_buf = self._infer_rgb
+        self._relay_rgb_ring[ring_idx] = ring_buf
+        if sample_bgr is not frame_bgr:
+            self._relay_bgr_ring[ring_idx] = sample_bgr
+        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
         fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
@@ -1278,7 +1345,7 @@ class SkalitzTracker:
             future=fut,
             frame_bgr=frame_bgr,
             frame_left=frame_left,
-            sample_bgr=job_sample_bgr,
+            sample_bgr=sample_bgr,
             primary_eye=primary_eye,
             w=w,
             h=h,

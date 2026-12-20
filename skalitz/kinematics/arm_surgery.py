@@ -109,6 +109,7 @@ class WristOpticalFlowTracker:
         norm_lm: Any,
         kinect_joints: List[Tuple[float, float, float, float]],
         appearance: Any = None,
+        shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
     ) -> List[Tuple[float, float, float, float]]:
         """
         Refines Left & Right wrists/arms in `kinect_joints` using forward-backward validated
@@ -182,7 +183,14 @@ class WristOpticalFlowTracker:
 
         if not needs_flow:
             self.last_flow_skipped = True
-            self._prev_luma_snap = self._snapshot_luma_fast(frame_bgr)
+            if shared_luma_cache is not None:
+                snap = shared_luma_cache.get("snap")
+                if snap is None:
+                    snap = self._snapshot_luma_fast(frame_bgr)
+                    shared_luma_cache["snap"] = snap
+                self._prev_luma_snap = snap
+            else:
+                self._prev_luma_snap = self._snapshot_luma_fast(frame_bgr)
             self._prev_gray = None
             self._prev_pts_norm = (
                 (cur_l[0], cur_l[1]) if cur_l is not None else None,
@@ -190,7 +198,13 @@ class WristOpticalFlowTracker:
             )
             return kinect_joints
 
-        gray = self._extract_luma_320(frame_bgr)
+        if shared_luma_cache is not None:
+            gray = shared_luma_cache.get("gray")
+            if gray is None:
+                gray = self._extract_luma_320(frame_bgr)
+                shared_luma_cache["gray"] = gray
+        else:
+            gray = self._extract_luma_320(frame_bgr)
         if gray is None:
             return kinect_joints
         fh, fw = gray.shape[:2]

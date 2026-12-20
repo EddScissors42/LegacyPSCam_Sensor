@@ -68,6 +68,9 @@ class MediaPipePoseBackend:
         self._slot_detectors: List[Any] = []
         self._slot_pool: Optional[ThreadPoolExecutor] = None
         self._slot_last_ts: List[int] = [0, 0]
+        self._slot_crop_bufs: List[Optional[np.ndarray]] = [None, None]
+        self._slot_resize_bufs: List[Optional[np.ndarray]] = [None, None]
+        self.supports_bgr_crops: bool = True
         self._relay_detectors: List[Any] = []
         self._relay_pools: List[ThreadPoolExecutor] = []
         self._relay_last_ts: List[int] = [0, 0]
@@ -351,18 +354,36 @@ class MediaPipePoseBackend:
         result = self.detector.detect_for_video(mp_image, ts)
         return self._extract_detections(result)
 
+    @staticmethod
+    def _ensure_slot_buf(
+        pool: List[Optional[np.ndarray]],
+        idx: int,
+        shape: Tuple[int, ...],
+    ) -> np.ndarray:
+        while len(pool) <= idx:
+            pool.append(None)
+        buf = pool[idx]
+        if buf is None or buf.shape != shape or buf.dtype != np.uint8:
+            buf = np.empty(shape, dtype=np.uint8)
+            pool[idx] = buf
+        return buf
+
     def detect_video_crops(
         self,
         image_rgb: np.ndarray,
         timestamp_ms: int,
         crop_boxes: List[Tuple[float, float, float, float]],
         *,
-        max_crop_w: int = 384,
+        max_crop_w: int = 256,
+        src_is_bgr: bool = False,
     ) -> List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]]:
         """
         Executes 2 independent `num_poses=1` MediaPipe PoseLandmarkers concurrently on
         per-player normalized ROI crops `(rx0, ry0, rx1, ry1)`. Each detector runs in
         pure tracking mode without `pose_detector.tflite` on its own CPU core.
+        Defaults `max_crop_w=256` (exact BlazePose input size) and reuses pre-allocated
+        per-slot contiguous buffers (zero per-frame allocations). When `src_is_bgr=True`,
+        slices directly from native HD BGR and converts BGR->RGB inside each slot buffer.
         Returns `[(detection_or_None, snapped_norm_box), ...]` in slot order.
         """
         if len(crop_boxes) != 2 or image_rgb is None or image_rgb.ndim != 3:
@@ -386,10 +407,26 @@ class MediaPipePoseBackend:
             cw = px1 - px0
             ch = py1 - py0
             if cw > max_crop_w > 0:
+                nw = max_crop_w
                 nh = max(32, (int(round(ch * (max_crop_w / float(cw)))) // 2) * 2)
-                crop_in = cv2.resize(crop, (max_crop_w, nh), interpolation=cv2.INTER_LINEAR)
+                interp = cv2.INTER_LINEAR if (cw / float(nw)) < 1.5 else cv2.INTER_AREA
+                if src_is_bgr:
+                    tmp_buf = self._ensure_slot_buf(self._slot_resize_bufs, slot_idx, (nh, nw, 3))
+                    cv2.resize(crop, (nw, nh), dst=tmp_buf, interpolation=interp)
+                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (nh, nw, 3))
+                    cv2.cvtColor(tmp_buf, cv2.COLOR_BGR2RGB, dst=crop_in)
+                else:
+                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (nh, nw, 3))
+                    cv2.resize(crop, (nw, nh), dst=crop_in, interpolation=interp)
+            elif src_is_bgr:
+                crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (ch, cw, 3))
+                cv2.cvtColor(crop, cv2.COLOR_BGR2RGB, dst=crop_in)
             else:
-                crop_in = np.ascontiguousarray(crop)
+                if crop.flags["C_CONTIGUOUS"]:
+                    crop_in = crop
+                else:
+                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (ch, cw, 3))
+                    np.copyto(crop_in, crop)
             ts = max(int(timestamp_ms), self._slot_last_ts[slot_idx] + 1)
             self._slot_last_ts[slot_idx] = ts
             jobs.append((slot_idx, crop_in, ts, snapped))

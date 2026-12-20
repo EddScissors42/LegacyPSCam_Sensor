@@ -351,6 +351,8 @@ class PlayerSlotState:
         rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
         defer_mask: bool = False,
         segmentation_mode: str = "accurate",
+        shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
+        multi_player_mode: bool = False,
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if enforce_single_person_gate:
@@ -604,11 +606,16 @@ class PlayerSlotState:
         stereo_bg_mask = None
         if stereo_mode != STEREO_MODE_DISABLED and frame_left is not None and stereo_engine is not None:
             self._stereo_tick += 1
+            # In multi-player, stagger full torso stereo across slots (even/odd frames) once baseline Z
+            # is locked so P1 and P2 never spike 2x matchTemplate + PyrLK on the same frame.
+            stereo_load_thresh = 18.0 if multi_player_mode else 26.0
             skip_stereo_this_frame = (
-                infer_ms_ema is not None
-                and float(infer_ms_ema) > 26.0
-                and self.calibrator.stereo_baseline_z is not None
-                and (self._stereo_tick % 2 != 0)
+                self.calibrator.stereo_baseline_z is not None
+                and ((self._stereo_tick + self.slot_index) % 2 != 0)
+                and (
+                    multi_player_mode
+                    or (infer_ms_ema is not None and float(infer_ms_ema) > stereo_load_thresh)
+                )
             )
             if skip_stereo_this_frame:
                 stereo_bg_mask = self._cached_stereo_bg_mask
@@ -658,7 +665,11 @@ class PlayerSlotState:
                         for j_id in self._STEREO_TORSO_JOINTS
                         if j_id in joints_2d_all
                     }
-                    slot_kw = {"slot_index": self.slot_index} if getattr(stereo_engine, "_supports_slot_index", False) else {}
+                    slot_kw: Dict[str, Any] = {}
+                    if getattr(stereo_engine, "_supports_slot_index", False):
+                        slot_kw["slot_index"] = self.slot_index
+                    if multi_player_mode and getattr(stereo_engine, "_supports_skip_non_arm_lk", False):
+                        slot_kw["skip_non_arm_lk"] = True
                     stereo_depths = stereo_engine.triangulate_sparse_joints(
                         rect_left_frame,
                         rect_right_frame,
@@ -780,7 +791,11 @@ class PlayerSlotState:
         # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard
         if bool(self.cfg.get("arm_optical_flow_enabled", True)):
             kinect_space = self.wrist_flow.refine(
-                flow_src, norm_lm, kinect_space, appearance=self.body_cache.appearance
+                flow_src,
+                norm_lm,
+                kinect_space,
+                appearance=self.body_cache.appearance,
+                shared_luma_cache=shared_luma_cache,
             )
 
         # 4.08 Surgery 2: Analytical 3D 2-Bone Arm IK with Continuous Pole Vector (fixes broken/flipped elbows)
@@ -1060,8 +1075,11 @@ class PlayerSlotState:
         stereo_bg_mask: Optional[np.ndarray] = None,
         segmentation_mode: str = "accurate",
     ) -> np.ndarray:
-        """Dispatches between ultra-light retro pixelated Fast silhouette and full-detail Accurate cutout."""
-        if str(segmentation_mode).strip().lower() == "fast":
+        """Dispatches between geometric, ultra-light retro pixelated Fast, and full-detail Accurate cutout."""
+        seg_m = str(segmentation_mode).strip().lower()
+        if seg_m == "geometric":
+            return build_body_mask_fn(norm_lm, mw, mh)
+        if seg_m == "fast":
             return self._build_fast_pixelated_mask(
                 seg_mask_obj=seg_mask_obj,
                 norm_lm=norm_lm,
