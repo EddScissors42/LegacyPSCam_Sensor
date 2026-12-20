@@ -114,7 +114,13 @@ class LatestFrameCamera:
         self.is_prewarming = bool(is_prewarming)
         self.anti_motion_blur = bool(anti_motion_blur)
         self.shutter_exposure_ev = max(-11, min(-2, int(shutter_exposure_ev)))
-        self._saved_exposure_props: Optional[dict] = None
+        self._exposure_locked = False      # True while this instance holds the webcam in manual exposure
+        self._exp_ev = self.shutter_exposure_ev
+        self._exp_tuning = False
+        self._exp_samples: list[tuple[float, float]] = []
+        self._exp_skip = 0
+        self._exp_first_ev = self._exp_ev
+        self._exp_first_luma: Optional[float] = None
         self._ts_pll = TimestampPLL(nominal_fps=float(target_fps or 30))
 
         self.cap = None
@@ -300,21 +306,18 @@ class LatestFrameCamera:
             except Exception:
                 pass
 
-            # Anti-Motion-Blur Shutter Lock (Cirurgia #2) for standard UVC webcams:
-            # locks fast exposure (e.g. -7 ~ 1/128s) so fast dance hand swings stay razor-sharp.
-            # Original exposure/gain values are saved and restored cleanly on release().
-            if self.anti_motion_blur and not self.is_pscam:
+            # Exposure of standard UVC webcams is always set explicitly. Left alone, many drivers keep an
+            # auto mode that lengthens exposure and drops to 1-6 FPS. Anti-Motion-Blur locks a fast shutter
+            # (sharp hand swings) and then opens it step by step if the image is too dark (see _tune_exposure).
+            if not self.is_pscam:
                 try:
-                    # Keep the user's original values across stall recoveries: the driver retains our
-                    # manual exposure after a reopen, so re-reading here would save the locked values.
-                    if self._saved_exposure_props is None:
-                        self._saved_exposure_props = {
-                            "auto_exp": cap.get(cv2.CAP_PROP_AUTO_EXPOSURE),
-                            "exp": cap.get(cv2.CAP_PROP_EXPOSURE),
-                        }
-                    # OpenCV DSHOW/MSMF manual exposure mode (0.25 = manual on DSHOW/MSMF)
-                    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
-                    cap.set(cv2.CAP_PROP_EXPOSURE, float(self.shutter_exposure_ev))
+                    if self.anti_motion_blur:
+                        self._set_manual_exposure(cap, self._exp_ev)
+                        self._exp_tuning = True
+                        self._exp_samples.clear()
+                        self._exp_skip = self.EXPOSURE_SETTLE_FRAMES
+                    else:
+                        self._set_auto_exposure(cap)
                 except Exception:
                     pass
 
@@ -340,21 +343,86 @@ class LatestFrameCamera:
         self._log_camera_event("INFO", msg)
         return True
 
+    # Anti-Motion-Blur exposure tuning
+    EXPOSURE_SETTLE_FRAMES = 6     # frames ignored after each change, while the sensor settles
+    EXPOSURE_WINDOW_FRAMES = 12    # frames averaged per decision
+    EXPOSURE_MIN_LUMA = 55.0       # mean brightness (0-255) a usable image needs
+    EXPOSURE_MAX_EV = -2
+    EXPOSURE_MIN_FPS_RATIO = 0.85  # a longer shutter may not cost more than this share of the frame rate
+
+    def _auto_exposure_value(self) -> float:
+        # Media Foundation treats any non-zero value as "auto"; DirectShow expects 0.75
+        return 1.0 if self._webcam_backend_name == "MSMF" else 0.75
+
+    def _set_auto_exposure(self, cap) -> None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, self._auto_exposure_value())
+        self._exposure_locked = False
+
+    def _set_manual_exposure(self, cap, ev: int) -> None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+        cap.set(cv2.CAP_PROP_EXPOSURE, float(ev))
+        self._exposure_locked = True
+
+    def _tune_exposure(self, frame, cap_ts: float) -> None:
+        """
+        Opens the Anti-Motion-Blur shutter one step at a time while the image is too dark for tracking, as
+        long as the frame rate holds; falls back to auto exposure if even the longest allowed shutter is dark.
+        The exposure scale differs between webcam drivers, so the image itself is the measurement.
+        """
+        if self._exp_skip > 0:
+            self._exp_skip -= 1
+            return
+        self._exp_samples.append((cap_ts, float(frame[::16, ::16].mean())))
+        if len(self._exp_samples) < self.EXPOSURE_WINDOW_FRAMES:
+            return
+        span = self._exp_samples[-1][0] - self._exp_samples[0][0]
+        fps = (len(self._exp_samples) - 1) / span if span > 1e-6 else float(self.target_fps)
+        luma = sum(s[1] for s in self._exp_samples) / len(self._exp_samples)
+        self._exp_samples.clear()
+        if self._exp_first_luma is None:
+            self._exp_first_luma = luma
+        slow = fps < self.EXPOSURE_MIN_FPS_RATIO * float(self.target_fps or 30)
+        result = None
+        with _CAMERA_HW_LOCK:
+            if self.cap is None:
+                return
+            if slow and self._exp_ev > self._exp_first_ev:
+                self._exp_ev -= 1
+                self._set_manual_exposure(self.cap, self._exp_ev)
+                result = f"using {self._exp_ev}: a longer shutter lowered the frame rate to {fps:.0f} FPS"
+            elif luma >= self.EXPOSURE_MIN_LUMA:
+                if self._exp_ev != self._exp_first_ev:
+                    result = f"using {self._exp_ev} (brightness {luma:.0f})"
+                else:
+                    self._exp_tuning = False
+                    return
+            elif self._exp_ev < self.EXPOSURE_MAX_EV and not slow:
+                self._exp_ev += 1
+                self._set_manual_exposure(self.cap, self._exp_ev)
+                self._exp_skip = self.EXPOSURE_SETTLE_FRAMES
+                return
+            else:
+                self._set_auto_exposure(self.cap)
+                result = "too dark for a fast shutter in this light, using auto exposure"
+        self._exp_tuning = False
+        self._log_camera_event(
+            "INFO",
+            f"Anti-Motion-Blur: shutter {self._exp_first_ev} too dark (brightness {self._exp_first_luma:.0f}); {result}.",
+        )
+
     def _restore_exposure(self) -> None:
-        """Restores the exposure mode/value the webcam had before the Anti-Motion-Blur lock."""
-        saved = self._saved_exposure_props
-        self._saved_exposure_props = None
-        if saved is None or self.cap is None:
+        """
+        Hands the webcam back in auto exposure, the driver default. Reading the previous mode is not reliable:
+        Media Foundation reports the same values whatever the real state is, so writing them back could leave
+        the webcam in a dark or slow manual exposure for every other app.
+        """
+        if not self._exposure_locked or self.cap is None:
             return
         try:
-            # Exposure value first (only accepted in manual mode), then the original mode
-            exp = saved.get("exp")
-            if exp is not None:
-                self.cap.set(cv2.CAP_PROP_EXPOSURE, float(exp))
-            ae = saved.get("auto_exp")
-            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, float(ae) if (ae is not None and ae >= 0) else 0.75)
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, self._auto_exposure_value())
         except Exception:
             pass
+        self._exposure_locked = False
 
     def _recover_webcam_stream(self, *, prefer_dshow: bool = False, reason: str = "stall") -> bool:
         """
@@ -563,6 +631,8 @@ class LatestFrameCamera:
                 cap_ts = self._ts_pll.update(cap_ts)
             self._consecutive_read_failures = 0
             self._last_good_frame_ts = cap_ts
+            if self._exp_tuning and not self.is_prewarming and self.cap is not None:
+                self._tune_exposure(frame, cap_ts)
 
             with self.lock:
                 self.latest_frame = frame

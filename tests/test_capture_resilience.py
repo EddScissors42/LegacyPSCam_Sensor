@@ -1,6 +1,6 @@
 """
 Regression tests for capture/pipeline resilience:
-PTS clock refinement, webcam exposure restore, shutter options on pre-warmed cameras,
+PTS clock refinement, webcam exposure (explicit mode, shutter tuning, hand back in auto), shutter options on pre-warmed cameras,
 relay wake-up and camera-stall reporting to the game.
 """
 from __future__ import annotations
@@ -79,13 +79,80 @@ class TestWebcamExposure(unittest.TestCase):
             cam.release()
         return _FakeCap.device
 
-    def test_original_exposure_is_restored_even_after_stall_recovery(self):
+    def test_webcam_is_handed_back_in_auto_exposure_even_after_stall_recovery(self):
+        # The previous mode cannot be read reliably (Media Foundation reports fixed values), so the
+        # webcam always goes back to the driver default instead of a possibly dark manual exposure.
         for auto in (0.75, 0.25):
             for recover in (False, True):
                 with self.subTest(auto=auto, recover=recover):
                     dev = self._run(auto, recover)
-                    self.assertEqual(dev[cv2.CAP_PROP_AUTO_EXPOSURE], auto)
-                    self.assertEqual(dev[cv2.CAP_PROP_EXPOSURE], -4.0)
+                    self.assertGreaterEqual(dev[cv2.CAP_PROP_AUTO_EXPOSURE], 0.75)
+
+    def test_auto_exposure_is_requested_when_anti_motion_blur_is_off(self):
+        # Left alone, some drivers keep an auto mode that drops to 1-6 FPS
+        _FakeCap.device = {cv2.CAP_PROP_AUTO_EXPOSURE: 0.0, cv2.CAP_PROP_EXPOSURE: -6.0}
+        with mock.patch.object(cc.cv2, "VideoCapture", _FakeCap), mock.patch.object(
+            cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda *_a: None)
+        ):
+            cam = _open_fake_camera(anti_motion_blur=False)
+            self.assertGreaterEqual(_FakeCap.device[cv2.CAP_PROP_AUTO_EXPOSURE], 0.75)
+            self.assertFalse(cam._exp_tuning)
+            cam.release()
+
+    def _tune(self, luma_at, fps_at, frames=400):
+        """Feeds frames whose brightness and rate depend on the shutter, as a real sensor would."""
+        _FakeCap.device = {cv2.CAP_PROP_AUTO_EXPOSURE: 0.75, cv2.CAP_PROP_EXPOSURE: -4.0}
+        logs = []
+        with mock.patch.object(cc.cv2, "VideoCapture", _FakeCap), mock.patch.object(
+            cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda _lvl, msg: logs.append(msg) if msg.startswith("Anti-Motion-Blur") else None)
+        ):
+            cam = _open_fake_camera(anti_motion_blur=True, shutter_exposure_ev=-7)
+            t = 0.0
+            for _ in range(frames):
+                if not cam._exp_tuning:
+                    break
+                dev = _FakeCap.device
+                manual = dev[cv2.CAP_PROP_AUTO_EXPOSURE] < 0.5
+                ev = int(dev[cv2.CAP_PROP_EXPOSURE]) if manual else None
+                t += 1.0 / fps_at(ev)
+                cam._tune_exposure(np.full((480, 640, 3), luma_at(ev), np.uint8), t)
+            state = (cam._exp_tuning, cam._exposure_locked, cam._exp_ev, dict(_FakeCap.device), logs)
+            cam.release()
+        return state
+
+    def test_bright_room_keeps_the_fast_shutter(self):
+        tuning, locked, ev, _, logs = self._tune(lambda ev: 120, lambda ev: 30.0)
+        self.assertFalse(tuning)
+        self.assertTrue(locked)
+        self.assertEqual(ev, -7)
+        self.assertEqual(logs, [])
+
+    def test_dark_image_opens_the_shutter_until_it_is_usable(self):
+        # Like the webcam measured on 2026-12-20: -7 is nearly black, every step doubles the light
+        tuning, locked, ev, dev, logs = self._tune(
+            lambda ev: 200 if ev is None else min(255, 2 * 2 ** (ev + 7)), lambda ev: 30.0
+        )
+        self.assertFalse(tuning)
+        self.assertTrue(locked)
+        self.assertEqual(ev, -2)
+        self.assertEqual(dev[cv2.CAP_PROP_EXPOSURE], -2.0)
+        self.assertIn("using -2", logs[0])
+
+    def test_shutter_never_costs_frame_rate(self):
+        tuning, locked, ev, _, logs = self._tune(
+            lambda ev: 200 if ev is None else min(255, 2 * 2 ** (ev + 7)),
+            lambda ev: 22.0 if ev is not None and ev >= -2 else 30.0,
+        )
+        self.assertFalse(tuning)
+        self.assertEqual(ev, -3)
+        self.assertIn("frame rate", logs[0])
+
+    def test_too_dark_even_at_the_longest_shutter_falls_back_to_auto(self):
+        tuning, locked, _, dev, logs = self._tune(lambda ev: 150 if ev is None else 3, lambda ev: 30.0)
+        self.assertFalse(tuning)
+        self.assertFalse(locked)
+        self.assertGreaterEqual(dev[cv2.CAP_PROP_AUTO_EXPOSURE], 0.75)
+        self.assertIn("auto exposure", logs[0])
 
     def test_prewarmed_camera_with_other_shutter_options_is_not_adopted(self):
         _FakeCap.device = {}
