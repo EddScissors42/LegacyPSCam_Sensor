@@ -374,8 +374,16 @@ class UICameraHandlersMixin:
             self.webcam_disconnected_box.setVisible(False)
             self.webcam_card.setVisible(False)
 
+            is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
             is_phone_conn = bool(self.controller.devices.get_phone_cam_status().get("is_connected", False))
-            if not is_phone_conn:
+            if is_unified:
+                # Keep QR Code card always visible in Phone WebApp mode (6 slots appear beside it on connect)
+                if hasattr(self, "phone_cam_card"):
+                    self.phone_cam_card.setVisible(False)
+                self.display_card.setVisible(False)
+                if hasattr(self, "phone_cam_disconnected_box"):
+                    self.phone_cam_disconnected_box.setVisible(True)
+            elif not is_phone_conn:
                 if hasattr(self, "phone_cam_card"):
                     self.phone_cam_card.setVisible(False)
                 self.display_card.setVisible(False)

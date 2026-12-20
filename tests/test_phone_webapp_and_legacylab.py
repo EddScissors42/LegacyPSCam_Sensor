@@ -268,11 +268,13 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                 self.assertIn("Choose Scoring Mode", body)
                 self.assertIn("Camera Tracking", body)
                 self.assertIn("Hand Tracking", body)
+                self.assertIn("Enable Tracking", body)
+                self.assertIn("Pause Music", body)
                 self.assertNotIn("__TOKEN__", body)
 
             st = srv.get_status()
             self.assertTrue(st["running"])
-            self.assertEqual(st["max_slots"], 4)
+            self.assertEqual(st["max_slots"], 6)
         finally:
             srv.stop()
 

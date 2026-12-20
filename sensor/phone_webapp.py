@@ -123,10 +123,10 @@ class PhoneWebAppSlot:
 class PhoneWebAppServer:
     """
     HTTPS/WSS daemon server (:8445) for the experimental Unified Phone WebApp (`WebApp Controller`).
-    Supports up to 4 phones simultaneously bridged natively to `Legacy Lab.exe`.
+    Supports up to 6 phones simultaneously bridged natively to `Legacy Lab.exe`.
     """
 
-    MAX_SLOTS: int = 4
+    MAX_SLOTS: int = 6
 
     def __init__(self, port: int = _DEFAULT_PORT) -> None:
         self.preferred_port = int(port)
@@ -688,11 +688,7 @@ class PhoneWebAppServer:
                 slot._hz_last_time = now
 
             if ll.accel_enabled:
-                slot._accel_batch.append((ax, ay, az))
-                if len(slot._accel_batch) >= 3 or (now - slot._last_accel_flush) >= 0.045:
-                    ll.send_accel_samples(slot._accel_batch)
-                    slot._accel_batch.clear()
-                    slot._last_accel_flush = now
+                ll.send_accel_sample(ax, ay, az)
 
 
 _GLOBAL_PHONE_WEBAPP_SERVER: Optional[PhoneWebAppServer] = None

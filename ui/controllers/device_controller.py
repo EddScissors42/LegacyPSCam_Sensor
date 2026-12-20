@@ -238,6 +238,8 @@ class DeviceController:
                 "streaming_active": bool(active.get("in_song", False)) if active else False,
                 "unified_webapp": True,
                 "legacylab_detected": ll_ok,
+                "slots": slots,
+                "max_slots": int(st.get("max_slots", 6)),
             }
 
         import sensor

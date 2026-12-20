@@ -6,7 +6,7 @@ and Additional Display Options sections.
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QComboBox, QFrame, QProgressBar, QSizePolicy
 )
 
@@ -448,11 +448,14 @@ class UIVideoPageMixin:
         qr_left_col.addWidget(self.lbl_qr_caption)
         qr_row.addLayout(qr_left_col)
 
-        # Right column: Short direct steps + Refresh QR button (no visible URL box)
-        instr_col = QVBoxLayout()
+        # Right column A: Short direct steps + Refresh QR button (shown before any player connects)
+        self.phone_qr_instr_widget = QWidget(qr_body)
+        self.phone_qr_instr_widget.setStyleSheet("background: transparent; border: none;")
+        instr_col = QVBoxLayout(self.phone_qr_instr_widget)
+        instr_col.setContentsMargins(0, 0, 0, 0)
         instr_col.setSpacing(10)
 
-        self.lbl_qr_hdr = QLabel("How to Connect", qr_body)
+        self.lbl_qr_hdr = QLabel("How to Connect", self.phone_qr_instr_widget)
         instr_col.addWidget(self.lbl_qr_hdr)
 
         self.lbl_steps = QLabel(
@@ -461,7 +464,7 @@ class UIVideoPageMixin:
             "<b>2.</b> Scan the QR Code with your phone camera.<br>"
             "<b>3.</b> Tap <b>Advanced → Proceed</b> if asked, then allow camera."
             "</div>",
-            qr_body,
+            self.phone_qr_instr_widget,
         )
         self.lbl_steps.setWordWrap(True)
         instr_col.addWidget(self.lbl_steps)
@@ -469,7 +472,7 @@ class UIVideoPageMixin:
 
         qr_action_row = QHBoxLayout()
         qr_action_row.setSpacing(8)
-        self.btn_refresh_phone_qr = QPushButton("  New QR Code", qr_body)
+        self.btn_refresh_phone_qr = QPushButton("  New QR Code", self.phone_qr_instr_widget)
         self.btn_refresh_phone_qr.setProperty("class", "btn_secondary")
         self.btn_refresh_phone_qr.setFixedHeight(32)
         self.btn_refresh_phone_qr.setIcon(getattr(self, "icon_reload", QIcon()))
@@ -481,7 +484,50 @@ class UIVideoPageMixin:
         qr_action_row.addStretch()
         instr_col.addLayout(qr_action_row)
 
-        qr_row.addLayout(instr_col, stretch=1)
+        qr_row.addWidget(self.phone_qr_instr_widget, stretch=1)
+
+        # Right column B: 6-Player Slots Grid (shown beside persistent QR Code in Unified Phone WebApp once 1+ player connects)
+        self.webapp_slots_widget = QWidget(qr_body)
+        self.webapp_slots_widget.setStyleSheet("background: transparent; border: none;")
+        slots_grid = QGridLayout(self.webapp_slots_widget)
+        slots_grid.setContentsMargins(0, 0, 0, 0)
+        slots_grid.setHorizontalSpacing(8)
+        slots_grid.setVerticalSpacing(8)
+
+        self.webapp_slot_boxes = []
+        self.webapp_slot_dots = []
+        self.webapp_slot_titles = []
+        self.webapp_slot_subs = []
+
+        for idx in range(6):
+            box = QFrame(self.webapp_slots_widget)
+            box.setObjectName(f"webappSlot{idx}")
+            box.setFixedHeight(54)
+            bl = QHBoxLayout(box)
+            bl.setContentsMargins(10, 6, 10, 6)
+            bl.setSpacing(8)
+
+            dot = QFrame(box)
+            dot.setFixedSize(10, 10)
+            bl.addWidget(dot, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+            tcol = QVBoxLayout()
+            tcol.setContentsMargins(0, 0, 0, 0)
+            tcol.setSpacing(1)
+            lbl_t = QLabel(f"P{idx + 1}", box)
+            lbl_s = QLabel("Empty", box)
+            tcol.addWidget(lbl_t)
+            tcol.addWidget(lbl_s)
+            bl.addLayout(tcol, stretch=1)
+
+            slots_grid.addWidget(box, idx // 2, idx % 2)
+            self.webapp_slot_boxes.append(box)
+            self.webapp_slot_dots.append(dot)
+            self.webapp_slot_titles.append(lbl_t)
+            self.webapp_slot_subs.append(lbl_s)
+
+        self.webapp_slots_widget.setVisible(False)
+        qr_row.addWidget(self.webapp_slots_widget, stretch=1)
         qr_card_layout.addWidget(qr_body)
 
         # Clean hairline divider + integrated network troubleshooting strip

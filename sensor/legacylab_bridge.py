@@ -250,14 +250,24 @@ class LegacyLabPhoneClient:
                 return self.send_raw_json(avail[key])
         return False
 
-    def send_accel_samples(self, samples: List[Tuple[float, float, float]]) -> bool:
-        """Sends batched 3-axis accelerometer samples (`JD_PhoneScoringData`) when scoring is active."""
-        if not samples:
-            return False
+    def send_accel_sample(self, ax: float, ay: float, az: float) -> bool:
+        """Sends one 3-axis accelerometer Vec3d (`JD_PhoneScoringData`) when scoring is active."""
         if not self.accel_enabled:
             return False
-        vec_list = [[round(float(x), 4), round(float(y), 4), round(float(z), 4)] for x, y, z in samples]
-        return self.send_root_command("JD_PhoneScoringData", {"accelData": vec_list})
+        return self.send_root_command(
+            "JD_PhoneScoringData",
+            {"accelData": [round(float(ax), 4), round(float(ay), 4), round(float(az), 4)]},
+        )
+
+    def send_accel_samples(self, samples: List[Tuple[float, float, float]]) -> bool:
+        """Sends 3-axis accelerometer samples (`JD_PhoneScoringData`) as individual Vec3d packets."""
+        if not samples or not self.accel_enabled:
+            return False
+        ok = False
+        for x, y, z in samples:
+            if self.send_accel_sample(x, y, z):
+                ok = True
+        return ok
 
     def send_scoring_mode_change(self, camera_enabled: bool) -> bool:
         """Responds to `JD_CameraScoringSelection_ConsoleCommandData` with Hand (0) or Camera (1)."""

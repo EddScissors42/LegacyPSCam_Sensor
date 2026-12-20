@@ -1,160 +1,400 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-<meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Legacy PSCam — Phone WebApp</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Legacy PSCam Sensor — Phone WebApp</title>
 <style>
   :root {
-    --bg: #f1f5f9;
-    --card: #ffffff;
-    --card-sub: #f8fafc;
-    --border: rgba(15, 23, 42, 0.10);
-    --text: #0f172a;
-    --muted: #64748b;
-    --accent: #0070d1;
-    --ok: #16a34a;
-    --warn: #d97706;
-    --player-rgb: 0, 112, 209;
+    --ps-blue: #0052B4;
+    --ps-blue-hover: #004296;
+    --ps-blue-tint: #EDF4FF;
+    --ps-blue-border: #BFDBFE;
+    --player-r: 0;
+    --player-g: 112;
+    --player-b: 209;
+    --bg: #F5F5F7;
+    --card: #FFFFFF;
+    --card-subtle: #FAFAFC;
+    --border: #E6E6EB;
+    --border-strong: #D2D2D7;
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --dim: #8E8E93;
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.045);
+    --shadow-key: 0 2px 6px rgba(0, 0, 0, 0.055), inset 0 -2px 0 rgba(0, 0, 0, 0.04);
+    --ok-fg: #16A34A;
+    --ok-bg: #DCFCE7;
+    --ok-bd: #BBF7D0;
+    --warn-fg: #D97706;
+    --warn-bg: #FFFBEB;
+    --warn-bd: #FDE68A;
+    --err-fg: #DC2626;
+    --err-bg: #FEE2E2;
+    --err-bd: #FECACA;
+    --pad-dot: rgba(29, 29, 31, 0.075);
+    --key-pressed-bg: #EDF4FF;
+    --key-pressed-bd: #0052B4;
+    --key-pressed-fg: #0052B4;
   }
+
   body.dark {
-    --bg: #0b1120;
-    --card: #111827;
-    --card-sub: #1e293b;
-    --border: rgba(255, 255, 255, 0.10);
-    --text: #f8fafc;
-    --muted: #94a3b8;
+    --ps-blue: #1A73E8;
+    --ps-blue-hover: #3384EC;
+    --ps-blue-tint: #1A2B47;
+    --ps-blue-border: #2E4F82;
+    --bg: #12151C;
+    --card: #1C212C;
+    --card-subtle: #181D27;
+    --border: #262E3E;
+    --border-strong: #343E52;
+    --text: #F2F4F8;
+    --muted: #9CA6BA;
+    --dim: #6E7A90;
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+    --shadow-key: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+    --ok-fg: #4ADE80;
+    --ok-bg: rgba(22, 163, 74, 0.16);
+    --ok-bd: rgba(74, 222, 128, 0.32);
+    --warn-fg: #FBBF24;
+    --warn-bg: rgba(217, 119, 6, 0.16);
+    --warn-bd: rgba(251, 191, 36, 0.32);
+    --err-fg: #F87171;
+    --err-bg: rgba(220, 38, 38, 0.18);
+    --err-bd: rgba(248, 113, 113, 0.34);
+    --pad-dot: rgba(242, 244, 248, 0.065);
+    --key-pressed-bg: #1A2B47;
+    --key-pressed-bd: #3B82F6;
+    --key-pressed-fg: #8AB8FF;
   }
+
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
-    user-select: none;
     -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
     touch-action: none;
   }
+
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
-    height: 100%;
+    height: 100dvh;
     overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    transition: background-color 0.22s ease, color 0.22s ease;
   }
-  .app {
+
+  .shell {
     display: flex;
     flex-direction: column;
-    height: 100%;
-    padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)) 14px;
-    gap: 10px;
+    height: 100dvh;
+    max-width: 480px;
+    margin: 0 auto;
+    padding: max(14px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom)) 16px;
+    gap: 12px;
   }
-  /* Header Player Pill */
-  .top-pill {
+
+  /* Header matching original Phone Controller */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 36px;
+  }
+  .brand {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .brand-title {
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.3px;
+    color: var(--ps-blue);
+    line-height: 1.1;
+  }
+  .brand-sub {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-top: 1px;
+  }
+  .conn-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .conn-pill.ok { color: var(--ok-fg); border-color: var(--ok-bd); background: var(--ok-bg); }
+  .conn-pill.warn { color: var(--warn-fg); border-color: var(--warn-bd); background: var(--warn-bg); }
+  .conn-pill.err { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); }
+
+  /* Explicit Enable Tracking Banner (required on iOS Safari to unlock DeviceMotionEvent) */
+  .sensor-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--ps-blue-tint);
+    border: 1.5px solid var(--ps-blue-border);
+    color: var(--ps-blue);
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .sensor-banner.visible { display: flex; }
+  .sensor-banner:active { transform: scale(0.985); }
+  .sensor-banner-cta {
+    padding: 6px 12px;
+    border-radius: 9px;
+    background: var(--ps-blue);
+    color: #FFFFFF;
+    font-size: 11.5px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  /* Player-Colored Ready Pill */
+  .ready-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 2px solid rgb(var(--player-r), var(--player-g), var(--player-b));
+    box-shadow:
+      0 0 0 3px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
+      var(--shadow-card);
+    transition: border-color 0.18s ease, box-shadow 0.14s ease;
+  }
+  .ready-left {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 14px;
-    border-radius: 16px;
-    background: var(--card);
-    border: 2px solid rgba(var(--player-rgb), 0.75);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
-  }
-  .avatar {
-    width: 38px;
-    height: 38px;
-    border-radius: 50%;
-    background: rgba(var(--player-rgb), 0.16);
-    border: 2px solid rgb(var(--player-rgb));
-    object-fit: cover;
-    flex-shrink: 0;
-  }
-  .pill-info {
-    flex: 1;
     min-width: 0;
   }
-  .pill-name {
-    font-size: 15px;
+  .player-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1.5px solid rgb(var(--player-r), var(--player-g), var(--player-b));
+    display: none;
+    flex-shrink: 0;
+  }
+  .player-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: rgb(var(--player-r), var(--player-g), var(--player-b));
+    box-shadow: 0 0 8px rgba(var(--player-r), var(--player-g), var(--player-b), 0.75);
+  }
+  .player-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #FFFFFF;
+    background: rgb(var(--player-r), var(--player-g), var(--player-b));
+    flex-shrink: 0;
+  }
+  .ready-title {
+    font-size: 13.5px;
     font-weight: 700;
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .pill-status {
-    font-size: 12px;
-    color: var(--muted);
+  .ready-hz {
+    font-size: 11.5px;
     font-weight: 600;
-  }
-  .mode-badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(var(--player-rgb), 0.14);
-    color: rgb(var(--player-rgb));
+    color: var(--muted);
     white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
-  /* Top action bar */
-  .top-actions {
+
+  /* Pause Song Button — sits BETWEEN Player Pill and Locked Touchpad during Dance Lock */
+  .dance-pause-row {
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  body.dance-locked .dance-pause-row {
     display: flex;
-    gap: 8px;
   }
-  .rect-btn {
-    flex: 1;
-    height: 42px;
-    border-radius: 12px;
-    border: 1px solid var(--border);
+  .dance-pause-btn {
+    width: 100%;
+    height: 48px;
+    border-radius: 14px;
+    border: 1.5px solid var(--border-strong);
     background: var(--card);
     color: var(--text);
-    font-size: 13px;
-    font-weight: 700;
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    box-shadow: var(--shadow-key);
+  }
+  .dance-pause-btn:active {
+    transform: scale(0.97);
+    background: var(--key-pressed-bg);
+    border-color: var(--key-pressed-bd);
+    color: var(--key-pressed-fg);
+  }
+
+  /* Dotted Swipe Trackpad (exact Phone Controller style + Padlock inside during Dance Lock) */
+  .touchpad {
+    position: relative;
+    flex: 1;
+    min-height: 220px;
+    border-radius: 24px;
+    background:
+      radial-gradient(var(--pad-dot) 1.2px, transparent 1.2px) 0 0 / 22px 22px,
+      var(--card);
+    border: 1.5px solid var(--border);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
     cursor: pointer;
+    transition: border-color 0.2s ease, background-color 0.2s ease;
   }
-  .rect-btn:active {
-    transform: scale(0.97);
-    background: var(--card-sub);
+  .touchpad.active {
+    border-color: rgba(var(--player-r), var(--player-g), var(--player-b), 0.72);
   }
-  .rect-btn.hidden {
-    display: none;
+  body.dance-locked .touchpad {
+    pointer-events: none;
+    cursor: default;
+    border-color: rgba(var(--player-r), var(--player-g), var(--player-b), 0.48);
+    background:
+      radial-gradient(circle at 50% 50%, rgba(var(--player-r), var(--player-g), var(--player-b), 0.10), transparent 68%),
+      var(--card-subtle);
   }
-  /* Main Touchpad */
-  .touchpad {
-    flex: 1;
-    position: relative;
-    border-radius: 22px;
-    background: var(--card);
-    border: 1.5px solid var(--border);
+
+  .pad-chev {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    color: var(--dim);
+    opacity: 0.36;
+    pointer-events: none;
+    transition: transform 0.1s ease, color 0.1s ease, opacity 0.25s ease;
+  }
+  body.dance-locked .pad-chev { opacity: 0; }
+  .pad-chev svg {
+    width: 22px;
+    height: 22px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .pad-chev.up    { top: 14px; left: 50%; transform: translateX(-50%); }
+  .pad-chev.down  { bottom: 14px; left: 50%; transform: translateX(-50%); }
+  .pad-chev.left  { left: 14px; top: 50%; transform: translateY(-50%); }
+  .pad-chev.right { right: 14px; top: 50%; transform: translateY(-50%); }
+  .pad-chev.flash {
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
+    opacity: 1;
+  }
+
+  .pad-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 32px;
+    text-align: center;
+    pointer-events: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--muted);
+    opacity: 0.86;
+    transition: opacity 0.85s ease;
+  }
+  .pad-hint.dismissed,
+  body.dance-locked .pad-hint { opacity: 0; }
+
+  .pad-lock-state {
+    position: absolute;
+    inset: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    overflow: hidden;
-    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.04);
-  }
-  .touch-hint {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--muted);
+    gap: 10px;
+    padding: 24px;
     text-align: center;
-    padding: 0 20px;
-    transition: opacity 0.6s ease;
     pointer-events: none;
-  }
-  .touch-hint.faded {
     opacity: 0;
+    transform: scale(0.96);
+    transition: opacity 0.28s ease, transform 0.28s ease;
   }
+  body.dance-locked .pad-lock-state {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .pad-lock-icon {
+    width: 50px;
+    height: 50px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.14);
+    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.42);
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
+  }
+  .pad-lock-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .pad-lock-sub {
+    font-size: 12px;
+    color: var(--muted);
+    max-width: 240px;
+  }
+
   .ripple {
     position: absolute;
     width: 64px;
     height: 64px;
     border-radius: 50%;
-    background: rgba(var(--player-rgb), 0.25);
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.25);
     transform: translate(-50%, -50%) scale(0.4);
     animation: rip 0.35s ease-out forwards;
     pointer-events: none;
@@ -162,46 +402,56 @@
   @keyframes rip {
     to { transform: translate(-50%, -50%) scale(2.1); opacity: 0; }
   }
-  /* Dance Lock Overlay */
-  .dance-lock {
+
+  /* 4 Bottom Icon Buttons: 1-Sweat, 2-Friends, 3-Emoji, 4-Back */
+  .bottom-dock {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  body.dance-locked .bottom-dock {
     display: none;
-    flex: 1;
-    flex-direction: column;
+  }
+  .dock-btn {
+    height: 58px;
+    border-radius: 16px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--card);
+    color: var(--text);
+    display: flex;
     align-items: center;
     justify-content: center;
-    gap: 16px;
-    border-radius: 22px;
-    background: var(--card);
-    border: 2px solid rgb(var(--player-rgb));
-    padding: 20px;
-    text-align: center;
+    cursor: pointer;
+    box-shadow: var(--shadow-key);
+    transition: transform 0.06s ease, background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease, opacity 0.18s ease;
   }
-  .dance-lock.active {
-    display: flex;
+  .dock-btn svg {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
   }
-  .dance-title {
-    font-size: 22px;
-    font-weight: 800;
-    color: rgb(var(--player-rgb));
+  .dock-btn:active,
+  .dock-btn.btn-pressed {
+    transform: scale(0.94);
+    background: var(--key-pressed-bg);
+    border-color: var(--key-pressed-bd);
+    color: var(--key-pressed-fg);
   }
-  .dance-sub {
-    font-size: 13px;
-    color: var(--muted);
+  .dock-btn.dimmed {
+    opacity: 0.42;
   }
-  /* Camera Preview View (when Camera Tracking selected via Legacy Lab) */
+
+  /* Camera Tracking View (when selected via Legacy Lab) */
   .camera-view {
     display: none;
     flex: 1;
     position: relative;
-    border-radius: 22px;
+    border-radius: 24px;
     background: #020617;
     overflow: hidden;
-    border: 2px solid rgb(var(--player-rgb));
+    border: 2px solid rgb(var(--player-r), var(--player-g), var(--player-b));
   }
-  .camera-view.active {
-    display: flex;
-    flex-direction: column;
-  }
+  .camera-view.active { display: flex; flex-direction: column; }
   .camera-view video {
     width: 100%;
     height: 100%;
@@ -214,35 +464,24 @@
     left: 12px;
     right: 12px;
     display: flex;
-    gap: 8px;
-  }
-  /* Bottom Action Bar */
-  .bottom-bar {
-    display: flex;
     gap: 10px;
   }
-  .btn-primary {
+  .cam-btn {
     flex: 1;
-    height: 50px;
+    height: 46px;
     border-radius: 14px;
-    border: none;
-    background: rgb(var(--player-rgb));
-    color: #ffffff;
-    font-size: 15px;
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(15,23,42,0.78);
+    color: #FFFFFF;
+    font-size: 13.5px;
     font-weight: 800;
     cursor: pointer;
   }
-  .btn-secondary {
-    flex: 1;
-    height: 50px;
-    border-radius: 14px;
-    border: 1px solid var(--border);
-    background: var(--card);
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 700;
-    cursor: pointer;
+  .cam-btn.primary {
+    background: rgb(var(--player-r), var(--player-g), var(--player-b));
+    border-color: transparent;
   }
+
   /* Game-Driven Hand vs Camera Scoring Selection Modal */
   .modal-backdrop {
     position: fixed;
@@ -255,9 +494,7 @@
     padding: 20px;
     z-index: 50;
   }
-  .modal-backdrop.open {
-    display: flex;
-  }
+  .modal-backdrop.open { display: flex; }
   .modal-card {
     width: 100%;
     max-width: 360px;
@@ -270,93 +507,115 @@
     gap: 12px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
   }
-  .modal-title {
-    font-size: 18px;
-    font-weight: 800;
-    text-align: center;
-  }
-  .modal-sub {
-    font-size: 13px;
-    color: var(--muted);
-    text-align: center;
-    margin-bottom: 4px;
-  }
+  .modal-title { font-size: 18px; font-weight: 800; text-align: center; }
+  .modal-sub { font-size: 12.5px; color: var(--muted); text-align: center; margin-bottom: 4px; }
   .choice-btn {
-    padding: 16px;
+    padding: 15px 16px;
     border-radius: 16px;
-    border: 1.5px solid var(--border);
-    background: var(--card-sub);
+    border: 1.5px solid var(--border-strong);
+    background: var(--card-subtle);
     color: var(--text);
     text-align: left;
     cursor: pointer;
   }
-  .choice-btn:active {
-    transform: scale(0.98);
-    border-color: rgb(var(--player-rgb));
-  }
-  .choice-title {
-    font-size: 16px;
-    font-weight: 800;
-    margin-bottom: 3px;
-  }
-  .choice-desc {
-    font-size: 12px;
-    color: var(--muted);
-  }
+  .choice-btn:active { transform: scale(0.98); border-color: var(--ps-blue); }
+  .choice-title { font-size: 15.5px; font-weight: 800; margin-bottom: 3px; }
+  .choice-desc { font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
-<div class="app">
-  <div class="top-pill" id="topPill">
-    <img class="avatar" id="avatarImg" alt="" style="display:none;" />
-    <div class="pill-info">
-      <div class="pill-name" id="playerName">Phone WebApp</div>
-      <div class="pill-status" id="statusText">Connecting to PC...</div>
+<div class="shell">
+  <!-- Top Bar -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-title">Legacy PSCam</div>
+      <div class="brand-sub">Phone WebApp</div>
     </div>
-    <div class="mode-badge" id="modeBadge">Hand</div>
+    <div class="conn-pill warn" id="connPill">Connecting...</div>
   </div>
 
-  <div class="top-actions" id="topActions">
-    <button class="rect-btn hidden" id="btnFilters" data-nav="FILTERS">Filters</button>
-    <button class="rect-btn hidden" id="btnSweat" data-nav="SWEAT">Sweat</button>
-    <button class="rect-btn hidden" id="btnGroup" data-nav="GROUP">Group</button>
-    <button class="rect-btn" id="btnPause" data-nav="PAUSE">Pause</button>
+  <!-- Explicit Enable Tracking Banner (iOS / Android motion permission) -->
+  <div class="sensor-banner visible" id="sensorBanner">
+    <span>Tap to activate motion tracking</span>
+    <span class="sensor-banner-cta">Enable Tracking</span>
   </div>
 
+  <!-- Player-Colored Pill -->
+  <div class="ready-pill" id="readyPill">
+    <div class="ready-left">
+      <img class="player-avatar" id="avatarImg" alt="" />
+      <span class="player-dot" id="playerDot"></span>
+      <span class="player-badge" id="playerBadge">P1</span>
+      <span class="ready-title" id="playerName">Ready to Dance</span>
+    </div>
+    <span class="ready-hz" id="hzLabel">0 Hz</span>
+  </div>
+
+  <!-- Pause Music Button (ONLY visible during Dance Lock, positioned between Player Pill & Locked Pad) -->
+  <div class="dance-pause-row" id="dancePauseRow">
+    <button class="dance-pause-btn" id="btnDancePause" type="button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1.5"/><rect x="14" y="4" width="4" height="16" rx="1.5"/></svg>
+      Pause Music
+    </button>
+  </div>
+
+  <!-- Dotted Swipe Touchpad (locks with Padlock overlay during songs) -->
   <div class="touchpad" id="touchpad">
-    <div class="touch-hint" id="touchHint">Swipe to navigate • Tap to select</div>
+    <div class="pad-chev up" id="chevUp"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></div>
+    <div class="pad-chev down" id="chevDown"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+    <div class="pad-chev left" id="chevLeft"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></div>
+    <div class="pad-chev right" id="chevRight"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div>
+
+    <div class="pad-hint" id="padHint">Swipe to navigate, tap to select</div>
+
+    <div class="pad-lock-state" id="padLockState">
+      <div class="pad-lock-icon">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="11" width="14" height="10" rx="2"/>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+        </svg>
+      </div>
+      <div class="pad-lock-title">Touchpad Locked</div>
+      <div class="pad-lock-sub">Hold your phone firmly in your right hand to dance</div>
+    </div>
   </div>
 
-  <div class="dance-lock" id="danceLock">
-    <div class="dance-title">Ready to Dance!</div>
-    <div class="dance-sub">Hold your phone firmly in your right hand.</div>
-    <button class="btn-secondary" id="btnLockPause" style="max-width:220px; width:100%;">Pause Song</button>
-  </div>
-
+  <!-- Camera Tracking Preview (shown when Camera Tracking is chosen via Legacy Lab) -->
   <div class="camera-view" id="cameraView">
     <video id="camVideo" autoplay playsinline muted></video>
     <div class="camera-hud">
-      <button class="btn-secondary" id="btnCamBackHand">Switch to Hand</button>
-      <button class="btn-primary" id="btnCamCalibDone">Ready</button>
+      <button class="cam-btn" id="btnCamBackHand" type="button">Hand Tracking</button>
+      <button class="cam-btn primary" id="btnCamCalibDone" type="button">Ready</button>
     </div>
   </div>
 
-  <div class="bottom-bar" id="bottomBar">
-    <button class="btn-secondary" id="btnBack" data-nav="BACK">Back</button>
-    <button class="btn-primary" id="btnSelect" data-nav="SELECT">Select</button>
+  <!-- 4 Bottom Icon Buttons: 1-Sweat Mode, 2-Friends Tab, 3-Emoji Tab, 4-Back -->
+  <div class="bottom-dock" id="bottomDock">
+    <button class="dock-btn" id="btnSweat" data-nav="SWEAT" aria-label="Sweat Mode" type="button">
+      <svg viewBox="0 0 24 24"><path d="M12,24h-.057c-5.482,0-9.943-4.486-9.943-10,0-1.929,.666-4.07,1.874-6.031,.471-.765,1.373-1.126,2.241-.896,.869,.229,1.474,.987,1.505,1.885,.096,2.74,.753,6.014,3.338,6.043,1.081,.009,1.937-.747,2.027-1.727,.094-1.026-.277-1.83-.746-2.847-.552-1.2-1.24-2.692-1.24-4.901,0-1.707,.345-3.412,.687-4.345C11.941,.488,12.542,.033,13.256-.008c.739-.04,1.414,.367,1.753,1.042,.802,1.595,1.938,3.069,3.036,4.495,1.972,2.562,4.011,5.211,3.956,8.487,0,5.464-4.483,9.95-9.994,9.983h-.006Z"/></svg>
+    </button>
+    <button class="dock-btn" id="btnFriends" data-nav="GROUP" aria-label="Friends" type="button">
+      <svg viewBox="0 0 24 24"><path d="m7.5 13a4.5 4.5 0 1 1 4.5-4.5 4.505 4.505 0 0 1 -4.5 4.5zm0-7a2.5 2.5 0 1 0 2.5 2.5 2.5 2.5 0 0 0 -2.5-2.5zm7.5 17v-.5a7.5 7.5 0 0 0 -15 0v.5a1 1 0 0 0 2 0v-.5a5.5 5.5 0 0 1 11 0v.5a1 1 0 0 0 2 0zm9-5a7 7 0 0 0 -11.667-5.217 1 1 0 1 0 1.334 1.49 5 5 0 0 1 8.333 3.727 1 1 0 0 0 2 0zm-6.5-9a4.5 4.5 0 1 1 4.5-4.5 4.505 4.505 0 0 1 -4.5 4.5zm0-7a2.5 2.5 0 1 0 2.5 2.5 2.5 2.5 0 0 0 -2.5-2.5z"/></svg>
+    </button>
+    <button class="dock-btn" id="btnEmoji" data-nav="STICKERS" aria-label="Emoji" type="button">
+      <svg viewBox="0 0 24 24"><path d="M16.022,14.161c-.246-.159-.641-.402-1.352-.142-1.19,.435-1.908,.596-2.655,.646-.779-.049-1.632-.254-2.686-.646-.459-.17-.951-.118-1.353,.143-.378,.245-.61,.635-.638,1.07-.048,.738,.3,1.141,.512,1.316,1.301,1.073,2.734,1.645,4.15,1.654,1.412-.009,2.846-.582,4.146-1.654,.212-.175,.56-.578,.512-1.316-.027-.436-.26-.826-.638-1.071Z"/><circle cx="8.62" cy="10.417" r=".989"/><circle cx="15.38" cy="10.417" r=".989"/><path d="M11.994,1C4.929,1.044,1,4.841,1,11.982c0,7.018,3.933,10.977,11.006,11.018,7.162-.042,10.861-3.737,10.994-11.017-.122-7.037-4.026-10.938-11.006-10.983Zm.012,20c-6.026-.035-8.888-2.895-9.006-9,.113-6.019,3.059-8.963,8.994-9,5.873,.038,8.903,3.072,9.006,8.981-.112,6.117-2.974,8.983-8.994,9.019Z"/></svg>
+    </button>
+    <button class="dock-btn" id="btnBack" data-nav="BACK" aria-label="Back" type="button">
+      <svg viewBox="0 0 24 24"><path d="M17.921,1.505a1.5,1.5,0,0,1-.44,1.06L9.809,10.237a2.5,2.5,0,0,0,0,3.536l7.662,7.662a1.5,1.5,0,0,1-2.121,2.121L7.688,15.9a5.506,5.506,0,0,1,0-7.779L15.36.444a1.5,1.5,0,0,1,2.561,1.061Z"/></svg>
+    </button>
   </div>
 </div>
 
-<!-- Game-Driven Scoring Mode Selection Modal (JD_CameraScoringSelection_ConsoleCommandData) -->
+<!-- Game-Driven Hand vs Camera Scoring Selection Modal -->
 <div class="modal-backdrop" id="modeModal">
   <div class="modal-card">
     <div class="modal-title">Choose Scoring Mode</div>
-    <div class="modal-sub">Legacy Lab supports Camera or Hand tracking for this song.</div>
-    <button class="choice-btn" id="btnChooseHand">
+    <div class="modal-sub">Legacy Lab supports Hand Tracking or Camera Tracking for this song.</div>
+    <button class="choice-btn" id="btnChooseHand" type="button">
       <div class="choice-title">Hand Tracking</div>
       <div class="choice-desc">Hold your phone in your right hand to score with motion sensors.</div>
     </button>
-    <button class="choice-btn" id="btnChooseCamera">
+    <button class="choice-btn" id="btnChooseCamera" type="button">
       <div class="choice-title">Camera Tracking (On-Device)</div>
       <div class="choice-desc">Place your phone facing you for full-body camera tracking.</div>
     </button>
@@ -372,34 +631,40 @@
 
   if (DARK_INIT) document.body.classList.add("dark");
 
+  const connPill = document.getElementById("connPill");
+  const sensorBanner = document.getElementById("sensorBanner");
+  const avatarImg = document.getElementById("avatarImg");
+  const playerDot = document.getElementById("playerDot");
+  const playerBadge = document.getElementById("playerBadge");
   const playerNameEl = document.getElementById("playerName");
-  const statusEl = document.getElementById("statusText");
-  const avatarEl = document.getElementById("avatarImg");
-  const modeBadgeEl = document.getElementById("modeBadge");
+  const hzLabel = document.getElementById("hzLabel");
   const touchpadEl = document.getElementById("touchpad");
-  const touchHintEl = document.getElementById("touchHint");
-  const danceLockEl = document.getElementById("danceLock");
+  const padHintEl = document.getElementById("padHint");
   const cameraViewEl = document.getElementById("cameraView");
   const camVideoEl = document.getElementById("camVideo");
-  const bottomBarEl = document.getElementById("bottomBar");
-  const topActionsEl = document.getElementById("topActions");
+  const bottomDockEl = document.getElementById("bottomDock");
   const modeModalEl = document.getElementById("modeModal");
 
-  const btnFilters = document.getElementById("btnFilters");
   const btnSweat = document.getElementById("btnSweat");
-  const btnGroup = document.getElementById("btnGroup");
+  const btnFriends = document.getElementById("btnFriends");
+  const btnEmoji = document.getElementById("btnEmoji");
   const btnBack = document.getElementById("btnBack");
+  const chevMap = {
+    UP: document.getElementById("chevUp"),
+    DOWN: document.getElementById("chevDown"),
+    LEFT: document.getElementById("chevLeft"),
+    RIGHT: document.getElementById("chevRight"),
+  };
 
   let ws = null;
   let reconnectTimer = null;
   let sensorsUnlocked = false;
-  let danceLocked = false;
   let cameraActive = false;
   let camStream = null;
-  let wakeLock = null;
   let goldAudio = null;
+  let hzCount = 0;
+  let hzLastT = performance.now();
 
-  // Persistent client ID so phone reclaims same Legacy Lab slot on screen lock
   let cid = localStorage.getItem("lpscam_webapp_cid");
   if (!cid) {
     cid = "wa-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -413,7 +678,9 @@
 
   function setPlayerRgb(rgb) {
     if (Array.isArray(rgb) && rgb.length >= 3) {
-      document.documentElement.style.setProperty("--player-rgb", `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`);
+      document.documentElement.style.setProperty("--player-r", String(rgb[0]));
+      document.documentElement.style.setProperty("--player-g", String(rgb[1]));
+      document.documentElement.style.setProperty("--player-b", String(rgb[2]));
     }
   }
 
@@ -423,32 +690,50 @@
     }
   }
 
-  // Wake Lock to keep screen awake during dance sessions
   async function requestWakeLock() {
     try {
-      if ("wakeLock" in navigator) {
-        wakeLock = await navigator.wakeLock.request("screen");
-      }
+      if ("wakeLock" in navigator) await navigator.wakeLock.request("screen");
     } catch (_) {}
   }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") requestWakeLock();
   });
 
-  // Gold Move SFX audio (for iOS where vibrate is blocked)
   function initGoldAudio() {
     if (goldAudio || !GOLD_B64) return;
     try {
       const bin = atob(GOLD_B64);
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      const blob = new Blob([arr], { type: "audio/mpeg" });
-      goldAudio = new Audio(URL.createObjectURL(blob));
+      goldAudio = new Audio(URL.createObjectURL(new Blob([arr], { type: "audio/mpeg" })));
       goldAudio.preload = "auto";
     } catch (_) {}
   }
 
-  function unlockSensorsAndAudio() {
+  function startMotionListener() {
+    if (sensorsUnlocked) return;
+    sensorsUnlocked = true;
+    sensorBanner.classList.remove("visible");
+    window.addEventListener("devicemotion", (e) => {
+      const a = e.accelerationIncludingGravity || e.acceleration;
+      if (!a) return;
+      const g = 9.80665;
+      const ax = (a.x || 0) / g;
+      const ay = (a.y || 0) / g;
+      const az = (a.z || 0) / g;
+      wsSend({ t: "imu", ax: +ax.toFixed(4), ay: +ay.toFixed(4), az: +az.toFixed(4) });
+      hzCount++;
+      const now = performance.now();
+      if (now - hzLastT >= 500) {
+        const hz = Math.round((hzCount * 1000) / (now - hzLastT));
+        hzLabel.textContent = hz + " Hz";
+        hzCount = 0;
+        hzLastT = now;
+      }
+    }, { passive: true });
+  }
+
+  function enableTracking() {
     requestWakeLock();
     initGoldAudio();
     if (goldAudio) {
@@ -465,37 +750,23 @@
     }
   }
 
-  function startMotionListener() {
-    if (sensorsUnlocked) return;
-    sensorsUnlocked = true;
-    window.addEventListener("devicemotion", (e) => {
-      const a = e.accelerationIncludingGravity || e.acceleration;
-      if (!a) return;
-      const g = 9.80665;
-      const ax = (a.x || 0) / g;
-      const ay = (a.y || 0) / g;
-      const az = (a.z || 0) / g;
-      wsSend({ t: "imu", ax: +ax.toFixed(4), ay: +ay.toFixed(4), az: +az.toFixed(4) });
-    }, { passive: true });
+  // Auto-start motion on Android (no explicit iOS permission prompt needed)
+  if (!(typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function")) {
+    startMotionListener();
   }
+  sensorBanner.addEventListener("click", enableTracking);
 
   function setDanceLock(active) {
-    danceLocked = !!active;
     if (cameraActive) return;
-    danceLockEl.classList.toggle("active", danceLocked);
-    touchpadEl.style.display = danceLocked ? "none" : "flex";
-    bottomBarEl.style.display = danceLocked ? "none" : "flex";
-    topActionsEl.style.display = danceLocked ? "none" : "flex";
+    document.body.classList.toggle("dance-locked", !!active);
   }
 
   async function enterCameraView() {
     cameraActive = true;
-    modeBadgeEl.textContent = "Camera";
     modeModalEl.classList.remove("open");
+    document.body.classList.remove("dance-locked");
     touchpadEl.style.display = "none";
-    danceLockEl.classList.remove("active");
-    bottomBarEl.style.display = "none";
-    topActionsEl.style.display = "none";
+    bottomDockEl.style.display = "none";
     cameraViewEl.classList.add("active");
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
@@ -504,29 +775,39 @@
       });
       camVideoEl.srcObject = camStream;
       wsSend({ t: "cam_calib", stage: "started" });
-    } catch (err) {
-      statusEl.textContent = "Camera permission denied";
+    } catch (_) {
+      connPill.textContent = "Camera Blocked";
+      connPill.className = "conn-pill err";
     }
   }
 
   function exitCameraView() {
     cameraActive = false;
-    modeBadgeEl.textContent = "Hand";
     cameraViewEl.classList.remove("active");
+    touchpadEl.style.display = "";
+    bottomDockEl.style.display = "";
     if (camStream) {
       camStream.getTracks().forEach((tr) => tr.stop());
       camStream = null;
       camVideoEl.srcObject = null;
     }
-    setDanceLock(danceLocked);
   }
 
-  function applyLegacyLabSnapshot(snap) {
+  function applyContext(ctx) {
+    btnSweat.classList.toggle("dimmed", !ctx.sweat);
+    btnFriends.classList.toggle("dimmed", !ctx.group);
+    btnEmoji.classList.toggle("dimmed", !ctx.stickers);
+    btnBack.classList.toggle("dimmed", !ctx.back);
+  }
+
+  function applySnapshot(snap) {
     if (!snap) return;
     if (snap.handshake_done) {
-      statusEl.textContent = `Connected • ${snap.console_name || "Legacy Lab"}`;
+      connPill.textContent = snap.console_name || "Connected";
+      connPill.className = "conn-pill ok";
     } else {
-      statusEl.textContent = "Waiting for Legacy Lab...";
+      connPill.textContent = "Waiting Game";
+      connPill.className = "conn-pill warn";
     }
     if (snap.profile && snap.profile.name) {
       playerNameEl.textContent = snap.profile.name;
@@ -534,29 +815,22 @@
     }
     if (snap.context) applyContext(snap.context);
     setDanceLock(!!snap.accel_enabled);
-    if (snap.camera_selection_open) {
-      modeModalEl.classList.add("open");
-    }
+    if (snap.camera_selection_open) modeModalEl.classList.add("open");
   }
 
-  function applyContext(ctx) {
-    btnFilters.classList.toggle("hidden", !ctx.songsoptions);
-    btnSweat.classList.toggle("hidden", !ctx.sweat);
-    btnGroup.classList.toggle("hidden", !ctx.group);
-    btnBack.style.opacity = ctx.back ? "1" : "0.55";
-  }
-
-  function handleServerMessage(msg) {
+  function handleMsg(msg) {
     const t = msg.t;
     if (t === "theme") {
       document.body.classList.toggle("dark", !!msg.dark);
     } else if (t === "welcome") {
       document.body.classList.toggle("dark", !!msg.dark);
-      applyLegacyLabSnapshot(msg.ll);
+      if (typeof msg.slot === "number") playerBadge.textContent = "P" + (msg.slot + 1);
+      applySnapshot(msg.ll);
     } else if (t === "ll_connected") {
-      applyLegacyLabSnapshot(msg.snapshot);
+      applySnapshot(msg.snapshot);
     } else if (t === "ll_disconnected") {
-      statusEl.textContent = "Waiting for Legacy Lab...";
+      connPill.textContent = "Waiting Game";
+      connPill.className = "conn-pill warn";
       setDanceLock(false);
       modeModalEl.classList.remove("open");
       if (cameraActive) exitCameraView();
@@ -565,8 +839,9 @@
       if (p.name) playerNameEl.textContent = p.name;
       if (p.rgb) setPlayerRgb(p.rgb);
       if (p.image_url) {
-        avatarEl.src = p.image_url;
-        avatarEl.style.display = "block";
+        avatarImg.src = p.image_url;
+        avatarImg.style.display = "block";
+        playerDot.style.display = "none";
       }
     } else if (t === "ll_context") {
       applyContext(msg.context || {});
@@ -594,28 +869,34 @@
 
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws?t=${encodeURIComponent(TOKEN)}&cid=${encodeURIComponent(cid)}`;
-    ws = new WebSocket(url);
+    ws = new WebSocket(`${proto}//${location.host}/ws?t=${encodeURIComponent(TOKEN)}&cid=${encodeURIComponent(cid)}`);
     ws.onopen = () => {
-      statusEl.textContent = "Connected to PC • Linking Legacy Lab...";
+      connPill.textContent = "Linking...";
+      connPill.className = "conn-pill warn";
       wsSend({ t: "hello", device: deviceLabel, platform });
     };
     ws.onmessage = (ev) => {
-      try {
-        handleServerMessage(JSON.parse(ev.data));
-      } catch (_) {}
+      try { handleMsg(JSON.parse(ev.data)); } catch (_) {}
     };
     ws.onclose = () => {
-      statusEl.textContent = "Reconnecting...";
+      connPill.textContent = "Reconnecting";
+      connPill.className = "conn-pill err";
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connectWS, 300);
     };
   }
 
-  // Touchpad swipe + tap navigation
-  let startX = 0, startY = 0, lastStepX = 0, lastStepY = 0, swiped = false;
+  // Swipe Trackpad + Edge Hold Repeat
+  let startX = 0, startY = 0, lastX = 0, lastY = 0, swiped = false;
   let edgeTimer = null, edgeDir = null;
-  const FIRST_PX = 16, STEP_PX = 34;
+  const FIRST_PX = 14, STEP_PX = 30;
+
+  function flashChev(dir) {
+    const el = chevMap[dir];
+    if (!el) return;
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 160);
+  }
 
   function spawnRipple(x, y) {
     const rect = touchpadEl.getBoundingClientRect();
@@ -627,35 +908,35 @@
     setTimeout(() => r.remove(), 380);
   }
 
-  function clearEdgeRepeat() {
+  function clearEdge() {
     if (edgeTimer) { clearInterval(edgeTimer); edgeTimer = null; }
     edgeDir = null;
   }
 
   touchpadEl.addEventListener("pointerdown", (e) => {
-    unlockSensorsAndAudio();
-    touchHintEl.classList.add("faded");
-    startX = lastStepX = e.clientX;
-    startY = lastStepY = e.clientY;
+    padHintEl.classList.add("dismissed");
+    touchpadEl.classList.add("active");
+    startX = lastX = e.clientX;
+    startY = lastY = e.clientY;
     swiped = false;
-    clearEdgeRepeat();
+    clearEdge();
     wsSend({ t: "nav", a: "TOUCH_ON" });
   });
 
   touchpadEl.addEventListener("pointermove", (e) => {
     if (!e.buttons && e.pointerType === "mouse") return;
-    const dx = e.clientX - lastStepX;
-    const dy = e.clientY - lastStepY;
-    const thresh = swiped ? STEP_PX : FIRST_PX;
-    if (Math.abs(dx) >= thresh || Math.abs(dy) >= thresh) {
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    const thr = swiped ? STEP_PX : FIRST_PX;
+    if (Math.abs(dx) >= thr || Math.abs(dy) >= thr) {
       const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "RIGHT" : "LEFT") : (dy > 0 ? "DOWN" : "UP");
       wsSend({ t: "nav", a: dir });
+      flashChev(dir);
       swiped = true;
-      lastStepX = e.clientX;
-      lastStepY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
       edgeDir = dir;
     }
-    // Edge hold repeat
     const rect = touchpadEl.getBoundingClientRect();
     const nearEdge = (
       e.clientX < rect.left + 26 || e.clientX > rect.right - 26 ||
@@ -663,15 +944,16 @@
     );
     if (nearEdge && edgeDir && !edgeTimer) {
       edgeTimer = setInterval(() => {
-        if (edgeDir) wsSend({ t: "nav", a: edgeDir });
-      }, 145);
+        if (edgeDir) { wsSend({ t: "nav", a: edgeDir }); flashChev(edgeDir); }
+      }, 135);
     } else if (!nearEdge && edgeTimer) {
-      clearEdgeRepeat();
+      clearEdge();
     }
   });
 
   touchpadEl.addEventListener("pointerup", (e) => {
-    clearEdgeRepeat();
+    clearEdge();
+    touchpadEl.classList.remove("active");
     wsSend({ t: "nav", a: "TOUCH_OFF" });
     if (!swiped && Math.hypot(e.clientX - startX, e.clientY - startY) < 14) {
       spawnRipple(e.clientX, e.clientY);
@@ -679,31 +961,27 @@
     }
   });
   touchpadEl.addEventListener("pointercancel", () => {
-    clearEdgeRepeat();
+    clearEdge();
+    touchpadEl.classList.remove("active");
     wsSend({ t: "nav", a: "TOUCH_OFF" });
   });
 
-  // Buttons
   document.querySelectorAll("[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      unlockSensorsAndAudio();
       wsSend({ t: "nav", a: btn.getAttribute("data-nav") });
     });
   });
 
-  document.getElementById("btnLockPause").addEventListener("click", () => {
-    unlockSensorsAndAudio();
+  document.getElementById("btnDancePause").addEventListener("click", () => {
     wsSend({ t: "nav", a: "PAUSE" });
   });
 
   document.getElementById("btnChooseHand").addEventListener("click", () => {
-    unlockSensorsAndAudio();
     modeModalEl.classList.remove("open");
     wsSend({ t: "scoring_mode", camera: false });
   });
 
   document.getElementById("btnChooseCamera").addEventListener("click", () => {
-    unlockSensorsAndAudio();
     modeModalEl.classList.remove("open");
     wsSend({ t: "scoring_mode", camera: true });
     enterCameraView();
@@ -718,9 +996,7 @@
     wsSend({ t: "cam_calib", stage: "done" });
   });
 
-  // Keepalive ping
   setInterval(() => wsSend({ t: "ping" }), 4000);
-
   connectWS();
 })();
 </script>

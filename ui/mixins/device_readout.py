@@ -19,7 +19,86 @@ class UIDeviceReadoutMixin:
     def _update_phone_cam_status(self):
         st = self.controller.devices.get_phone_cam_status()
         is_conn = st.get("is_connected", False)
+        is_unified = bool(st.get("unified_webapp", False))
         prev_conn = getattr(self, "_last_phone_cam_conn", None)
+
+        # Unified Phone WebApp: keep QR Code visible, hide instructions on connect, and show 6 player slots beside QR
+        if is_unified:
+            if hasattr(self, "lbl_qr_caption"):
+                self._set_text_if_changed(self.lbl_qr_caption, "Read the QR code with your phone")
+            if hasattr(self, "phone_qr_instr_widget"):
+                if self.phone_qr_instr_widget.isHidden() == (not is_conn):
+                    self.phone_qr_instr_widget.setVisible(not is_conn)
+            if hasattr(self, "webapp_slots_widget"):
+                if self.webapp_slots_widget.isHidden() == is_conn:
+                    self.webapp_slots_widget.setVisible(is_conn)
+            if is_conn and hasattr(self, "webapp_slot_boxes"):
+                slots = st.get("slots") or []
+                for idx in range(min(6, len(self.webapp_slot_boxes))):
+                    sst = slots[idx] if idx < len(slots) else {}
+                    connected = bool(sst.get("connected", False))
+                    reserved = bool(sst.get("reserved", False))
+                    box = self.webapp_slot_boxes[idx]
+                    dot = self.webapp_slot_dots[idx]
+                    lbl_t = self.webapp_slot_titles[idx]
+                    lbl_s = self.webapp_slot_subs[idx]
+                    if connected or reserved:
+                        rgb = sst.get("rgb") or [0, 112, 209]
+                        r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+                        name = sst.get("profile_name") or sst.get("device_name") or "Phone"
+                        mode_s = "Camera" if sst.get("scoring_mode") == "camera" else "Hand"
+                        hz = float(sst.get("hz", 0.0) or 0.0)
+                        hz_s = f" • {hz:.0f} Hz" if hz > 1.0 else ""
+                        sub_txt = (f"{mode_s}{hz_s}" if connected else "Reconnecting...")
+                        self._set_text_if_changed(lbl_t, f"P{idx + 1} • {name}")
+                        self._set_text_if_changed(lbl_s, sub_txt)
+                        bdr = f"rgb({r},{g},{b})" if connected else PALETTE["status_warn"]
+                        sub_col = PALETTE["status_ok"] if connected else PALETTE["status_warn"]
+                        self._set_style_if_changed(
+                            box,
+                            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['bg_card_subtle']}; "
+                            f"border: 1.5px solid {bdr}; border-radius: 12px; }}",
+                        )
+                        self._set_style_if_changed(dot, f"background-color: {bdr}; border: none; border-radius: 5px;")
+                        self._set_style_if_changed(
+                            lbl_t,
+                            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; "
+                            f"color: {PALETTE['text_main']}; background: transparent; border: none;",
+                        )
+                        self._set_style_if_changed(
+                            lbl_s,
+                            f"font-family: '{self.font_body}'; font-size: 10px; font-weight: 600; "
+                            f"color: {sub_col}; background: transparent; border: none;",
+                        )
+                    else:
+                        self._set_text_if_changed(lbl_t, f"P{idx + 1}")
+                        self._set_text_if_changed(lbl_s, "Empty slot")
+                        self._set_style_if_changed(
+                            box,
+                            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['input_bg']}; "
+                            f"border: 1px dashed {PALETTE['border_subtle']}; border-radius: 12px; }}",
+                        )
+                        self._set_style_if_changed(
+                            dot,
+                            f"background-color: {PALETTE['border_subtle']}; border: none; border-radius: 5px;",
+                        )
+                        self._set_style_if_changed(
+                            lbl_t,
+                            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; "
+                            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
+                        )
+                        self._set_style_if_changed(
+                            lbl_s,
+                            f"font-family: '{self.font_body}'; font-size: 10px; "
+                            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
+                        )
+        else:
+            if hasattr(self, "lbl_qr_caption"):
+                self._set_text_if_changed(self.lbl_qr_caption, "Scan with your phone")
+            if hasattr(self, "phone_qr_instr_widget") and self.phone_qr_instr_widget.isHidden():
+                self.phone_qr_instr_widget.setVisible(True)
+            if hasattr(self, "webapp_slots_widget") and not self.webapp_slots_widget.isHidden():
+                self.webapp_slots_widget.setVisible(False)
 
         if is_conn:
             info_txt = st.get("info_text")
