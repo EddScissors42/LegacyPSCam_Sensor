@@ -244,7 +244,6 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                     and 0x8252D95F in inputs_sent
                     and 0x7DC950B2 in inputs_sent
                     and 0x3D7BA1DF in inputs_sent
-                    and 0xAA77D766 in inputs_sent
                     and 0x93ACE78C in inputs_sent
                     and "JD_PhoneScoringData" in classes
                     and "JD_ScoringModeChange_PhoneCommandData" in classes
@@ -263,8 +262,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertIn(0xF7B9CB96, inputs_sent)  # SWEAT
             self.assertIn(0x8252D95F, inputs_sent)  # GROUP / Friends
             self.assertIn(0x7DC950B2, inputs_sent)  # STICKERS / Emoji
-            self.assertIn(0x3D7BA1DF, inputs_sent)  # FILTERS / Songs Options
-            self.assertIn(0xAA77D766, inputs_sent)  # QUICKSWITCH / Dancer Card
+            self.assertIn(0x3D7BA1DF, inputs_sent)  # FILTERS / QUICKSWITCH (MENU_REWARD_FULLSCREEN)
             self.assertIn(0x93ACE78C, inputs_sent)  # BACK
             self.assertIn("JD_PhoneScoringData", classes)
             scoring_msgs = [

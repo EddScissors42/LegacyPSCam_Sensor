@@ -192,7 +192,17 @@
     box-shadow:
       0 0 0 3px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
       var(--shadow-card);
-    transition: border-color 0.18s ease, box-shadow 0.14s ease;
+    cursor: pointer;
+    transition: transform 0.08s ease, border-color 0.18s ease, box-shadow 0.14s ease;
+  }
+  .ready-pill:active {
+    transform: scale(0.985);
+  }
+  body.dance-locked .ready-pill {
+    cursor: default;
+  }
+  body.dance-locked .ready-pill:active {
+    transform: none;
   }
   .filter-pill-btn {
     display: none;
@@ -678,6 +688,7 @@
 
   const connPill = document.getElementById("connPill");
   const sensorBanner = document.getElementById("sensorBanner");
+  const readyPill = document.getElementById("readyPill");
   const avatarImg = document.getElementById("avatarImg");
   const playerDot = document.getElementById("playerDot");
   const playerBadge = document.getElementById("playerBadge");
@@ -1036,6 +1047,14 @@
       wsSend({ t: "nav", a: btn.getAttribute("data-nav") });
     });
   });
+
+  if (readyPill) {
+    readyPill.addEventListener("click", () => {
+      if (!document.body.classList.contains("dance-locked")) {
+        wsSend({ t: "nav", a: "QUICKSWITCH" });
+      }
+    });
+  }
 
   document.getElementById("btnDancePause").addEventListener("click", () => {
     wsSend({ t: "nav", a: "PAUSE" });
