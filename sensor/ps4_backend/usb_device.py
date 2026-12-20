@@ -31,6 +31,7 @@ from .constants import (
     DEFAULT_ISP_GEOMETRY,
     find_isp_geometry,
 )
+from .diag import ps4_log
 from .winusb_bindings import (
     GENERIC_READ,
     GENERIC_WRITE,
@@ -146,11 +147,11 @@ class PS4UsbDevice:
                     wait_reenumerate_s=6.5,
                 )
                 if not ok_fw:
-                    print(f"[PS4-USB] Firmware bring-up failed: {msg_fw}")
+                    ps4_log("ERROR", f"[PS4-USB] Firmware bring-up failed: {msg_fw}", key="open_fail")
                     return False
                 stream_devs = find_ps4_device_paths((PID_STREAM_FINAL, PID_STREAM_LEGACY))
                 if not stream_devs:
-                    print("[PS4-USB] Streaming interface not found after firmware upload.")
+                    ps4_log("ERROR", "[PS4-USB] Streaming interface not found after firmware upload.", key="open_fail")
                     return False
 
             self.active_pid, self.device_path = stream_devs[0]
@@ -167,7 +168,7 @@ class PS4UsbDevice:
             )
             if not h_file or h_file == INVALID_HANDLE_VALUE:
                 err = self.api.get_last_error()
-                print(f"[PS4-USB] CreateFileW failed on {self.device_path} (err={err})")
+                ps4_log("ERROR", f"[PS4-USB] CreateFileW failed on {self.device_path} (err={err})", key="open_fail")
                 self.device_path = None
                 return False
 
@@ -175,7 +176,7 @@ class PS4UsbDevice:
             h_vc = wintypes.HANDLE()
             if not self.api.winusb.WinUsb_Initialize(h_file, ctypes.byref(h_vc)):
                 err = self.api.get_last_error()
-                print(f"[PS4-USB] WinUsb_Initialize failed (err={err})")
+                ps4_log("ERROR", f"[PS4-USB] WinUsb_Initialize failed (err={err})", key="open_fail")
                 self.api.kernel32.CloseHandle(h_file)
                 return False
 
@@ -183,7 +184,7 @@ class PS4UsbDevice:
             h_vs = wintypes.HANDLE()
             if not self.api.winusb.WinUsb_GetAssociatedInterface(h_vc, 0, ctypes.byref(h_vs)):
                 err = self.api.get_last_error()
-                print(f"[PS4-USB] WinUsb_GetAssociatedInterface(0) failed (err={err})")
+                ps4_log("ERROR", f"[PS4-USB] WinUsb_GetAssociatedInterface(0) failed (err={err})", key="open_fail")
                 self.api.winusb.WinUsb_Free(h_vc)
                 self.api.kernel32.CloseHandle(h_file)
                 return False
@@ -207,7 +208,7 @@ class PS4UsbDevice:
             # 6. Select Streaming Alternate Setting 1 on Interface 1
             if not self.api.winusb.WinUsb_SetCurrentAlternateSetting(self.h_vs, 1):
                 err = self.api.get_last_error()
-                print(f"[PS4-USB] WinUsb_SetCurrentAlternateSetting(1) failed (err={err})")
+                ps4_log("ERROR", f"[PS4-USB] WinUsb_SetCurrentAlternateSetting(1) failed (err={err})", key="open_fail")
                 self.close()
                 return False
 
@@ -222,12 +223,13 @@ class PS4UsbDevice:
             self.geometry = geom
 
             if not self._bring_up_isp(self.geometry):
-                print("[PS4-USB] ISP UVC Probe/Commit failed.")
+                ps4_log("ERROR", "[PS4-USB] ISP UVC Probe/Commit failed.", key="open_fail")
                 self.close()
                 return False
 
             self._is_open = True
-            print(
+            ps4_log(
+                "INFO",
                 f"[PS4-USB] Opened PlayStation 4 Camera (PID={self.active_pid:#06x}) | "
                 f"Mode: {self.geometry.eye_w}x{self.geometry.eye_h} @ {self.geometry.fps} FPS | "
                 f"Isoch Bytes/Interval: {self.max_bytes_per_interval}"

@@ -62,7 +62,8 @@ LegacyPSCam_Sensor/
 │   │   ├── winusb_bindings.py  # Bindings ctypes para winusb.dll, cfgmgr32.dll e Overlapped I/O
 │   │   ├── firmware_manager.py # Cache, download HTTPS, validação SHA-1/SHA-256 e upload USB de 512B
 │   │   ├── usb_device.py       # Ciclo de vida USB (Interfaces 0 e 1, Probe/Commit UVC, Auto-Exposure)
-│   │   ├── frame_streamer.py   # Anel isócrono de 8 URBs (EP 0x81), depacketizer e demux de olhos
+│   │   ├── frame_streamer.py   # Anel isócrono de 8 URBs (EP 0x81), depacketizer, demux de olhos e reconexão com espera crescente (0,4–5 s)
+│   │   ├── diag.py             # ps4_log: mensagens do backend no console e no session.log (repetidas limitadas)
 │   │   └── driver_installer.py # Verificação PnP, assinatura local PKI + pnputil /scan-devices, wdi-simple e download sob demanda do Zadig
 │   ├── camera_manager.py       # Descoberta, máquina de estados PS4 Camera e fachada de re-export
 │   ├── camera_win32.py         # Interop Win32 ctypes (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32 e UAC)

@@ -34,6 +34,7 @@ from .constants import (
     PID_STREAM_FINAL,
     PID_STREAM_LEGACY,
 )
+from .diag import ps4_log
 from .winusb_bindings import (
     GENERIC_READ,
     GENERIC_WRITE,
@@ -174,12 +175,12 @@ class PS4FirmwareManager:
                         primary_path.parent.mkdir(parents=True, exist_ok=True)
                         primary_path.write_bytes(data)
                     except Exception as e:
-                        print(f"[PS4-FW] Warning: could not write firmware to cache ({e})")
+                        ps4_log("WARN", f"[PS4-FW] Warning: could not write firmware to cache ({e})")
                     return data
                 else:
-                    print(f"[PS4-FW] Downloaded blob from {url} failed SHA-1/SHA-256 verification; rejected.")
+                    ps4_log("ERROR", f"[PS4-FW] Downloaded blob from {url} failed SHA-1/SHA-256 verification; rejected.")
             except Exception as e:
-                print(f"[PS4-FW] Download attempt from {url} failed: {e}")
+                ps4_log("WARN", f"[PS4-FW] Download attempt from {url} failed: {e}")
 
         return None
 
@@ -192,7 +193,7 @@ class PS4FirmwareManager:
         if fw is not None:
             return fw
         if allow_download:
-            print("[PS4-FW] Local firmware.bin not found; downloading verified OV580 firmware...")
+            ps4_log("INFO", "[PS4-FW] Local firmware.bin not found; downloading verified OV580 firmware...")
             return PS4FirmwareManager.download_firmware()
         return None
 
@@ -241,7 +242,7 @@ class PS4FirmwareManager:
             )
             if not ok or transferred.value != size:
                 err = api.get_last_error()
-                print(f"[PS4-FW] Firmware chunk upload failed at offset {pos} (err={err})")
+                ps4_log("ERROR", f"[PS4-FW] Firmware chunk upload failed at offset {pos} (err={err})")
                 return False
 
             if value + size > 0xFFFF:
@@ -327,7 +328,7 @@ class PS4FirmwareManager:
             return False, f"WinUsb_Initialize failed on bootloader device (Win32 error {err})."
 
         try:
-            print("[PS4-FW] Uploading 68 KB firmware to PlayStation 4 Camera (OV580)...")
+            ps4_log("INFO", "[PS4-FW] Uploading 68 KB firmware to PlayStation 4 Camera (OV580)...")
             uploaded = PS4FirmwareManager.upload_firmware_to_handle(h_winusb, fw_bytes)
         finally:
             api.winusb.WinUsb_Free(h_winusb)
@@ -344,7 +345,7 @@ class PS4FirmwareManager:
             time.sleep(0.1)
             streaming_devs = find_ps4_device_paths((PID_STREAM_FINAL, PID_STREAM_LEGACY))
             if streaming_devs:
-                print("[PS4-FW] PlayStation 4 Camera re-enumerated in streaming mode (05A9:058B).")
+                ps4_log("INFO", "[PS4-FW] PlayStation 4 Camera re-enumerated in streaming mode (05A9:058B).")
                 return True, "PlayStation 4 Camera initialized and ready."
 
         return False, "Firmware uploaded, but streaming device (05A9:058B) did not re-enumerate within timeout."

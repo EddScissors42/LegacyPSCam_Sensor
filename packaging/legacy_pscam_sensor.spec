@@ -141,6 +141,7 @@ a = Analysis(
         'sensor.tls_manager',
         'sensor.ps4_backend',
         'sensor.ps4_backend.constants',
+        'sensor.ps4_backend.diag',
         'sensor.ps4_backend.driver_installer',
         'sensor.ps4_backend.firmware_manager',
         'sensor.ps4_backend.frame_streamer',

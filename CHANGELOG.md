@@ -66,6 +66,8 @@ Figures below come from synthetic motion with a known true position (unseen nois
 
 ### PS4 Camera
 - **Camera locked after a stop (`sensor/ps4_backend/frame_streamer.py`):** stopping a session while the stream thread was still opening the camera (a firmware upload can take ~20 s) left the WinUSB handle open, and the next session could not open the camera until the app restarted. The thread now closes the device when it exits after a stop.
+- **Diagnostics in `session.log`:** firmware, WinUSB and stream errors were printed to a console the installed app does not have; they now also go to `session.log` (repeating ones at most every 5 s).
+- **Reconnect backoff:** a camera that keeps failing to restart (e.g. on a USB 2 port) was retried every 0.4–0.5 s forever; waits now double up to 5 s, reset as soon as frames arrive, and the log says what to try.
 
 ### Game DLLs
 - **No frozen dancer when the app stops (`tools/Legacy20*.dll`, `tools/LegacyMove*.dll`):** if the app crashed, was killed or hung while the game ran, the game kept the last pose as tracked forever, with a frozen silhouette, and a PS Move stayed active with the physical DS4 hidden. The DLLs now watch whether the app still writes: after 1.5 s (body and silhouette) or 2 s (PS Move) without new data they report the player as gone.

@@ -29,6 +29,7 @@ from .constants import (
     IspGeometry,
     DEFAULT_ISP_GEOMETRY,
 )
+from .diag import ps4_log
 from .winusb_bindings import (
     ERROR_IO_PENDING,
     WAIT_OBJECT_0,
@@ -123,6 +124,7 @@ class PS4CameraBackend:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
+        self.reconnect_failures = 0   # consecutive restarts that produced no frame (read by diagnostics)
         self._new_frame_event = threading.Event()
 
         # Dual-sensor synchronized frame latch (triple-buffered raw ring + lazy demux/BGR conversion:
@@ -549,21 +551,48 @@ class PS4CameraBackend:
                     if not self.auto_reconnect:
                         break
                     if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
-                        time.sleep(0.5)
+                        self._note_reconnect_failure("open")
+                        self._sleep_while_running(self._reconnect_delay_s())
                         continue
 
+                seq_before = self._frame_seq
                 self._run_single_session()
 
                 if self.running and self.auto_reconnect:
-                    print("[PS4-STREAM] USB stream interrupted; attempting automatic reconnection...")
+                    if self._frame_seq != seq_before:
+                        self.reconnect_failures = 0   # it streamed: a fresh drop, not a failing setup
+                    else:
+                        self._note_reconnect_failure("stream setup")
+                    ps4_log("WARN", "[PS4-STREAM] USB stream interrupted; attempting automatic reconnection...", key="reconnect")
                     self.usb_dev.close()
-                    time.sleep(0.4)
+                    self._sleep_while_running(self._reconnect_delay_s())
         finally:
             # stop() gives up waiting after 2.5 s (a firmware upload inside open() can take ~20 s) and then
             # leaves the handle to this thread: close it here, or WinUSB keeps the camera locked for the
             # next session. Skip it if a newer start() already owns the device.
             if not self.running and self.thread in (None, threading.current_thread()):
                 self.usb_dev.close()
+
+    RECONNECT_BASE_S = 0.4
+    RECONNECT_MAX_S = 5.0
+
+    def _reconnect_delay_s(self) -> float:
+        """0.4 s after a drop, doubling with each consecutive failed attempt up to 5 s."""
+        return min(self.RECONNECT_MAX_S, self.RECONNECT_BASE_S * (2 ** min(self.reconnect_failures, 8)))
+
+    def _note_reconnect_failure(self, stage: str) -> None:
+        self.reconnect_failures += 1
+        if self.reconnect_failures in (3, 10) or self.reconnect_failures % 50 == 0:
+            ps4_log(
+                "ERROR",
+                f"[PS4-STREAM] Camera keeps failing to restart ({stage}, {self.reconnect_failures} attempts in a row); "
+                f"retrying every {self._reconnect_delay_s():.1f} s. Try another USB 3.0 port or replug the camera.",
+            )
+
+    def _sleep_while_running(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while self.running and time.monotonic() < deadline:
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
     def _run_single_session(self) -> None:
         api = self.api
@@ -586,7 +615,7 @@ class PS4CameraBackend:
             h_vs, ISO_ENDPOINT_IN, iso_buf, total_buf_size, ctypes.byref(h_isoch)
         ):
             err = api.get_last_error()
-            print(f"[PS4-STREAM] WinUsb_RegisterIsochBuffer failed (err={err})")
+            ps4_log("ERROR", f"[PS4-STREAM] WinUsb_RegisterIsochBuffer failed (err={err})", key="isoch_register")
             return
 
         events = [api.kernel32.CreateEventW(None, True, False, None) for _ in range(num_urb)]
@@ -636,7 +665,7 @@ class PS4CameraBackend:
                         urb_submitted[i] = True
 
             if not any(urb_submitted):
-                print("[PS4-STREAM] Failed to submit any initial isochronous URBs.")
+                ps4_log("ERROR", "[PS4-STREAM] Failed to submit any initial isochronous URBs.", key="urb_submit")
                 return
 
             urb_idx = 0
@@ -663,7 +692,7 @@ class PS4CameraBackend:
                 if wait_res != WAIT_OBJECT_0:
                     consecutive_timeouts += 1
                     if consecutive_timeouts >= 4:
-                        print("[PS4-STREAM] Isochronous transfer timeout (device unplugged or stalled).")
+                        ps4_log("WARN", "[PS4-STREAM] Isochronous transfer timeout (device unplugged or stalled).", key="isoch_timeout")
                         break
                     continue
 
@@ -715,7 +744,7 @@ class PS4CameraBackend:
                                     try:
                                         self._publish_raw_frame(accum_np, geom, frame_pts)
                                     except Exception as e:
-                                        print(f"[PS4-STREAM] Frame demux error: {e}")
+                                        ps4_log("ERROR", f"[PS4-STREAM] Frame latch error: {e}", key="frame_latch")
                                 write_pos = 0
                                 frame_pts_valid = False
                             last_fid = fid
