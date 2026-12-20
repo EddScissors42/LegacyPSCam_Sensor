@@ -77,87 +77,96 @@ def _resolve_pose_model_lite_path() -> Optional[Path]:
 
 class _WebAppPoseFilter:
     """
-    Lightweight 33-landmark 3D One-Euro + Anti-Glitch + Z-Flip filter (< 0.08 ms/frame)
-    for Phone WebApp on-device BlazePose worldLandmarks (`w`, 99 floats) before Legacy Lab scoring.
-    Eliminates raw MediaPipe high-frequency jitter (10-25g false spikes) while staying instant on fast swings.
+    33-landmark 3D One-Euro filter with one-frame spike confirmation for Phone WebApp on-device
+    BlazePose worldLandmarks (`w`, 99 floats) before Legacy Lab scoring.
+
+    A jump faster than a human limb is held for a single frame: if the next reading agrees with it,
+    the motion was real and the filter catches up at once; otherwise it was a glitch and is dropped.
     """
 
-    _EXTREMITY_IDX = frozenset((13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 30, 31, 32))
+    _RESET_GAP_S = 0.45
+    _MAX_SPEED_M_S = 6.0      # Faster steps need confirmation by the next frame
+    _JUMP_MARGIN_M = 0.12     # Landmark noise allowance on top of the speed limit
+    _Z_JUMP_M = 0.30          # Monocular depth flips: mostly-Z jump that needs confirmation
+    _MIN_CUTOFF_XY_HZ = 1.6
+    _MIN_CUTOFF_Z_HZ = 1.0
+    _BETA_XY = 9.0
+    _BETA_Z = 6.0
+    _DEADZONE_XY_M_S = 0.35   # Speeds below this are landmark noise, not motion
+    _DEADZONE_Z_M_S = 0.90
+    _SPEED_CUTOFF_HZ = 6.0
 
     def __init__(self) -> None:
-        self._prev_w: Optional[List[float]] = None
-        self._prev_v: Optional[List[float]] = None
-        self._last_ts: Optional[float] = None
+        self.reset()
 
     def reset(self) -> None:
-        self._prev_w = None
-        self._prev_v = None
-        self._last_ts = None
+        self._pos: Optional[List[float]] = None
+        self._raw: List[float] = []
+        self._vel: List[float] = []
+        self._held: List[bool] = []
+        self._last_ts: float = 0.0
 
     @staticmethod
     def _alpha(cutoff_hz: float, dt: float) -> float:
-        tau = 1.0 / (2.0 * math.pi * max(0.05, cutoff_hz))
-        return 1.0 / (1.0 + tau / max(1e-4, dt))
+        tau = 1.0 / (2.0 * math.pi * cutoff_hz)
+        return dt / (dt + tau)
 
     def apply(self, world_99: List[float], vis_33: List[float], now_ts: float) -> List[float]:
+        """Filters one frame. `now_ts` is the capture time in seconds (a clock restart resets the state)."""
         if len(world_99) != 99 or len(vis_33) != 33:
             return world_99
-        if self._prev_w is None or self._last_ts is None or (now_ts - self._last_ts) > 0.45:
-            self._prev_w = [float(x) for x in world_99]
-            self._prev_v = [0.0] * 99
-            self._last_ts = now_ts
-            return list(self._prev_w)
-
-        dt = max(0.008, min(0.10, now_ts - self._last_ts))
+        elapsed = now_ts - self._last_ts
         self._last_ts = now_ts
-        inv_dt = 1.0 / dt
-        a_d = self._alpha(2.0, dt)
-        prev_w = self._prev_w
-        prev_v = self._prev_v
-        assert prev_v is not None
+        if self._pos is None or elapsed <= 0.0 or elapsed > self._RESET_GAP_S:
+            self._pos = [float(x) for x in world_99]
+            self._raw = list(self._pos)
+            self._vel = [0.0] * 99
+            self._held = [False] * 33
+            return list(self._pos)
 
-        out = [0.0] * 99
+        dt = max(0.008, elapsed)
+        a_speed = self._alpha(self._SPEED_CUTOFF_HZ, dt)
+        max_jump = self._MAX_SPEED_M_S * dt + self._JUMP_MARGIN_M
+        pos, raw, vel = self._pos, self._raw, self._vel
+
         for i in range(33):
             b = i * 3
-            cx, cy, cz = float(world_99[b]), float(world_99[b + 1]), float(world_99[b + 2])
-            px, py, pz = prev_w[b], prev_w[b + 1], prev_w[b + 2]
-            dx, dy, dz = cx - px, cy - py, cz - pz
-            disp = math.sqrt(dx * dx + dy * dy + dz * dz)
-            vis = float(vis_33[i])
+            cur = [float(world_99[b + k]) for k in range(3)]
+            d = [cur[k] - raw[b + k] for k in range(3)]
+            raw[b : b + 3] = cur
+            d_xy = math.hypot(d[0], d[1])
+            is_jump = math.hypot(d_xy, d[2]) > max_jump or (
+                abs(d[2]) > self._Z_JUMP_M and abs(d[2]) > 2.2 * d_xy
+            )
+            if is_jump and not self._held[i]:
+                # First suspicious frame: keep the last position and wait for the next reading
+                self._held[i] = True
+                continue
+            if self._held[i]:
+                # Either a confirmed move or the return from a glitch. The raw step says nothing
+                # about the real speed here, so measure it from the last trusted position.
+                d = [(cur[k] - pos[b + k]) * 0.5 for k in range(3)]
+                self._held[i] = False
 
-            # Anti-glitch / anti-teleport gate on 1-frame extremity spikes or low visibility
-            is_ext = i in self._EXTREMITY_IDX
-            if (is_ext and disp > 0.36) or (vis < 0.25 and disp > 0.20):
-                a_xy = 0.22
-                a_z = 0.14
-                vx_h = prev_v[b] * 0.5
-                vy_h = prev_v[b + 1] * 0.5
-                vz_h = prev_v[b + 2] * 0.4
-            else:
-                rvx, rvy, rvz = dx * inv_dt, dy * inv_dt, dz * inv_dt
-                vx_h = prev_v[b] + a_d * (rvx - prev_v[b])
-                vy_h = prev_v[b + 1] + a_d * (rvy - prev_v[b + 1])
-                vz_h = prev_v[b + 2] + a_d * (rvz - prev_v[b + 2])
+            for k in range(3):
+                vel[b + k] += a_speed * (d[k] / dt - vel[b + k])
+            speed_xy = math.hypot(vel[b], vel[b + 1])
+            speed_z = abs(vel[b + 2])
+            a_xy = self._alpha(
+                self._MIN_CUTOFF_XY_HZ + self._BETA_XY * max(0.0, speed_xy - self._DEADZONE_XY_M_S), dt
+            )
+            a_z = self._alpha(
+                self._MIN_CUTOFF_Z_HZ + self._BETA_Z * max(0.0, speed_z - self._DEADZONE_Z_M_S), dt
+            )
+            if float(vis_33[i]) < 0.25:  # Occluded landmark: BlazePose is guessing
+                a_xy *= 0.4
+                a_z *= 0.4
+            pos[b] += a_xy * (cur[0] - pos[b])
+            pos[b + 1] += a_xy * (cur[1] - pos[b + 1])
+            pos[b + 2] += a_z * (cur[2] - pos[b + 2])
 
-                spd_xy = math.hypot(vx_h, vy_h)
-                spd_z = abs(vz_h)
-                # Suppress 1-frame monocular Z-flips firmly without stalling XY dance punches
-                z_flip = abs(dz) > 0.14 and abs(dz) > 2.2 * math.hypot(dx, dy)
-                fc_xy = (1.6 if is_ext else 1.2) + (5.2 if is_ext else 2.8) * max(0.0, spd_xy - 0.08)
-                fc_z = 0.9 if z_flip else (1.0 + 2.4 * max(0.0, spd_z - 0.10))
-                a_xy = min(0.92, self._alpha(fc_xy, dt))
-                a_z = 0.18 if z_flip else min(0.78, self._alpha(fc_z, dt))
+        return list(pos)
 
-            nx = px + a_xy * dx
-            ny = py + a_xy * dy
-            nz = pz + a_z * dz
-            out[b] = nx
-            out[b + 1] = ny
-            out[b + 2] = nz
-            prev_w[b], prev_w[b + 1], prev_w[b + 2] = nx, ny, nz
-            prev_v[b], prev_v[b + 1], prev_v[b + 2] = vx_h, vy_h, vz_h
-
-        return out
 
 # Default Just Dance Legacy Lab player colors (P1 Orange, P2 Blue, P3 Pink, P4 Green, P5 Purple, P6 Yellow)
 SLOT_DEFAULT_RGB: List[List[int]] = [
@@ -1037,6 +1046,7 @@ class PhoneWebAppServer:
         if mtype == "cam_calib":
             stage = str(msg.get("stage") or "").strip().lower()
             if stage == "started":
+                slot.pose_filter.reset()
                 ll.send_camera_calibration_started()
             elif stage == "done":
                 ll.send_camera_calibration_done()
@@ -1075,7 +1085,12 @@ class PhoneWebAppServer:
                 slot.measured_hz = slot._hz_counter / el
                 slot._hz_counter = 0
                 slot._hz_last_time = now
-            w_filtered = slot.pose_filter.apply(w, v, now)
+            # Capture time measured on the phone: arrival time carries Wi-Fi jitter into the speeds
+            capture_ts = now
+            ts_ms = msg.get("ts")
+            if isinstance(ts_ms, (int, float)) and math.isfinite(ts_ms):
+                capture_ts = float(ts_ms) / 1000.0
+            w_filtered = slot.pose_filter.apply(w, v, capture_ts)
             ll.send_camera_pose(seq, proc_ms, w_filtered, v, n)
             return
 

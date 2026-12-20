@@ -7,6 +7,21 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Small Space Assist
+New optional mode (Tracking page, off by default) for dancing about 1.1-1.6 m from the camera. Figures below come from synthetic motion with a known true position, not from a real camera or game session.
+- **Reach beyond the picture (`skalitz/kinematics/small_space.py`):** when the wrist or the whole arm leaves the image, it is completed with the dancer's own bone lengths instead of folding back to the shoulder. Wrist error (95th percentile) with arms raised `318 → 67 mm`; a hand hidden inside the image is left to the normal occlusion handling.
+- **Steady legs:** legs cut by the bottom border no longer jump between detected and estimated (`207 → 1 mm` per frame while standing still), bend during squats, and cannot change the body scale until both were seen for 1.5 s.
+- **Lateral boost:** up to `1.4x` away from the middle, unchanged near it (`small_space_lateral_boost`).
+- **Also:** no Stage Focus crop, lower depth gain up close on cameras without stereo, silhouette drawn from the skeleton so nearby furniture does not leak in, static ghost filter always on, and a small notice in the preview when the dancer touches the border.
+
+### Phone WebApp
+Figures below come from synthetic motion and simulated sensor jitter, not from a real phone or game session.
+- **Camera Tracking lag (`sensor/phone_webapp.py`):** fast moves were mistaken for glitches and slowed down. A suspicious jump is now held for one frame and accepted if the next reading confirms it. Punch towards the camera at 30 FPS: lag `112 → 12 ms`; speeds use the phone's capture time instead of Wi-Fi arrival time.
+- **Hand Controller samples (`assets/webapp/phone_webapp.html`):** the rate limiter dropped readings that arrived slightly early (a 60 Hz phone delivered about `46 Hz`). Samples now follow a steady 60 Hz schedule, and 90/120 Hz phones are averaged.
+- **Hand Controller after Camera Tracking:** choosing Hand, or a camera that fails to open, no longer leaves the motion sensor muted.
+- **Calibration on later songs:** the camera preview is shown again instead of staying hidden.
+- **Other:** correct accelerometer sign on iPads, camera resumed after returning to the page, smaller pose messages.
+
 ### Skalitz Engine
 Figures below come from synthetic motion with a known true position (unseen noise seeds, 60 and 30 FPS), not from a real camera or Kinect.
 - **Unified skeleton estimator (`skalitz/kinematics/skeleton_estimator.py`):** one fixed-bone fit replaces the chain of bone, IK and smoothing filters. Wrist error `120 → 77 mm`, apparent lag `43 → 23 ms`, forearm length variation `15 → 4 mm`, for about `0.2 ms` more CPU per frame. Peak acceleration is somewhat higher (99th percentile `10.4 → 12.9 g`).

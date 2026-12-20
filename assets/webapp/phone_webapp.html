@@ -969,6 +969,7 @@
   let poseLandmarker = null;
   let poseLoadingPromise = null;
   let camRafId = null;
+  let camSession = 0; // Invalidates a camera start still pending when the user leaves
   let camSeq = 0;
   let camLastTs = 0;
   let camLastVideoTime = -1;
@@ -979,8 +980,23 @@
   let camCalibDoneSent = false;
   let hzCount = 0;
   let hzLastT = performance.now();
-  let imuLastSendT = 0;
-  const IMU_MIN_INTERVAL_MS = 15.5; // Normalize 90/120Hz phones to ~60Hz for UbiArt scoring sync
+
+  // Normalizes 60/90/120 Hz phones to a steady ~60 Hz for UbiArt scoring sync. Follows a schedule
+  // instead of a minimum gap (which dropped every sample arriving slightly early) and averages the
+  // samples in between, so no reading is lost.
+  function createImuPacer(periodMs) {
+    let due = null, n = 0, sx = 0, sy = 0, sz = 0;
+    return (now, x, y, z) => {
+      sx += x; sy += y; sz += z; n++;
+      if (due === null || Math.abs(now - due) > periodMs * 3) due = now;
+      if (now < due - periodMs / 2) return null;
+      due += periodMs;
+      const out = [sx / n, sy / n, sz / n];
+      n = sx = sy = sz = 0;
+      return out;
+    };
+  }
+  const imuPacer = createImuPacer(1000 / 60);
 
   let cid = localStorage.getItem("lpscam_webapp_cid");
   if (!cid) {
@@ -989,7 +1005,8 @@
   }
 
   const ua = navigator.userAgent || "";
-  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  // iPadOS (and "Request Desktop Website") reports a Mac user agent, but only touch Macs are iPads
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
   const platform = isIOS ? "ios" : (/Android/i.test(ua) ? "android" : "other");
   const deviceLabel = isIOS ? "iPhone" : (/Android/i.test(ua) ? "Android" : "Phone");
 
@@ -1013,7 +1030,10 @@
     } catch (_) {}
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") requestWakeLock();
+    if (document.visibilityState !== "visible") return;
+    requestWakeLock();
+    // iOS pauses the camera <video> in background and does not resume it by itself
+    if (cameraActive && camStream) camVideoEl.play().catch(() => {});
   });
 
   function startMotionListener() {
@@ -1025,15 +1045,15 @@
       const a = e.accelerationIncludingGravity || e.acceleration;
       if (!a || (a.x == null && a.y == null && a.z == null)) return;
       const now = performance.now();
-      if (now - imuLastSendT < IMU_MIN_INTERVAL_MS) return;
-      imuLastSendT = now;
+      const paced = imuPacer(now, a.x || 0, a.y || 0, a.z || 0);
+      if (!paced) return;
       // Native JD_PhoneScoringData uses iOS CoreMotion convention (upright = [0, -1, 0] G):
       // iOS Safari already reports negative gravity (-9.81 m/s^2); Android Chrome reports +9.81 so invert Android.
       const gInv = 1.0 / 9.80665;
       const sign = isIOS ? 1.0 : -1.0;
-      const ax = (a.x || 0) * gInv * sign;
-      const ay = (a.y || 0) * gInv * sign;
-      const az = (a.z || 0) * gInv * sign;
+      const ax = paced[0] * gInv * sign;
+      const ay = paced[1] * gInv * sign;
+      const az = paced[2] * gInv * sign;
       wsSend({ t: "imu", ax: +ax.toFixed(4), ay: +ay.toFixed(4), az: +az.toFixed(4) });
       hzCount++;
       if (now - hzLastT >= 500) {
@@ -1255,17 +1275,18 @@
     for (let i = 0; i < 33; i++) {
       const wp = wLm[i];
       const np = nLm[i];
-      w[i * 3] = Math.round((wp.x || 0) * 1000) * 0.001;
-      w[i * 3 + 1] = Math.round((wp.y || 0) * 1000) * 0.001;
-      w[i * 3 + 2] = Math.round((wp.z || 0) * 1000) * 0.001;
-      v[i] = Math.round((wp.visibility ?? np.visibility ?? 0) * 100) * 0.01;
-      n[i * 2] = Math.round((np.x || 0) * 1000) * 0.001;
-      n[i * 2 + 1] = Math.round((np.y || 0) * 1000) * 0.001;
+      // Divide (never multiply by 0.001): 697 * 0.001 serializes as 0.6970000000000001
+      w[i * 3] = Math.round((wp.x || 0) * 1000) / 1000;
+      w[i * 3 + 1] = Math.round((wp.y || 0) * 1000) / 1000;
+      w[i * 3 + 2] = Math.round((wp.z || 0) * 1000) / 1000;
+      v[i] = Math.round((wp.visibility ?? np.visibility ?? 0) * 100) / 100;
+      n[i * 2] = Math.round((np.x || 0) * 1000) / 1000;
+      n[i * 2 + 1] = Math.round((np.y || 0) * 1000) / 1000;
     }
 
     camSeq = (camSeq + 1) >>> 0;
-    // Cap WebSocket send buffer at 4 KB (~1-2 frames) so stale poses never queue up 600ms of lag
-    wsSend({ t: "cam_pose", seq: camSeq, procMs: Math.round(procMs * 10) * 0.1, w, v, n }, 4096);
+    // Cap the WebSocket send buffer at ~2 frames so stale poses never queue up as lag
+    wsSend({ t: "cam_pose", seq: camSeq, ts, procMs: Math.round(procMs * 10) / 10, w, v, n }, 2048);
     if (!cameraInSong) drawPoseOverlay(nLm);
 
     camFpsCount++;
@@ -1304,6 +1325,16 @@
     }
   }
 
+  function showCameraPreviewUI() {
+    cameraInSong = false;
+    modeModalEl.classList.remove("open");
+    document.body.classList.remove("dance-locked");
+    touchpadEl.style.display = "none";
+    bottomDockEl.style.display = "none";
+    cameraViewEl.classList.remove("bg-running");
+    cameraViewEl.classList.add("active");
+  }
+
   async function enterCameraView(forCalibration = true) {
     if (forCalibration) {
       camCalibActive = true;
@@ -1311,33 +1342,35 @@
       camCalibDoneSent = false;
     }
     if (cameraActive) {
-      if (forCalibration) {
+      // Still opening: the pending start below reports "started" once the camera is ready
+      if (forCalibration && camRafId !== null) {
+        showCameraPreviewUI(); // The previous song left the preview hidden
         wsSend({ t: "cam_calib", stage: "started" });
         setCamStatus("Step back so your full body is visible", false, 0);
       }
       return;
     }
     cameraActive = true;
-    cameraInSong = false;
+    const session = ++camSession;
     camLastVideoTime = -1;
-    modeModalEl.classList.remove("open");
-    document.body.classList.remove("dance-locked");
-    touchpadEl.style.display = "none";
-    bottomDockEl.style.display = "none";
-    cameraViewEl.classList.remove("bg-running");
-    cameraViewEl.classList.add("active");
+    showCameraPreviewUI();
     requestWakeLock();
     try {
       setCamStatus("Opening front camera...", false, 0);
       // Capture at 480x360 @ 30fps for crisper wrists/arms without heavy WebGL upload overhead
-      camStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 30, max: 60 } },
         audio: false,
       });
+      if (session !== camSession) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
+      camStream = stream;
       camVideoEl.srcObject = camStream;
       await camVideoEl.play().catch(() => {});
       await ensurePoseLandmarker();
-      if (!cameraActive) return;
+      if (session !== camSession) return;
       if (camCalibActive) {
         wsSend({ t: "cam_calib", stage: "started" });
       }
@@ -1346,13 +1379,17 @@
       camFpsLastT = performance.now();
       runCameraPoseLoop();
     } catch (_) {
+      if (session !== camSession) return;
+      // Leave camera mode (it mutes the motion sensor) and let the player retry or pick Hand
+      exitCameraView();
       connPill.textContent = "Camera Error";
       connPill.className = "conn-pill err";
-      setCamStatus("Camera or AI model failed to start", false, 0);
+      modeModalEl.classList.add("open");
     }
   }
 
   function exitCameraView() {
+    camSession++;
     cameraActive = false;
     cameraInSong = false;
     camCalibActive = false;
@@ -1657,6 +1694,7 @@
 
   document.getElementById("btnChooseHand").addEventListener("click", () => {
     modeModalEl.classList.remove("open");
+    if (cameraActive) exitCameraView(); // The motion sensor stays muted while the camera runs
     wsSend({ t: "scoring_mode", camera: false });
   });
 

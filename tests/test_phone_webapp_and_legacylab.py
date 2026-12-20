@@ -7,9 +7,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
+import re
+import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import unittest
@@ -22,7 +26,7 @@ from sensor.legacylab_bridge import (
     LEGACYLAB_WS_PROTOCOL,
     LegacyLabPhoneClient,
 )
-from sensor.phone_webapp import PhoneWebAppServer
+from sensor.phone_webapp import PhoneWebAppServer, _WebAppPoseFilter
 
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -410,6 +414,60 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             cm2 = ConfigManager(config_path=p)
             self.assertFalse(cm2.config["webapp_controller_enabled"])
             self.assertEqual(cm2.config["tracking_tuning_version"], 6)
+
+
+class TestWebAppTrackingQuality(unittest.TestCase):
+    """Regressions for laggy camera poses and dropped motion samples in the Phone WebApp."""
+
+    @staticmethod
+    def _frame(x: float, y: float, z: float):
+        return [x, y, z] * 33
+
+    def _settled_filter(self, fps: float = 30.0):
+        flt = _WebAppPoseFilter()
+        for k in range(10):
+            flt.apply(self._frame(0.2, -0.4, -0.1), [0.9] * 33, 1.0 + k / fps)
+        return flt, 1.0 + 9 / fps
+
+    def test_fast_punches_arrive_within_three_frames(self):
+        for target in ((0.75, -0.55, -0.1), (0.2, -0.4, -0.6)):  # sideways, towards the camera
+            flt, t = self._settled_filter()
+            for k in range(1, 4):
+                out = flt.apply(self._frame(*target), [0.9] * 33, t + k / 30.0)
+            self.assertLess(math.dist(out[45:48], target), 0.12)
+
+    def test_single_frame_glitch_is_dropped(self):
+        flt, t = self._settled_filter()
+        rest = (0.2, -0.4, -0.1)
+        for k, pos in enumerate((rest, (0.9, 0.2, 0.3), rest, rest), start=1):
+            out = flt.apply(self._frame(*pos), [0.9] * 33, t + k / 30.0)
+            self.assertLess(math.dist(out[45:48], rest), 0.02)
+
+    def test_clock_restart_resets_filter(self):
+        flt, _ = self._settled_filter()
+        out = flt.apply(self._frame(0.5, 0.5, 0.5), [0.9] * 33, 0.01)
+        self.assertEqual(out[45:48], [0.5, 0.5, 0.5])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js not installed")
+    def test_imu_pacer_keeps_60hz_under_jitter(self):
+        html = WEBAPP_PHONE_WEBAPP_HTML_PATH.read_text(encoding="utf-8")
+        match = re.search(r"function createImuPacer.*?\n  }\n", html, re.S)
+        self.assertIsNotNone(match)
+        js = match.group(0) + """
+        const rates = [60, 90, 120].map((hz) => {
+          const pace = createImuPacer(1000 / 60);
+          let n = 0;
+          for (let i = 0; i < hz * 10; i++) {
+            if (pace(Math.round(i * 1000 / hz + (i % 3 - 1) * 2), 0, 1, 0)) n++;
+          }
+          return n / 10;
+        });
+        console.log(JSON.stringify(rates));
+        """
+        res = subprocess.run([shutil.which("node"), "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for rate in json.loads(res.stdout):
+            self.assertAlmostEqual(rate, 60.0, delta=1.0)
 
 
 if __name__ == "__main__":
