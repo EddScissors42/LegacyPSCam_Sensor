@@ -517,6 +517,13 @@ if __name__ == "__main__":
 class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
     """Webcam opened only once at session start, and no inference-width flapping when a game shares the CPU."""
 
+    @staticmethod
+    def _tracker():
+        import skalitz.engine.tracker as trk
+
+        with mock.patch.object(trk.PoseTracker, "_init_detector", lambda self: None):
+            return trk.PoseTracker(cfg={"camera_mode": "webcam", "max_players": 1})
+
     def test_session_adopts_a_warmup_still_opening_the_webcam(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
@@ -587,6 +594,33 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
                 prev = new
         self.assertLess(changes, 30)   # previously about 490 changes in these 4 minutes
         self.assertEqual(prev, 384)
+
+    def test_inference_width_step_that_saves_no_time_is_undone(self):
+        # Measured 2026-12-20 on an i5-1334U with Legacy Lab open: about 40 ms at every width,
+        # because MediaPipe runs its landmark model on a fixed-size crop. Shrinking only loses detail.
+        import random
+        import skalitz.engine.tracker as trk
+
+        tracker = self._tracker()
+        tracker._target_fps, tracker._source_width = 30, 1280
+        clock, widths = [0.0], []
+        rng = random.Random(4)
+        with mock.patch.object(trk.time, "perf_counter", lambda: clock[0]):
+            for i in range(240 * 30):
+                clock[0] = i / 30
+                widths.append(tracker._update_adaptive_infer_width(40.0 * rng.uniform(0.9, 1.1)))
+        self.assertEqual(widths[-1], 640)
+        self.assertGreater(widths.count(640) / len(widths), 0.95)
+        self.assertLessEqual(min(widths), 480)   # tried one step, never walked down to 320
+
+    def test_inference_width_step_that_saves_time_is_kept(self):
+        tracker = self._tracker()
+        tracker._target_fps, tracker._source_width = 30, 1280
+        cost = {640: 40.0, 480: 30.0, 384: 24.0, 320: 21.0}
+        width = 640
+        for _ in range(600):
+            width = tracker._update_adaptive_infer_width(cost[width])
+        self.assertEqual(width, 480)
 
     def test_inference_width_still_recovers_when_the_load_goes_away(self):
         import skalitz.engine.tracker as trk

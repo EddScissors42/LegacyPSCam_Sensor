@@ -258,24 +258,25 @@ class TestTrackingMath(unittest.TestCase):
         pt._slow_streak = 0
         pt._fast_streak = 0
 
+        # Load that scales with the inference width (the cost is quoted at 640px)
         # Fast PC (15ms = 66 FPS) stays locked at 640px
         for _ in range(30):
-            w = pt._update_adaptive_infer_width(15.0)
+            w = pt._update_adaptive_infer_width(15.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(w, 640)
 
         # Sub-30 FPS CPU (38ms = 26 FPS, like Full AI under game load) steps down gently 640 -> 480
         for _ in range(25):
-            w = pt._update_adaptive_infer_width(38.0)
+            w = pt._update_adaptive_infer_width(38.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(w, 480)
 
         # Overloaded CPU (110ms = ~9 FPS) steps down 480 -> 384 -> 320
         for _ in range(45):
-            w = pt._update_adaptive_infer_width(110.0)
+            w = pt._update_adaptive_infer_width(110.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(w, 320)
 
         # Recovered CPU (14ms) steps back up 320 -> 384 -> 480 -> 640 cleanly with hysteresis
         for _ in range(160):
-            w = pt._update_adaptive_infer_width(14.0)
+            w = pt._update_adaptive_infer_width(14.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(w, 640)
 
     def test_pose_tracker_quality_settings_modes(self):

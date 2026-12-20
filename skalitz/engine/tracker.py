@@ -127,6 +127,13 @@ class SkalitzTracker:
     ADAPTIVE_UP_HOLD_MIN_S = 3.0     # after a flap, wait this long before trying the larger width again ...
     ADAPTIVE_UP_HOLD_MAX_S = 60.0    # ... doubled each time it does not fit, up to this
     ADAPTIVE_FLAP_WINDOW_S = 15.0    # a step down this soon after a restore counts as "did not fit"
+    # A smaller width only pays off if it lowers the cost. With a dancer tracked, MediaPipe runs its landmark
+    # model on a fixed-size crop, so when a game shares a power-limited laptop the cost often stays the same.
+    ADAPTIVE_PROBE_FRAMES = 40       # frames measured after a step down before judging it
+    ADAPTIVE_MIN_GAIN_MS = 1.5       # a step down must save at least this ...
+    ADAPTIVE_MIN_GAIN_RATIO = 0.08   # ... and this share of the cost, or it is undone
+    ADAPTIVE_NO_GAIN_HOLD_MIN_S = 60.0
+    ADAPTIVE_NO_GAIN_HOLD_MAX_S = 300.0
     _MORPH_KERNEL_SMALL = MORPH_KERNEL_SMALL
     _MORPH_KERNEL_LARGE = MORPH_KERNEL_LARGE
 
@@ -494,10 +501,42 @@ class SkalitzTracker:
             if cam_mode == "pscam":
                 max_tier = min(max_tier, 2)
         now = time.perf_counter()
+        probe = getattr(self, "_adaptive_probe", None)
+        if probe is not None:
+            prev_idx, before_ms, frames = probe
+            saved = before_ms - self._infer_ms_ema
+            needed = max(self.ADAPTIVE_MIN_GAIN_MS, self.ADAPTIVE_MIN_GAIN_RATIO * before_ms)
+            if self._adaptive_tier_idx != prev_idx + 1 or saved >= needed:
+                probe = self._adaptive_probe = None   # the step pays off: the next one may follow
+            elif frames + 1 < self.ADAPTIVE_PROBE_FRAMES:
+                self._adaptive_probe = (prev_idx, before_ms, frames + 1)
+            else:
+                probe = self._adaptive_probe = None
+                if saved < needed:
+                    hold = getattr(self, "_adaptive_no_gain_hold_s", 0.0)
+                    hold = min(self.ADAPTIVE_NO_GAIN_HOLD_MAX_S, max(self.ADAPTIVE_NO_GAIN_HOLD_MIN_S, hold * 2.0))
+                    self._adaptive_no_gain_hold_s = hold
+                    self._adaptive_no_gain_cap = (prev_idx, now + hold)
+                    lost_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
+                    self._adaptive_tier_idx = prev_idx
+                    self._slow_streak = self._fast_streak = 0
+                    log_throttled(
+                        f"adaptive_infer_nogain_{lost_w}",
+                        "INFO",
+                        "TRACKING_1P",
+                        f"Adaptive 1P inference width: {lost_w}px did not lower the cost "
+                        f"({before_ms:.1f} -> {self._infer_ms_ema:.1f}ms); back to "
+                        f"{self._ADAPTIVE_WIDTH_TIERS[prev_idx]}px for {hold:.0f}s.",
+                        interval_s=10.0,
+                    )
+                    return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
+        cap = getattr(self, "_adaptive_no_gain_cap", None)
+        if cap is not None and now < cap[1]:
+            max_tier = min(max_tier, cap[0])
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
         step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]
-        if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier:
+        if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier and probe is None:
             self._slow_streak += 1
             self._fast_streak = 0
             if self._slow_streak >= 15:
@@ -509,6 +548,7 @@ class SkalitzTracker:
                     hold = min(self.ADAPTIVE_UP_HOLD_MAX_S, max(self.ADAPTIVE_UP_HOLD_MIN_S, hold * 2.0))
                 self._adaptive_up_hold_s = hold
                 self._adaptive_last_down_ts = now
+                self._adaptive_probe = (self._adaptive_tier_idx, self._infer_ms_ema, 0)
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx += 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]

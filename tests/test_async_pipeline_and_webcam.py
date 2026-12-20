@@ -349,12 +349,12 @@ class TestWebcamCaptureResilience(unittest.TestCase):
 
         # At 27 ms (well within 33.3ms 30 FPS budget), 30 FPS webcam must stay at 640px
         for _ in range(30):
-            pt._update_adaptive_infer_width(27.0)
+            pt._update_adaptive_infer_width(27.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(pt._adaptive_tier_idx, 0)
 
         # Even under heavy load (38 ms), 640x480 webcam floors at tier 1 (480px), never 384/320px
         for _ in range(60):
-            pt._update_adaptive_infer_width(38.0)
+            pt._update_adaptive_infer_width(38.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
         self.assertEqual(pt._adaptive_tier_idx, 1)
 
         # PlayStation 4 Camera @ 60 FPS (Full AI): stays at 640px at 26ms (~38 FPS) and
@@ -370,10 +370,10 @@ class TestWebcamCaptureResilience(unittest.TestCase):
         pt_ps4._target_fps = 60.0
         pt_ps4._source_width = 1280
         for _ in range(25):
-            pt_ps4._update_adaptive_infer_width(26.0)
+            pt_ps4._update_adaptive_infer_width(26.0 * pt_ps4._ADAPTIVE_WIDTH_TIERS[pt_ps4._adaptive_tier_idx] / 640)
         self.assertEqual(pt_ps4._adaptive_tier_idx, 0)
         for _ in range(60):
-            pt_ps4._update_adaptive_infer_width(42.0)
+            pt_ps4._update_adaptive_infer_width(42.0 * pt_ps4._ADAPTIVE_WIDTH_TIERS[pt_ps4._adaptive_tier_idx] / 640)
         self.assertEqual(pt_ps4._adaptive_tier_idx, 2)
         self.assertEqual(pt_ps4._ADAPTIVE_WIDTH_TIERS[pt_ps4._adaptive_tier_idx], 384)
 
