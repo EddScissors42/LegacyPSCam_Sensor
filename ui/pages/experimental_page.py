@@ -258,6 +258,8 @@ class ExperimentalPage(QWidget):
         pt_status_lay.addWidget(self.lbl_phone_telem_status, stretch=1)
         pt_layout.addWidget(pt_status_wrap)
 
+        # Hidden from Experimental UI for now (keep backend hook available for future diagnostics)
+        self.phone_telem_card.setVisible(False)
         col.addWidget(self.phone_telem_card)
 
         col.addStretch()
