@@ -489,7 +489,7 @@ function Invoke-WithRetry([scriptblock]$Action, [string]$Label, [int]$MaxAttempt
     )
 
     wait_loop = f"""$WaitPids = @({wait_pids_ps})
-Write-UpdateLog "Updater started (mode={staged.install_mode}, tag={_esc(staged.tag_name)}, target=$TargetExe, waitPids=$($WaitPids -join ','))"
+Write-UpdateLog ("Updater started (mode={staged.install_mode}, tag=" + '{_esc(staged.tag_name)}' + ", target=$TargetExe, waitPids=$($WaitPids -join ','))")
 for ($i = 0; $i -lt 80; $i++) {{
     $alive = $false
     foreach ($wp in $WaitPids) {{

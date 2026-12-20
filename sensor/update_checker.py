@@ -17,6 +17,7 @@ GITHUB_REPO = "EddScissors42/LegacyPSCam_Sensor"
 GITHUB_LATEST_RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/"
 ALLOWED_DOWNLOAD_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
+_SAFE_TAG_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ALLOWED_REDIRECT_HOSTS = frozenset(
     (
         "github.com",
@@ -147,6 +148,9 @@ def parse_latest_release_payload(
     release_name = str(payload.get("name") or tag_name).strip()
     release_notes = str(payload.get("body") or "").strip()
     if not tag_name or not is_allowed_release_url(html_url):
+        return None
+    # The tag ends up in file names and in the updater's PowerShell script: allow plain tag characters only
+    if not _SAFE_TAG_RE.fullmatch(tag_name):
         return None
 
     remote_tuple = parse_version_tuple(tag_name)

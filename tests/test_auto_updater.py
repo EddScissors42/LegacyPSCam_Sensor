@@ -336,6 +336,39 @@ class TestAutoUpdater(unittest.TestCase):
                 # CRITICAL: Windows CreateProcessW silently drops powershell.exe if DETACHED_PROCESS is combined!
                 self.assertFalse(flags & subprocess.DETACHED_PROCESS)
 
+    def test_release_tag_can_never_run_code_in_the_updater_script(self):
+        """A tag such as `v1$(cmd)` is refused by the checker and stays literal text in the PowerShell script."""
+        import subprocess
+        from sensor.auto_updater import StagedUpdate, build_update_script
+        from sensor.update_checker import ALLOWED_RELEASE_URL_PREFIX, parse_latest_release_payload
+
+        def payload(tag):
+            return {"tag_name": tag, "html_url": f"{ALLOWED_RELEASE_URL_PREFIX}releases/tag/v9.9.9",
+                    "draft": False, "prerelease": False, "assets": []}
+
+        self.assertIsNotNone(parse_latest_release_payload(payload("v9.9.9"), "0.1.0"))
+        for bad in ("v9.9.9$(calc)", "v9.9.9`whoami`", "v9.9.9\"; Start-Process calc", "v9.9.9 x"):
+            self.assertIsNone(parse_latest_release_payload(payload(bad), "0.1.0"), bad)
+
+        if os.name != "nt":
+            return
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_p = Path(tmp)
+            marker = tmp_p / "pwned.txt"
+            tag = f"v9.9.9$(New-Item -ItemType File -Path '{marker}')"
+            staged = StagedUpdate(tag_name=tag, install_mode="onefile", staged_path=tmp_p / "LegacyPSCam.exe",
+                                  sha256="0" * 64, staging_root=tmp_p)
+            script = build_update_script(staged, tmp_p / "app" / "LegacyPSCam.exe", 12345)
+            line = next(ln for ln in script.splitlines() if "Updater started" in ln)
+            probe = "function Write-UpdateLog($m) { Write-Output $m }\n$TargetExe = 'x'; $WaitPids = @(1)\n" + line
+            ps1 = tmp_p / "probe.ps1"
+            ps1.write_text(probe, encoding="utf-8-sig")
+            out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertFalse(marker.exists(), "the release tag was executed by PowerShell")
+            self.assertIn("$(New-Item", out.stdout)   # logged as literal text
+
     def test_live_powershell_onefile_swap_with_parentheses_in_path(self):
         import time
         from sensor.auto_updater import StagedUpdate, launch_update_helper

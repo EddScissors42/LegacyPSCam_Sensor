@@ -67,6 +67,9 @@ Figures below come from synthetic motion with a known true position (unseen nois
 ### Game DLLs
 - **No frozen dancer when the app stops (`tools/Legacy20*.dll`, `tools/LegacyMove*.dll`):** if the app crashed, was killed or hung while the game ran, the game kept the last pose as tracked forever, with a frozen silhouette, and a PS Move stayed active with the physical DS4 hidden. The DLLs now watch whether the app still writes: after 1.5 s (body and silhouette) or 2 s (PS Move) without new data they report the player as gone.
 
+### Security
+- **Updater script (`sensor/auto_updater.py`, `sensor/update_checker.py`):** the release tag was written inside a double-quoted PowerShell string, so a tag such as `v1$(command)` would have run as code (elevated when installed under Program Files). Tags with characters other than letters, digits, `.`, `_` and `-` are now refused, and the tag is written as literal text.
+
 ### Development
 - **Tests next to the app or the game:** the suite opens its own copies of the shared-memory channels (`LEGACYPSCAM_IPC_NAMESPACE`), and its Kinect emulator never attaches to a running game. The 4 tests that load `Legacy20_x64.dll` are skipped while the app or a game uses the real channels.
 
