@@ -634,6 +634,7 @@ class CameraSpaceYTracker:
     """
     REF_DT = 1.0 / 30.0
     NOMINAL_TORSO_M = 0.50
+    GRAVITY_MPS2 = 9.81
 
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
@@ -644,6 +645,8 @@ class CameraSpaceYTracker:
         self.valid = False
         self._prev_target = 0.0
         self._vel_y = 0.0
+        self._was_airborne = False
+        self._airborne_vy = 0.0
 
     def reset(self):
         self.base_hip_y = None
@@ -653,6 +656,8 @@ class CameraSpaceYTracker:
         self.valid = False
         self._prev_target = 0.0
         self._vel_y = 0.0
+        self._was_airborne = False
+        self._airborne_vy = 0.0
 
     def update(self, norm, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0, floor_y_norm=None):
         if not self.cfg.get('camera_y_bounce_tracking', True):
@@ -757,6 +762,23 @@ class CameraSpaceYTracker:
             self._vel_y = self._vel_y + a_d * (raw_vy - self._vel_y)
             self._prev_target = target
 
+            # Ballistic Jump Physics Compensation (Extra #2 — 9.81 m/s^2):
+            # Eliminates 2-3 frame EMA phase lag at jump apex and landing without false ground rebound.
+            eff_target = target
+            if is_airborne and bool(self.cfg.get('ballistic_jump_physics', True)):
+                if not self._was_airborne:
+                    self._airborne_vy = max(0.0, raw_vy, self._vel_y)
+                else:
+                    vy_phys = self._airborne_vy - self.GRAVITY_MPS2 * dt_sec
+                    self._airborne_vy = 0.55 * vy_phys + 0.45 * raw_vy
+                dt_lead = min(0.028, 1.15 * dt_sec)
+                ballistic_y = target + self._airborne_vy * dt_lead - 0.5 * self.GRAVITY_MPS2 * (dt_lead * dt_lead)
+                eff_target = max(min_dy, min(max_dy, ballistic_y))
+                self._was_airborne = True
+            else:
+                self._was_airborne = False
+                self._airborne_vy = 0.0
+
             is_rising_from_squat = (self.offset < -0.22 and raw_vy > 0.65)
             eff_v = max(0.0, abs(self._vel_y) - 0.08)
             fc_y = 1.2 + 5.5 * eff_v + max(0.0, abs(raw_vy) - 0.8) * 3.0
@@ -768,7 +790,7 @@ class CameraSpaceYTracker:
             eff_alpha = min(cap_alpha, cutoff_alpha(fc_y, dt_sec))
             step_base = 0.22 if (is_airborne or is_rising_from_squat) else 0.14
             max_step = max(0.05, step_base * (dt_sec / self.REF_DT))
-            delta = max(-max_step, min(max_step, target - self.offset))
+            delta = max(-max_step, min(max_step, eff_target - self.offset))
             self.offset = self.offset + delta * eff_alpha
             return self.offset
         except Exception:

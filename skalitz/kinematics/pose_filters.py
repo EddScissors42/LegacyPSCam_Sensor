@@ -473,6 +473,8 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
             dt_sec = min(0.10, max(0.004, raw_explicit))
         self.last_time = now
 
+        # 3D Spin Continuity Solver: un-flip spurious 180-deg shoulder/arm inversions during 360-deg spins
+        joints = self._enforce_3d_spin_continuity(joints, dt_sec)
         # Track 360-degree spin phase & orthonormal torso/shoulder frame BEFORE arm guards
         is_side_profile, spin_active = self._update_spin_state(joints, dt_sec)
         self._update_torso_frame(joints, dt_sec)
@@ -938,6 +940,43 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
             next_out_vel.append(((new_x - prev[0]) * inv_dt, (new_y - prev[1]) * inv_dt, (new_z - prev[2]) * inv_dt))
             next_trend.append((tvx, tvy, tvz))
             next_lead.append((lx, ly, lz))
+
+        # Rigid-Arc Angular Lead Projection (Cirurgia #1):
+        # Curves tangential phase-lead onto the rigid bone arc around Shoulder->Elbow->Wrist->Hand
+        # so fast circular arm swings/whips never overshoot radially or stretch bone lengths,
+        # while preserving full linear zero-lag lead on straight-line sweeps/jabs.
+        if len(output_joints) >= 12 and len(smoothed) >= 12:
+            for p_idx, c_idx in ((4, 5), (5, 6), (6, 7), (8, 9), (9, 10), (10, 11)):
+                sm_p, sm_c = smoothed[p_idx], smoothed[c_idx]
+                out_p, out_c = output_joints[p_idx], output_joints[c_idx]
+                ldx = out_c[0] - sm_c[0]
+                ldy = out_c[1] - sm_c[1]
+                ldz = out_c[2] - sm_c[2]
+                lead_disp = math.sqrt(ldx * ldx + ldy * ldy + ldz * ldz)
+                if lead_disp <= 1e-4:
+                    continue
+                bdx = sm_c[0] - sm_p[0]
+                bdy = sm_c[1] - sm_p[1]
+                bdz = sm_c[2] - sm_p[2]
+                l_base = math.sqrt(bdx * bdx + bdy * bdy + bdz * bdz)
+                if not (0.05 <= l_base <= 0.55):
+                    continue
+                # Angular/tangential ratio: 0.0 when lead is purely perpendicular (circular whip),
+                # 1.0 when lead is colinear with the bone (straight linear sweep/jab).
+                align = abs((ldx * bdx + ldy * bdy + ldz * bdz) / (lead_disp * l_base))
+                dx_o = out_c[0] - out_p[0]
+                dy_o = out_c[1] - out_p[1]
+                dz_o = out_c[2] - out_p[2]
+                l_lead = math.sqrt(dx_o * dx_o + dy_o * dy_o + dz_o * dz_o)
+                max_allowed = l_base * (1.005 if align < 0.72 else 1.035)
+                if l_lead > max_allowed:
+                    sc_arc = max_allowed / l_lead
+                    output_joints[c_idx] = (
+                        out_p[0] + dx_o * sc_arc,
+                        out_p[1] + dy_o * sc_arc,
+                        out_p[2] + dz_o * sc_arc,
+                        out_c[3],
+                    )
 
         # Post-smoothing anatomical Elbow->Wrist forearm tether + Wrist->Hand & Ankle->Foot tether:
         # prevents decoupled EMA/lead/glitch damping from ever rubber-banding forearms (e.g. 22->35cm on fast wheels)

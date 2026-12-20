@@ -423,6 +423,22 @@ class PS4UsbDevice:
             PU_GAIN_CONTROL, self.pu_entity_id, struct.pack("<H", clamped)
         )
 
+    def set_anti_motion_blur(self, enabled: bool = True, gain_boost: int = 5) -> bool:
+        """
+        Anti-Motion-Blur Shutter Lock (Cirurgia #2) for PlayStation 4 Camera (OV580/OV9713):
+        - enabled=True: enforces Constant-FPS AE Priority (0x00) so shutter never drops below
+          1/60s in dim rooms, paired with digital gain compensation for crisp fast hand tracking.
+        - enabled=False: restores variable AE Priority (0x01) for brighter low-light preview.
+        """
+        if not self.is_open or not self.ct_entity_id:
+            return False
+        ae_prio = AE_PRIORITY_CONSTANT_FPS if enabled else 0x01
+        ok_prio = self._uvc_set_vc_control(
+            CT_AE_PRIORITY_CONTROL, self.ct_entity_id, bytes([ae_prio])
+        )
+        ok_gain = self.set_gain(gain_boost if enabled else 2) if self.pu_entity_id else True
+        return bool(ok_prio or ok_gain)
+
     def request_geometry(self, width: int, height: int, fps: int) -> bool:
         """
         Switches the OV580 to a new hardware-verified ISP geometry.

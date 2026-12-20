@@ -703,6 +703,12 @@ class UICameraHandlersMixin:
         self._save_settings()
         self._schedule_camera_warmup(300)
 
+    def _on_anti_motion_blur_toggled(self, enabled: bool):
+        """Persists Anti-Motion-Blur Fast Shutter toggle (enabled by default; disable in dim rooms)."""
+        self.cfg["anti_motion_blur_enabled"] = bool(enabled)
+        self._save_settings()
+        self._schedule_camera_warmup(300)
+
     @Slot(int, str)
     def _on_ps4_driver_progress(self, percent: int, step_text: str):
         """Updates the clean PS4 Camera WinUSB driver progress bar, last step text, and percentage."""

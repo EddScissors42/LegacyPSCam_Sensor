@@ -115,6 +115,56 @@ class _AdaptiveSmootherArmGuardsMixin:
             lr * ur[2] + lu * uu[2] + lb * ub[2],
         )
 
+    def _enforce_3d_spin_continuity(self, joints, dt_sec: float):
+        """
+        3D Spin Continuity Solver (Cirurgia #3):
+        Detects sudden ~180-degree MediaPipe Left<->Right shoulder/arm flips during 360-degree
+        spins or side-profile transitions and un-flips upper-body pairs (4<->8, 5<->9, 6<->10, 7<->11)
+        to preserve continuous unwrapped yaw phase without teleporting arms across the torso.
+        """
+        if len(joints) < 12:
+            return joints
+        sh_l, sh_r = joints[4], joints[8]
+        sh_dx = sh_r[0] - sh_l[0]
+        sh_dy = sh_r[1] - sh_l[1]
+        sh_dz = sh_r[2] - sh_l[2]
+        sh_3d = math.sqrt(sh_dx * sh_dx + sh_dy * sh_dy + sh_dz * sh_dz)
+        if sh_3d < 0.14 or min(sh_l[3], sh_r[3]) < 0.30:
+            return joints
+
+        prev_yaw = getattr(self, "_prev_shoulder_yaw", None)
+        if prev_yaw is None:
+            return joints
+
+        yaw_obs = math.atan2(sh_dz, sh_dx)
+        omega = float(getattr(self, "_yaw_vel_rps", 0.0))
+        pred_yaw = prev_yaw + omega * min(0.08, max(0.004, dt_sec))
+
+        def _wrap_pi(a: float) -> float:
+            while a > math.pi:
+                a -= 2.0 * math.pi
+            while a < -math.pi:
+                a += 2.0 * math.pi
+            return a
+
+        err_direct = abs(_wrap_pi(yaw_obs - pred_yaw))
+        err_flipped = abs(_wrap_pi((yaw_obs + math.pi) - pred_yaw))
+        flip_streak = int(getattr(self, "_spin_flip_streak", 0))
+
+        # A sudden ~180-deg jump where the flipped yaw matches predicted phase much better
+        # (and hasn't persisted stably for >= 8 frames outside a spin) is a MediaPipe L<->R flip!
+        if err_direct > 1.85 and err_flipped + 0.55 < err_direct and flip_streak < 8:
+            self._spin_flip_streak = flip_streak + 1
+            self._last_spin_unflipped = True
+            fixed = list(joints)
+            for l_idx, r_idx in ((4, 8), (5, 9), (6, 10), (7, 11)):
+                fixed[l_idx], fixed[r_idx] = fixed[r_idx], fixed[l_idx]
+            return fixed
+
+        self._spin_flip_streak = 0
+        self._last_spin_unflipped = False
+        return joints
+
     def _update_spin_state(self, joints, dt_sec: float) -> tuple[bool, bool]:
         """
         Tracks unwrapped shoulder yaw angular velocity to detect 360-degree spins & side profiles.
@@ -143,6 +193,9 @@ class _AdaptiveSmootherArmGuardsMixin:
                     if abs(dyaw) < 1.85:
                         a_w = self._cutoff_alpha(3.0, dt_sec)
                         self._yaw_vel_rps = self._yaw_vel_rps + a_w * (raw_omega - self._yaw_vel_rps)
+                        self._unwrapped_yaw = float(getattr(self, "_unwrapped_yaw", yaw)) + dyaw
+                else:
+                    self._unwrapped_yaw = yaw
                 self._prev_shoulder_yaw = yaw
             else:
                 self._yaw_vel_rps *= 0.85

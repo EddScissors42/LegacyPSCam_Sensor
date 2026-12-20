@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ui.theme import PALETTE
 from ui.widgets import (
-    CardSectionHeader, SettingRow, SegmentedControl, SyncedHiddenCombo
+    CardSectionHeader, SettingRow, SegmentedControl, SyncedHiddenCombo, ToggleSwitch
 )
 
 
@@ -692,7 +692,7 @@ class UIVideoPageMixin:
         # Highlighted Section Header Band
         hdr_disp = CardSectionHeader(
             "Display & Preview",
-            "Preview window orientation",
+            "Preview orientation and fast-shutter exposure",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.display_card,
@@ -708,7 +708,7 @@ class UIVideoPageMixin:
             "Rotate if your camera is mounted sideways or upside down",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=False,
+            show_divider=True,
             parent=self.display_card,
         )
         self.seg_orient = SegmentedControl(
@@ -733,5 +733,22 @@ class UIVideoPageMixin:
         self._video_setting_rows.append(row_orient)
         self._video_modern_controls.append(self.seg_orient)
         disp_layout.addWidget(row_orient)
+
+        # Row 2: Anti-Motion-Blur Shutter Lock (Enabled by default; toggleable for dim rooms)
+        row_shutter = SettingRow(
+            "Anti-Motion-Blur",
+            "Locks fast shutter speed to keep rapid hand swings sharp (disable if video looks too dark)",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.display_card,
+        )
+        self.chk_anti_motion_blur = ToggleSwitch(parent=row_shutter)
+        self.chk_anti_motion_blur.setChecked(bool(self.cfg.get("anti_motion_blur_enabled", True)))
+        self.chk_anti_motion_blur.toggled.connect(self._on_anti_motion_blur_toggled)
+        row_shutter.control_layout.addWidget(self.chk_anti_motion_blur)
+        self._video_setting_rows.append(row_shutter)
+        self._video_modern_controls.append(self.chk_anti_motion_blur)
+        disp_layout.addWidget(row_shutter)
 
         layout.addWidget(self.display_card)

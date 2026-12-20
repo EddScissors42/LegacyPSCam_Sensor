@@ -109,6 +109,7 @@ class PS4CameraBackend:
         target_fps: int = 60,
         eye: str = DEFAULT_EYE,
         auto_reconnect: bool = True,
+        anti_motion_blur: bool = True,
     ):
         self.api = get_winusb_api()
         self.usb_dev = PS4UsbDevice()
@@ -117,6 +118,7 @@ class PS4CameraBackend:
         self.target_fps = int(target_fps)
         self.eye = self._normalize_eye(eye)
         self.auto_reconnect = bool(auto_reconnect)
+        self.anti_motion_blur = bool(anti_motion_blur)
 
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -209,6 +211,10 @@ class PS4CameraBackend:
 
         if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
             return False
+        try:
+            self.usb_dev.set_anti_motion_blur(self.anti_motion_blur)
+        except Exception:
+            pass
 
         self.running = True
         self.thread = threading.Thread(

@@ -1,4 +1,4 @@
-__version__ = "0.14.2"
+__version__ = "0.15.0"
 STAGE = "Alpha"
 VERSION_STRING = f"v{__version__} ({STAGE})"
 APP_NAME = "Legacy PSCam Sensor"
@@ -6,7 +6,7 @@ WINDOW_TITLE = f"{APP_NAME} {VERSION_STRING}"
 
 # Internal Skalitz Tracking Engine identity & version (single source of truth)
 ENGINE_NAME = "Skalitz Tracking Engine"
-ENGINE_VERSION = "0.1.1"
+ENGINE_VERSION = "0.2.1"
 
 __all__ = [
     "__version__",
