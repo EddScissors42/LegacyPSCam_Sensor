@@ -167,6 +167,23 @@ class _MockLegacyLabServer:
                             "availability": 1,
                         }).encode()))
                         conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_PhoneDancerCard_ConsoleCommandData",
+                            "name": "TestDancer",
+                            "avatar": "/resources/images/test/avatar.png",
+                            "playerColor": 1,
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_PhoneLobby_ConsoleCommandData",
+                            "coachNames": ["Coach 1", "Coach 2"],
+                            "coachImages": [
+                                "/resources/images/songs/test/coach_1_phone.png",
+                                "/resources/images/songs/test/coach_2_phone.png",
+                            ],
+                            "focused": 1,
+                            "backgroundImage": "/resources/images/songs/test/bg_phone.png",
+                            "validated": True,
+                        }).encode()))
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
                             "__class": "JD_EnableAccelValuesSending_ConsoleCommandData",
                         }).encode()))
         except Exception:
@@ -214,6 +231,8 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertEqual(snap["phone_id"], 7)
             self.assertEqual(snap["console_name"], "MOCK_PC")
             self.assertEqual(snap["profile"]["name"], "TestDancer")
+            self.assertEqual(snap["coach_image"], "/resources/images/songs/test/coach_2_phone.png")
+            self.assertEqual(snap["song_bg"], "/resources/images/songs/test/bg_phone.png")
             self.assertTrue(snap["camera_selection_open"])
             self.assertTrue(snap["accel_enabled"])
 
@@ -320,6 +339,9 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                 self.assertLess(body.index('id="btnChooseCamera"'), body.index('id="btnChooseHand"'))
                 self.assertIn("Enable Tracking", body)
                 self.assertIn("Pause Music", body)
+                self.assertIn("pad-lock-glow", body)
+                self.assertIn("padLockCoach", body)
+                self.assertIn("pad-lock-pill", body)
                 self.assertIn("PoseLandmarker", body)
                 self.assertIn("cam_pose", body)
                 self.assertIn("/models/pose_landmarker_full.task", body)

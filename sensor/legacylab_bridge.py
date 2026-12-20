@@ -192,6 +192,8 @@ class LegacyLabPhoneClient:
         self.camera_calibrating: bool = False
         self.scoring_mode: str = "hand"  # "hand" | "camera"
         self.profile: Dict[str, Any] = {}
+        self.coach_image: str = ""
+        self.song_bg: str = ""
         self.context: Dict[str, Any] = {}
         self.available_inputs: Dict[str, str] = {}
         self.last_error: str = ""
@@ -382,6 +384,8 @@ class LegacyLabPhoneClient:
                 "camera_availability": self.camera_availability,
                 "camera_calibrating": self.camera_calibrating,
                 "profile": dict(self.profile),
+                "coach_image": self.coach_image,
+                "song_bg": self.song_bg,
                 "context": dict(self.context),
                 "available_inputs": sorted(self.available_inputs.keys()),
                 "last_error": self.last_error,
@@ -429,6 +433,73 @@ class LegacyLabPhoneClient:
             raise ConnectionError(f"Legacy Lab WS rejected: {first_line}")
         return sock, bytes(buf[sep:])
 
+    @staticmethod
+    def _is_valid_asset_ref(val: Any) -> bool:
+        if not isinstance(val, str):
+            return False
+        s = val.strip()
+        return bool(s) and (s.startswith("/resources/") or s.startswith("https://"))
+
+    @classmethod
+    def _extract_media_paths(cls, obj: Dict[str, Any]) -> Tuple[str, str]:
+        """Extracts optional coach portrait and song background asset paths from a Legacy Lab payload."""
+        coach_img = ""
+        song_bg = ""
+
+        for k in ("coachImage", "coach_image", "coachUrl", "coachPortrait", "selectedCoachImage", "coachAvatar"):
+            v = obj.get(k)
+            if cls._is_valid_asset_ref(v):
+                coach_img = str(v).strip()
+                break
+
+        if not coach_img:
+            focused_raw = obj.get("focused", obj.get("coachId", obj.get("selectedCoach", 0)))
+            try:
+                idx = max(0, int(focused_raw or 0))
+            except (TypeError, ValueError):
+                idx = 0
+            for list_key in ("coachImages", "coachPortraits", "coaches"):
+                items = obj.get(list_key)
+                if isinstance(items, list) and items:
+                    chosen = items[idx] if idx < len(items) else items[0]
+                    if cls._is_valid_asset_ref(chosen):
+                        coach_img = str(chosen).strip()
+                        break
+                    if isinstance(chosen, dict):
+                        for sub_k in ("image", "coachImage", "portrait", "url", "avatar"):
+                            sv = chosen.get(sub_k)
+                            if cls._is_valid_asset_ref(sv):
+                                coach_img = str(sv).strip()
+                                break
+                        if coach_img:
+                            break
+
+        for k in ("background", "backgroundImage", "bgImage", "songBackground", "cover", "coverImage", "banner"):
+            v = obj.get(k)
+            if cls._is_valid_asset_ref(v):
+                song_bg = str(v).strip()
+                break
+
+        return coach_img, song_bg
+
+    def _update_media(self, coach_img: str = "", song_bg: str = "") -> None:
+        changed = False
+        with self._lock:
+            if coach_img and coach_img != self.coach_image:
+                self.coach_image = coach_img
+                changed = True
+            if song_bg and song_bg != self.song_bg:
+                self.song_bg = song_bg
+                changed = True
+            cur_coach = self.coach_image
+            cur_bg = self.song_bg
+        if changed:
+            self._emit({
+                "t": "ll_coach",
+                "coach_image": cur_coach,
+                "song_bg": cur_bg,
+            })
+
     def _handle_console_message(self, obj: Dict[str, Any]) -> None:
         cls = str(obj.get("__class") or "")
         if not cls:
@@ -455,22 +526,31 @@ class LegacyLabPhoneClient:
         if cls == "JD_ProfilePhoneUiData":
             pid = int(obj.get("playerId", 0) or 0)
             rgb = list(LEGACYLAB_PLAYER_PALETTE[pid % len(LEGACYLAB_PLAYER_PALETTE)])
+            raw_img = str(obj.get("image") or "").strip()
+            coach_candidate = ""
             with self._lock:
                 has_dancer_card = bool(self.profile.get("_from_dancer_card"))
+                prev_avatar = str(self.profile.get("image") or "").strip()
                 prof = dict(self.profile)
                 prof["player_id"] = pid
                 if not has_dancer_card:
                     prof["name"] = str(obj.get("name") or self.phone_name)
                     prof["rgb"] = rgb
-                    if obj.get("image"):
-                        prof["image"] = str(obj.get("image"))
+                    if raw_img:
+                        prof["image"] = raw_img
                 else:
                     prof.setdefault("rgb", rgb)
                 if obj.get("aliasName"):
                     prof["alias"] = str(obj.get("aliasName"))
                 self.profile = prof
                 prof_copy = dict(prof)
+            if self._is_valid_asset_ref(raw_img) and (
+                "coach" in raw_img.lower() or (has_dancer_card and raw_img != prev_avatar)
+            ):
+                coach_candidate = raw_img
             self._emit({"t": "ll_profile", "profile": prof_copy})
+            extra_coach, extra_bg = self._extract_media_paths(obj)
+            self._update_media(extra_coach or coach_candidate, extra_bg)
             return
 
         if cls == "JD_PhoneDancerCard_ConsoleCommandData":
@@ -578,6 +658,14 @@ class LegacyLabPhoneClient:
                 "focused": obj.get("focused", 0),
                 "validated": bool(obj.get("validated", False)),
             })
+            coach_img, song_bg = self._extract_media_paths(obj)
+            self._update_media(coach_img, song_bg)
+            return
+
+        # Generic fallback: capture coach portrait / song background from any other song/coach command
+        coach_img, song_bg = self._extract_media_paths(obj)
+        if coach_img or song_bg:
+            self._update_media(coach_img, song_bg)
 
     def _run_loop(self) -> None:
         while self._running:
@@ -740,6 +828,8 @@ class LegacyLabPhoneClient:
                     self.accel_enabled = False
                     self.camera_selection_open = False
                     self.camera_calibrating = False
+                    self.coach_image = ""
+                    self.song_bg = ""
                     if self._sock is sock:
                         self._sock = None
                 if sock is not None:

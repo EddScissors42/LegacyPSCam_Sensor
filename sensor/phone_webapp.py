@@ -762,28 +762,54 @@ class PhoneWebAppServer:
             chosen.client_ip = client_ip
             return chosen, prev_sock
 
+    def _rewrite_asset_url(self, raw_path: Any) -> str:
+        img = str(raw_path or "").strip()
+        if img.startswith("/resources/"):
+            return f"/ll-asset{img}?t={self.session_token}"
+        if img.startswith("https://"):
+            return img
+        return ""
+
+    def _rewrite_snapshot_assets(self, snap: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(snap or {})
+        prof = dict(out.get("profile") or {})
+        if prof:
+            url = self._rewrite_asset_url(prof.get("image"))
+            if url:
+                prof["image_url"] = url
+            out["profile"] = prof
+        coach_url = self._rewrite_asset_url(out.get("coach_image"))
+        if coach_url:
+            out["coach_image_url"] = coach_url
+        bg_url = self._rewrite_asset_url(out.get("song_bg"))
+        if bg_url:
+            out["song_bg_url"] = bg_url
+        return out
+
     def _ensure_legacylab_client(self, slot: PhoneWebAppSlot) -> LegacyLabPhoneClient:
         if slot.ll_client is not None:
             return slot.ll_client
 
         def _rewrite_profile_image(prof: Dict[str, Any]) -> Dict[str, Any]:
             out = dict(prof or {})
-            img = str(out.get("image") or "").strip()
-            if img.startswith("/resources/"):
-                out["image_url"] = f"/ll-asset{img}?t={self.session_token}"
-            elif img.startswith("https://"):
-                out["image_url"] = img
+            url = self._rewrite_asset_url(out.get("image"))
+            if url:
+                out["image_url"] = url
             return out
 
         def _on_ll_event(ev: Dict[str, Any]) -> None:
-            # Rewrite Legacy Lab relative `/resources/...` avatar paths through our HTTPS proxy
-            if ev.get("t") == "ll_profile":
+            # Rewrite Legacy Lab relative `/resources/...` asset paths through our HTTPS proxy
+            et = ev.get("t")
+            if et == "ll_profile":
                 ev = {"t": "ll_profile", "profile": _rewrite_profile_image(ev.get("profile") or {})}
-            elif ev.get("t") == "ll_connected":
-                snap = dict(ev.get("snapshot") or {})
-                if snap.get("profile"):
-                    snap["profile"] = _rewrite_profile_image(snap["profile"])
-                ev = {"t": "ll_connected", "snapshot": snap}
+            elif et == "ll_coach":
+                ev = {
+                    "t": "ll_coach",
+                    "coach_image_url": self._rewrite_asset_url(ev.get("coach_image")),
+                    "song_bg_url": self._rewrite_asset_url(ev.get("song_bg")),
+                }
+            elif et == "ll_connected":
+                ev = {"t": "ll_connected", "snapshot": self._rewrite_snapshot_assets(ev.get("snapshot") or {})}
             slot.enqueue_json(ev)
 
         ll_info = self.probe_legacylab(max_age_s=1.0) or {}
@@ -823,15 +849,7 @@ class PhoneWebAppServer:
 
         # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
         ll_cli = self._ensure_legacylab_client(slot)
-        snap = ll_cli.get_snapshot()
-        prof = dict(snap.get("profile") or {})
-        img = str(prof.get("image") or "").strip()
-        if img.startswith("/resources/"):
-            prof["image_url"] = f"/ll-asset{img}?t={self.session_token}"
-        elif img.startswith("https://"):
-            prof["image_url"] = img
-        if prof:
-            snap["profile"] = prof
+        snap = self._rewrite_snapshot_assets(ll_cli.get_snapshot())
         slot.enqueue_json({
             "t": "welcome",
             "slot": slot.slot_idx,
