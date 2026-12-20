@@ -165,6 +165,11 @@ class UIPhoneHandlersMixin:
         preset = f"{res} @ {fps_val} FPS"
         self.controller.devices.update_phone_cam_preset(preset)
 
+    def _on_disconnect_webapp_slot(self, slot_idx: int):
+        """Disconnects a single smartphone player slot in Unified Phone WebApp mode."""
+        self.controller.devices.disconnect_phone_webapp_slot(int(slot_idx))
+        self._update_phone_cam_status()
+
     def _on_disconnect_phone_cam(self):
         if self.is_tracking_active and self.cfg.get("camera_mode") == "phone_cam":
             self.controller.session.stop_tracking()

@@ -498,6 +498,7 @@ class UIVideoPageMixin:
         self.webapp_slot_dots = []
         self.webapp_slot_titles = []
         self.webapp_slot_subs = []
+        self.webapp_slot_remove_btns = []
 
         for idx in range(6):
             box = QFrame(self.webapp_slots_widget)
@@ -520,11 +521,20 @@ class UIVideoPageMixin:
             tcol.addWidget(lbl_s)
             bl.addLayout(tcol, stretch=1)
 
+            btn_rm = QPushButton("×", box)
+            btn_rm.setFixedSize(22, 22)
+            btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_rm.setToolTip(f"Disconnect Player {idx + 1}")
+            btn_rm.clicked.connect(lambda _checked=False, i=idx: self._on_disconnect_webapp_slot(i))
+            btn_rm.setVisible(False)
+            bl.addWidget(btn_rm)
+
             slots_grid.addWidget(box, idx // 2, idx % 2)
             self.webapp_slot_boxes.append(box)
             self.webapp_slot_dots.append(dot)
             self.webapp_slot_titles.append(lbl_t)
             self.webapp_slot_subs.append(lbl_s)
+            self.webapp_slot_remove_btns.append(btn_rm)
 
         self.webapp_slots_widget.setVisible(False)
         qr_row.addWidget(self.webapp_slots_widget, stretch=1)

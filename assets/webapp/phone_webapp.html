@@ -220,6 +220,30 @@
     border-color: var(--key-pressed-bd);
     color: var(--key-pressed-fg);
   }
+  .ready-pill.can-switch {
+    cursor: pointer;
+  }
+  .ready-pill.can-switch:active {
+    transform: scale(0.985);
+  }
+  .switch-tag {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: rgb(var(--player-r), var(--player-g), var(--player-b));
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.14);
+    flex-shrink: 0;
+  }
+  .ready-pill.can-switch .switch-tag {
+    display: inline-flex;
+  }
+  body.dance-locked .ready-pill.can-switch .switch-tag {
+    display: none;
+  }
   .ready-left {
     display: flex;
     align-items: center;
@@ -582,6 +606,7 @@
         <span class="player-badge" id="playerBadge">P1</span>
         <span class="ready-title" id="playerName">Ready to Dance</span>
       </div>
+      <span class="switch-tag" id="switchTag">Card &#8644;</span>
       <span class="ready-hz" id="hzLabel">0 Hz</span>
     </div>
     <button class="filter-pill-btn" id="btnFilters" data-nav="FILTERS" aria-label="Filters" title="Filters" type="button">
@@ -678,6 +703,7 @@
 
   const connPill = document.getElementById("connPill");
   const sensorBanner = document.getElementById("sensorBanner");
+  const readyPill = document.getElementById("readyPill");
   const avatarImg = document.getElementById("avatarImg");
   const playerDot = document.getElementById("playerDot");
   const playerBadge = document.getElementById("playerBadge");
@@ -704,6 +730,8 @@
 
   let ws = null;
   let reconnectTimer = null;
+  let kickedByPc = false;
+  let quickswitchAvail = false;
   let sensorsUnlocked = false;
   let cameraActive = false;
   let camStream = null;
@@ -850,6 +878,10 @@
     if (btnFilters) {
       btnFilters.classList.toggle("visible", !!ctx.songsoptions);
     }
+    quickswitchAvail = !!ctx.quickswitch;
+    if (readyPill) {
+      readyPill.classList.toggle("can-switch", quickswitchAvail);
+    }
   }
 
   function applySnapshot(snap) {
@@ -879,6 +911,11 @@
     const t = msg.t;
     if (t === "theme") {
       document.body.classList.toggle("dark", !!msg.dark);
+    } else if (t === "kicked") {
+      kickedByPc = true;
+      connPill.textContent = "Disconnected";
+      connPill.className = "conn-pill err";
+      setDanceLock(false);
     } else if (t === "welcome") {
       document.body.classList.toggle("dark", !!msg.dark);
       if (typeof msg.slot === "number") playerBadge.textContent = "P" + (msg.slot + 1);
@@ -937,6 +974,7 @@
       try { handleMsg(JSON.parse(ev.data)); } catch (_) {}
     };
     ws.onclose = () => {
+      if (kickedByPc) return;
       connPill.textContent = "Reconnecting";
       connPill.className = "conn-pill err";
       clearTimeout(reconnectTimer);
@@ -1029,6 +1067,14 @@
       wsSend({ t: "nav", a: btn.getAttribute("data-nav") });
     });
   });
+
+  if (readyPill) {
+    readyPill.addEventListener("click", () => {
+      if (quickswitchAvail && !document.body.classList.contains("dance-locked")) {
+        wsSend({ t: "nav", a: "QUICKSWITCH" });
+      }
+    });
+  }
 
   document.getElementById("btnDancePause").addEventListener("click", () => {
     wsSend({ t: "nav", a: "PAUSE" });

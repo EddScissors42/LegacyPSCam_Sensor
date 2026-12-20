@@ -261,6 +261,32 @@ class PhoneWebAppServer:
             thr.join(timeout=1.5)
         self._accept_thread = None
 
+    def disconnect_slot(self, slot_idx: int) -> bool:
+        """Disconnects and clears a single player slot (0..MAX_SLOTS-1) without affecting other players."""
+        idx = int(slot_idx)
+        if idx < 0 or idx >= len(self.slots):
+            return False
+        sock: Optional[socket.socket] = None
+        with self._lock:
+            slot = self.slots[idx]
+            if not (slot.reserved or slot.is_client_connected or slot.client_sock is not None):
+                return False
+            sock = slot.client_sock
+            if sock is not None:
+                try:
+                    kick_fr = _ws_encode_server_frame(0x01, b'{"t":"kicked"}')
+                    sock.sendall(kick_fr)
+                except Exception:
+                    pass
+                slot.client_sock = None
+            slot.clear()
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        return True
+
     def disconnect_all(self, rotate_token: bool = True) -> None:
         socks: List[socket.socket] = []
         with self._lock:

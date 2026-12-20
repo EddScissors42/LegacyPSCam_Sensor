@@ -199,6 +199,13 @@ class DeviceController:
         except Exception:
             pass
 
+    def disconnect_phone_webapp_slot(self, slot_idx: int) -> bool:
+        """Disconnects a single player slot (0..5) in Unified Phone WebApp mode."""
+        if not self.is_unified_webapp_enabled():
+            return False
+        from sensor.phone_webapp import get_phone_webapp_server
+        return bool(get_phone_webapp_server().disconnect_slot(int(slot_idx)))
+
     def disconnect_phone_cam(self, rotate_token: bool = True):
         if self.is_unified_webapp_enabled():
             from sensor.phone_webapp import get_phone_webapp_server

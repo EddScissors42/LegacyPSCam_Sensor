@@ -71,6 +71,8 @@ LEGACYLAB_INPUT_ACTION_IDS: Dict[str, int] = {
     "EMOJI": 0x7DC950B2,
     "FILTERS": 0x3D7BA1DF,    # 1031512543 -> StringID("MENU_REWARD_FULLSCREEN") -> OptionsPanel / Filters
     "SONGSOPTIONS": 0x3D7BA1DF,
+    "QUICKSWITCH": 0xAA77D766,  # 2859980646 -> [QUICKSWITCH] open Dancer Card switcher
+    "DANCERCARD": 0xAA77D766,
 }
 
 

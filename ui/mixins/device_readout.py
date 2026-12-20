@@ -42,6 +42,11 @@ class UIDeviceReadoutMixin:
                     dot = self.webapp_slot_dots[idx]
                     lbl_t = self.webapp_slot_titles[idx]
                     lbl_s = self.webapp_slot_subs[idx]
+                    btn_rm = (
+                        self.webapp_slot_remove_btns[idx]
+                        if hasattr(self, "webapp_slot_remove_btns") and idx < len(self.webapp_slot_remove_btns)
+                        else None
+                    )
                     if connected or reserved:
                         rgb = sst.get("rgb") or [0, 112, 209]
                         r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
@@ -70,7 +75,20 @@ class UIDeviceReadoutMixin:
                             f"font-family: '{self.font_body}'; font-size: 10px; font-weight: 600; "
                             f"color: {sub_col}; background: transparent; border: none;",
                         )
+                        if btn_rm is not None:
+                            if btn_rm.isHidden():
+                                btn_rm.setVisible(True)
+                            self._set_style_if_changed(
+                                btn_rm,
+                                f"QPushButton {{ background-color: transparent; color: {PALETTE['text_muted']}; "
+                                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 11px; "
+                                f"font-size: 13px; font-weight: 700; padding: 0px; }}"
+                                f"QPushButton:hover {{ background-color: {PALETTE['status_err']}; color: #FFFFFF; "
+                                f"border-color: {PALETTE['status_err']}; }}",
+                            )
                     else:
+                        if btn_rm is not None and not btn_rm.isHidden():
+                            btn_rm.setVisible(False)
                         self._set_text_if_changed(lbl_t, f"P{idx + 1}")
                         self._set_text_if_changed(lbl_s, "Empty slot")
                         self._set_style_if_changed(
