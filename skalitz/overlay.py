@@ -30,6 +30,20 @@ COLOR_P2_RIGHT = (135, 206, 255)       # Soft Peach Gold
 COLOR_P2_HAND_L = (180, 235, 255)      # Glowing Light Amber
 COLOR_P2_HAND_R = (160, 222, 255)      # Glowing Warm Gold
 
+COLOR_P3_SILHOUETTE = (110, 230, 120)  # Vibrant Emerald Mint (#78E66E)
+COLOR_P3_SPINE = (155, 250, 175)       # Soft Mint Highlight
+COLOR_P3_LEFT = (95, 215, 110)         # Clean Emerald
+COLOR_P3_RIGHT = (140, 240, 165)       # Luminous Seafoam
+COLOR_P3_HAND_L = (185, 255, 195)      # Glowing Mint Core
+COLOR_P3_HAND_R = (165, 245, 180)      # Glowing Emerald Core
+
+COLOR_P4_SILHOUETTE = (230, 95, 255)   # Neon Magenta-Violet (#FF5FE6)
+COLOR_P4_SPINE = (245, 155, 255)       # Soft Orchid Highlight
+COLOR_P4_LEFT = (210, 80, 245)         # Vivid Violet
+COLOR_P4_RIGHT = (245, 115, 255)       # Luminous Pink-Magenta
+COLOR_P4_HAND_L = (255, 175, 255)      # Glowing Orchid Core
+COLOR_P4_HAND_R = (245, 145, 255)      # Glowing Magenta Core
+
 PLAYER_PALETTES = {
     0: {
         "label": "P1",
@@ -48,6 +62,24 @@ PLAYER_PALETTES = {
         "right": COLOR_P2_RIGHT,
         "hand_l": COLOR_P2_HAND_L,
         "hand_r": COLOR_P2_HAND_R,
+    },
+    2: {
+        "label": "P3",
+        "silhouette": COLOR_P3_SILHOUETTE,
+        "spine": COLOR_P3_SPINE,
+        "left": COLOR_P3_LEFT,
+        "right": COLOR_P3_RIGHT,
+        "hand_l": COLOR_P3_HAND_L,
+        "hand_r": COLOR_P3_HAND_R,
+    },
+    3: {
+        "label": "P4",
+        "silhouette": COLOR_P4_SILHOUETTE,
+        "spine": COLOR_P4_SPINE,
+        "left": COLOR_P4_LEFT,
+        "right": COLOR_P4_RIGHT,
+        "hand_l": COLOR_P4_HAND_L,
+        "hand_r": COLOR_P4_HAND_R,
     },
 }
 
@@ -864,7 +896,7 @@ class TrackingOverlay:
         if self._p_mask_buf is None or self._p_mask_buf.shape != player_index_mask.shape:
             self._p_mask_buf = np.empty(player_index_mask.shape, dtype=np.uint8)
 
-        active_slots = (0,) if max_val < 2 else (0, 1)
+        active_slots = range(min(max_val, len(PLAYER_PALETTES)))
         for slot_idx in active_slots:
             p_idx = slot_idx + 1
             cv2.compare(player_index_mask, p_idx, cv2.CMP_EQ, dst=self._p_mask_buf)
@@ -1375,10 +1407,10 @@ class TrackingOverlay:
                 bridge_text = "GAME: Check Antivirus/AV!"
             elif emu_conn:
                 ipc_dot_color = COLOR_STATUS_OK
-                bridge_text = "Just Dance Linked (2P)" if max_players >= 2 else "Connected to Just Dance"
+                bridge_text = f"Just Dance Linked ({max_players}P)" if max_players >= 2 else "Connected to Just Dance"
             else:
                 ipc_dot_color = COLOR_STATUS_OK
-                bridge_text = "Ready for Just Dance (2P)" if max_players >= 2 else "Ready for Just Dance"
+                bridge_text = f"Ready for Just Dance ({max_players}P)" if max_players >= 2 else "Ready for Just Dance"
 
             ipc_dot_x, ipc_dot_y = right_x + 18, right_y + 22
             cv2.circle(frame, (ipc_dot_x, ipc_dot_y), 4, ipc_dot_color, -1, cv2.LINE_AA)
@@ -1411,20 +1443,21 @@ class TrackingOverlay:
         # RIGHT PILL (BELOW FPS): DANCER TRACKING STATUS (Visible in Full & Minimalist)
         # =====================================================================
         if max_players >= 2:
-            p1_on = bool(tracked_mask & 1)
-            p2_on = bool(tracked_mask & 2)
-            if p1_on and p2_on:
-                status_text = "2P: P1 + P2 ACTIVE"
-                status_sub = "Full Duo Tracking"
+            active_ids = [i + 1 for i in range(max_players) if (tracked_mask & (1 << i))]
+            if len(active_ids) == max_players:
+                status_text = f"{max_players}P: " + "+".join(f"P{i}" for i in active_ids) + " ACTIVE"
+                if len(status_text) > 20:
+                    status_text = f"{max_players}P: ALL {max_players} ACTIVE"
+                status_sub = "Full Squad Tracking" if max_players >= 3 else "Full Duo Tracking"
                 badge_color = COLOR_STATUS_OK
-            elif p1_on:
-                status_text = "2P: P1 ACTIVE"
-                status_sub = "Waiting for Player 2"
-                badge_color = COLOR_P1_SILHOUETTE
-            elif p2_on:
-                status_text = "2P: P2 ACTIVE"
-                status_sub = "Waiting for Player 1"
-                badge_color = COLOR_P2_SILHOUETTE
+            elif active_ids:
+                joined = "+".join(f"P{i}" for i in active_ids)
+                status_text = f"{max_players}P: {joined} ACTIVE"
+                if len(status_text) > 20:
+                    status_text = f"{max_players}P: {len(active_ids)}/{max_players} ACTIVE"
+                status_sub = f"Waiting ({len(active_ids)}/{max_players} dancers)"
+                first_pal = PLAYER_PALETTES.get(active_ids[0] - 1, PLAYER_PALETTES[0])
+                badge_color = first_pal["silhouette"]
             else:
                 status_text = "SEARCHING PLAYERS..."
                 status_sub = "Step into camera frame"
@@ -1474,7 +1507,8 @@ class TrackingOverlay:
         cv2.circle(frame, (orb_x, orb_y), 9, (255, 255, 255), 1, cv2.LINE_AA)
 
         cv2.putText(frame, "LEGACY PSCAM SENSOR", (left_x + 36, left_y + 20), cv2.FONT_HERSHEY_DUPLEX, 0.44, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-        mode_tag = "[2P DUO]" if max_players >= 2 else "[1P SOLO]"
+        mode_tags = {1: "[1P SOLO]", 2: "[2P DUO]", 3: "[3P TRIO]", 4: "[4P SQUAD]"}
+        mode_tag = mode_tags.get(max_players, f"[{max_players}P]")
         cam_sub = f"{camera_info_str} {mode_tag}"
         if len(cam_sub) > 30 and left_w < 260:
             cam_sub = cam_sub[:28] + ".."

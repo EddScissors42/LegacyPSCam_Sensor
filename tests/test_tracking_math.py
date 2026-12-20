@@ -3266,7 +3266,7 @@ class TestTrackingMath(unittest.TestCase):
             raw = shm.mm.read(BODY25_SHARED_SIZE)
             magic, ver, seq, tracked_mask, ts_ms, floor_y, _pad = struct.unpack_from(BODY25_HEADER_FMT, raw, 0)
             self.assertEqual(magic, BODY25_MAGIC)
-            self.assertEqual(ver, 1)
+            self.assertEqual(ver, 2)
             self.assertEqual(seq % 2, 0, "Seqlock sequence must be even after commit")
             self.assertEqual(tracked_mask, 0x03, "Both 2P slots must be marked tracked")
             self.assertGreater(ts_ms, 0)

@@ -299,7 +299,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     raw_ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
     ps4_eye = raw_ps4_eye if raw_ps4_eye in ("left", "right") else "right"
     ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
-    max_players = max(1, min(2, int(config.get("max_players", 1))))
+    max_players = max(1, min(4, int(config.get("max_players", 1))))
 
     mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
     print("\n==========================================")

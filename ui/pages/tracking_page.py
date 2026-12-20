@@ -112,20 +112,22 @@ class UITrackingPageMixin:
         div_players_wrap.addWidget(self.tracking_players_divider)
         card_layout.addLayout(div_players_wrap)
 
-        # Players Mode Row (1 Player / 2 Players segmented pill synced with cb_players_mode)
+        # Players Mode Row (1P / 2P / 3P / 4P segmented pill synced with cb_players_mode)
         row_players = SettingRow(
             "Players",
-            "Dance solo or with a friend without swapping places",
+            "Dance solo or with up to 4 friends simultaneously",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,
             parent=main_card,
         )
         self.seg_players_mode = SegmentedControl(
-            ["1 Player", "2 Players"],
+            ["1P", "2P", "3P", "4P"],
             tooltips=[
                 "1 Player (Solo)",
                 "2 Players [Experimental] — Track two dancers side by side",
+                "3 Players [Experimental] — Checkerboard 2+2 + Lite crops + Geometric mask",
+                "4 Players [Experimental] — Checkerboard 2+2 + Lite crops + Geometric mask",
             ],
             font_heading=self.font_heading,
             parent=row_players,
@@ -134,9 +136,11 @@ class UITrackingPageMixin:
         self.cb_players_mode.addItems([
             "1 Player",
             "2 Players [Experimental]",
+            "3 Players [Experimental]",
+            "4 Players [Experimental]",
         ])
-        curr_mp = max(1, min(2, int(self.cfg.get("max_players", 1))))
-        self.cb_players_mode.setCurrentIndex(1 if curr_mp >= 2 else 0)
+        curr_mp = max(1, min(4, int(self.cfg.get("max_players", 1))))
+        self.cb_players_mode.setCurrentIndex(curr_mp - 1)
         self.cb_players_mode.currentIndexChanged.connect(self._on_players_mode_changed)
         self.seg_players_mode.indexChanged.connect(self.cb_players_mode.setCurrentIndex)
         row_players.control_layout.addWidget(self.seg_players_mode)

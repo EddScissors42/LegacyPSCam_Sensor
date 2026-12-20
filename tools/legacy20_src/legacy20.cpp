@@ -81,7 +81,7 @@ struct Body25Slot {
 
 struct Body25Buffer {
     Body25Header hdr;
-    Body25Slot   slots[2];
+    Body25Slot   slots[BODY_COUNT];
 };
 
 struct ImageHeader {
@@ -97,7 +97,7 @@ struct ImageHeader {
 
 static_assert(sizeof(Body25Header) == 32, "Body25Header must be 32 bytes");
 static_assert(sizeof(Body25Slot) == 824, "Body25Slot must be 824 bytes");
-static_assert(sizeof(Body25Buffer) == 1680, "Body25Buffer must be 1,680 bytes");
+static_assert(sizeof(Body25Buffer) == 4976, "Body25Buffer must be 4,976 bytes (6 slots)");
 static_assert(sizeof(ImageHeader) == 32, "ImageHeader must be 32 bytes");
 
 static inline float clampf(float v, float lo, float hi) {
@@ -644,7 +644,7 @@ private:
 
 class LegacyBodyFrame final : public ComBase<IBodyFrame> {
 public:
-    LegacyBodyFrame(IBodyFrameSource* src, TIMESPAN relTime, float floorY, const Body25Slot slots[2], uint32_t trackedMask)
+    LegacyBodyFrame(IBodyFrameSource* src, TIMESPAN relTime, float floorY, const Body25Slot slots[BODY_COUNT], uint32_t trackedMask)
         : m_src(src), m_relTime(relTime), m_floorY(floorY), m_trackedMask(trackedMask) {
         if (m_src) m_src->AddRef();
         memcpy(m_slots, slots, sizeof(m_slots));
@@ -662,7 +662,7 @@ public:
             } else {
                 b = static_cast<LegacyBody*>(bodies[i]);
             }
-            if (i < 2u && (m_trackedMask & (1u << i))) {
+            if (i < BODY_COUNT && (m_trackedMask & (1u << i))) {
                 b->populate(static_cast<UINT64>(1001u + i), m_slots[i]);
             } else {
                 b->clear();
@@ -692,7 +692,7 @@ private:
     TIMESPAN          m_relTime;
     float             m_floorY;
     uint32_t          m_trackedMask;
-    Body25Slot        m_slots[2];
+    Body25Slot        m_slots[BODY_COUNT];
 };
 
 class LegacyBodyIndexFrame final : public ComBase<IBodyIndexFrame> {
@@ -770,7 +770,8 @@ class LegacyDepthFrame final : public ComBase<IDepthFrame> {
 public:
     LegacyDepthFrame(
         IDepthFrameSource* src, TIMESPAN relTime, const uint8_t* mask320x240,
-        bool isV2, bool tracked, UINT16 depthMm, UINT16* pooledBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
+        bool isV2, bool tracked, const UINT16 slotDepthsMm[BODY_COUNT], UINT16 fallbackDepthMm,
+        UINT16* pooledBuf = nullptr, volatile LONG* poolInUseFlag = nullptr
     ) : m_src(src), m_relTime(relTime), m_poolInUseFlag(poolInUseFlag) {
         if (m_src) m_src->AddRef();
         if (pooledBuf) {
@@ -792,8 +793,11 @@ public:
                     for (int x = 0; x < K2_DEPTH_W; ++x) {
                         int sx = (x * IPC_MASK_W) / K2_DEPTH_W;
                         uint8_t m = srow[sx];
-                        bool fg = isV2 ? (m >= 1 && m <= 6) : (m >= 0x40);
-                        drow[x] = fg ? depthMm : 4000u;
+                        if (isV2) {
+                            drow[x] = (m >= 1 && m <= BODY_COUNT) ? slotDepthsMm[m - 1] : 4000u;
+                        } else {
+                            drow[x] = (m >= 0x40) ? fallbackDepthMm : 4000u;
+                        }
                     }
                 }
             }
@@ -1359,7 +1363,10 @@ public:
         m_shmImgV2.close();
         m_shmImgV1.close();
         m_hasPoseSeq = false;
-        m_hasLastPose[0] = m_hasLastPose[1] = false;
+        for (int p = 0; p < BODY_COUNT; ++p) {
+            m_hasLastPose[p] = false;
+            m_hasLastVel[p] = false;
+        }
         m_lastGoodMask = 0;
         m_seqlockMissStreak = 0;
         LeaveCriticalSection(&m_cs);
@@ -1404,7 +1411,7 @@ public:
 
     IBodyFrame* acquireBodyFrame(IBodyFrameSource* src, LONG tick) {
         Body25Buffer buf{};
-        Body25Slot resolved[2] = {};
+        Body25Slot resolved[BODY_COUNT] = {};
         uint32_t mask = 0;
         float floorY = 0.90f;
 
@@ -1416,54 +1423,65 @@ public:
             m_seqlockMissStreak = 0;
             m_lastGoodMask = mask;
             m_lastGoodFloorY = floorY;
-            m_lastGoodSlots[0] = resolved[0];
-            m_lastGoodSlots[1] = resolved[1];
-            if (mask & 1u) {
-                float minZ = 10.0f, maxZ = 0.0f;
-                for (int j = 0; j < 25; ++j) {
-                    float z = resolved[0].joints[j].z;
-                    if (z > 0.3f && z < 6.0f) {
-                        if (z < minZ) minZ = z;
-                        if (z > maxZ) maxZ = z;
+            int firstTracked = -1;
+            for (int p = 0; p < BODY_COUNT; ++p) {
+                m_lastGoodSlots[p] = resolved[p];
+                if (mask & (1u << p)) {
+                    if (firstTracked < 0) firstTracked = p;
+                    float minZ = 10.0f, maxZ = 0.0f;
+                    for (int j = 0; j < 25; ++j) {
+                        float z = resolved[p].joints[j].z;
+                        if (z > 0.3f && z < 6.0f) {
+                            if (z < minZ) minZ = z;
+                            if (z > maxZ) maxZ = z;
+                        }
+                    }
+                    float midZ = (maxZ >= minZ) ? (0.5f * (minZ + maxZ)) : resolved[p].joints[0].z;
+                    if (midZ > 0.3f) {
+                        m_slotDepthsMm[p] = static_cast<UINT16>(clampf(midZ * 1000.0f, 600.0f, 4200.0f));
+                        if (p == firstTracked) {
+                            m_lastDepthMm = m_slotDepthsMm[p];
+                        }
                     }
                 }
-                float midZ = (maxZ >= minZ) ? (0.5f * (minZ + maxZ)) : resolved[0].joints[0].z;
-                if (midZ > 0.3f) {
-                    m_lastDepthMm = static_cast<UINT16>(clampf(midZ * 1000.0f, 600.0f, 4200.0f));
-                }
-                if (m_mapper) {
-                    uint32_t packed = buf.hdr.head_uv_packed;
-                    if (packed != 0u) {
-                        float baseZ = (resolved[0].joints[0].z > 0.2f) ? resolved[0].joints[0].z : 2.0f;
-                        float hz = (resolved[0].joints[3].z > 0.2f) ? resolved[0].joints[3].z : baseZ;
-                        CameraSpacePoint head3d = {
-                            resolved[0].joints[3].x,
-                            resolved[0].joints[3].y - K2_Y_ORIGIN_OFFSET,
-                            hz
-                        };
-                        float u = static_cast<float>(packed & 0xFFFFu) / 65535.0f;
-                        float v = static_cast<float>((packed >> 16) & 0xFFFFu) / 65535.0f;
-                        m_mapper->updateHeadAnchor(head3d, u * static_cast<float>(K2_COLOR_W), v * static_cast<float>(K2_COLOR_H), true);
-                    } else {
-                        CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
-                        m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
-                    }
+            }
+            if (firstTracked >= 0 && m_mapper) {
+                uint32_t packed = buf.hdr.head_uv_packed;
+                if (packed != 0u) {
+                    const Body25Slot& priSlot = resolved[firstTracked];
+                    float baseZ = (priSlot.joints[0].z > 0.2f) ? priSlot.joints[0].z : 2.0f;
+                    float hz = (priSlot.joints[3].z > 0.2f) ? priSlot.joints[3].z : baseZ;
+                    CameraSpacePoint head3d = {
+                        priSlot.joints[3].x,
+                        priSlot.joints[3].y - K2_Y_ORIGIN_OFFSET,
+                        hz
+                    };
+                    float u = static_cast<float>(packed & 0xFFFFu) / 65535.0f;
+                    float v = static_cast<float>((packed >> 16) & 0xFFFFu) / 65535.0f;
+                    m_mapper->updateHeadAnchor(head3d, u * static_cast<float>(K2_COLOR_W), v * static_cast<float>(K2_COLOR_H), true);
+                } else {
+                    CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
+                    m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
                 }
             } else if (m_mapper) {
                 CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
                 m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
             }
         } else if (m_seqlockMissStreak < 6 && m_lastGoodMask != 0u) {
-            // Brief seqlock contention (< 200ms): hold last coherent Body25 frame instead of dropping player
+            // Brief seqlock contention (< 200ms): hold last coherent Body25 frame instead of dropping players
             m_seqlockMissStreak++;
             mask = m_lastGoodMask;
             floorY = m_lastGoodFloorY;
-            resolved[0] = m_lastGoodSlots[0];
-            resolved[1] = m_lastGoodSlots[1];
+            for (int p = 0; p < BODY_COUNT; ++p) {
+                resolved[p] = m_lastGoodSlots[p];
+            }
         } else {
             m_seqlockMissStreak = 6;
             m_lastGoodMask = 0u;
-            m_hasLastPose[0] = m_hasLastPose[1] = false;
+            for (int p = 0; p < BODY_COUNT; ++p) {
+                m_hasLastPose[p] = false;
+                m_hasLastVel[p] = false;
+            }
             if (m_mapper) {
                 CameraSpacePoint zeroPt = {0.0f, 0.0f, 0.0f};
                 m_mapper->updateHeadAnchor(zeroPt, 0.0f, 0.0f, false);
@@ -1549,7 +1567,8 @@ public:
         int slot = tryClaimPoolSlot(m_poolDepthInUse, static_cast<int>(tick & 1));
         IDepthFrame* f = new LegacyDepthFrame(
             src, tickToRelativeTime(tick),
-            ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0, m_lastDepthMm,
+            ok ? m_tmpMask : nullptr, m_cachedImgIsV2, ok && m_cachedImgHdr.tracked != 0,
+            m_slotDepthsMm, m_lastDepthMm,
             slot >= 0 ? m_poolDepth[slot] : nullptr,
             slot >= 0 ? &m_poolDepthInUse[slot] : nullptr
         );
@@ -1642,7 +1661,7 @@ private:
     //   - Soft 1-tick re-convergence blend on overshoot return (eliminates reverse snap on Just Dance energy)
     void resolveCoherentBody25(
         uint32_t seq, uint64_t prodTsMs, uint32_t trackedMask,
-        const Body25Slot src[2], Body25Slot dst[2]
+        const Body25Slot src[BODY_COUNT], Body25Slot dst[BODY_COUNT]
     ) {
         bool isNewSeq = (!m_hasPoseSeq || seq != m_lastPoseSeq);
         if (isNewSeq) {
@@ -1654,7 +1673,7 @@ private:
             float invDt = 1.0f / dtS;
             float maxDvXy = 120.0f * dtS; // Physical accel clamp (~12.2g) prevents 1-frame velocity spikes
             float maxDvZ  =  55.0f * dtS;
-            for (int p = 0; p < 2; ++p) {
+            for (int p = 0; p < BODY_COUNT; ++p) {
                 if (!(trackedMask & (1u << p))) {
                     m_hasLastPose[p] = false;
                     m_hasLastVel[p] = false;
@@ -1714,7 +1733,7 @@ private:
             constexpr float kStepDt = 0.033333f;
             constexpr float kRestDeadzoneXy = 0.08f; // m/s: zero drift when dancer is stationary
             constexpr float kRestDeadzoneZ  = 0.15f; // m/s: strong Z rest clamp
-            for (int p = 0; p < 2; ++p) {
+            for (int p = 0; p < BODY_COUNT; ++p) {
                 if (!(trackedMask & (1u << p))) continue;
                 dst[p] = src[p];
                 if (m_hasLastPose[p]) {
@@ -1815,17 +1834,18 @@ private:
     LARGE_INTEGER          m_qpcFreq      = {};
     LARGE_INTEGER          m_qpcStart     = {};
     UINT16                 m_lastDepthMm  = 2100;
+    UINT16                 m_slotDepthsMm[BODY_COUNT] = {2100, 2100, 2100, 2100, 2100, 2100};
 
     bool                   m_hasPoseSeq     = false;
     uint32_t               m_lastPoseSeq    = 0;
     uint64_t               m_lastProdTsMs   = 0;
     int                    m_repeatTicks    = 0;
-    bool                   m_hasLastPose[2] = {false, false};
-    bool                   m_hasLastVel[2]  = {false, false};
-    SharedJoint            m_lastRaw[2][25] = {};
-    SharedJoint            m_lastVel[2][25] = {};
-    SharedJoint            m_lastDelivered[2][25] = {};
-    Body25Slot             m_lastGoodSlots[2] = {};
+    bool                   m_hasLastPose[BODY_COUNT] = {};
+    bool                   m_hasLastVel[BODY_COUNT]  = {};
+    SharedJoint            m_lastRaw[BODY_COUNT][25] = {};
+    SharedJoint            m_lastVel[BODY_COUNT][25] = {};
+    SharedJoint            m_lastDelivered[BODY_COUNT][25] = {};
+    Body25Slot             m_lastGoodSlots[BODY_COUNT] = {};
     uint32_t               m_lastGoodMask     = 0;
     float                  m_lastGoodFloorY   = 0.90f;
     int                    m_seqlockMissStreak = 0;

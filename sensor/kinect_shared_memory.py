@@ -80,10 +80,11 @@ MULTI_VERSION = 2
 MULTI_SHARED_NAME = r'Local\LegacyWebcamKinectPoseV2'
 MULTI_SHARED_SIZE = struct.calcsize(HEADER_FMT) + (JOINT_COUNT * struct.calcsize(JOINT_FMT) * MAX_PLAYERS)  # 664 bytes
 
-# --- 1.2 Kinect v2 / Durango 25-Joint Body Bridge Constants (1,680 bytes, JDB2) ---
+# --- 1.2 Kinect v2 / Durango 25-Joint Body Bridge Constants (4,976 bytes, JDB2 v2, 6 slots) ---
+BODY25_MAX_PLAYERS = 6
 BODY25_JOINT_COUNT = 25
 BODY25_MAGIC = 0x3242444A  # 'JDB2'
-BODY25_VERSION = 1
+BODY25_VERSION = 2
 BODY25_SHARED_NAME = r'Local\LegacyWebcamKinectBody25'
 BODY25_HEADER_FMT = '<IIIIQfI'  # magic, version, seq, tracked_mask, timestamp_ms, floor_y, head_uv_packed (32 bytes)
 BODY25_JOINTS_FMT = '<' + 'ffff' * BODY25_JOINT_COUNT  # 400 bytes
@@ -94,8 +95,9 @@ BODY25_SLOT_SIZE = (
     + struct.calcsize(BODY25_ORIENTS_FMT)
     + struct.calcsize(BODY25_META_FMT)
 )  # 824 bytes
-BODY25_SHARED_SIZE = struct.calcsize(BODY25_HEADER_FMT) + (BODY25_SLOT_SIZE * MAX_PLAYERS)  # 1,680 bytes
+BODY25_SHARED_SIZE = struct.calcsize(BODY25_HEADER_FMT) + (BODY25_SLOT_SIZE * BODY25_MAX_PLAYERS)  # 4,976 bytes
 ZERO_BODY25_SLOT_BYTES = b'\x00' * BODY25_SLOT_SIZE
+ZERO_BODY25_ALL_SLOTS_BYTES = ZERO_BODY25_SLOT_BYTES * BODY25_MAX_PLAYERS
 IDENTITY_ORIENTS_25 = [(0.0, 0.0, 0.0, 1.0)] * BODY25_JOINT_COUNT
 
 BODY25_JOINT_NAMES = [
@@ -473,7 +475,7 @@ class KinectBody25SharedMemory:
 
     def write_bodies(self, bodies, tracked=True, floor_y: float = 0.90, head_uv=None):
         """
-        Writes 1 or 2 Kinect v2 body dictionaries (each with 'joints'[25], 'orientations'[25],
+        Writes 1..6 Kinect v2 body dictionaries (each with 'joints'[25], 'orientations'[25],
         'lean'(x,y), and hand states) atomically under seqlock.
         """
         with self._lock:
@@ -486,10 +488,10 @@ class KinectBody25SharedMemory:
                     return self.write_empty()
 
                 if isinstance(bodies, dict):
-                    slots = [bodies, None]
+                    slots = [bodies] + [None] * (BODY25_MAX_PLAYERS - 1)
                 else:
-                    slots = list(bodies[:MAX_PLAYERS])
-                    while len(slots) < MAX_PLAYERS:
+                    slots = list(bodies[:BODY25_MAX_PLAYERS])
+                    while len(slots) < BODY25_MAX_PLAYERS:
                         slots.append(None)
 
                 tracked_mask = sum(
@@ -585,8 +587,7 @@ class KinectBody25SharedMemory:
                 self.mm.write(struct.pack(
                     BODY25_HEADER_FMT, BODY25_MAGIC, BODY25_VERSION, self.seq, 0, ts_ms, 0.90, 0
                 ))
-                self.mm.write(ZERO_BODY25_SLOT_BYTES)
-                self.mm.write(ZERO_BODY25_SLOT_BYTES)
+                self.mm.write(ZERO_BODY25_ALL_SLOTS_BYTES)
                 self.seq = (self.seq + 1) & 0xFFFFFFFF
                 self.mm.seek(8)
                 self.mm.write(struct.pack('<I', self.seq))
@@ -982,33 +983,35 @@ class KinectBridge:
         (JDP1 344B, JDP2 664B, JDB2 1680B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
         """
         with self._pose_lock:
-            bodies = list(players_joints[:MAX_PLAYERS]) if players_joints else []
-            while len(bodies) < MAX_PLAYERS:
+            bodies = list(players_joints[:BODY25_MAX_PLAYERS]) if players_joints else []
+            while len(bodies) < BODY25_MAX_PLAYERS:
                 bodies.append(None)
 
             if tracked_mask is None:
                 tracked_mask = sum(1 << i for i, b in enumerate(bodies) if b is not None and len(b) > 0)
 
             any_tracked = (tracked_mask > 0)
-            primary_joints = bodies[0] if (bodies[0] is not None and (tracked_mask & 1)) else (
-                bodies[1] if (bodies[1] is not None and (tracked_mask & 2)) else None
-            )
+            primary_joints = None
+            for idx in range(BODY25_MAX_PLAYERS):
+                if bodies[idx] is not None and (tracked_mask & (1 << idx)):
+                    primary_joints = bodies[idx]
+                    break
 
             if players_body25 is not None:
-                b25_slots = list(players_body25[:MAX_PLAYERS])
-                while len(b25_slots) < MAX_PLAYERS:
+                b25_slots = list(players_body25[:BODY25_MAX_PLAYERS])
+                while len(b25_slots) < BODY25_MAX_PLAYERS:
                     b25_slots.append(None)
-                for idx in range(MAX_PLAYERS):
+                for idx in range(BODY25_MAX_PLAYERS):
                     if b25_slots[idx] is None and bodies[idx] is not None and (tracked_mask & (1 << idx)):
                         b25_slots[idx] = expand_joints20_to_body25(bodies[idx])
             else:
                 b25_slots = [
                     expand_joints20_to_body25(bodies[idx]) if (bodies[idx] is not None and (tracked_mask & (1 << idx))) else None
-                    for idx in range(MAX_PLAYERS)
+                    for idx in range(BODY25_MAX_PLAYERS)
                 ]
 
             p1_ok = self.pose.write_pose(primary_joints, tracked=bool(primary_joints is not None))
-            p2_ok = self.pose_v2.write_poses(bodies, tracked=any_tracked)
+            p2_ok = self.pose_v2.write_poses(bodies[:MAX_PLAYERS], tracked=bool(tracked_mask & 0b11))
             b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
             return p1_ok and p2_ok and b25_ok

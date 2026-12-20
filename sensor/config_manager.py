@@ -324,7 +324,7 @@ class ConfigManager:
         _int_range("camera_orientation", 0, 270, allowed_set=cls._VALID_ORIENTATIONS)
         _int_range("phone_cam_port", 0, 65535)
         _int_range("phone_ctrl_port", 0, 65535)
-        _int_range("max_players", 1, 2)
+        _int_range("max_players", 1, 4)
         _int_range("infer_max_w_2p", 256, 1280)
         _int_range("inertial_coasting_max_ms", 0, 2000)
 

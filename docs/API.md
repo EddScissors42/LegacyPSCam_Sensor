@@ -68,21 +68,21 @@ Offset 0x18 + (JointIndex * 16):
 
 ---
 
-### 1.1 Canal Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 1.680 Bytes)
+### 1.1 Canal Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 4.976 Bytes)
 
 Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (25 articulações + orientações em quatérnios + UV exato da cabeça) do **Just Dance Legacy 2018 Offline (32-bit)** e **Legacy Lab / Offline (64-bit)**, consumido pelas proxies COM unificadas `tools/Legacy20.dll` (x86) e `tools/Legacy20_x64.dll` (x64) via `Kinect20.dll!GetDefaultKinectSensor`:
 
 - **Identificador (Tag):** `Local\LegacyWebcamKinectBody25`
-- **Tamanho Total:** Exatamente **1.680 bytes** (`32 + 2 × 824`)
-- **Cabeçalho (32 bytes, `<IIIIQff`):**
+- **Tamanho Total:** Exatamente **4.976 bytes** (`32 + 6 × 824`, compatível com `BODY_COUNT = 6` do Kinect v2)
+- **Cabeçalho (32 bytes, `<IIIIQfI`):**
   - `magic` (uint32): `0x3242444A` (`'JDB2'`)
-  - `version` (uint32): `1`
+  - `version` (uint32): `2` (6 slots)
   - `seq` (uint32): Sequência seqlock (ímpar durante escrita, par após conclusão)
-  - `tracked_mask` (uint32): Máscara de bits de jogadores ativos (`1` = P1, `2` = P2, `3` = P1+P2)
+  - `tracked_mask` (uint32): Máscara de bits de jogadores ativos (`bit i` = Player `i+1`, até 6 slots)
   - `timestamp_ms` (uint64): Timestamp Unix em milissegundos
   - `floor_y` (float32): Altura do plano de chão (m)
-  - `reserved` (float32): `0.0`
-- **Slots de Corpo (2 × 824 bytes):**
+  - `head_uv_packed` (uint32): Coordenadas UV normalizadas `(v_q16 << 16) | u_q16` da cabeça do primeiro jogador rastreado (`0` = desativado)
+- **Slots de Corpo (6 × 824 bytes):**
   - **25 Articulação (`<ffff`, 400 bytes):** Índices oficiais `JointType` 0..24 do Microsoft Kinect SDK v2.0 (`SpineBase`, `SpineMid`, `Neck`, `Head`, `Shoulder..Hand`, `Hip..Foot`, `SpineShoulder` [20], `HandTipLeft` [21], `ThumbLeft` [22], `HandTipRight` [23], `ThumbRight` [24]).
   - **25 Orientações Ósseas (`<ffff`, 400 bytes):** Quatérnios unitários canônicos `(x, y, z, w)` por osso (`JointOrientations`).
   - **Metadados (24 bytes, `<ffIIII`):** `lean_x`, `lean_y` (`[-1, +1]`), `hand_left_state`, `hand_right_state`, `hand_left_conf`, `hand_right_conf`.
