@@ -114,6 +114,29 @@ static inline TrackingState confToTrackingState(float conf) {
 // Shared Memory Seqlock Channel Helper
 // ============================================================================
 
+// Detects a writer that stopped (app crashed, killed or hung) while the mapping stays open:
+// the seqlock keeps reading the last frame as valid forever unless the sequence number is watched.
+// The app reports "untracked" itself within 0.75 s when the camera stalls, so a live session never
+// leaves seq unchanged this long.
+static constexpr ULONGLONG WRITER_STALE_MS = 1500u;
+
+struct WriterWatch {
+    uint32_t  lastSeq = 0;
+    ULONGLONG lastChangeMs = 0;
+    bool      seen = false;
+
+    // Returns true when `seq` has not changed for longer than WRITER_STALE_MS.
+    bool stale(uint32_t seq, ULONGLONG now) {
+        if (!seen || seq != lastSeq) {
+            seen = true;
+            lastSeq = seq;
+            lastChangeMs = now;
+            return false;
+        }
+        return (now - lastChangeMs) > WRITER_STALE_MS;
+    }
+};
+
 struct ShmChannel {
     const wchar_t* name;
     size_t         size;
@@ -1416,7 +1439,13 @@ public:
         float floorY = 0.90f;
 
         EnterCriticalSection(&m_cs);
-        if (readSeqlock(m_shmBody25, MAGIC_JDB2, buf)) {
+        bool bodyRead = readSeqlock(m_shmBody25, MAGIC_JDB2, buf);
+        if (bodyRead && m_bodyWriter.stale(buf.hdr.seq, GetTickCount64())) {
+            // The app stopped writing: drop the frozen pose instead of serving it as Tracked forever
+            bodyRead = false;
+            m_seqlockMissStreak = 6;
+        }
+        if (bodyRead) {
             mask = buf.hdr.tracked_mask;
             floorY = buf.hdr.floor_y;
             resolveCoherentBody25(buf.hdr.seq, buf.hdr.timestamp_ms, mask, buf.slots, resolved);
@@ -1526,6 +1555,9 @@ public:
                 m_tmpMask = m_stageMask;
                 m_stageMask = prev;
                 m_cachedHasMask = true;
+            }
+            if (m_imageWriter.stale(hdr.seq, GetTickCount64())) {
+                hdr.tracked = 0;  // the app stopped writing: never show a frozen silhouette
             }
             m_cachedImgHdr  = hdr;
             m_cachedImgIsV2 = isV2;
@@ -1849,6 +1881,8 @@ private:
     uint32_t               m_lastGoodMask     = 0;
     float                  m_lastGoodFloorY   = 0.90f;
     int                    m_seqlockMissStreak = 0;
+    WriterWatch            m_bodyWriter;
+    WriterWatch            m_imageWriter;
 
     ShmChannel             m_shmBody25;
     ShmChannel             m_shmImgV2;

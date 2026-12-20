@@ -64,8 +64,11 @@ Figures below come from synthetic motion with a known true position (unseen nois
 - Device and preset cards work from the keyboard, with a visible focus ring and accessible names. Minimum window height is now `540`.
 - **Camera discovery runs once:** startup no longer scans twice about a second apart, and the end of a session no longer rescans unless a device was plugged or unplugged meanwhile. The discovery log no longer shows a meaningless `Resolutions: 0`.
 
+### Game DLLs
+- **No frozen dancer when the app stops (`tools/Legacy20*.dll`, `tools/LegacyMove*.dll`):** if the app crashed, was killed or hung while the game ran, the game kept the last pose as tracked forever, with a frozen silhouette, and a PS Move stayed active with the physical DS4 hidden. The DLLs now watch whether the app still writes: after 1.5 s (body and silhouette) or 2 s (PS Move) without new data they report the player as gone.
+
 ### Development
-- **Tests next to the app or the game:** the suite opens its own copies of the shared-memory channels (`LEGACYPSCAM_IPC_NAMESPACE`), and its Kinect emulator never attaches to a running game. The 3 tests that load `Legacy20_x64.dll` are skipped while the app or a game uses the real channels.
+- **Tests next to the app or the game:** the suite opens its own copies of the shared-memory channels (`LEGACYPSCAM_IPC_NAMESPACE`), and its Kinect emulator never attaches to a running game. The 4 tests that load `Legacy20_x64.dll` are skipped while the app or a game uses the real channels.
 
 ---
 

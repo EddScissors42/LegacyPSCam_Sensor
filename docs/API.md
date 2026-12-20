@@ -173,6 +173,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
    - Se `seq & 1 == 1` (ímpar), significa que o Python está gravando naquele instante. A DLL descarta a leitura e repete.
    - A DLL copia os 320 bytes para um buffer local.
    - A DLL lê novamente o valor de `seq`. Se o valor for idêntico ao lido no início, os dados são 100% consistentes e são repassados ao motor de pontuação do Just Dance.
+3. **Escritor parado:** se o app travar ou fechar com o jogo aberto, o mapeamento continua existindo e o último quadro continuaria válido. Por isso as DLLs vigiam se `seq` muda: sem mudança por mais de **1,5 s** (`Legacy20*.dll`: corpo `JDB2` e silhueta `JMI1/JMI2`) ou **2 s** (`LegacyMove*.dll`: `PSM1`), o corpo e a silhueta passam a ser entregues como não rastreados e o PS Move virtual fica inativo (o DS4 físico deixa de ser escondido). O app sempre muda `seq` antes disso numa sessão viva (com a câmera parada ele grava "não rastreado" em 0,75 s; o celular mantém escrita a cada 45 ms e o DS4 a 500 Hz).
 
 ---
 

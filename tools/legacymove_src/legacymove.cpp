@@ -286,7 +286,14 @@ struct SlotShmContext {
     PSMoveSharedState  lastGoodSnap;
     bool               hasGoodSnap;
     ULONGLONG          lastGoodSnapTick;
+    // Writer liveness: the app writes at least every 45 ms (phone keepalive) or 500 Hz (DS4)
+    // while a Move is active, so an unchanged seq for this long means it crashed or hung.
+    uint32_t           lastSeq;
+    ULONGLONG          lastSeqChangeTick;
+    bool               seqSeen;
 };
+
+static constexpr ULONGLONG kWriterStaleMs = 2000ULL;
 
 static SlotShmContext g_slots[kMaxMoveSlots] = {};
 
@@ -443,6 +450,18 @@ static bool ReadSharedSnapshot(int playerSlot, PSMoveSharedState* outSnap) {
         if (s1 == s2) {
             bool valid = (tmp.magic == kSharedMagic && tmp.version == kSharedVersion);
             if (valid) {
+                ULONGLONG nowTick = GetTickCount64();
+                if (!ctx.seqSeen || s1 != ctx.lastSeq) {
+                    ctx.seqSeen = true;
+                    ctx.lastSeq = s1;
+                    ctx.lastSeqChangeTick = nowTick;
+                } else if ((nowTick - ctx.lastSeqChangeTick) > kWriterStaleMs) {
+                    // The app stopped writing with the Move left active: release the virtual Move
+                    // and stop hiding the physical DS4 instead of freezing them forever.
+                    tmp.active = 0u;
+                    tmp.flags = 0u;
+                    tmp.gyro_x = tmp.gyro_y = tmp.gyro_z = 0;
+                }
                 ctx.lastGoodSnap = tmp;
                 ctx.hasGoodSnap = true;
                 ctx.lastGoodSnapTick = GetTickCount64();
