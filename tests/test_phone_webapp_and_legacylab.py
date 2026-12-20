@@ -167,21 +167,30 @@ class _MockLegacyLabServer:
                             "availability": 1,
                         }).encode()))
                         conn.sendall(_ws_pack_server(0x01, json.dumps({
-                            "__class": "JD_PhoneDancerCard_ConsoleCommandData",
-                            "name": "TestDancer",
-                            "avatar": "/resources/images/test/avatar.png",
-                            "playerColor": 1,
+                            "__class": "JD_PhoneUiSetupData",
+                            "setupData": {
+                                "__class": "JD_PhoneUiData",
+                                "gameplaySetup": {
+                                    "__class": "JD_PhoneUiData::JD_PhoneUiGameplay",
+                                    "coachImage": "",
+                                    "coachUrl": "/resources/images/4177019994/coach_real.ckd",
+                                    "mapUrl": "/resources/images/3577824427/map_bg.ckd",
+                                    "coachName": "Phea Nox",
+                                },
+                            },
                         }).encode()))
                         conn.sendall(_ws_pack_server(0x01, json.dumps({
-                            "__class": "JD_PhoneLobby_ConsoleCommandData",
-                            "coachNames": ["Coach 1", "Coach 2"],
-                            "coachImages": [
-                                "/resources/images/songs/test/coach_1_phone.png",
-                                "/resources/images/songs/test/coach_2_phone.png",
-                            ],
-                            "focused": 1,
-                            "backgroundImage": "/resources/images/songs/test/bg_phone.png",
-                            "validated": True,
+                            "__class": "JD_PhoneDancerCard_ConsoleCommandData",
+                            "name": "TestDancer",
+                            "avatar": "/resources/images/test/avatar_cursor.tga",
+                            "playerColor": 1,
+                        }).encode()))
+                        # JD_ProfilePhoneUiData with JD2021 avatar_phone.png must NOT overwrite coach_image
+                        conn.sendall(_ws_pack_server(0x01, json.dumps({
+                            "__class": "JD_ProfilePhoneUiData",
+                            "name": "TestDancer",
+                            "playerId": 1,
+                            "image": "/resources/images/3201665307/avatar_phone.png",
                         }).encode()))
                         conn.sendall(_ws_pack_server(0x01, json.dumps({
                             "__class": "JD_EnableAccelValuesSending_ConsoleCommandData",
@@ -231,8 +240,8 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertEqual(snap["phone_id"], 7)
             self.assertEqual(snap["console_name"], "MOCK_PC")
             self.assertEqual(snap["profile"]["name"], "TestDancer")
-            self.assertEqual(snap["coach_image"], "/resources/images/songs/test/coach_2_phone.png")
-            self.assertEqual(snap["song_bg"], "/resources/images/songs/test/bg_phone.png")
+            self.assertEqual(snap["coach_image"], "/resources/images/4177019994/coach_real.ckd")
+            self.assertEqual(snap["song_bg"], "/resources/images/3577824427/map_bg.ckd")
             self.assertTrue(snap["camera_selection_open"])
             self.assertTrue(snap["accel_enabled"])
 

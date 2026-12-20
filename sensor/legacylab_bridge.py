@@ -474,7 +474,7 @@ class LegacyLabPhoneClient:
                         if coach_img:
                             break
 
-        for k in ("background", "backgroundImage", "bgImage", "songBackground", "cover", "coverImage", "banner"):
+        for k in ("background", "backgroundImage", "bgImage", "songBackground", "mapUrl", "cover", "coverImage", "banner"):
             v = obj.get(k)
             if cls._is_valid_asset_ref(v):
                 song_bg = str(v).strip()
@@ -527,10 +527,8 @@ class LegacyLabPhoneClient:
             pid = int(obj.get("playerId", 0) or 0)
             rgb = list(LEGACYLAB_PLAYER_PALETTE[pid % len(LEGACYLAB_PLAYER_PALETTE)])
             raw_img = str(obj.get("image") or "").strip()
-            coach_candidate = ""
             with self._lock:
                 has_dancer_card = bool(self.profile.get("_from_dancer_card"))
-                prev_avatar = str(self.profile.get("image") or "").strip()
                 prof = dict(self.profile)
                 prof["player_id"] = pid
                 if not has_dancer_card:
@@ -544,13 +542,28 @@ class LegacyLabPhoneClient:
                     prof["alias"] = str(obj.get("aliasName"))
                 self.profile = prof
                 prof_copy = dict(prof)
-            if self._is_valid_asset_ref(raw_img) and (
-                "coach" in raw_img.lower() or (has_dancer_card and raw_img != prev_avatar)
-            ):
-                coach_candidate = raw_img
             self._emit({"t": "ll_profile", "profile": prof_copy})
             extra_coach, extra_bg = self._extract_media_paths(obj)
-            self._update_media(extra_coach or coach_candidate, extra_bg)
+            coach_candidate = raw_img if (self._is_valid_asset_ref(raw_img) and "coach" in raw_img.lower()) else ""
+            if extra_coach or coach_candidate or extra_bg:
+                self._update_media(extra_coach or coach_candidate, extra_bg)
+            return
+
+        if cls == "JD_PhoneUiSetupData":
+            setup_data = obj.get("setupData")
+            if isinstance(setup_data, dict):
+                gameplay = setup_data.get("gameplaySetup")
+                if isinstance(gameplay, dict):
+                    coach_img, song_bg = self._extract_media_paths(gameplay)
+                    if coach_img or song_bg:
+                        self._update_media(coach_img, song_bg)
+                else:
+                    # Check any nested setup sub-dicts (e.g. coachSelectionSetup / lobbySetup)
+                    for sub in setup_data.values():
+                        if isinstance(sub, dict):
+                            coach_img, song_bg = self._extract_media_paths(sub)
+                            if coach_img or song_bg:
+                                self._update_media(coach_img, song_bg)
             return
 
         if cls == "JD_PhoneDancerCard_ConsoleCommandData":
