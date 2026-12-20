@@ -581,26 +581,56 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 22px;
-    padding: 20px;
+    padding: 20px 18px;
     display: flex;
     flex-direction: column;
     gap: 12px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
   }
-  .modal-title { font-size: 18px; font-weight: 800; text-align: center; }
-  .modal-sub { font-size: 12.5px; color: var(--muted); text-align: center; margin-bottom: 4px; }
+  .modal-title { font-size: 18px; font-weight: 800; text-align: center; letter-spacing: -0.01em; }
+  .modal-sub { font-size: 12.5px; color: var(--muted); text-align: center; margin-bottom: 2px; }
   .choice-btn {
-    padding: 15px 16px;
-    border-radius: 16px;
+    padding: 14px 16px 15px;
+    border-radius: 18px;
     border: 1.5px solid var(--border-strong);
     background: var(--card-subtle);
     color: var(--text);
-    text-align: left;
+    text-align: center;
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
   }
+  .choice-btn:hover { border-color: var(--ps-blue); }
   .choice-btn:active { transform: scale(0.98); border-color: var(--ps-blue); }
-  .choice-title { font-size: 15.5px; font-weight: 800; margin-bottom: 3px; }
-  .choice-desc { font-size: 12px; color: var(--muted); }
+  .choice-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .choice-title { font-size: 15.5px; font-weight: 800; letter-spacing: -0.01em; }
+  .choice-meta {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ps-blue);
+  }
+  .choice-icon {
+    width: 96px;
+    height: 68px;
+    margin: 4px 0 2px;
+    color: var(--text);
+    opacity: 0.94;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .choice-icon svg { width: 100%; height: 100%; display: block; }
+  .choice-desc { font-size: 12px; color: var(--muted); line-height: 1.35; max-width: 260px; }
 </style>
 </head>
 <body>
@@ -699,18 +729,52 @@
   </div>
 </div>
 
-<!-- Game-Driven Hand vs Camera Scoring Selection Modal -->
+<!-- Game-Driven Camera vs Hand Scoring Selection Modal -->
 <div class="modal-backdrop" id="modeModal">
   <div class="modal-card">
     <div class="modal-title">Choose Scoring Mode</div>
-    <div class="modal-sub">Legacy Lab supports Hand Tracking or Camera Tracking for this song.</div>
-    <button class="choice-btn" id="btnChooseHand" type="button">
-      <div class="choice-title">Hand Tracking</div>
-      <div class="choice-desc">Hold your phone in your right hand to score with motion sensors.</div>
-    </button>
+    <div class="modal-sub">Select how you want to track your moves for this song.</div>
     <button class="choice-btn" id="btnChooseCamera" type="button">
-      <div class="choice-title">Camera Tracking (On-Device)</div>
+      <div class="choice-head">
+        <div class="choice-title">Camera Tracking</div>
+        <div class="choice-meta">1 Player</div>
+      </div>
+      <div class="choice-icon" aria-hidden="true">
+        <svg viewBox="0 0 80 56" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 29V10a3 3 0 0 1 3-3h50a3 3 0 0 1 3 3v28a3 3 0 0 1-3 3H39"/>
+          <path d="M44.5 41v4.5M49.5 41v4.5"/>
+          <path d="M39 45.5h21a1.5 1.5 0 0 1 0 3H39"/>
+          <rect x="5" y="29" width="34" height="21" rx="3.5"/>
+          <rect x="10" y="32" width="23.5" height="15" rx="1.2" stroke-width="1.6"/>
+          <line x1="7.5" y1="37.5" x2="7.5" y2="41.5" stroke-width="1.6"/>
+          <circle cx="36.2" cy="39.5" r="1.5" stroke-width="1.5"/>
+        </svg>
+      </div>
       <div class="choice-desc">Place your phone facing you for full-body camera tracking.</div>
+    </button>
+    <button class="choice-btn" id="btnChooseHand" type="button">
+      <div class="choice-head">
+        <div class="choice-title">Hand Controller</div>
+        <div class="choice-meta">1-6 Players</div>
+      </div>
+      <div class="choice-icon" aria-hidden="true">
+        <svg viewBox="0 0 80 56" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <g transform="rotate(6 38 26)">
+            <path d="M48 22.8V37.5a3.5 3.5 0 0 1-3.5 3.5h-15A3.5 3.5 0 0 1 26 37.5v-29A3.5 3.5 0 0 1 29.5 5h15A3.5 3.5 0 0 1 48 8.5v7"/>
+            <path d="M45 21.6V33.3a1.2 1.2 0 0 1-1.2 1.2H30.2a1.2 1.2 0 0 1-1.2-1.2V11.2a1.2 1.2 0 0 1 1.2-1.2h13.6a1.2 1.2 0 0 1 1.2 1.2v4.3" stroke-width="1.5"/>
+            <line x1="34.5" y1="7.6" x2="39.5" y2="7.6" stroke-width="1.6"/>
+            <circle cx="37" cy="37.8" r="1.5" stroke-width="1.5"/>
+            <path d="M26 15.5c-2.6 0-4 1.3-4 2.8s1.4 2.7 4 2.7"/>
+            <path d="M26 21c-2.8 0-4.3 1.4-4.3 2.9s1.5 2.8 4.3 2.8"/>
+            <path d="M26 26.7c-2.6 0-4 1.3-4 2.7s1.4 2.6 4 2.6"/>
+            <path d="M26 32c-2.1 0-3.3 1.1-3.3 2.3s1.2 2.2 3.3 2.2"/>
+            <path d="M48 15.5c-2.5-.6-6.2-.5-8.5.7-1.5.8-1.8 2.4-.8 3.5.9 1 2.8 1.2 5 .9 1.6-.2 3 .6 4.3 2.2"/>
+            <path d="M48 15.5c4.2 1.8 7 5.2 7.5 10.5l.6 8.2 7.2 15.8"/>
+            <path d="M33 41c3.5 2.2 7 5 9.8 10.5"/>
+          </g>
+        </svg>
+      </div>
+      <div class="choice-desc">Hold your phone in your right hand to score with motion sensors.</div>
     </button>
   </div>
 </div>
