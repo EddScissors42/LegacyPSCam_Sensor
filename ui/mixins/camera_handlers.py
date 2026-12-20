@@ -129,19 +129,27 @@ class UICameraHandlersMixin:
                 self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
                 self.btn_start.setToolTip("PlayStation Camera not connected. Connect via USB 3.0 to start tracking.")
         elif mode == "phone_cam":
-            self.btn_start.setText("START TRACKING")
-            self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(ready)
-            if ready:
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Start tracking with connected Smartphone Camera")
-                if hasattr(self, "btn_bottom_disconnect_phone"):
-                    self.btn_bottom_disconnect_phone.setVisible(True)
-            else:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("Smartphone not connected. Scan the QR code to connect your phone.")
+            is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
+            if is_unified:
+                # Unified Phone WebApp connects directly to Legacy Lab; no desktop Start Tracking or Disconnect needed
+                self.btn_start.setVisible(False)
+                self.btn_start.setEnabled(False)
                 if hasattr(self, "btn_bottom_disconnect_phone"):
                     self.btn_bottom_disconnect_phone.setVisible(False)
+            else:
+                self.btn_start.setText("START TRACKING")
+                self.btn_start.setEnabled(ready)
+                self.btn_start.setVisible(ready)
+                if ready:
+                    self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+                    self.btn_start.setToolTip("Start tracking with connected Smartphone Camera")
+                    if hasattr(self, "btn_bottom_disconnect_phone"):
+                        self.btn_bottom_disconnect_phone.setVisible(True)
+                else:
+                    self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
+                    self.btn_start.setToolTip("Smartphone not connected. Scan the QR code to connect your phone.")
+                    if hasattr(self, "btn_bottom_disconnect_phone"):
+                        self.btn_bottom_disconnect_phone.setVisible(False)
         else:  # webcam
             if hasattr(self, "btn_bottom_disconnect_phone"):
                 self.btn_bottom_disconnect_phone.setVisible(False)
@@ -170,6 +178,16 @@ class UICameraHandlersMixin:
 
     def _update_tab_availability(self):
         """Disables and grays out the Tracking tab when the camera is not connected/accessible."""
+        is_unified_phone = (
+            self.cfg.get("camera_mode") == "phone_cam"
+            and bool(self.cfg.get("webapp_controller_enabled", False))
+        )
+        if is_unified_phone:
+            if hasattr(self, "btn_tab_calib"):
+                self.btn_tab_calib.setVisible(False)
+            if self.active_tab == "calib":
+                self._switch_tab("video")
+            return
         accessible = self.is_camera_accessible()
         if not accessible:
             self.btn_tab_calib.setEnabled(False)
@@ -248,7 +266,13 @@ class UICameraHandlersMixin:
                 self.btn_tab_controller.setIcon(QIcon(self.pix_ctrl_inact))
 
     def _switch_tab(self, tab_id: str, animate: bool = True):
-        if tab_id == "calib" and not self.is_camera_accessible():
+        if tab_id == "calib" and (
+            not self.is_camera_accessible()
+            or (
+                self.cfg.get("camera_mode") == "phone_cam"
+                and bool(self.cfg.get("webapp_controller_enabled", False))
+            )
+        ):
             return
         target_idx = 0
         if tab_id == "calib":
@@ -308,7 +332,10 @@ class UICameraHandlersMixin:
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(True)
             if hasattr(self, "btn_tab_calib"):
-                self.btn_tab_calib.setVisible(True)
+                is_unified_phone = (
+                    mode == "phone_cam" and bool(self.cfg.get("webapp_controller_enabled", False))
+                )
+                self.btn_tab_calib.setVisible(not is_unified_phone)
             if mode == "phone_cam":
                 self._cancel_camera_warmup(sync=False)
                 if self.controller.devices.is_phone_cam_server_running():

@@ -42,6 +42,25 @@ LEGACYLAB_WS_PATH = "/legacylab/11bebfa47fc6888d5ebd4254"
 LEGACYLAB_WS_PROTOCOL = "v1.phonescoring.jd.ubisoft.com"
 LEGACYLAB_DISCOVERY_QUERY = b"phonescoring.jd.ubisoft.com"
 
+# Native Legacy Lab UbiArt Action StringIDs accepted by `JD_Input_PhoneCommandData` (`input` uint32).
+# `JD_InputCollectionPhoneData` only populates directional + VALID + TOUCH payloads, whereas
+# menu shortcuts (Back, Sweat, Group/Friends, Stickers/Emoji) are dispatched via these exact IDs.
+LEGACYLAB_INPUT_ACTION_IDS: Dict[str, int] = {
+    "VALID": 0x40A15156,      # 1084313942
+    "SELECT": 0x40A15156,
+    "ENTER": 0x40A15156,
+    "UP": 0xDBFA04FA,         # 3690595578
+    "DOWN": 0x93164A9F,       # 2467711647
+    "RIGHT": 0x418FAF9A,      # 1099935642
+    "LEFT": 0xD9B1E95C,       # 3652315484
+    "BACK": 0x93ACE78C,       # 2477582220
+    "SWEAT": 0xF7B9CB96,      # 4156148630 -> [SWEAT] toggle
+    "GROUP": 0x8252D95F,      # 2186467679 -> [WDFHOME]/[NEXTGROUP] friends & group panel
+    "FRIENDS": 0x8252D95F,
+    "STICKERS": 0x7DC950B2,   # 2110345394 -> fig_qc_open / stickers & emoji wheel
+    "EMOJI": 0x7DC950B2,
+}
+
 
 def discover_legacylab_server(host: str = "127.0.0.1", timeout_s: float = 0.6) -> Optional[Dict[str, Any]]:
     """
@@ -248,6 +267,10 @@ class LegacyLabPhoneClient:
         for key in aliases.get(act, (act,)):
             if key in avail and avail[key]:
                 return self.send_raw_json(avail[key])
+
+        action_id = LEGACYLAB_INPUT_ACTION_IDS.get(act)
+        if action_id is not None:
+            return self.send_root_command("JD_Input_PhoneCommandData", {"input": int(action_id)})
         return False
 
     def send_accel_sample(self, ax: float, ay: float, az: float) -> bool:

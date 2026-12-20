@@ -846,6 +846,13 @@ class LegacySensorQtGUI(
             self.card_phone_ctrl.setVisible(not val)
         if val and self.cfg.get("camera_mode") == "phone_ctrl":
             self._set_mode("phone_cam")
+        elif self.cfg.get("camera_mode") == "phone_cam":
+            if hasattr(self, "btn_tab_calib"):
+                self.btn_tab_calib.setVisible(not val)
+            if val and getattr(self, "active_tab", "video") == "calib":
+                self._switch_tab("video", animate=False)
+            self._update_video_view_visibility()
+            self._update_start_button_state()
 
     def _on_webapp_controller_toggled(self, enabled: bool) -> None:
         """Persists Experimental WebApp Controller toggle and updates the sidebar cards live."""
