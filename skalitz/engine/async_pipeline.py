@@ -121,7 +121,7 @@ class RenderPacket:
 
     seq: int
     raw_frame: np.ndarray
-    display_frame: np.ndarray
+    display_frame: Optional[np.ndarray]
     display_mask: Optional[np.ndarray]
     fw: int
     fh: int
@@ -139,6 +139,7 @@ class RenderPacket:
     primary_calibrated: bool = False
     primary_tier: Any = "none"
     _managed_display: Optional[ManagedFrameBuffer] = None
+    _managed_mask: Optional[ManagedFrameBuffer] = None
 
 
 @dataclass
@@ -375,10 +376,9 @@ class AsyncBridgeImageWorker:
         self._thread: Optional[threading.Thread] = None
 
         # Pre-allocated fallback frame pool (for callers without ManagedFrameBuffer)
-        # and ping-pong double-buffer for mirrored 320x240 masks (zero per-frame allocs)
+        # and ref-counted pool for mirrored 320x240 masks (zero per-frame allocs & race-free preview)
         self._ext_frame_pool = FrameBufferPool(max_slots=3)
-        self._mask_flip_ring: List[Optional[np.ndarray]] = [None, None]
-        self._mask_flip_idx: int = 0
+        self._mask_pool = FrameBufferPool(max_slots=4)
         self._ipc_mask_aspect_buf: Optional[np.ndarray] = None
 
         # Telemetry metrics
@@ -388,12 +388,19 @@ class AsyncBridgeImageWorker:
         self.write_ms_ema: float = 0.0
         self.mask_build_ms_ema: float = 0.0
         self._mask_out_lock = threading.Lock()
-        self._latest_display_mask: Optional[np.ndarray] = None
+        self._latest_display_mask_buf: Optional[ManagedFrameBuffer] = None
 
     def get_latest_display_mask(self) -> Optional[np.ndarray]:
-        """Returns the most recent mirrored 320x240 player index mask built off-thread."""
+        """Returns a safe copy of the most recent mirrored 320x240 player index mask built off-thread."""
         with self._mask_out_lock:
-            return self._latest_display_mask
+            buf = self._latest_display_mask_buf
+            return buf.array.copy() if buf is not None else None
+
+    def retain_latest_display_mask(self) -> Optional[ManagedFrameBuffer]:
+        """Atomically retains a zero-copy ref-counted handle to the latest mirrored 320x240 mask."""
+        with self._mask_out_lock:
+            buf = self._latest_display_mask_buf
+            return buf.retain() if buf is not None else None
 
     def start(self) -> None:
         with self._cond:
@@ -418,12 +425,12 @@ class AsyncBridgeImageWorker:
         mask_jobs: Optional[List[Any]] = None,
         managed_frame: Optional[ManagedFrameBuffer] = None,
         src_aspect: float = 0.0,
+        precomp_bgra: Optional[np.ndarray] = None,
     ) -> None:
         """Publishes the latest frame/mask pair (or deferred mask_jobs) for async IPC writing."""
-        # Atomically claim GPU-precomputed BGRA at submit time (eliminates 85ms TOCTOU black-frame race);
+        # Atomically claim GPU-precomputed BGRA at submit time (unless caller already claimed it);
         # otherwise use zero-copy managed_frame or pre-allocated fallback pool (zero heap churn).
-        precomp_bgra = None
-        if not skip_bgra and self._gpu_aux_worker is not None:
+        if precomp_bgra is None and not skip_bgra and self._gpu_aux_worker is not None:
             precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
         frame_payload = None
@@ -484,28 +491,34 @@ class AsyncBridgeImageWorker:
 
             frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed, src_aspect = job
             t0 = time.perf_counter()
+            local_mask_buf: Optional[ManagedFrameBuffer] = None
             try:
                 if mask is None and mask_jobs is not None:
                     t_m0 = time.perf_counter()
                     raw_idx_mask = compose_mask_jobs(mask_jobs)
                     if raw_idx_mask is not None:
-                        slot_i = self._mask_flip_idx
-                        self._mask_flip_idx = 1 - slot_i
-                        dst_m = self._mask_flip_ring[slot_i]
-                        if dst_m is None or dst_m.shape != raw_idx_mask.shape or dst_m.dtype != raw_idx_mask.dtype:
-                            dst_m = np.empty_like(raw_idx_mask)
-                            self._mask_flip_ring[slot_i] = dst_m
-                        cv2.flip(raw_idx_mask, 1, dst=dst_m)
-                        mask = dst_m
+                        local_mask_buf = self._mask_pool.acquire(raw_idx_mask.shape, raw_idx_mask.dtype)
+                        cv2.flip(raw_idx_mask, 1, dst=local_mask_buf.array)
+                        mask = local_mask_buf.array
                     else:
                         mask = None
                     m_ms = (time.perf_counter() - t_m0) * 1000.0
                     self.mask_build_ms_ema = m_ms if self.mask_build_ms_ema <= 0.0 else (0.9 * self.mask_build_ms_ema + 0.1 * m_ms)
+                    old_mask_buf: Optional[ManagedFrameBuffer] = None
                     with self._mask_out_lock:
-                        self._latest_display_mask = mask
+                        old_mask_buf = self._latest_display_mask_buf
+                        self._latest_display_mask_buf = (
+                            local_mask_buf.retain() if local_mask_buf is not None else None
+                        )
+                    if old_mask_buf is not None:
+                        old_mask_buf.release()
                 elif not tracked:
+                    old_mask_buf = None
                     with self._mask_out_lock:
-                        self._latest_display_mask = None
+                        old_mask_buf = self._latest_display_mask_buf
+                        self._latest_display_mask_buf = None
+                    if old_mask_buf is not None:
+                        old_mask_buf.release()
 
                 # Project IPC mask to native Kinect v2 512:424 aspect ratio so wide cameras
                 # (16:10 PS4 Camera, 16:9 webcams) never squeeze the dancer's silhouette in-game,
@@ -559,9 +572,15 @@ class AsyncBridgeImageWorker:
                 self.last_write_ms = elapsed_ms
                 self.write_ms_ema = elapsed_ms if self.write_ms_ema <= 0.0 else (0.9 * self.write_ms_ema + 0.1 * elapsed_ms)
                 self.writes_completed += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    from skalitz.logging_bridge import log_throttled
+                    log_throttled("ipc_image_worker_err", "WARN", "IPC_IMAGE", f"AsyncBridgeImageWorker error: {exc}", interval_s=5.0)
+                except Exception:
+                    pass
             finally:
+                if local_mask_buf is not None:
+                    local_mask_buf.release()
                 if held_managed is not None:
                     held_managed.release()
 
@@ -579,6 +598,12 @@ class AsyncBridgeImageWorker:
         if thr is not None and thr.is_alive():
             thr.join(timeout=timeout)
         self._thread = None
+        old_mask_buf: Optional[ManagedFrameBuffer] = None
+        with self._mask_out_lock:
+            old_mask_buf = self._latest_display_mask_buf
+            self._latest_display_mask_buf = None
+        if old_mask_buf is not None:
+            old_mask_buf.release()
 
 
 def _extract_joint_xyz(joint) -> Tuple[float, float, float]:
@@ -672,20 +697,26 @@ class AsyncPoseWorker:
         self._recalibrate_event.set()
 
     def get_latest_packet(self, last_seen_seq: int = -1) -> Optional[RenderPacket]:
-        """Returns the newest RenderPacket (retaining its zero-copy frame buffer) if seq > last_seen_seq."""
+        """Returns the newest RenderPacket (retaining its zero-copy frame/mask buffers) if seq > last_seen_seq."""
         with self._packet_lock:
             pkt = self._latest_packet
             if pkt is not None and pkt.seq > last_seen_seq:
                 if pkt._managed_display is not None:
                     pkt._managed_display.retain()
+                if pkt._managed_mask is not None:
+                    pkt._managed_mask.retain()
                 return pkt
             return None
 
     @staticmethod
     def release_packet(pkt: Optional[RenderPacket]) -> None:
-        """Releases the zero-copy display buffer retained by `get_latest_packet` after preview rendering."""
-        if pkt is not None and pkt._managed_display is not None:
+        """Releases the zero-copy display/mask buffers retained by `get_latest_packet` after preview rendering."""
+        if pkt is None:
+            return
+        if pkt._managed_display is not None:
             pkt._managed_display.release()
+        if pkt._managed_mask is not None:
+            pkt._managed_mask.release()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -707,8 +738,11 @@ class AsyncPoseWorker:
         with self._packet_lock:
             old_pkt = self._latest_packet
             self._latest_packet = None
-        if old_pkt is not None and old_pkt._managed_display is not None:
-            old_pkt._managed_display.release()
+        if old_pkt is not None:
+            if old_pkt._managed_display is not None:
+                old_pkt._managed_display.release()
+            if old_pkt._managed_mask is not None:
+                old_pkt._managed_mask.release()
 
     def _is_stopping(self) -> bool:
         return self._stop_local.is_set() or (self._external_stop is not None and self._external_stop.is_set())
@@ -812,15 +846,17 @@ class AsyncPoseWorker:
             )
 
             fh, fw = frame.shape[:2]
-            gpu_has_bgra = (
-                self._gpu_aux_worker is not None
-                and hasattr(self._gpu_aux_worker, "has_ready_bgra")
-                and self._gpu_aux_worker.has_ready_bgra()
-            )
+            # Claim GPU-precomputed BGRA ONCE up front so there is zero TOCTOU between
+            # checking readiness here and submitting to AsyncBridgeImageWorker below.
+            claimed_gpu_bgra = None
+            if not skip_bgra_tick and not preview_fg and self._gpu_aux_worker is not None:
+                claimed_gpu_bgra = self._gpu_aux_worker.consume_ready_bgra()
+
             display_slot: Optional[ManagedFrameBuffer] = None
+            display_frame: Optional[np.ndarray] = None
             if not preview_fg:
                 prev_w, prev_h = 640, 480
-                if not skip_bgra_tick and not (not need_bg_thumb and gpu_has_bgra):
+                if not skip_bgra_tick and not (not need_bg_thumb and claimed_gpu_bgra is not None):
                     display_slot = self._frame_pool.acquire((prev_h, prev_w, 3), np.uint8)
                     if fw != prev_w or fh != prev_h:
                         if preview_resize_buf is None or preview_resize_buf.shape[:2] != (prev_h, prev_w):
@@ -831,7 +867,8 @@ class AsyncPoseWorker:
                         cv2.flip(frame, 1, dst=display_slot.array)
                     display_frame = display_slot.array
                 else:
-                    display_frame = preview_resize_buf
+                    # Never expose raw un-mirrored scratch buffer into RenderPacket or IPC
+                    display_frame = None
             else:
                 if fw > 800:
                     prev_w = 800
@@ -851,10 +888,12 @@ class AsyncPoseWorker:
             sy_prev = prev_h / float(max(1, fh))
 
             # Mirror mask & 2D preview coordinates AFTER un-mirrored MediaPipe inference
+            display_mask_slot: Optional[ManagedFrameBuffer] = None
             if body_mask is not None:
                 display_mask = cv2.flip(body_mask, 1)
             elif pending_mask_jobs is not None and self._image_worker is not None and is_tracked:
-                display_mask = self._image_worker.get_latest_display_mask()
+                display_mask_slot = self._image_worker.retain_latest_display_mask()
+                display_mask = display_mask_slot.array if display_mask_slot is not None else None
             else:
                 display_mask = None
             display_players_px = [
@@ -932,6 +971,7 @@ class AsyncPoseWorker:
                         mask_jobs=pending_mask_jobs,
                         managed_frame=display_slot,
                         src_aspect=float(fw) / float(max(1, fh)),
+                        precomp_bgra=claimed_gpu_bgra,
                     )
                 else:
                     self._bridge.write_multi(
@@ -954,6 +994,7 @@ class AsyncPoseWorker:
                         tracked_mask=0,
                         skip_bgra=skip_bgra_tick,
                         managed_frame=display_slot,
+                        precomp_bgra=claimed_gpu_bgra,
                     )
                 else:
                     self._bridge.write_multi(
@@ -1030,12 +1071,13 @@ class AsyncPoseWorker:
             # 6. Publish latest snapshot for the OpenCV preview thread (ZERO-COPY via FrameBufferPool!)
             pkt_managed = display_slot.retain() if display_slot is not None else None
             pkt_display = pkt_managed.array if pkt_managed is not None else display_frame
-            # When mask comes from AsyncBridgeImageWorker's ping-pong double-buffer, no copy needed!
-            pkt_mask = (
-                display_mask
-                if (pending_mask_jobs is not None or not preview_fg or display_mask is None)
-                else display_mask.copy()
-            )
+            pkt_managed_mask = display_mask_slot.retain() if display_mask_slot is not None else None
+            if pkt_managed_mask is not None:
+                pkt_mask = pkt_managed_mask.array
+            elif display_mask is not None and preview_fg:
+                pkt_mask = display_mask.copy()
+            else:
+                pkt_mask = display_mask
             primary_calib = bool(
                 getattr(primary_p, "is_calibrated", getattr(self._tracker.calibrator, "is_calibrated", False))
                 if primary_p is not None
@@ -1071,11 +1113,17 @@ class AsyncPoseWorker:
                     primary_calibrated=primary_calib,
                     primary_tier=primary_tier,
                     _managed_display=pkt_managed,
+                    _managed_mask=pkt_managed_mask,
                 )
-            if old_pkt is not None and old_pkt._managed_display is not None:
-                old_pkt._managed_display.release()
+            if old_pkt is not None:
+                if old_pkt._managed_display is not None:
+                    old_pkt._managed_display.release()
+                if old_pkt._managed_mask is not None:
+                    old_pkt._managed_mask.release()
             if display_slot is not None:
                 display_slot.release()
+            if display_mask_slot is not None:
+                display_mask_slot.release()
 
         try:
             while not self._is_stopping():

@@ -98,6 +98,9 @@ class PhoneWebAppSlot:
         self.client_sock: Optional[socket.socket] = None
         self.ws_send_lock = threading.Lock()
         self._ws_outbox: Deque[bytes] = deque(maxlen=128)
+        self._ws_owner_sock: Optional[socket.socket] = None
+        self._ws_close_frames: List[bytes] = []
+        self._ws_close_requested: bool = False
         self.is_client_connected: bool = False
         self.client_ip: str = ""
         self.client_device_name: str = "Smartphone"
@@ -166,6 +169,7 @@ class PhoneWebAppServer:
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.RLock()
         self._conn_sem = threading.Semaphore(16)
+        self._auth_fail_log: Dict[str, List[float]] = {}
         self.session_token: str = secrets.token_urlsafe(12)
         self.slots: List[PhoneWebAppSlot] = [PhoneWebAppSlot(i) for i in range(self.MAX_SLOTS)]
 
@@ -192,6 +196,11 @@ class PhoneWebAppServer:
                 self._rebuild_tls_context()
         return self.get_active_ip()
 
+    @property
+    def is_client_connected(self) -> bool:
+        """Returns True if at least one smartphone slot is currently connected."""
+        return any(s.is_client_connected for s in self.slots)
+
     def get_url(self) -> str:
         scheme = "https" if self._ssl_ctx is not None else "http"
         return f"{scheme}://{self.get_active_ip()}:{self.actual_port}/?t={self.session_token}"
@@ -209,11 +218,11 @@ class PhoneWebAppServer:
 
     @staticmethod
     def check_windows_firewall_rule(port: int) -> Dict[str, Any]:
-        return PhoneCameraServer.check_windows_firewall_rule(port)
+        return PhoneCameraServer.check_windows_firewall_rule(port, rule_name=_PHONE_WEBAPP_FIREWALL_RULE_NAME)
 
     @staticmethod
     def add_windows_firewall_rule(port: int) -> Tuple[bool, str]:
-        return PhoneCameraServer.ensure_windows_firewall_rule(port)
+        return PhoneCameraServer.ensure_windows_firewall_rule(port, rule_name=_PHONE_WEBAPP_FIREWALL_RULE_NAME)
 
     def _rebuild_tls_context(self) -> None:
         ranked = self.list_local_lan_ips()
@@ -224,7 +233,7 @@ class PhoneWebAppServer:
             ips.append("127.0.0.1")
         try:
             primary_ip = ips[0] if ips else "127.0.0.1"
-            ctx = SelfSignedTLSManager.create_ssl_context(primary_ip, extra_ips=ips)
+            ctx = SelfSignedTLSManager.create_ssl_context(primary_ip, extra_ips=ips, service_name="phone_webapp")
             self._ssl_ctx = ctx
             self._tls_san_ips = list(ips)
         except Exception:
@@ -235,10 +244,14 @@ class PhoneWebAppServer:
         with self._lock:
             if self.running:
                 return True
+            self._auth_fail_log.clear()
             self._rebuild_tls_context()
 
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             bound_port = self.preferred_port
             try:
                 srv.bind(("0.0.0.0", bound_port))
@@ -283,37 +296,52 @@ class PhoneWebAppServer:
         if idx < 0 or idx >= len(self.slots):
             return False
         sock: Optional[socket.socket] = None
+        owned_by_ws_loop = False
         with self._lock:
             slot = self.slots[idx]
             if not (slot.reserved or slot.is_client_connected or slot.client_sock is not None):
                 return False
             sock = slot.client_sock
-            if sock is not None:
-                try:
-                    kick_fr = _ws_encode_server_frame(0x01, b'{"t":"kicked"}')
-                    sock.sendall(kick_fr)
-                except Exception:
-                    pass
-                slot.client_sock = None
+            slot.client_sock = None
             slot.clear()
         if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
+            kick_fr = _ws_encode_server_frame(0x01, b'{"t":"kicked"}')
+            close_fr = _ws_encode_server_frame(0x08, struct.pack("!H", 4401) + b"Removed from player slot")
+            with slot.ws_send_lock:
+                if slot._ws_owner_sock is sock:
+                    owned_by_ws_loop = True
+                    slot._ws_close_frames = [kick_fr, close_fr]
+                    slot._ws_close_requested = True
+            if not owned_by_ws_loop:
+                try:
+                    sock.sendall(kick_fr)
+                    sock.sendall(close_fr)
+                except Exception:
+                    pass
+                try:
+                    sock.close()
+                except Exception:
+                    pass
         return True
 
     def disconnect_all(self, rotate_token: bool = True) -> None:
-        socks: List[socket.socket] = []
+        direct_close_socks: List[socket.socket] = []
+        close_fr = _ws_encode_server_frame(0x08, struct.pack("!H", 4401) + b"Disconnected")
         with self._lock:
             for s in self.slots:
-                if s.client_sock is not None:
-                    socks.append(s.client_sock)
-                    s.client_sock = None
+                sock = s.client_sock
+                s.client_sock = None
                 s.clear()
+                if sock is not None:
+                    with s.ws_send_lock:
+                        if s._ws_owner_sock is sock:
+                            s._ws_close_frames = [close_fr]
+                            s._ws_close_requested = True
+                        else:
+                            direct_close_socks.append(sock)
             if rotate_token:
                 self.session_token = secrets.token_urlsafe(12)
-        for sk in socks:
+        for sk in direct_close_socks:
             try:
                 sk.close()
             except Exception:
@@ -385,6 +413,20 @@ class PhoneWebAppServer:
                 name="PhoneWebAppConn",
             ).start()
 
+    def _is_auth_rate_limited(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            hist = [t for t in self._auth_fail_log.get(client_ip, []) if (now - t) < 60.0]
+            self._auth_fail_log[client_ip] = hist
+            return len(hist) >= 10
+
+    def _record_auth_failure(self, client_ip: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            hist = [t for t in self._auth_fail_log.get(client_ip, []) if (now - t) < 60.0]
+            hist.append(now)
+            self._auth_fail_log[client_ip] = hist
+
     def _handle_connection_guarded(self, raw_conn: socket.socket, client_ip: str) -> None:
         try:
             self._handle_connection(raw_conn, client_ip)
@@ -398,139 +440,191 @@ class PhoneWebAppServer:
     def _handle_connection(self, raw_conn: socket.socket, client_ip: str) -> None:
         raw_conn.settimeout(5.0)
         conn: socket.socket = raw_conn
+        is_tls = False
         try:
-            first_byte = raw_conn.recv(1, socket.MSG_PEEK)
-            if not first_byte:
-                return
-            if first_byte[0] == 0x16 and self._ssl_ctx is not None:
-                conn = self._ssl_ctx.wrap_socket(raw_conn, server_side=True)
-                conn.settimeout(5.0)
-        except Exception:
-            return
-
-        req_buf = bytearray()
-        try:
-            while b"\r\n\r\n" not in req_buf and len(req_buf) < 16384:
-                chunk = conn.recv(4096)
-                if not chunk:
+            try:
+                first_byte = raw_conn.recv(1, socket.MSG_PEEK)
+                if not first_byte:
                     return
-                req_buf.extend(chunk)
-        except Exception:
-            return
-
-        sep = req_buf.find(b"\r\n\r\n")
-        if sep < 0:
-            return
-        head_bytes = bytes(req_buf[:sep])
-        leftover = bytes(req_buf[sep + 4 :])
-
-        lines = head_bytes.decode("utf-8", errors="ignore").split("\r\n")
-        if not lines:
-            return
-        parts = lines[0].split(" ")
-        if len(parts) < 2:
-            return
-        target = parts[1]
-        parsed = urlsplit(target)
-        path = parsed.path or "/"
-        qs = parse_qs(parsed.query)
-        token = (qs.get("t") or [""])[0]
-        cid = (qs.get("cid") or [""])[0]
-
-        headers: Dict[str, str] = {}
-        for ln in lines[1:]:
-            if ":" in ln:
-                k, v = ln.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
-
-        if token != self.session_token:
-            body = load_webapp_html("expired_session.html").encode("utf-8")
-            self._send_http(conn, 403, "Forbidden", "text/html; charset=utf-8", body)
-            return
-
-        # 1. WebSocket upgrade (/ws)
-        if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
-            ws_key = headers.get("sec-websocket-key", "")
-            if not ws_key:
-                self._send_http(conn, 400, "Bad Request", "text/plain", b"Missing Sec-WebSocket-Key")
+                if first_byte[0] == 0x16 and self._ssl_ctx is not None:
+                    conn = self._ssl_ctx.wrap_socket(raw_conn, server_side=True)
+                    conn.settimeout(5.0)
+                    is_tls = True
+            except Exception:
                 return
-            accept = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
-            resp = (
-                "HTTP/1.1 101 Switching Protocols\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Accept: {accept}\r\n"
-                "\r\n"
-            ).encode("ascii")
-            conn.sendall(resp)
-            self._serve_websocket(conn, client_ip, cid, leftover)
-            return
 
-        # 2. Gold Move SFX route
-        if path == "/sfx/gold-move.mp3":
-            sfx = load_gold_move_sfx_bytes()
-            if sfx:
-                self._send_http(conn, 200, "OK", "audio/mpeg", sfx)
-            else:
-                self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
-            return
+            req_buf = bytearray()
+            hdr_deadline = time.perf_counter() + 5.0
+            try:
+                while b"\r\n\r\n" not in req_buf and len(req_buf) < 16384:
+                    rem = hdr_deadline - time.perf_counter()
+                    if rem <= 0.0:
+                        return
+                    conn.settimeout(min(2.0, rem))
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    req_buf.extend(chunk)
+            except Exception:
+                return
 
-        # 2.5. Local LAN MediaPipe Pose Full model (.task) for on-device smartphone Camera Tracking
-        if path == "/models/pose_landmarker_full.task":
-            model_path = _resolve_pose_model_full_path()
-            if model_path is not None:
+            sep = req_buf.find(b"\r\n\r\n")
+            if sep < 0:
+                return
+            head_bytes = bytes(req_buf[:sep])
+            leftover = bytes(req_buf[sep + 4 :])
+
+            lines = head_bytes.decode("utf-8", errors="ignore").split("\r\n")
+            if not lines:
+                return
+            parts = lines[0].split(" ")
+            if len(parts) < 2:
+                return
+            target = parts[1]
+            parsed = urlsplit(target)
+            path = parsed.path or "/"
+            qs = parse_qs(parsed.query)
+            token = (qs.get("t") or [""])[0]
+            cid = (qs.get("cid") or [""])[0]
+
+            headers: Dict[str, str] = {}
+            for ln in lines[1:]:
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            # Enforce HTTPS on LAN whenever TLS is active (redirect plain HTTP to HTTPS)
+            if self._ssl_ctx is not None and not is_tls:
+                if path == "/ws" or headers.get("upgrade", "").lower() == "websocket":
+                    self._send_http(conn, 426, "Upgrade Required", "text/plain", b"TLS Required (use wss://)")
+                    return
+                host_hdr = headers.get("host", f"{self.get_active_ip()}:{self.actual_port}").replace("\r", "").replace("\n", "")
+                loc = f"https://{host_hdr}{target}".replace("\r", "").replace("\n", "")
+                redir = (
+                    "HTTP/1.1 302 Found\r\n"
+                    f"Location: {loc}\r\n"
+                    "Content-Length: 0\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                ).encode("ascii", errors="ignore")
                 try:
-                    data = model_path.read_bytes()
-                    conn.settimeout(30.0)
-                    hdr = (
-                        "HTTP/1.1 200 OK\r\n"
-                        "Content-Type: application/octet-stream\r\n"
-                        f"Content-Length: {len(data)}\r\n"
-                        "Cache-Control: public, max-age=86400\r\n"
-                        "Connection: close\r\n"
-                        "\r\n"
-                    ).encode("ascii")
-                    conn.sendall(hdr + data)
-                    return
+                    conn.sendall(redir)
                 except Exception:
+                    pass
+                return
+
+            if self._is_auth_rate_limited(client_ip):
+                self._send_http(conn, 429, "Too Many Requests", "text/plain", b"Too many authentication failures")
+                return
+
+            with self._lock:
+                expected_token = self.session_token
+            if not token or not secrets.compare_digest(token, expected_token):
+                self._record_auth_failure(client_ip)
+                body = load_webapp_html("expired_session.html").encode("utf-8")
+                self._send_http(conn, 403, "Forbidden", "text/html; charset=utf-8", body)
+                return
+
+            # 1. WebSocket upgrade (/ws)
+            if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
+                ws_key = headers.get("sec-websocket-key", "")
+                if not ws_key:
+                    self._send_http(conn, 400, "Bad Request", "text/plain", b"Missing Sec-WebSocket-Key")
                     return
-            self._send_http(conn, 404, "Not Found", "text/plain", b"Model Not Found")
-            return
+                accept = base64.b64encode(hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n"
+                    "\r\n"
+                ).encode("ascii")
+                conn.sendall(resp)
+                self._serve_websocket(conn, client_ip, cid, leftover)
+                return
 
-        # 3. Authenticated Legacy Lab resource image proxy (/ll-asset/resources/...)
-        if path.startswith("/ll-asset/"):
-            rel = path[len("/ll-asset") :]
-            ll_info = self._ll_info or {}
-            ll_port = int(ll_info.get("port") or LEGACYLAB_DEFAULT_WS_PORT)
-            data, ctype = fetch_legacylab_resource(rel, host="127.0.0.1", port=ll_port)
-            if data:
-                self._send_http(conn, 200, "OK", ctype, data)
-            else:
-                self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
-            return
+            # 2. Gold Move SFX route
+            if path == "/sfx/gold-move.mp3":
+                sfx = load_gold_move_sfx_bytes()
+                if sfx:
+                    self._send_http(conn, 200, "OK", "audio/mpeg", sfx)
+                else:
+                    self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
+                return
 
-        # 4. Unified Phone WebApp HTML
-        html = load_webapp_html("phone_webapp.html")
-        sfx_bytes = load_gold_move_sfx_bytes()
-        sfx_b64 = base64.b64encode(sfx_bytes).decode("ascii") if sfx_bytes else ""
-        html = (
-            html.replace("__TOKEN__", self.session_token)
-            .replace("__DARK_MODE__", "true" if self.dark_mode else "false")
-            .replace("__GOLD_SFX_MP3_B64__", sfx_b64)
-            .replace("__GOLD_SFX_OFFSET_S__", f"{GOLD_MOVE_SFX_OFFSET_S:.2f}")
-        )
-        self._send_http(conn, 200, "OK", "text/html; charset=utf-8", html.encode("utf-8"))
+            # 2.5. Local LAN MediaPipe Pose Full model (.task) streamed in 64KB chunks
+            if path == "/models/pose_landmarker_full.task":
+                model_path = _resolve_pose_model_full_path()
+                if model_path is not None:
+                    try:
+                        file_size = model_path.stat().st_size
+                        conn.settimeout(30.0)
+                        hdr = (
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: application/octet-stream\r\n"
+                            f"Content-Length: {file_size}\r\n"
+                            "Cache-Control: public, max-age=86400\r\n"
+                            "X-Content-Type-Options: nosniff\r\n"
+                            "Connection: close\r\n"
+                            "\r\n"
+                        ).encode("ascii")
+                        conn.sendall(hdr)
+                        with model_path.open("rb") as mf:
+                            while True:
+                                chunk = mf.read(65536)
+                                if not chunk:
+                                    break
+                                conn.sendall(chunk)
+                        return
+                    except Exception:
+                        return
+                self._send_http(conn, 404, "Not Found", "text/plain", b"Model Not Found")
+                return
+
+            # 3. Authenticated Legacy Lab resource image proxy (/ll-asset/resources/...)
+            if path.startswith("/ll-asset/"):
+                rel = path[len("/ll-asset") :]
+                ll_info = self._ll_info or {}
+                ll_port = int(ll_info.get("port") or LEGACYLAB_DEFAULT_WS_PORT)
+                data, ctype = fetch_legacylab_resource(rel, host="127.0.0.1", port=ll_port)
+                if data:
+                    self._send_http(conn, 200, "OK", ctype, data)
+                else:
+                    self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
+                return
+
+            # 4. Unified Phone WebApp HTML
+            html = load_webapp_html("phone_webapp.html")
+            sfx_bytes = load_gold_move_sfx_bytes()
+            sfx_b64 = base64.b64encode(sfx_bytes).decode("ascii") if sfx_bytes else ""
+            html = (
+                html.replace("__TOKEN__", expected_token)
+                .replace("__DARK_MODE__", "true" if self.dark_mode else "false")
+                .replace("__GOLD_SFX_MP3_B64__", sfx_b64)
+                .replace("__GOLD_SFX_OFFSET_S__", f"{GOLD_MOVE_SFX_OFFSET_S:.2f}")
+            )
+            self._send_http(conn, 200, "OK", "text/html; charset=utf-8", html.encode("utf-8"))
+        finally:
+            if conn is not raw_conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     @staticmethod
     def _send_http(conn: socket.socket, status: int, reason: str, ctype: str, body: bytes) -> None:
+        safe_ctype = str(ctype or "application/octet-stream").replace("\r", "").replace("\n", "")
         hdr = (
             f"HTTP/1.1 {status} {reason}\r\n"
-            f"Content-Type: {ctype}\r\n"
+            f"Content-Type: {safe_ctype}\r\n"
             f"Content-Length: {len(body)}\r\n"
             "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "X-Frame-Options: DENY\r\n"
+            "Referrer-Policy: no-referrer\r\n"
             "Connection: close\r\n"
             "\r\n"
-        ).encode("ascii")
+        ).encode("ascii", errors="ignore")
         try:
             conn.sendall(hdr + body)
         except Exception:
@@ -603,12 +697,15 @@ class PhoneWebAppServer:
         slot, prev_sock = self._allocate_slot(conn, client_ip, cid)
         if slot is None:
             try:
-                conn.sendall(_ws_encode_server_frame(0x08, struct.pack("!H", 4409) + b"All 4 slots full"))
+                conn.sendall(_ws_encode_server_frame(0x08, struct.pack("!H", 4409) + b"All 6 slots full"))
             except Exception:
                 pass
             return
 
         with slot.ws_send_lock:
+            slot._ws_owner_sock = conn
+            slot._ws_close_requested = False
+            slot._ws_close_frames = []
             slot._ws_outbox.clear()
         if prev_sock is not None and prev_sock is not conn:
             try:
@@ -637,15 +734,30 @@ class PhoneWebAppServer:
 
         def _drain_outbox() -> bool:
             pending: List[bytes] = []
+            close_frames: List[bytes] = []
+            close_after = False
             with slot.ws_send_lock:
+                if slot._ws_owner_sock is not conn:
+                    return False
                 if slot._ws_outbox:
                     pending = list(slot._ws_outbox)
                     slot._ws_outbox.clear()
+                if slot._ws_close_requested:
+                    close_after = True
+                    close_frames = list(slot._ws_close_frames)
+                    slot._ws_close_frames = []
             for fr in pending:
                 try:
                     conn.sendall(fr)
                 except Exception:
                     return False
+            if close_after:
+                for cfr in close_frames:
+                    try:
+                        conn.sendall(cfr)
+                    except Exception:
+                        break
+                return False
             return True
 
         def _recv_exact(n: int) -> Optional[bytes]:
@@ -678,11 +790,16 @@ class PhoneWebAppServer:
             del read_buf[:n]
             return out
 
+        max_msg_bytes = 262144
+        frag_op: Optional[int] = None
+        frag_buf = bytearray()
+
         try:
             while self.running:
                 hdr = _recv_exact(2)
                 if not hdr:
                     break
+                fin = bool(hdr[0] & 0x80)
                 op = hdr[0] & 0x0F
                 masked = bool(hdr[1] & 0x80)
                 ln = hdr[1] & 0x7F
@@ -696,23 +813,49 @@ class PhoneWebAppServer:
                     if not ext:
                         break
                     ln = struct.unpack("!Q", ext)[0]
-                if ln > 65536:
+                if ln > max_msg_bytes or not masked:
+                    # RFC 6455 §5.1: client-to-server frames MUST be masked and within size limit
                     break
-                mask_key = _recv_exact(4) if masked else b""
+                mask_key = _recv_exact(4)
+                if not mask_key:
+                    break
                 payload = _recv_exact(ln) if ln > 0 else b""
                 if payload is None:
                     break
-                if masked and mask_key:
-                    payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
 
                 if op == 0x08:
                     break
                 if op == 0x09:
                     with slot.ws_send_lock:
-                        slot._ws_outbox.append(_ws_encode_server_frame(0x0A, payload))
+                        slot._ws_outbox.append(_ws_encode_server_frame(0x0A, payload[:125]))
                     _drain_outbox()
                     continue
-                if op == 0x01:
+                if op == 0x0A:
+                    continue
+
+                if op in (0x01, 0x02):
+                    if not fin:
+                        frag_op = op
+                        frag_buf = bytearray(payload)
+                        continue
+                    msg_op = op
+                    frag_op = None
+                    frag_buf.clear()
+                elif op == 0x00:
+                    if frag_op is None or len(frag_buf) + len(payload) > max_msg_bytes:
+                        break
+                    frag_buf.extend(payload)
+                    if not fin:
+                        continue
+                    msg_op = frag_op
+                    payload = bytes(frag_buf)
+                    frag_op = None
+                    frag_buf.clear()
+                else:
+                    continue
+
+                if msg_op == 0x01:
                     try:
                         msg = json.loads(payload.decode("utf-8", errors="ignore"))
                         if isinstance(msg, dict):
@@ -723,6 +866,11 @@ class PhoneWebAppServer:
         except Exception:
             pass
         finally:
+            with slot.ws_send_lock:
+                if slot._ws_owner_sock is conn:
+                    slot._ws_owner_sock = None
+                    slot._ws_close_requested = False
+                    slot._ws_close_frames = []
             with self._lock:
                 if slot.client_sock is conn:
                     slot.client_sock = None

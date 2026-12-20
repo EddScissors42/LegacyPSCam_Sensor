@@ -859,6 +859,7 @@ class LegacySensorQtGUI(
         val = bool(enabled)
         self.cfg["webapp_controller_enabled"] = val
         self._save_settings()
+        self.controller.devices.stop_inactive_phone_server()
         self._apply_webapp_controller_sidebar_mode(val)
         if self.cfg.get("camera_mode") == "phone_cam":
             self._start_phone_cam_server_async()

@@ -28,6 +28,61 @@ LEGACY_2018_PROCESS_NAMES = frozenset({
 })
 
 
+_USER32_CACHE = None
+_KERNEL32_CACHE = None
+
+
+def _get_user32():
+    """Returns a private WinDLL('user32') with explicit 64-bit safe ctypes signatures."""
+    global _USER32_CACHE
+    if _USER32_CACHE is not None:
+        return _USER32_CACHE
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+
+    u32 = ctypes.WinDLL("user32")
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+    u32.keybd_event.restype = None
+    _USER32_CACHE = u32
+    return u32
+
+
+def _get_kernel32():
+    """Returns a private WinDLL('kernel32') with explicit 64-bit safe ctypes signatures."""
+    global _KERNEL32_CACHE
+    if _KERNEL32_CACHE is not None:
+        return _KERNEL32_CACHE
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    _KERNEL32_CACHE = k32
+    return k32
+
+
 def get_foreground_process_name() -> str:
     """Fast (< 0.1 ms) Win32 lookup of the lowercase executable filename owning the foreground window."""
     if os.name != "nt":
@@ -35,8 +90,10 @@ def get_foreground_process_name() -> str:
     try:
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
+        user32 = _get_user32()
+        k32 = _get_kernel32()
+        if user32 is None or k32 is None:
+            return ""
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return ""
@@ -98,7 +155,9 @@ def is_legacy_lab_running() -> bool:
         return False
     try:
         TH32CS_SNAPPROCESS = 0x00000002
-        k32 = ctypes.windll.kernel32
+        k32 = _get_kernel32()
+        if k32 is None:
+            return False
         h_snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         invalid = ctypes.c_void_p(-1).value
         if not h_snap or h_snap == -1 or h_snap == invalid:
@@ -156,13 +215,16 @@ def dispatch_keystroke(
 
     def _worker():
         try:
+            u32 = _get_user32()
+            if u32 is None:
+                return
             KEYEVENTF_EXTENDEDKEY = 0x0001
             KEYEVENTF_KEYUP = 0x0002
             down_flags = KEYEVENTF_EXTENDEDKEY if is_ext else 0
             up_flags = KEYEVENTF_KEYUP | down_flags
-            ctypes.windll.user32.keybd_event(vk_code, scan_code, down_flags, 0)
+            u32.keybd_event(vk_code, scan_code, down_flags, 0)
             time.sleep(0.03)
-            ctypes.windll.user32.keybd_event(vk_code, scan_code, up_flags, 0)
+            u32.keybd_event(vk_code, scan_code, up_flags, 0)
         except Exception as e:
             print(f"[WARN] Failed to dispatch key '{key_name}': {e}")
 
@@ -177,12 +239,15 @@ def dispatch_enter_keystroke(dry_run: bool = False) -> None:
 
     def _worker():
         try:
+            u32 = _get_user32()
+            if u32 is None:
+                return
             VK_RETURN = 0x0D
             SCAN_RETURN = 0x1C
             KEYEVENTF_KEYUP = 0x0002
-            ctypes.windll.user32.keybd_event(VK_RETURN, SCAN_RETURN, 0, 0)
+            u32.keybd_event(VK_RETURN, SCAN_RETURN, 0, 0)
             time.sleep(0.04)
-            ctypes.windll.user32.keybd_event(VK_RETURN, SCAN_RETURN, KEYEVENTF_KEYUP, 0)
+            u32.keybd_event(VK_RETURN, SCAN_RETURN, KEYEVENTF_KEYUP, 0)
             print("[GESTURE] Virtual ENTER keystroke dispatched to active window.")
         except Exception as e:
             print(f"[WARN] Failed to dispatch Enter key: {e}")

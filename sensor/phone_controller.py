@@ -476,6 +476,9 @@ class PhoneControllerSlot:
         self.default_rgb: Tuple[int, int, int] = DEFAULT_SLOT_RGBS[self.slot_idx % len(DEFAULT_SLOT_RGBS)]
         self.ws_send_lock = threading.Lock()
         self._ws_outbox: Deque[bytes] = deque(maxlen=64)
+        self._ws_owner_sock: Optional[socket.socket] = None
+        self._ws_close_frame: Optional[bytes] = None
+        self._ws_close_requested: bool = False
 
         # Ownership & connection reservation
         self.reserved: bool = False
@@ -797,14 +800,22 @@ class PhoneControllerServer:
             slot.clear_reservation()
         slot._macro_event.set()
         if sock is not None:
-            try:
-                self._ws_send_frame(slot, sock, 0x08, struct.pack("!H", 4401) + b"Removed from player slot")
-            except Exception:
-                pass
-            try:
-                sock.close()
-            except Exception:
-                pass
+            close_fr = self._build_ws_frame(0x08, struct.pack("!H", 4401) + b"Removed from player slot")
+            owned_by_ws_loop = False
+            with slot.ws_send_lock:
+                if slot._ws_owner_sock is sock:
+                    owned_by_ws_loop = True
+                    slot._ws_close_frame = close_fr
+                    slot._ws_close_requested = True
+            if not owned_by_ws_loop:
+                try:
+                    sock.sendall(close_fr)
+                except Exception:
+                    pass
+                try:
+                    sock.close()
+                except Exception:
+                    pass
         if shm is not None:
             try:
                 shm.write_inactive()
@@ -1629,16 +1640,19 @@ class PhoneControllerServer:
 
     def _ws_send_frame(self, slot: Optional[PhoneControllerSlot], conn: socket.socket, opcode: int, payload: bytes) -> bool:
         frame = self._build_ws_frame(opcode, payload)
-        # Queue live frames into the slot's single-owner outbox so SSLSocket recv/sendall
-        # never race across threads (OpenSSL SSL* is NOT thread-safe for concurrent read+write).
-        if slot is not None and opcode != 0x08:
+        # Queue ALL frames (including Close 0x08) into the slot's single-owner outbox so SSLSocket
+        # recv() and sendall() never race across threads (OpenSSL SSL* is NOT thread-safe for concurrent R+W).
+        if slot is not None:
             with slot.ws_send_lock:
-                if slot.client_sock is conn:
-                    slot._ws_outbox.append(frame)
+                if slot._ws_owner_sock is conn or slot.client_sock is conn:
+                    if opcode == 0x08:
+                        slot._ws_close_frame = frame
+                        slot._ws_close_requested = True
+                    else:
+                        slot._ws_outbox.append(frame)
                     return True
             return False
-        lock = slot.ws_send_lock if slot is not None else self._lock
-        with lock:
+        with self._lock:
             try:
                 conn.sendall(frame)
                 return True
@@ -1736,6 +1750,9 @@ class PhoneControllerServer:
             return
 
         with slot.ws_send_lock:
+            slot._ws_owner_sock = conn
+            slot._ws_close_requested = False
+            slot._ws_close_frame = None
             slot._ws_outbox.clear()
 
         if prev_sock is not None and prev_sock is not conn:
@@ -1746,15 +1763,30 @@ class PhoneControllerServer:
 
         def _drain_outbox() -> bool:
             pending_frames: List[bytes] = []
+            close_frame: Optional[bytes] = None
+            close_after = False
             with slot.ws_send_lock:
+                if slot._ws_owner_sock is not conn:
+                    return False
                 if slot._ws_outbox:
                     pending_frames = list(slot._ws_outbox)
                     slot._ws_outbox.clear()
+                if slot._ws_close_requested:
+                    close_after = True
+                    close_frame = slot._ws_close_frame
+                    slot._ws_close_frame = None
             for fr in pending_frames:
                 try:
                     conn.sendall(fr)
                 except Exception:
                     return False
+            if close_after:
+                if close_frame is not None:
+                    try:
+                        conn.sendall(close_frame)
+                    except Exception:
+                        pass
+                return False
             return True
 
         def _recv_exact_buf(n: int) -> Optional[bytes]:
@@ -1880,6 +1912,11 @@ class PhoneControllerServer:
         except Exception:
             pass
         finally:
+            with slot.ws_send_lock:
+                if slot._ws_owner_sock is conn:
+                    slot._ws_owner_sock = None
+                    slot._ws_close_requested = False
+                    slot._ws_close_frame = None
             with self._lock:
                 if slot.client_sock is conn:
                     slot.client_sock = None

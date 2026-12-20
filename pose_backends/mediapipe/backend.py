@@ -206,7 +206,7 @@ class MediaPipePoseBackend:
     def _close_slot_detectors(self) -> None:
         if self._slot_pool is not None:
             try:
-                self._slot_pool.shutdown(wait=False, cancel_futures=True)
+                self._slot_pool.shutdown(wait=True, cancel_futures=True)
             except Exception:
                 pass
             self._slot_pool = None

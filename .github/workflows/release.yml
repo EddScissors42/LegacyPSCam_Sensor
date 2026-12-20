@@ -53,11 +53,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller==6.22.3
+          pip install -r requirements.txt pyinstaller==6.22.3 ruff ziglang
 
-      - name: Run Test Suite & Modular Unit Tests
+      - name: Static Analysis, Native DLLs & Test Suite
         run: |
-          python -m compileall -q main.py skalitz pose_backends sensor ui
+          ruff check .
+          python -m compileall -q main.py version.py assets skalitz pose_backends sensor ui packaging tools/build_dlls.py
+          python tools/build_dlls.py --check
           python -u test_suite.py
 
       - name: Build Standalone Executable (--onefile with Splash)
@@ -110,6 +112,7 @@ jobs:
             "dist/LegacyPSCam/_internal/tools/get_cameras.ps1",
             "dist/LegacyPSCam/_internal/assets/webapp/mobile_webapp.html",
             "dist/LegacyPSCam/_internal/assets/webapp/phone_controller.html",
+            "dist/LegacyPSCam/_internal/assets/webapp/phone_webapp.html",
             "dist/LegacyPSCam/_internal/assets/webapp/expired_session.html",
             "dist/LegacyPSCam/_internal/assets/sfx/gold_move.mp3",
             "dist/LegacyPSCam/_internal/assets/icons/dots.png"

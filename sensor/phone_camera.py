@@ -14,12 +14,14 @@ Modular Architecture:
 from __future__ import annotations
 
 import base64
+from collections import deque
 import ctypes
 import hashlib
 import ipaddress
 import json
 import os
 import secrets
+import select
 import socket
 import ssl
 import struct
@@ -319,6 +321,9 @@ class PhoneCameraServer:
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.Lock()
         self._ws_send_lock = threading.Lock()
+        self._ws_outbox: deque = deque(maxlen=64)
+        self._ws_owner_sock: Optional[socket.socket] = None
+        self._ws_close_requested: bool = False
         self._conn_sem = threading.Semaphore(8)
         self._auth_fail_log: Dict[str, List[float]] = {}
 
@@ -719,19 +724,29 @@ class PhoneCameraServer:
             if rotate_token:
                 self.session_token = secrets.token_urlsafe(12)
         if sock is not None:
-            try:
-                self._ws_send_text_locked(sock, json.dumps({"type": "disconnect"}))
-            except Exception:
-                pass
-            try:
-                # RFC 6455 Close Frame with custom code 4001 (explicitly disconnected by PC)
-                self._ws_send_frame_locked(sock, 0x08, struct.pack("!H", 4001))
-            except Exception:
-                pass
-            try:
-                sock.close()
-            except Exception:
-                pass
+            owned_by_ws_loop = False
+            with self._ws_send_lock:
+                if self._ws_owner_sock is sock:
+                    owned_by_ws_loop = True
+                    self._ws_outbox.append(
+                        self._build_ws_frame(0x01, json.dumps({"type": "disconnect"}).encode("utf-8"))
+                    )
+                    # RFC 6455 Close Frame with custom code 4001 (explicitly disconnected by PC)
+                    self._ws_outbox.append(self._build_ws_frame(0x08, struct.pack("!H", 4001)))
+                    self._ws_close_requested = True
+            if not owned_by_ws_loop:
+                try:
+                    self._ws_send_frame_locked(sock, 0x01, json.dumps({"type": "disconnect"}).encode("utf-8"))
+                except Exception:
+                    pass
+                try:
+                    self._ws_send_frame_locked(sock, 0x08, struct.pack("!H", 4001))
+                except Exception:
+                    pass
+                try:
+                    sock.close()
+                except Exception:
+                    pass
 
     def set_dark_mode(self, enabled: bool) -> None:
         """Synchronizes PC Light/Dark theme live to the connected Phone Camera WebApp."""
@@ -1069,19 +1084,29 @@ class PhoneCameraServer:
         return buf if return_bytearray else bytes(buf)
 
     @staticmethod
-    def _ws_send_frame(sock: socket.socket, opcode: int, payload: bytes) -> None:
+    def _build_ws_frame(opcode: int, payload: bytes) -> bytes:
         length = len(payload)
         if length < 126:
-            hdr = struct.pack("!BB", 0x80 | opcode, length)
+            hdr = struct.pack("!BB", 0x80 | (opcode & 0x0F), length)
         elif length < 65536:
-            hdr = struct.pack("!BBH", 0x80 | opcode, 126, length)
+            hdr = struct.pack("!BBH", 0x80 | (opcode & 0x0F), 126, length)
         else:
-            hdr = struct.pack("!BBQ", 0x80 | opcode, 127, length)
-        sock.sendall(hdr + payload)
+            hdr = struct.pack("!BBQ", 0x80 | (opcode & 0x0F), 127, length)
+        return hdr + payload
+
+    @classmethod
+    def _ws_send_frame(cls, sock: socket.socket, opcode: int, payload: bytes) -> None:
+        sock.sendall(cls._build_ws_frame(opcode, payload))
 
     def _ws_send_frame_locked(self, sock: socket.socket, opcode: int, payload: bytes) -> None:
+        # Enqueue into the single-owner outbox whenever the WS loop owns `sock` so OpenSSL
+        # SSLSocket recv() and sendall() never execute concurrently across threads.
+        frame = self._build_ws_frame(opcode, payload)
         with self._ws_send_lock:
-            self._ws_send_frame(sock, opcode, payload)
+            if self._ws_owner_sock is sock:
+                self._ws_outbox.append(frame)
+                return
+            sock.sendall(frame)
 
     @classmethod
     def _ws_send_text(cls, sock: socket.socket, text: str) -> None:
@@ -1119,13 +1144,18 @@ class PhoneCameraServer:
             self._fps_counter = 0
             self._fps_last_time = time.time()
 
+        with self._ws_send_lock:
+            self._ws_owner_sock = sock
+            self._ws_close_requested = False
+            self._ws_outbox.clear()
+
         if old_sock is not None and old_sock is not sock:
             try:
                 old_sock.close()
             except Exception:
                 pass
 
-        # Push current target configuration immediately upon WebSocket connect
+        # Push current target configuration immediately upon WebSocket connect (queued in outbox)
         self.configure_stream(force_push=True)
 
         prefetched = bytearray(initial_buf)
@@ -1135,10 +1165,59 @@ class PhoneCameraServer:
         idle_timeouts = 0
         max_idle_timeouts = 3  # 3 * 5s = 15s tolerance before dropping a silent peer
 
-        try:
-            while self.running:
+        def _drain_outbox() -> bool:
+            pending: List[bytes] = []
+            close_after = False
+            with self._ws_send_lock:
+                if self._ws_owner_sock is not sock:
+                    return False
+                if self._ws_outbox:
+                    pending = list(self._ws_outbox)
+                    self._ws_outbox.clear()
+                close_after = self._ws_close_requested
+            for fr in pending:
                 try:
-                    hdr2 = self._recv_exact(sock, 2, prefetched)
+                    sock.sendall(fr)
+                except Exception:
+                    return False
+            return not close_after
+
+        def _recv_ws_exact(n: int, return_bytearray: bool = False) -> Optional[Any]:
+            if n == 0:
+                return bytearray() if return_bytearray else b""
+            deadline = time.perf_counter() + 5.0
+            while len(prefetched) < n:
+                if not _drain_outbox():
+                    return None
+                has_ssl_pending = bool(getattr(sock, "pending", lambda: 0)())
+                if not has_ssl_pending:
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0.0:
+                        raise socket.timeout("ws recv idle")
+                    try:
+                        rlist, _, _ = select.select([sock], [], [], min(0.012, rem))
+                    except (OSError, ValueError):
+                        return None
+                    if not rlist:
+                        continue
+                need = n - len(prefetched)
+                read_sz = max(need, 65536) if need <= 65536 else need
+                chunk = sock.recv(read_sz)
+                if not chunk:
+                    return None
+                prefetched.extend(chunk)
+            out = bytearray(prefetched[:n]) if return_bytearray else bytes(prefetched[:n])
+            del prefetched[:n]
+            return out
+
+        try:
+            if not _drain_outbox():
+                return
+            while self.running:
+                if not _drain_outbox():
+                    break
+                try:
+                    hdr2 = _recv_ws_exact(2)
                 except socket.timeout:
                     # Only tolerate idle timeout cleanly between frames (not mid-frame)
                     if prefetched:
@@ -1146,9 +1225,9 @@ class PhoneCameraServer:
                     idle_timeouts += 1
                     if idle_timeouts > max_idle_timeouts:
                         break
-                    # Probe peer liveness using RFC 6455 Ping (browsers reply Pong even when JS timers are throttled)
+                    # Probe peer liveness using RFC 6455 Ping on this owning thread
                     try:
-                        self._ws_send_frame_locked(sock, 0x09, b"hb")
+                        sock.sendall(self._build_ws_frame(0x09, b"hb"))
                     except Exception:
                         break
                     continue
@@ -1163,12 +1242,12 @@ class PhoneCameraServer:
                 length = b1 & 0x7F
 
                 if length == 126:
-                    ext = self._recv_exact(sock, 2, prefetched)
+                    ext = _recv_ws_exact(2)
                     if not ext:
                         break
                     length = struct.unpack("!H", ext)[0]
                 elif length == 127:
-                    ext = self._recv_exact(sock, 8, prefetched)
+                    ext = _recv_ws_exact(8)
                     if not ext:
                         break
                     length = struct.unpack("!Q", ext)[0]
@@ -1179,13 +1258,13 @@ class PhoneCameraServer:
                 if not masked:
                     # RFC 6455 §5.1: All client-to-server WebSocket frames MUST be masked
                     break
-                mask_key = self._recv_exact(sock, 4, prefetched)
+                mask_key = _recv_ws_exact(4)
                 if not mask_key:
                     break
 
                 is_fast_bin = (opcode == 0x02 and fin and frag_opcode is None)
                 payload = (
-                    self._recv_exact(sock, length, prefetched, return_bytearray=bool(masked and is_fast_bin))
+                    _recv_ws_exact(length, return_bytearray=bool(masked and is_fast_bin))
                     if length > 0
                     else b""
                 )
@@ -1212,7 +1291,7 @@ class PhoneCameraServer:
                 if opcode == 0x08:  # Close
                     break
                 elif opcode == 0x09:  # Ping -> Pong
-                    self._ws_send_frame_locked(sock, 0x0A, bytes(payload[:125]))
+                    sock.sendall(self._build_ws_frame(0x0A, bytes(payload[:125])))
                     continue
                 elif opcode == 0x0A:  # Pong
                     continue
@@ -1245,6 +1324,7 @@ class PhoneCameraServer:
 
                 if msg_op == 0x01:  # Text JSON message (hello / edge_metrics / ping)
                     self._handle_json_message(payload.decode("utf-8", errors="replace"), sock=sock)
+                    _drain_outbox()
                 elif msg_op == 0x02:  # Binary JPEG frame
                     self._handle_binary_frame(unmasked_arr if unmasked_arr is not None else payload)
         except Exception as e:
@@ -1259,6 +1339,11 @@ class PhoneCameraServer:
             except Exception:
                 pass
         finally:
+            with self._ws_send_lock:
+                if self._ws_owner_sock is sock:
+                    self._ws_owner_sock = None
+                    self._ws_close_requested = False
+                    self._ws_outbox.clear()
             with self._lock:
                 if self._client_sock is sock:
                     self._client_sock = None

@@ -139,9 +139,54 @@ class DeviceController:
         return srv.set_preferred_ip(ip)
 
     def get_phone_cam_firewall_status(self) -> Dict[str, Any]:
-        """Checks whether Windows Defender Firewall already allows inbound TCP for Phone Camera."""
-        srv = self.ensure_phone_cam_server_started()
-        return srv.check_windows_firewall_rule(srv.actual_port)
+        """Checks Windows Defender Firewall for Phone Camera / WebApp WITHOUT starting any HTTPS server."""
+        from sensor.phone_camera import PhoneCameraServer
+
+        if self.is_unified_webapp_enabled():
+            port = 8445
+            if "sensor.phone_webapp" in sys.modules:
+                try:
+                    import sensor.phone_webapp as _pw_mod
+                    srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
+                    if srv is not None and srv.running:
+                        port = int(srv.actual_port)
+                except Exception:
+                    pass
+        else:
+            port = int(self.cfg.get("phone_cam_port", 8443))
+            if "sensor.phone_camera" in sys.modules:
+                try:
+                    import sensor.phone_camera as _pcam_mod
+                    srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
+                    if srv is not None and srv.running:
+                        port = int(srv.actual_port)
+                except Exception:
+                    pass
+
+        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port))
+        fw.setdefault("port", port)
+        return fw
+
+    def stop_inactive_phone_server(self) -> None:
+        """Stops whichever phone camera/webapp server is NOT currently selected by webapp_controller_enabled."""
+        if self.is_unified_webapp_enabled():
+            if "sensor.phone_camera" in sys.modules:
+                try:
+                    import sensor.phone_camera as _pcam_mod
+                    srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
+                    if srv is not None and srv.running:
+                        srv.stop()
+                except Exception:
+                    pass
+        else:
+            if "sensor.phone_webapp" in sys.modules:
+                try:
+                    import sensor.phone_webapp as _pw_mod
+                    srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
+                    if srv is not None and srv.running:
+                        srv.stop()
+                except Exception:
+                    pass
 
     def allow_phone_cam_firewall_async(self, callback: Optional[Callable[[bool, str], None]] = None):
         """Adds the Windows Defender Firewall inbound rule on a background thread (never blocks Qt UI)."""
@@ -366,10 +411,19 @@ class DeviceController:
             return None, url
 
     def get_phone_ctrl_firewall_status(self) -> Dict[str, Any]:
-        """Checks whether Windows Defender Firewall allows inbound TCP for Phone Controller."""
-        srv = self.get_phone_ctrl_server()
-        port = srv.actual_port if srv.running else int(self.cfg.get("phone_ctrl_port", 8444))
-        fw = dict(srv.check_windows_firewall_rule(port))
+        """Checks Windows Defender Firewall for Phone Controller WITHOUT waking an uninstantiated server."""
+        from sensor.phone_camera import PhoneCameraServer
+
+        port = int(self.cfg.get("phone_ctrl_port", 8444))
+        if "sensor.phone_controller" in sys.modules:
+            try:
+                import sensor.phone_controller as _pc_mod
+                srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
+                if srv is not None and srv.running:
+                    port = int(srv.actual_port)
+            except Exception:
+                pass
+        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port))
         fw.setdefault("port", port)
         return fw
 
@@ -652,14 +706,24 @@ class DeviceController:
                 pass
         if "sensor.phone_camera" in sys.modules:
             try:
-                import sensor
-                sensor.get_phone_camera_server().stop()
+                import sensor.phone_camera as _pcam_mod
+                srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
+                if srv is not None:
+                    srv.stop()
             except Exception:
                 pass
         if "sensor.phone_controller" in sys.modules:
             try:
                 import sensor.phone_controller as _pc_mod
                 srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
+                if srv is not None:
+                    srv.stop()
+            except Exception:
+                pass
+        if "sensor.phone_webapp" in sys.modules:
+            try:
+                import sensor.phone_webapp as _pw_mod
+                srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                 if srv is not None:
                     srv.stop()
             except Exception:

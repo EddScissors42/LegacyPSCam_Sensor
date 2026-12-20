@@ -107,14 +107,27 @@ def fetch_legacylab_resource(path: str, host: str = "127.0.0.1", port: int = LEG
     Fetches an image resource (e.g. `/resources/images/.../avatar_phone.png`) from Legacy Lab's
     local HTTP server so the HTTPS Phone WebApp can display it without mixed-content blocking.
     """
-    clean_path = "/" + str(path or "").lstrip("/")
-    if ".." in clean_path or not clean_path.startswith("/resources/"):
+    from urllib.parse import unquote
+    import posixpath
+
+    raw_decoded = unquote(str(path or ""))
+    if "\x00" in raw_decoded or "\\" in raw_decoded or "\r" in raw_decoded or "\n" in raw_decoded:
         return None, "application/octet-stream"
-    url = f"http://{host}:{int(port)}{clean_path}"
+    norm_path = posixpath.normpath("/" + raw_decoded.lstrip("/"))
+    if not norm_path.startswith("/resources/") or ".." in norm_path.split("/"):
+        return None, "application/octet-stream"
+    max_bytes = 4 * 1024 * 1024
+    url = f"http://{host}:{int(port)}{norm_path}"
     try:
         with urllib.request.urlopen(url, timeout=2.0) as resp:
-            ctype = resp.headers.get("Content-Type") or "image/png"
-            return resp.read(), ctype
+            raw_ctype = str(resp.headers.get("Content-Type") or "image/png")
+            ctype = raw_ctype.replace("\r", "").replace("\n", "").split(";")[0].strip() or "image/png"
+            if not ctype.lower().startswith("image/"):
+                ctype = "application/octet-stream"
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return None, "application/octet-stream"
+            return data, ctype
     except Exception:
         return None, "application/octet-stream"
 
@@ -200,24 +213,26 @@ class LegacyLabPhoneClient:
     def stop(self) -> None:
         with self._lock:
             self._running = False
-            sock = self._sock
-            self._sock = None
-        if sock is not None:
-            try:
-                sock.sendall(_ws_encode_client_frame(0x08, struct.pack("!H", 1000)))
-            except Exception:
-                pass
-            try:
-                sock.close()
-            except Exception:
-                pass
+        # Enqueue close frame for the owning loop thread (never call sendall() cross-thread)
+        try:
+            with self._outbox_lock:
+                self._outbox.append(_ws_encode_client_frame(0x08, struct.pack("!H", 1000)))
+        except Exception:
+            pass
         thr = self._thread
         if thr is not None and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=1.5)
         self._thread = None
         with self._lock:
+            sock = self._sock
+            self._sock = None
             self.connected = False
             self.handshake_done = False
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
 
     def _emit(self, ev: Dict[str, Any]) -> None:
         cb = self._on_event
@@ -592,34 +607,49 @@ class LegacyLabPhoneClient:
                 )
 
                 read_buf = bytearray(initial)
+                write_buf = bytearray()
+                frag_op: Optional[int] = None
+                frag_buf = bytearray()
+                max_ws_frame_bytes = 4 * 1024 * 1024
                 sock.setblocking(False)
                 while self._running:
-                    # 1. Drain outbox
-                    pending_frames: List[bytes] = []
+                    # 1. Pull pending frames from outbox into non-blocking write_buf
                     with self._outbox_lock:
-                        if self._outbox:
-                            pending_frames = list(self._outbox)
-                            self._outbox.clear()
-                    for fr in pending_frames:
-                        sock.sendall(fr)
+                        while self._outbox:
+                            write_buf.extend(self._outbox.popleft())
 
-                    # 2. Wait briefly for readable socket (tight 2ms poll during active song/camera scoring for low jitter)
+                    # 2. Wait briefly for readable (and writable when write_buf is non-empty) socket
                     fast_poll = (
                         self.accel_enabled
                         or self.scoring_mode == "camera"
                         or self.camera_calibrating
                     )
                     wait_s = 0.002 if fast_poll else 0.015
-                    rlist, _, _ = select.select([sock], [], [], wait_s)
-                    if rlist:
-                        chunk = sock.recv(16384)
-                        if not chunk:
-                            break
-                        read_buf.extend(chunk)
+                    wlist = [sock] if write_buf else []
+                    rlist, writable, _ = select.select([sock], wlist, [], wait_s)
 
-                    # 3. Parse complete RFC 6455 frames in read_buf
+                    if writable and write_buf:
+                        try:
+                            sent = sock.send(write_buf)
+                            if sent > 0:
+                                del write_buf[:sent]
+                        except BlockingIOError:
+                            pass
+
+                    if rlist:
+                        try:
+                            chunk = sock.recv(16384)
+                        except BlockingIOError:
+                            chunk = b""
+                        else:
+                            if not chunk:
+                                break
+                            read_buf.extend(chunk)
+
+                    # 3. Parse complete RFC 6455 frames in read_buf (with size cap & fragmentation)
                     while len(read_buf) >= 2:
                         b0, b1 = read_buf[0], read_buf[1]
+                        fin = bool(b0 & 0x80)
                         op = b0 & 0x0F
                         masked = bool(b1 & 0x80)
                         ln = b1 & 0x7F
@@ -634,6 +664,8 @@ class LegacyLabPhoneClient:
                                 break
                             ln = struct.unpack("!Q", read_buf[2:10])[0]
                             pos = 10
+                        if ln > max_ws_frame_bytes:
+                            raise ConnectionError(f"Legacy Lab WS frame exceeded limit ({ln} bytes)")
                         need = pos + (4 if masked else 0) + ln
                         if len(read_buf) < need:
                             break
@@ -648,16 +680,55 @@ class LegacyLabPhoneClient:
 
                         if op == 0x08:  # CLOSE
                             raise ConnectionError("Legacy Lab closed WebSocket")
-                        if op == 0x09:  # PING -> immediate PONG echoing exact payload
-                            sock.sendall(_ws_encode_client_frame(0x0A, payload))
+                        if op == 0x09:  # PING -> queue PONG via non-blocking write_buf
+                            write_buf.extend(_ws_encode_client_frame(0x0A, payload[:125]))
                             continue
-                        if op == 0x01:  # TEXT JSON
+                        if op == 0x0A:  # PONG
+                            continue
+
+                        if op in (0x01, 0x02):
+                            if not fin:
+                                frag_op = op
+                                frag_buf = bytearray(payload)
+                                continue
+                            msg_op = op
+                            frag_op = None
+                            frag_buf.clear()
+                        elif op == 0x00:  # Continuation
+                            if frag_op is None:
+                                raise ConnectionError("Unexpected WS continuation frame")
+                            if len(frag_buf) + len(payload) > max_ws_frame_bytes:
+                                raise ConnectionError("Fragmented WS message exceeded limit")
+                            frag_buf.extend(payload)
+                            if not fin:
+                                continue
+                            msg_op = frag_op
+                            payload = bytes(frag_buf)
+                            frag_op = None
+                            frag_buf.clear()
+                        else:
+                            continue
+
+                        if msg_op == 0x01:  # TEXT JSON
                             try:
                                 msg = json.loads(payload.decode("utf-8", errors="ignore"))
                                 if isinstance(msg, dict):
                                     self._handle_console_message(msg)
                             except Exception:
                                 pass
+
+                # Best-effort non-blocking close flush on graceful stop()
+                if not self._running:
+                    with self._outbox_lock:
+                        while self._outbox:
+                            write_buf.extend(self._outbox.popleft())
+                    if write_buf:
+                        try:
+                            _, writable, _ = select.select([], [sock], [], 0.05)
+                            if writable:
+                                sock.send(write_buf)
+                        except Exception:
+                            pass
             except Exception as exc:
                 with self._lock:
                     self.last_error = str(exc)

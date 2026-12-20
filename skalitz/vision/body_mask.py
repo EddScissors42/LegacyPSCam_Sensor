@@ -256,10 +256,18 @@ def build_body_mask(norm_landmarks, width: int, height: int) -> np.ndarray:
     def pt(idx: int):
         if idx < len(norm_landmarks):
             lm = norm_landmarks[idx]
-            vis = getattr(lm, "visibility", 1.0)
-            pres = getattr(lm, "presence", 1.0)
-            if min(vis, pres) >= 0.15:
-                return (int(round(lm.x * width)), int(round(lm.y * height)))
+            vis = float(getattr(lm, "visibility", 1.0))
+            pres = float(getattr(lm, "presence", 1.0))
+            lx = float(lm.x)
+            ly = float(lm.y)
+            if (
+                math.isfinite(vis)
+                and math.isfinite(pres)
+                and math.isfinite(lx)
+                and math.isfinite(ly)
+                and min(vis, pres) >= 0.15
+            ):
+                return (int(round(lx * width)), int(round(ly * height)))
         return None
 
     ls, rs = pt(11), pt(12)

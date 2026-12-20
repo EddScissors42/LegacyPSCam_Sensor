@@ -139,7 +139,7 @@ class _RunningBoneEstimator:
         return True
 
     def observe(self, length: float) -> None:
-        if length < self.lo or length > self.hi:
+        if not math.isfinite(length) or length < self.lo or length > self.hi:
             return
 
         if self.count < self.median_window:

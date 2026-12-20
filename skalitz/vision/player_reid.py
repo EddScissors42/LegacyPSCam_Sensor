@@ -840,7 +840,6 @@ class MultiPlayerAssociator:
         slot_a.body_cache, slot_b.body_cache = slot_b.body_cache, slot_a.body_cache
         slot_a.camera_x_tracker, slot_b.camera_x_tracker = slot_b.camera_x_tracker, slot_a.camera_x_tracker
         slot_a.camera_y_tracker, slot_b.camera_y_tracker = slot_b.camera_y_tracker, slot_a.camera_y_tracker
-        slot_a.person_lock, slot_b.person_lock = slot_b.person_lock, slot_a.person_lock
         slot_a.wrist_flow, slot_b.wrist_flow = slot_b.wrist_flow, slot_a.wrist_flow
         slot_a.arm_ik, slot_b.arm_ik = slot_b.arm_ik, slot_a.arm_ik
         slot_a._last_leg_offsets, slot_b._last_leg_offsets = slot_b._last_leg_offsets, slot_a._last_leg_offsets
@@ -849,7 +848,13 @@ class MultiPlayerAssociator:
             slot_b._cached_stereo_bg_mask,
             slot_a._cached_stereo_bg_mask,
         )
-        slot_a._seg_prob_ema, slot_b._seg_prob_ema = slot_b._seg_prob_ema, slot_a._seg_prob_ema
+        # Acquire both slots' mask locks in canonical index order so off-thread
+        # AsyncBridgeImageWorker.execute_mask_job() never races on person_lock or _seg_prob_ema.
+        first, second = (slot_a, slot_b) if slot_a.slot_index <= slot_b.slot_index else (slot_b, slot_a)
+        with first._mask_lock:
+            with second._mask_lock:
+                slot_a.person_lock, slot_b.person_lock = slot_b.person_lock, slot_a.person_lock
+                slot_a._seg_prob_ema, slot_b._seg_prob_ema = slot_b._seg_prob_ema, slot_a._seg_prob_ema
         slot_a.last_norm_landmarks, slot_b.last_norm_landmarks = slot_b.last_norm_landmarks, slot_a.last_norm_landmarks
 
     def match(

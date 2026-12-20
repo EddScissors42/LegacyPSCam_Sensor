@@ -32,8 +32,8 @@ jobs:
 
       - name: Static Analysis & Bytecode Check
         run: |
-          ruff check main.py skalitz pose_backends sensor ui tests test_suite.py tools/build_dlls.py
-          python -m compileall -q main.py skalitz pose_backends sensor ui tools/build_dlls.py
+          ruff check .
+          python -m compileall -q main.py version.py assets skalitz pose_backends sensor ui packaging tools/build_dlls.py
 
       - name: Verify Native C++ Proxy DLL Builds (x86 & x64)
         run: |

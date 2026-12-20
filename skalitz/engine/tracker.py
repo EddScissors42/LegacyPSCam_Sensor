@@ -204,6 +204,7 @@ class SkalitzTracker:
         self.frames_fullframe: int = 0
         self.frames_relay_1p: int = 0
         self._relay_rgb_ring: List[Optional[np.ndarray]] = [None, None]
+        self._relay_bgr_ring: List[Optional[np.ndarray]] = [None, None]
         self._relay_ring_idx: int = 0
         # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load)
         self._adaptive_tier_idx = 0
@@ -1242,8 +1243,8 @@ class SkalitzTracker:
         sample_bgr = self._prepare_inference_buffer(frame_bgr)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
 
-        # Copy downscaled RGB buffer into alternating ring slot so the next frame's
-        # `_prepare_inference_buffer` never overwrites data being read by the in-flight worker.
+        # Copy downscaled RGB (and aliased downscaled BGR, if used) into alternating ring slots so
+        # the next frame's `_prepare_inference_buffer` never overwrites Frame N-1's data in-flight.
         ring_idx = self._relay_ring_idx
         self._relay_ring_idx = 1 - ring_idx
         ring_buf = self._relay_rgb_ring[ring_idx]
@@ -1251,6 +1252,19 @@ class SkalitzTracker:
             ring_buf = np.empty_like(self._infer_rgb)
             self._relay_rgb_ring[ring_idx] = ring_buf
         np.copyto(ring_buf, self._infer_rgb)
+
+        job_sample_bgr = sample_bgr
+        if sample_bgr is self._infer_bgr and self._infer_bgr is not None:
+            bgr_ring_buf = self._relay_bgr_ring[ring_idx]
+            if (
+                bgr_ring_buf is None
+                or bgr_ring_buf.shape != sample_bgr.shape
+                or bgr_ring_buf.dtype != sample_bgr.dtype
+            ):
+                bgr_ring_buf = np.empty_like(sample_bgr)
+                self._relay_bgr_ring[ring_idx] = bgr_ring_buf
+            np.copyto(bgr_ring_buf, sample_bgr)
+            job_sample_bgr = bgr_ring_buf
 
         fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
@@ -1262,7 +1276,7 @@ class SkalitzTracker:
             future=fut,
             frame_bgr=frame_bgr,
             frame_left=frame_left,
-            sample_bgr=sample_bgr,
+            sample_bgr=job_sample_bgr,
             primary_eye=primary_eye,
             w=w,
             h=h,

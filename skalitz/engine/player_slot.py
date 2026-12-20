@@ -592,26 +592,27 @@ class PlayerSlotState:
         In 2-player non-crowded misses (`is_two_player=True`), bridges up to 450 ms (damping 0.70)
         to cover MediaPipe multi-pose re-detection latency without alternating player dropouts.
         """
-        if is_crowded:
-            is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
-                dt=dt,
-                frame_w=frame_w,
-                frame_h=frame_h,
-                max_ms_override=650.0,
-                damping_override=0.65,
-            )
-        elif is_two_player:
-            is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
-                dt=dt,
-                frame_w=frame_w,
-                frame_h=frame_h,
-                max_ms_override=450.0,
-                damping_override=0.70,
-            )
-        else:
-            is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
-                dt=dt, frame_w=frame_w, frame_h=frame_h
-            )
+        with self._mask_lock:
+            if is_crowded:
+                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                    dt=dt,
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                    max_ms_override=650.0,
+                    damping_override=0.65,
+                )
+            elif is_two_player:
+                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                    dt=dt,
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                    max_ms_override=450.0,
+                    damping_override=0.70,
+                )
+            else:
+                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                    dt=dt, frame_w=frame_w, frame_h=frame_h
+                )
         if is_coasting and c_3d and c_2d:
             cz = float(c_3d[0][2]) if len(c_3d) > 0 else 2.0
             cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
@@ -702,17 +703,32 @@ class PlayerSlotState:
         def get_joint(idx: int) -> Tuple[float, float, float, float]:
             wl = world_lm[idx]
             nl = norm_lm[idx]
-            vis = getattr(nl, "visibility", 1.0)
-            pres = getattr(nl, "presence", 1.0)
+            wx = float(wl.x)
+            wy = float(wl.y)
+            wz = float(wl.z)
+            vis = float(getattr(nl, "visibility", 1.0))
+            pres = float(getattr(nl, "presence", 1.0))
+            if not (
+                math.isfinite(wx)
+                and math.isfinite(wy)
+                and math.isfinite(wz)
+                and math.isfinite(vis)
+                and math.isfinite(pres)
+            ):
+                return (0.0, 0.0, 0.0, 0.0)
             conf = min(1.0, max(0.0, min(vis, pres)))
-            return (float(wl.x), float(wl.y), float(wl.z), conf)
+            return (wx, wy, wz, conf)
 
         def get_pixel(idx: int) -> Tuple[int, int, float]:
             nl = norm_lm[idx]
-            px = int(nl.x * w)
-            py = int(nl.y * h)
-            vis = getattr(nl, "visibility", 1.0)
-            pres = getattr(nl, "presence", 1.0)
+            nx = float(nl.x)
+            ny = float(nl.y)
+            vis = float(getattr(nl, "visibility", 1.0))
+            pres = float(getattr(nl, "presence", 1.0))
+            if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(vis) and math.isfinite(pres)):
+                return (0, 0, 0.0)
+            px = int(nx * w)
+            py = int(ny * h)
             conf = min(1.0, max(0.0, min(vis, pres)))
             return (px, py, conf)
 

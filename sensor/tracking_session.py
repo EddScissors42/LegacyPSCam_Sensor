@@ -132,6 +132,16 @@ def _get_user32():
     u32.IsIconic.restype = wintypes.BOOL
     u32.GetForegroundWindow.argtypes = []
     u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    u32.SetWindowPos.restype = wintypes.BOOL
     _USER32_CACHE = u32
     return u32
 
