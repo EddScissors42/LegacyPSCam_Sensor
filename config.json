@@ -65,6 +65,7 @@
     "low_end_mode": false,
     "webapp_controller_enabled": true,
     "adaptive_phase_lead_enabled": true,
+    "unified_estimator_enabled": true,
     "static_ghost_filter_enabled": true,
     "exclusion_zones": [],
     "room_memory_enabled": true,

@@ -15,7 +15,7 @@ This application is written in Python with zero bloatware to deliver low-latency
 
 Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skalitz/`), an isolated, backend-agnostic real-time motion engine (decoupled from MediaPipe, Qt/UI, and Win32):
 
-- **Kinematics & Low-Latency Filtering:** Combines `HandAnchorFilter` (3D/2D forearm extrapolation), `ArmTwoBoneIKSolver`, `WristOpticalFlowTracker`, `AdaptiveSmoother` (dt-normalized for 30/60 FPS stability with arm guards), `SkeletonCalibrator` (3-tier metric Kinect coordinate calibration), and `SessionBodyCache` (soft rigid-limb proportions).
+- **Kinematics & Low-Latency Filtering:** Combines `UnifiedSkeletonEstimator` (fixed-bone skeleton fit with per-measurement uncertainty, joint limits and prediction by the measured latency), `HandAnchorFilter` (3D/2D forearm extrapolation), `WristOpticalFlowTracker`, `SkeletonCalibrator` (3-tier metric Kinect coordinate calibration), and `SessionBodyCache` (soft rigid-limb proportions).
 - **Computer Vision & Multi-Player:** Includes `StereoVisionEngine` (sub-pixel `PyrLK` depth for PS4 Camera), `PersonLock` (inertial coasting & HSV identity lock), `PlayerReID` (anti-swap memory for 2P Duo), and `body_mask` (320×240 anatomical and *Retro Pixelated* silhouettes for the in-game HUD).
 - **Multi-Core Async Pipeline:** Decouples camera capture, pose inference, zero-copy `FrameBufferPool` shared-memory IPC, and optional OpenCL **GPU Assist** preprocessing so frame I/O never stalls tracking.
 

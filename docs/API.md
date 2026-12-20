@@ -315,6 +315,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
 - `webcam_index`: última webcam escolhida pelo usuário (`-1` = nenhuma, `0`–`64`). `camera_index` é compartilhado com o modo PlayStation Camera; `--camera` na linha de comando tem precedência sobre `webcam_index` na execução atual.
 - WebSocket do Phone WebApp (`:8445/ws`): token inválido ou expirado conclui o *upgrade* e fecha com o código `4403`, sem ocupar slot; requisições HTTP recebem `403`, e `429` após 10 falhas por minuto do mesmo IP (um token válido nunca é limitado).
+- `unified_estimator_enabled` (padrão `true`): usa o `UnifiedSkeletonEstimator` e a fusão estéreo por incerteza. Com `false`, volta à cadeia anterior (`AdaptiveSmoother` + `ArmTwoBoneIKSolver`). Vale a partir da próxima sessão de rastreamento.
 - Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `webapp_controller_enabled`, `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `stage_zone_roi_enabled`, `relay_1p_enabled`, `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
 
 ---

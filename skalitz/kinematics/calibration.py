@@ -57,9 +57,19 @@ class SkeletonCalibrator:
     """
     HEAD_Z_LEASH_M = 0.12  # Max depth gap between the damped head and the body
 
+    # Uncertainty-weighted stereo fusion (used by the unified skeleton estimator)
+    DISPARITY_SIGMA_PX = 0.30          # sub-pixel matching error of a perfect match
+    STEREO_FLOOR_M = 0.015             # calibration / torso-reference error that averaging does not remove
+    LIMB_BIAS_SIGMA_M = 0.12           # typical error of the monocular arm depth ...
+    LIMB_BIAS_TAU_S = 0.25             # ... and how long one value of it stays valid
+
     def __init__(self, target_height_m=1.75, cfg=None):
         self.target_height_m = float(target_height_m)
         self.cfg = cfg or {}
+        self.uncertainty_fusion = False  # True: weigh stereo by its own variance instead of on/off thresholds
+        self.stereo_fb = 73.3            # focal length (px) * baseline (m) of the current stereo stream
+        self.limb_depth_sigma = {}       # {joint: std-dev (m)} of arm depths measured by stereo on this frame
+        self._reset_fusion()
         self.is_calibrated = False
         self.calibration_tier = "none"  # "full_body", "flexible_torso", "upper_body"
         self.scale = 1.15               # Default human proportion scale
@@ -101,6 +111,74 @@ class SkeletonCalibrator:
             except (TypeError, ValueError):
                 pass
 
+    def _reset_fusion(self) -> None:
+        self.limb_depth_sigma = {}
+        self._limb_bias_var = dict.fromkeys((5, 6, 9, 10), self.LIMB_BIAS_SIGMA_M ** 2)
+        self._room_vel = 0.0
+        self._room_dt = 0.0
+        self._room_var = (0.04, 0.0, 0.25)   # position, cross and velocity variance
+
+    def stereo_sigma(self, z_m: float, conf: float) -> float:
+        """Standard deviation (m) of a triangulated depth: grows with the square of distance and with a poor match."""
+        quality = min(1.0, max(0.2, float(conf)))
+        return math.hypot(self.STEREO_FLOOR_M, z_m * z_m / self.stereo_fb * self.DISPARITY_SIGMA_PX / (quality * quality))
+
+    def _fuse_limb_depth(self, joints, stereo_depths, ref_torso_z, origin_z, gain, dt) -> None:
+        """Tracks the error of the monocular arm depth; every stereo reading counts as much as it deserves."""
+        keep = math.exp(-dt / self.LIMB_BIAS_TAU_S)
+        prior = self.LIMB_BIAS_SIGMA_M ** 2
+        self.limb_depth_sigma = {}
+        for j, bias in self._stereo_limb_corr.items():
+            bias *= keep
+            var = keep * keep * self._limb_bias_var[j] + (1.0 - keep * keep) * prior
+            reading = stereo_depths.get(j) if (stereo_depths and ref_torso_z is not None) else None
+            if reading is not None and 0.6 <= reading[2] <= 4.5 and -0.95 <= reading[2] - ref_torso_z <= 0.80:
+                surprise = (float(reading[2]) - ref_torso_z) - (joints[j][2] - origin_z) * gain - bias
+                noise = self.stereo_sigma(float(reading[2]), float(reading[3])) ** 2
+                # A reading far from what both sources allow is probably the background: let it fade out
+                oddity = surprise * surprise / (4.0 * (var + noise))
+                if oddity > 1.0:
+                    noise *= oddity * oddity
+                k = var / (var + noise)
+                bias += k * surprise
+                var *= 1.0 - k
+                self.limb_depth_sigma[j] = math.sqrt(var)
+            self._stereo_limb_corr[j] = bias
+            self._limb_bias_var[j] = var
+        for wrist, hand in ((6, 7), (10, 11)):
+            if wrist in self.limb_depth_sigma:
+                self.limb_depth_sigma[hand] = self.limb_depth_sigma[wrist] + 0.01
+
+    def _track_room_depth(self, stereo_depths, dt) -> None:
+        """Constant-velocity fit of the dancer's distance; calm while standing, quick when actually walking."""
+        samples = [
+            (float(stereo_depths[j][2]), 1.0 / self.stereo_sigma(float(stereo_depths[j][2]), float(stereo_depths[j][3])) ** 2)
+            for j in (0, 1, 2, 4, 8, 12, 16)
+            if j in stereo_depths and stereo_depths[j][3] >= 0.30 and 0.8 <= stereo_depths[j][2] <= 4.5
+        ]
+        if not samples:
+            return
+        center = float(np.median([z for z, _ in samples]))
+        # Joints away from the bulk of the torso (arm or wall in front of the patch) lose weight smoothly
+        samples = [(z, w / (1.0 + ((z - center) / 0.10) ** 2) ** 2) for z, w in samples]
+        total = sum(w for _, w in samples)
+        z_meas = min(3.40, max(1.75, sum(z * w for z, w in samples) / total))
+        noise = 1.0 / total + self.STEREO_FLOOR_M ** 2
+        if self.stereo_baseline_z is None:
+            self.stereo_baseline_z = z_meas
+            return
+        p, c, v = self._room_var
+        err = z_meas - (self.stereo_baseline_z + self._room_vel * dt)
+        psd = 0.002 + 4.0 * min(1.0, (err / 0.10) ** 2)
+        p, c, v = p + 2.0 * dt * c + dt * dt * v + psd * dt ** 3 / 3.0, c + dt * v + psd * dt * dt / 2.0, v + psd * dt
+        oddity = err * err / (9.0 * (p + noise))
+        if oddity > 1.0:
+            noise *= min(50.0, oddity)
+        kp, kv = p / (p + noise), c / (p + noise)
+        self.stereo_baseline_z = min(3.40, max(1.75, self.stereo_baseline_z + self._room_vel * dt + kp * err))
+        self._room_vel = max(-3.0, min(3.0, self._room_vel + kv * err))
+        self._room_var = ((1.0 - kp) * p, (1.0 - kp) * c, v - kv * c)
+
     @property
     def camera_pitch_deg(self) -> float:
         return math.degrees(self.camera_pitch_rad)
@@ -118,6 +196,7 @@ class SkeletonCalibrator:
         self._stereo_limb_corr = {5: 0.0, 6: 0.0, 9: 0.0, 10: 0.0}
         self._stereo_limb_streak = {5: 0, 6: 0, 9: 0, 10: 0}
         self._stereo_limb_hold = {5: 0, 6: 0, 9: 0, 10: 0}
+        self._reset_fusion()
         self.camera_pitch_rad = 0.0
         self._pitch_samples = []
         self._pitch_seeded_from_room = False
@@ -356,7 +435,9 @@ class SkeletonCalibrator:
 
         return False
 
-    def transform(self, joints, stereo_depths=None, monocular_baseline_z=None):
+    def transform(self, joints, stereo_depths=None, monocular_baseline_z=None, dt=None):
+        dt_sec = min(0.25, max(0.004, float(dt))) if dt else _REF_DT_30HZ
+        self._room_dt = min(0.25, self._room_dt + dt_sec)
         out = []
         hip = joints[0]
         if self.is_calibrated:
@@ -394,7 +475,10 @@ class SkeletonCalibrator:
                 raw_torso_z = float(np.median(torso_zs))
                 self._last_raw_torso_z = raw_torso_z
                 ref_z = float(np.clip(raw_torso_z, 1.75, 3.40))
-                if self.stereo_baseline_z is None:
+                if self.uncertainty_fusion:
+                    self._track_room_depth(stereo_depths, self._room_dt)
+                    self._room_dt = 0.0
+                elif self.stereo_baseline_z is None:
                     self.stereo_baseline_z = ref_z
                 else:
                     raw_dz = ref_z - self.stereo_baseline_z
@@ -413,7 +497,9 @@ class SkeletonCalibrator:
             self._stereo_lean_z_ema *= 0.90
 
         ref_torso_z = raw_torso_z if raw_torso_z is not None else self._last_raw_torso_z
-        for j_limb in (5, 6, 9, 10):
+        if self.uncertainty_fusion:
+            self._fuse_limb_depth(joints, stereo_depths, ref_torso_z, origin_z, scale * depth_gain, dt_sec)
+        for j_limb in () if self.uncertainty_fusion else (5, 6, 9, 10):
             accepted = False
             rejected_outlier = False
             if stereo_depths and ref_torso_z is not None and j_limb in stereo_depths:

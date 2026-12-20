@@ -36,6 +36,7 @@ LegacyPSCam_Sensor/
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
 │   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
+│   │   ├── skeleton_estimator.py # Estimador único padrão (UnifiedSkeletonEstimator): incerteza, ossos, limites e previsão
 │   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator + fusão Stereo Z responsiva), CameraSpaceX/YTracker e SlotSnap
 │   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow c/ Motion-Blur Hand Assist + 2-Bone Arm IK)
 │   │   └── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
@@ -155,14 +156,14 @@ flowchart TD
     subgraph VISION_LAYER["Skalitz Tracking Engine (skalitz/)"]
         POSE_ENGINE["skalitz.engine.SkalitzTracker\n(Backend-Agnostic via PoseBackend)"]
         ANCHOR["HandAnchorFilter\n(Extrapolação de Antebraço)"]
-        SMOOTHER["AdaptiveSmoother\n(EMA Anti-Jitter Dinâmico)"]
-        CALIBRATOR["SkeletonCalibrator\n(Inversão X + Normalização)"]
+        CALIBRATOR["SkeletonCalibrator\n(Inversão X + Normalização + Fusão Estéreo)"]
+        SMOOTHER["UnifiedSkeletonEstimator\n(Kalman multi-modelo + Ossos + Previsão)"]
         MASK_GEN["build_body_mask\n(Segmentação Anatômica)"]
         
         MP_BACKEND -->|RawPoseDetection| POSE_ENGINE
         POSE_ENGINE --> ANCHOR
-        ANCHOR --> SMOOTHER
-        SMOOTHER --> CALIBRATOR
+        ANCHOR --> CALIBRATOR
+        CALIBRATOR --> SMOOTHER
         POSE_ENGINE --> MASK_GEN
     end
 
@@ -172,7 +173,7 @@ flowchart TD
         MEM_IMG["Local\\LegacyWebcamKinectImage\n(1.3MB / JMI1 & JMI2)"]
         MEM_COACH["Local\\LegacyWebcamKinectCoachX\n(28B / JXC1)"]
         
-        CALIBRATOR -->|20 Joints| BRIDGE
+        SMOOTHER -->|20 Joints| BRIDGE
         MASK_GEN -->|Máscara do Jogador| BRIDGE
         CAM_MGR -.->|Frame BGRA| BRIDGE
         
@@ -229,12 +230,20 @@ flowchart TD
 - **Garantia de Monotonicidade:** Força que `timestamp_ms` seja estritamente incremental a cada frame (`timestamp_ms = max(now_ms, last_ms + 1)`), prevenindo quebras em 60 FPS estáveis.
 - **Sintetizador Independente de Membros Inferiores (Por Perna & Segmento):** Quando o jogador está diante de uma mesa ou executa chutes/giros com oclusão temporária de um único tornozelo, cada perna é avaliada de forma independente (mantendo a perna visível e joelhos visíveis intactos e sintetizando apenas o segmento oculto com confiança `0.35` / `INFERRED`, e quadris com confiança >= 0.48 / `TRACKED`).
 - **`HandAnchorFilter` + Centro de Palma (`INDEX + PINKY`):** Sintetiza `HandLeft`/`HandRight` no ponto médio ponderado por confiança entre `INDEX` e `PINKY` (alinhado ao centro da palma do Kinect v1) e aplica proteção anatômica contra distensão (>16 cm), colapso (<4 cm) ou dobramento invertido do punho, extrapolando ao longo do vetor `cotovelo -> pulso` quando a confiança dos dedos cai.
-- **`AdaptiveSmoother` Independente de FPS com Desacoplamento XY/Z (`dt`-Compensated Continuous EMA 3D & 2D):** Filtro EMA compensado continuamente por `dt` (`eff_alpha = 1 - (1 - alpha_ref) ** (dt / REF_DT)`) com *deadzone* de velocidade (`VEL_DEADZONE = 0.010m`), suavização independente para XY e Z (piso de repouso mais firme em Z para suprimir ruído monocular sem atrasar golpes frontais), extremidades estáveis em poses paradas (sem amplificação de tremedeira em repouso, escalando até `0.96` em golpes rápidos) e proteção escalonada por `dt` contra saltos espúrios de 1 frame (>35 cm).
+- **`UnifiedSkeletonEstimator` (`skalitz/kinematics/skeleton_estimator.py`, padrão; `unified_estimator_enabled`):** Um único ajuste probabilístico substitui a sequência `SessionBodyCache.constrain` → `ArmTwoBoneIKSolver` → `AdaptiveSmoother.apply`, que continua disponível com a chave em `false`:
+  - **Três modelos de movimento por articulação** (parado, dançando, brusco) em filtros de Kalman de posição e velocidade; o peso de cada um vem de quão bem explica as medições.
+  - **Incerteza por coordenada:** confiança do landmark, profundidade monocular ou estéreo, e o ruído real da câmera, aprendido pela terceira diferença das posições (mediana do corpo, para que dançar não conte como ruído). Uma medição absurda de 1 frame perde peso; se a seguinte a confirma, o movimento é aceito.
+  - **Ossos e limites articulares:** os comprimentos aprendidos pelo `SessionBodyCache` corrigem primeiro a direção menos certa (normalmente a profundidade). Joelhos não dobram para trás; em braços ocultos valem ainda a extensão do ombro, a flexão do cotovelo e o volume do tronco.
+  - **Braço oculto** acompanha a posição e o giro do tronco enquanto seu movimento próprio se extingue (`≈ 140 ms`), em vez de congelar.
+  - **Previsão pela latência medida:** latência do pipeline + processamento do slot + espera média até a leitura do jogo (meio intervalo entre poses), com teto de `60 ms` e proporcional à certeza da velocidade. Saltos que a velocidade estimada não explica são distribuídos em `≈ 30 ms`.
+- **Fusão Estéreo por Incerteza (`SkeletonCalibrator.uncertainty_fusion`, ligada junto com o estimador):** o desvio-padrão de cada profundidade cresce com o quadrado da distância e com a má qualidade do casamento. Corrige a profundidade de cotovelos/punhos e rastreia a distância do jogador com um modelo de velocidade constante, sem limiares de liga/desliga.
+- **Suavização na `Legacy20*.dll`:** poses novas passam sem filtro a partir de 30 FPS; a mistura com a pose anterior só ocorre após um frame repetido (inferência abaixo de 30 FPS).
+- **`AdaptiveSmoother` (cadeia anterior e preview 2D) Independente de FPS com Desacoplamento XY/Z (`dt`-Compensated Continuous EMA 3D & 2D):** Filtro EMA compensado continuamente por `dt` (`eff_alpha = 1 - (1 - alpha_ref) ** (dt / REF_DT)`) com *deadzone* de velocidade (`VEL_DEADZONE = 0.010m`), suavização independente para XY e Z (piso de repouso mais firme em Z para suprimir ruído monocular sem atrasar golpes frontais), extremidades estáveis em poses paradas (sem amplificação de tremedeira em repouso, escalando até `0.96` em golpes rápidos) e proteção escalonada por `dt` contra saltos espúrios de 1 frame (>35 cm).
 - **`SkeletonCalibrator` Multi-Tier com Refinamento Progressivo & Estéreo Coerente de Tronco:** Opera em 3 níveis adaptativos (`full_body`, `flexible_torso`, `upper_body`) com refinamento progressivo suave da escala nos primeiros ~30 frames eretos em corpo inteiro. Quando a Visão Estéreo da PS4 Camera está ativa, triangula exclusivamente os **8 joints de tronco** (`0, 1, 2, 3, 4, 8, 12, 16`, ~4× menor custo de CPU) para ancorar a distância métrica de sala (`stereo_baseline_z`), preservando a profundidade relativa dos membros 100% coerente com o esqueleto 3D do MediaPipe (eliminando *Z-popping* frame a frame em punhos/mãos/cotovelos).
 - **Cache Efêmero Corporal por Sessão (`SessionBodyCache` em `skalitz/kinematics/body_cache.py`):** Aprende passivamente em RAM (< 0,2 ms/frame) os comprimentos reais dos ossos do dançarino (`upper_arm`, `forearm`, `thigh`, `calf`, `torso`, `shoulder_width`) e o contexto da sala (`room_baseline_z`, `floor_y_norm`) a partir de frames limpos de alta confiança (`>= 0.72`). Aplica um **Restritor Cinemático Suave de Ossos (Soft Rigid-Limb Solver)** entre `SkeletonCalibrator.transform()` e `AdaptiveSmoother.apply()` que restaura braços/pernas encolhidos ou esticados ao longo do raio observado preservando os ângulos articulares, e alimenta a síntese de pernas ocluídas com as proporções reais do jogador. O cache sobrevive a perdas temporárias na mesma sessão (`reset_transient()`) e é apagado automaticamente ao recalibrar (`[C]`) ou iniciar uma nova sessão.
 - **Ancoragem Métrica de Altura do Quadril & Rastreamento Vertical de Agachamento/Salto (`CameraSpaceYTracker`):** Mantém a convenção nativa do Kinect v1 (`hip_height_m: 1.0`) enquanto rastreia dinamicamente deslocamentos verticais de agachamentos, *bounces* e saltos (`[-0.42m, +0.30m]`) relativos a uma linha de base ereta de adaptação lenta normalizada pelo tronco, preservando `dy = 0` em enquadramentos de mesa.
 - **Rastreador de Espaço de Câmera (`CameraSpaceXTracker` & `apply_slot_snap` Contínuo):** Mapeia o deslocamento horizontal do jogador na sala (com suavização compensada por `dt`) para a faixa lateral do palco de $\pm 1.4\text{m}$ e aplica `apply_slot_snap` com curva linear por partes $C^0$-contínua na zona morta (eliminando saltos discretos ao cruzar $\pm 6\text{cm}$).
-- **Ordem Ótima do Pipeline:** O esqueleto anatômico é suavizado pelo `AdaptiveSmoother` *antes* da translação lateral de sala e do encaixe de slots. Isso assegura que o filtro EMA não restrinja nem atrase a seleção dinâmica de dançarinos.
+- **Ordem Ótima do Pipeline:** O esqueleto anatômico é suavizado pelo estimador *antes* da translação lateral de sala e do encaixe de slots. Isso assegura que o filtro EMA não restrinja nem atrase a seleção dinâmica de dançarinos.
 - **`build_body_mask` Nativo em `320x240`:** Gera e aplica o fechamento morfológico da máscara de segmentação anatômica diretamente na resolução nativa do Kinect (`320x240`), reduzindo em 13x o custo de CPU em câmeras `1280x800` e fundindo via bitwise-OR com a segmentação neural do MediaPipe.
 
 ### 5. `tracking_session.py` — Orquestrador do Loop de Rastreamento

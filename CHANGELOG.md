@@ -7,6 +7,16 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Skalitz Engine
+Figures below come from synthetic motion with a known true position (unseen noise seeds, 60 and 30 FPS), not from a real camera or Kinect.
+- **Unified skeleton estimator (`skalitz/kinematics/skeleton_estimator.py`):** one fixed-bone fit replaces the chain of bone, IK and smoothing filters. Wrist error `120 → 77 mm`, apparent lag `43 → 23 ms`, forearm length variation `15 → 4 mm`, for about `0.2 ms` more CPU per frame. Peak acceleration is somewhat higher (99th percentile `10.4 → 12.9 g`).
+- **Real uncertainty:** landmark confidence, stereo quality, distance and the measured camera noise set how much each reading counts.
+- **Stereo depth (`skalitz/kinematics/calibration.py`):** the player's distance now follows steps towards and away from the camera (`298 → 11 mm` error) and arm depth during punches improves (`90 → 28 mm`).
+- **Prediction by measured latency:** the pose is projected to when the game reads it, instead of a fixed lead.
+- **Occlusion:** a hidden arm turns with the torso within joint limits instead of freezing.
+- **DLL smoothing checked:** `Legacy20*.dll` adds no delay at 30 FPS or more, so it was left unchanged.
+- `unified_estimator_enabled: false` in `config.json` restores the previous chain.
+
 ### Tracking
 - **Arms no longer stay crossed after a bad first detection (`skalitz/kinematics/arm_guards.py`):** if MediaPipe swapped left/right on the acquisition frame, the un-swap guard kept "correcting" every later (correct) frame. It now yields when the raw arms already fit their own shoulders.
 - **3P/4P lag removed (`skalitz/engine/player_slot.py`, `skalitz/vision/person_lock.py`):** the alternating "hold" tick was treated as a dropout, blending every real frame. Holds now project the pose without touching the coasting state (synthetic 2 Hz arm swing: `173 ms` → `8 ms` lag).

@@ -103,6 +103,7 @@ a = Analysis(
         'skalitz.kinematics',
         'skalitz.kinematics.arm_guards',
         'skalitz.kinematics.arm_surgery',
+        'skalitz.kinematics.skeleton_estimator',
         'skalitz.kinematics.body_cache',
         'skalitz.kinematics.calibration',
         'skalitz.kinematics.durango_body25',

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
@@ -50,6 +51,7 @@ from skalitz.kinematics.pose_filters import (
 from skalitz.vision.person_lock import PersonLockController
 from skalitz.kinematics.body_cache import SessionBodyCache
 from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
+from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
 from skalitz.vision.stereo_matcher import STEREO_MODE_DISABLED
 from skalitz.vision.player_reid import (
     AppearanceSignature,
@@ -155,11 +157,16 @@ class PlayerSlotState:
         self.slot_index = int(slot_index)
         self.cfg = dict(cfg) if cfg else {}
         self.hand_filter = HandAnchorFilter(hand_length=0.12)
-        self.smoother = AdaptiveSmoother(
+        self.unified_estimator = bool(self.cfg.get("unified_estimator_enabled", True))
+        self.smoother = (UnifiedSkeletonEstimator if self.unified_estimator else AdaptiveSmoother)(
             base_alpha=smoothing_alpha,
             latency_lead_ms=self._resolve_velocity_lead_ms(self.cfg),
         )
+        # Time this slot spends after the latency measurement, and spacing of its poses (EMA, ms)
+        self._own_latency_ms: float = 0.0
+        self._pose_interval_ms: Optional[float] = None
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
+        self.calibrator.uncertainty_fusion = self.unified_estimator
         self.body_cache = SessionBodyCache()
         if bool(self.cfg.get("room_memory_enabled", True)):
             rcache = self.cfg.get("room_calibration_cache")
@@ -204,6 +211,16 @@ class PlayerSlotState:
     @staticmethod
     def _add_dt(dt: Optional[float], pending: float) -> Optional[float]:
         return (float(dt or 0.0) + pending) if pending > 0.0 else dt
+
+    def _latency_until_read_ms(self, pipeline_ms: Optional[float], dt: Optional[float]) -> Optional[float]:
+        """Age the pose will have when the game reads it: pipeline + this slot's work + mean wait for the read."""
+        if dt is not None and 0.004 <= dt <= 0.10:
+            ms = float(dt) * 1000.0
+            prev = self._pose_interval_ms
+            self._pose_interval_ms = ms if prev is None else 0.9 * prev + 0.1 * ms
+        if pipeline_ms is None:
+            return None
+        return float(pipeline_ms) + self._own_latency_ms + 0.5 * min(33.4, self._pose_interval_ms or 0.0)
 
     @property
     def is_currently_tracked(self) -> bool:
@@ -424,6 +441,7 @@ class PlayerSlotState:
                 return self.handle_missing(dt=dt_infer, frame_w=w, frame_h=h)
 
         self.last_norm_landmarks = norm_lm
+        t_slot_start = time.perf_counter()
 
         # The filters were not updated on missed/held ticks: feeding them a single-frame dt would
         # overestimate speed and make the spike guards reject a genuine fast swing.
@@ -795,8 +813,13 @@ class PlayerSlotState:
             base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
             mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer, aspect_ratio=(float(w) / float(h)) if h > 0 else None
             )
+        if stereo_depths is not None and stereo_engine is not None:
+            stereo_cal = getattr(stereo_engine, "calibrator", None)
+            focal, base_m = getattr(stereo_cal, "fx", None), getattr(stereo_engine, "baseline_m", None)
+            if isinstance(focal, (int, float)) and isinstance(base_m, (int, float)) and focal * base_m > 1.0:
+                self.calibrator.stereo_fb = float(focal * base_m)
         kinect_space = self.calibrator.transform(
-            anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z
+            anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z, dt=dt_infer
         )
 
         # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
@@ -826,11 +849,12 @@ class PlayerSlotState:
             j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
             if abs(corr) >= 0.015
         } if stereo_depths is not None else set()
-        kinect_space = self.body_cache.constrain(
-            kinect_space,
-            use_monocular_z_recovery=True,
-            skip_z_recovery_joints=stereo_active_arms,
-        )
+        if not self.unified_estimator:
+            kinect_space = self.body_cache.constrain(
+                kinect_space,
+                use_monocular_z_recovery=True,
+                skip_z_recovery_joints=stereo_active_arms,
+            )
 
         # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard
         if bool(self.cfg.get("arm_optical_flow_enabled", True)):
@@ -843,7 +867,7 @@ class PlayerSlotState:
             )
 
         # 4.08 Surgery 2: Analytical 3D 2-Bone Arm IK with Continuous Pole Vector (fixes broken/flipped elbows)
-        if bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
+        if not self.unified_estimator and bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
             kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
 
         # 4.1 Smooth anatomical gestures (with learned forearm, palm & foot tether + percussive punch response)
@@ -852,15 +876,25 @@ class PlayerSlotState:
             if (pipeline_latency_ms is not None and bool(self.cfg.get("adaptive_phase_lead_enabled", True)))
             else None
         )
-        smoothed_kinect = self.smoother.apply(
-            kinect_space,
-            dt=dt_infer,
-            learned_hand_length=self.body_cache.get_hand_length(),
-            learned_foot_length=self.body_cache.get_foot_length(),
-            learned_forearm_length=self.body_cache.get_bone_length("forearm"),
-            a_pose_locked=self.body_cache.a_pose_locked,
-            measured_latency_ms=eff_measured_lat_ms,
-        )
+        if self.unified_estimator:
+            # Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)
+            smoothed_kinect = self.smoother.apply(
+                kinect_space,
+                dt=dt_infer,
+                body_cache=self.body_cache,
+                measured_latency_ms=self._latency_until_read_ms(eff_measured_lat_ms, dt_infer),
+                depth_sigma=self.calibrator.limb_depth_sigma or None,
+            )
+        else:
+            smoothed_kinect = self.smoother.apply(
+                kinect_space,
+                dt=dt_infer,
+                learned_hand_length=self.body_cache.get_hand_length(),
+                learned_foot_length=self.body_cache.get_foot_length(),
+                learned_forearm_length=self.body_cache.get_bone_length("forearm"),
+                a_pose_locked=self.body_cache.a_pose_locked,
+                measured_latency_ms=eff_measured_lat_ms,
+            )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
@@ -1002,6 +1036,9 @@ class PlayerSlotState:
         snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
             snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_advance
         )
+
+        own_ms = min(20.0, (time.perf_counter() - t_slot_start) * 1000.0)
+        self._own_latency_ms = 0.9 * self._own_latency_ms + 0.1 * own_ms
 
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0
         cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0

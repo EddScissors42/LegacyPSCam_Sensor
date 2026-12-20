@@ -36,6 +36,7 @@ _LAZY_EXPORTS = {
     # Kinematics
     "HandAnchorFilter": (".kinematics.pose_filters", "HandAnchorFilter"),
     "AdaptiveSmoother": (".kinematics.pose_filters", "AdaptiveSmoother"),
+    "UnifiedSkeletonEstimator": (".kinematics.skeleton_estimator", "UnifiedSkeletonEstimator"),
     "KINECT_CONNECTIONS": (".kinematics.pose_filters", "KINECT_CONNECTIONS"),
     "avg": (".kinematics.pose_filters", "avg"),
     "lerp": (".kinematics.pose_filters", "lerp"),
