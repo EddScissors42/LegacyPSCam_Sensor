@@ -230,6 +230,12 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             self.assertTrue(client.send_nav_action("BACK"))
             self.assertTrue(client.send_accel_samples([(0.1, 1.0, -0.2)]))
             self.assertTrue(client.send_scoring_mode_change(camera_enabled=True))
+            # Reject invalid camera pose array lengths
+            self.assertFalse(client.send_camera_pose(1, 12.5, [0.0] * 10, [1.0] * 33, [0.5] * 66))
+            # Send valid 33-landmark JD_PhoneCameraData (w[99], v[33], n[66])
+            self.assertTrue(
+                client.send_camera_pose(7, 13.4, [0.1] * 99, [0.9] * 33, [0.5] * 66)
+            )
 
             deadline = time.perf_counter() + 2.0
             while time.perf_counter() < deadline:
@@ -247,6 +253,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                     and 0x93ACE78C in inputs_sent
                     and "JD_PhoneScoringData" in classes
                     and "JD_ScoringModeChange_PhoneCommandData" in classes
+                    and "JD_PhoneCameraData" in classes
                 ):
                     break
                 time.sleep(0.02)
@@ -272,6 +279,17 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             ]
             self.assertEqual(scoring_msgs[-1], [[0.1, 1.0, -0.2]])
             self.assertIn("JD_ScoringModeChange_PhoneCommandData", classes)
+            cam_msgs = [
+                m.get("root", {})
+                for m in mock_srv.received_json
+                if m.get("root", {}).get("__class") == "JD_PhoneCameraData"
+            ]
+            self.assertEqual(len(cam_msgs), 1)
+            self.assertEqual(cam_msgs[0]["seq"], 7)
+            self.assertAlmostEqual(cam_msgs[0]["procMs"], 13.4, places=1)
+            self.assertEqual(len(cam_msgs[0]["w"]), 99)
+            self.assertEqual(len(cam_msgs[0]["v"]), 33)
+            self.assertEqual(len(cam_msgs[0]["n"]), 66)
         finally:
             ll_mod.discover_legacylab_server = orig_discover
             client.stop()
@@ -301,7 +319,26 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
                 self.assertIn("Hand Tracking", body)
                 self.assertIn("Enable Tracking", body)
                 self.assertIn("Pause Music", body)
+                self.assertIn("PoseLandmarker", body)
+                self.assertIn("cam_pose", body)
+                self.assertIn("/models/pose_landmarker_full.task", body)
                 self.assertNotIn("__TOKEN__", body)
+
+            # Authenticated LAN model route serves bundled pose_landmarker_full.task
+            model_url = f"{scheme}://127.0.0.1:{srv.actual_port}/models/pose_landmarker_full.task?t={srv.session_token}"
+            with urllib.request.urlopen(model_url, timeout=5.0, context=ctx) as mresp:
+                self.assertEqual(mresp.status, 200)
+                mbytes = mresp.read()
+                self.assertGreater(len(mbytes), 1_000_000)
+
+            # Unauthenticated model request must return 403
+            with self.assertRaises(urllib.error.HTTPError) as merr_ctx:
+                urllib.request.urlopen(
+                    f"{scheme}://127.0.0.1:{srv.actual_port}/models/pose_landmarker_full.task",
+                    timeout=3.0,
+                    context=ctx,
+                )
+            self.assertEqual(merr_ctx.exception.code, 403)
 
             st = srv.get_status()
             self.assertTrue(st["running"])

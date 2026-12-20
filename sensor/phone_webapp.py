@@ -19,6 +19,7 @@ from collections import deque
 import hashlib
 import json
 import math
+from pathlib import Path
 import secrets
 import select
 import socket
@@ -46,6 +47,21 @@ from sensor.tls_manager import SelfSignedTLSManager
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_WEBAPP_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone WebApp)"
 _DEFAULT_PORT = 8445
+
+
+def _resolve_pose_model_full_path() -> Optional[Path]:
+    """Resolves the bundled offline `models/pose_landmarker_full.task` path for LAN serving."""
+    try:
+        from pose_backends.mediapipe.model_manager import get_model_path
+        p = Path(get_model_path("full"))
+        if p.is_file():
+            return p
+    except Exception:
+        pass
+    local_p = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_full.task"
+    if local_p.is_file():
+        return local_p
+    return None
 
 # Default Just Dance Legacy Lab player colors (P1 Orange, P2 Blue, P3 Pink, P4 Green, P5 Purple, P6 Yellow)
 SLOT_DEFAULT_RGB: List[List[int]] = [
@@ -459,6 +475,28 @@ class PhoneWebAppServer:
                 self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
             return
 
+        # 2.5. Local LAN MediaPipe Pose Full model (.task) for on-device smartphone Camera Tracking
+        if path == "/models/pose_landmarker_full.task":
+            model_path = _resolve_pose_model_full_path()
+            if model_path is not None:
+                try:
+                    data = model_path.read_bytes()
+                    conn.settimeout(30.0)
+                    hdr = (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/octet-stream\r\n"
+                        f"Content-Length: {len(data)}\r\n"
+                        "Cache-Control: public, max-age=86400\r\n"
+                        "Connection: close\r\n"
+                        "\r\n"
+                    ).encode("ascii")
+                    conn.sendall(hdr + data)
+                    return
+                except Exception:
+                    return
+            self._send_http(conn, 404, "Not Found", "text/plain", b"Model Not Found")
+            return
+
         # 3. Authenticated Legacy Lab resource image proxy (/ll-asset/resources/...)
         if path.startswith("/ll-asset/"):
             rel = path[len("/ll-asset") :]
@@ -617,7 +655,15 @@ class PhoneWebAppServer:
                     return None
                 has_ssl_pending = bool(getattr(conn, "pending", lambda: 0)())
                 if not has_ssl_pending:
-                    wait_s = 0.004 if (slot.ll_client is not None and slot.ll_client.accel_enabled) else 0.015
+                    fast_poll = (
+                        slot.ll_client is not None
+                        and (
+                            slot.ll_client.accel_enabled
+                            or slot.ll_client.scoring_mode == "camera"
+                            or slot.ll_client.camera_calibrating
+                        )
+                    )
+                    wait_s = 0.004 if fast_poll else 0.015
                     rlist, _, _ = select.select([conn], [], [], wait_s)
                     if not rlist:
                         if time.perf_counter() > deadline:
@@ -725,6 +771,35 @@ class PhoneWebAppServer:
                 ll.send_change_coach(int(msg.get("id", 0)))
             except Exception:
                 pass
+            return
+
+        if mtype == "cam_pose":
+            now = time.perf_counter()
+            w = msg.get("w")
+            v = msg.get("v")
+            n = msg.get("n")
+            if (
+                not isinstance(w, list)
+                or not isinstance(v, list)
+                or not isinstance(n, list)
+                or len(w) != 99
+                or len(v) != 33
+                or len(n) != 66
+            ):
+                return
+            try:
+                seq = int(msg.get("seq", 0))
+                proc_ms = float(msg.get("procMs", 0.0))
+            except (TypeError, ValueError):
+                return
+            slot.sensors_active = True
+            slot._hz_counter += 1
+            el = now - slot._hz_last_time
+            if el >= 0.5:
+                slot.measured_hz = slot._hz_counter / el
+                slot._hz_counter = 0
+                slot._hz_last_time = now
+            ll.send_camera_pose(seq, proc_ms, w, v, n)
             return
 
         if mtype == "imu":

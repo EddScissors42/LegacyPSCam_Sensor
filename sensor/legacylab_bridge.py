@@ -320,6 +320,35 @@ class LegacyLabPhoneClient:
     def send_camera_calibration_done(self) -> bool:
         return self.send_root_command("JD_CameraCalibrationDone_PhoneCommandData")
 
+    def send_camera_pose(
+        self,
+        seq: int,
+        proc_ms: float,
+        world_99: List[float],
+        vis_33: List[float],
+        norm_66: List[float],
+    ) -> bool:
+        """
+        Streams one on-device BlazePose 33-landmark frame (`JD_PhoneCameraData`) directly to Legacy Lab:
+          - `seq`: strictly increasing frame sequence number (uint32)
+          - `procMs`: on-device MediaPipe inference time in milliseconds (float)
+          - `w`: 99 floats (33 x [x, y, z] metric worldLandmarks)
+          - `v`: 33 floats (33 x visibility [0..1])
+          - `n`: 66 floats (33 x [nx, ny] normalized image landmarks [0..1])
+        """
+        if len(world_99) != 99 or len(vis_33) != 33 or len(norm_66) != 66:
+            return False
+        return self.send_root_command(
+            "JD_PhoneCameraData",
+            {
+                "seq": int(seq) & 0xFFFFFFFF,
+                "procMs": round(float(proc_ms), 2),
+                "w": [round(float(x), 4) for x in world_99],
+                "v": [round(float(x), 4) for x in vis_33],
+                "n": [round(float(x), 4) for x in norm_66],
+            },
+        )
+
     def send_change_coach(self, coach_id: int) -> bool:
         return self.send_root_command("JD_ChangeCoach_PhoneCommandData", {"coachId": int(coach_id)})
 
@@ -574,8 +603,13 @@ class LegacyLabPhoneClient:
                     for fr in pending_frames:
                         sock.sendall(fr)
 
-                    # 2. Wait briefly for readable socket (tight 2ms poll during active song scoring for low jitter)
-                    wait_s = 0.002 if self.accel_enabled else 0.015
+                    # 2. Wait briefly for readable socket (tight 2ms poll during active song/camera scoring for low jitter)
+                    fast_poll = (
+                        self.accel_enabled
+                        or self.scoring_mode == "camera"
+                        or self.camera_calibrating
+                    )
+                    wait_s = 0.002 if fast_poll else 0.015
                     rlist, _, _ = select.select([sock], [], [], wait_s)
                     if rlist:
                         chunk = sock.recv(16384)
