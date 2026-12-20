@@ -292,15 +292,6 @@ class SkalitzTracker:
     def last_norm_landmarks(self, val):
         self.slots[0].last_norm_landmarks = val
 
-    def _silhouette_mode(self) -> str:
-        """
-        Mode used to draw the silhouette. Small Space Assist draws it from the skeleton, so a bed or wall next to
-        the dancer never leaks in; the neural mask still runs because it rejects furniture on acquisition.
-        """
-        if bool(self.cfg.get("small_space_assist_enabled", False)):
-            return "geometric"
-        return self._effective_segmentation_mode()
-
     def _effective_segmentation_mode(self) -> str:
         """
         Resolves the active segmentation mode. In Low-End PC / Eco Mode or 3P/4P with
@@ -1229,7 +1220,7 @@ class SkalitzTracker:
     ) -> List[Optional[PlayerFrame]]:
         """Associates detections to persistent 2..4P slots with Long-Term Identity Memory."""
         players_out: List[Optional[PlayerFrame]] = [None] * self.max_players
-        eff_seg_mode = self._silhouette_mode()
+        eff_seg_mode = self._effective_segmentation_mode()
         shared_luma_cache: dict[str, Optional[np.ndarray]] = {"snap": None, "gray": None}
 
         # Fast path for Checkerboard 2+2 ticks: each inferred crop maps directly to its own slot,
@@ -1763,7 +1754,7 @@ class SkalitzTracker:
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 rectified_stereo=rectified_stereo,
                 defer_mask=defer_mask,
-                segmentation_mode=self._silhouette_mode(),
+                segmentation_mode=self._effective_segmentation_mode(),
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:

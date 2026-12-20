@@ -456,6 +456,7 @@ class PlayerSlotState:
 
         # 0. Small Space Assist: complete the limbs that the image border cuts off
         small_space = bool(self.cfg.get("small_space_assist_enabled", False))
+        seen_norm_lm = norm_lm   # the silhouette shows only what the camera sees, never the completed limbs
         if small_space:
             world_lm, norm_lm = self.small_space.complete(
                 world_lm, norm_lm, aspect=(float(w) / float(h)) if h > 0 else 4.0 / 3.0, dt=dt_infer,
@@ -1027,7 +1028,7 @@ class PlayerSlotState:
         if defer_mask:
             self._deferred_mask_args = (
                 seg_mask_obj,
-                norm_lm,
+                seen_norm_lm,
                 mw,
                 mh,
                 build_body_mask_fn,
@@ -1041,7 +1042,7 @@ class PlayerSlotState:
             self._deferred_mask_args = None
             body_mask = self._build_player_mask(
                 seg_mask_obj=seg_mask_obj,
-                norm_lm=norm_lm,
+                norm_lm=seen_norm_lm,
                 mw=mw,
                 mh=mh,
                 build_body_mask_fn=build_body_mask_fn,

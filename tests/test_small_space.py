@@ -193,7 +193,7 @@ class ModeOptions(unittest.TestCase):
         self.assertAlmostEqual(gains[0], 0.78, places=3)
         self.assertAlmostEqual(gains[1], 0.58, delta=0.02)
 
-    def test_full_frame_and_geometric_silhouette(self):
+    def test_full_frame_and_the_chosen_silhouette(self):
         with patch.object(PoseTracker, "_init_detector", lambda self: None):
             on = PoseTracker(cfg={"small_space_assist_enabled": True, "stage_zone_roi_enabled": True})
             off = PoseTracker(cfg={"stage_zone_roi_enabled": True})
@@ -202,8 +202,17 @@ class ModeOptions(unittest.TestCase):
             tracker.slots[0].last_norm_landmarks = norm
         self.assertIsNotNone(off._compute_dynamic_body_roi())
         self.assertIsNone(on._compute_dynamic_body_roi())
-        self.assertEqual(on._silhouette_mode(), "geometric")
-        self.assertEqual(on._effective_segmentation_mode(), "accurate")   # still guards acquisition
+        self.assertEqual(on._effective_segmentation_mode(), "accurate")   # the player's own silhouette choice
+
+    def test_silhouette_uses_only_what_the_camera_sees(self):
+        slot, rng, seen = _slot(True), random.Random(2), []
+        original = slot._build_player_mask
+        slot._build_player_mask = lambda **kw: (seen.append(kw["norm_lm"]), original(**kw))[1]
+        for _ in range(40):
+            world, norm = _seen(_truth(170), NEAR, rng=rng)
+            _step(slot, world, norm)
+        self.assertTrue(slot.small_space.completed_arms)
+        self.assertIs(seen[-1], norm)   # not the copy with the completed arms and legs
 
     def test_notice_near_the_border(self):
         assist = SmallSpaceAssist()
