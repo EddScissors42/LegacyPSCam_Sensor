@@ -761,6 +761,7 @@
   let camFpsCount = 0;
   let camFpsLastT = performance.now();
   let camCalibSteadySince = 0;
+  let camCalibActive = false;
   let camCalibDoneSent = false;
   let goldAudio = null;
   let hzCount = 0;
@@ -1009,8 +1010,8 @@
       camFpsLastT = now;
     }
 
-    // Auto-calibration check: head + shoulders + hips + ankles visible and framed for ~1.4s
-    if (!camCalibDoneSent) {
+    // Auto-calibration check (ONLY while Legacy Lab is actively in `calibrando` stage)
+    if (camCalibActive && !camCalibDoneSent) {
       const keyIdx = [0, 11, 12, 23, 24, 27, 28];
       const fullVisible = keyIdx.every((k) => v[k] >= 0.45 && nLm[k].y >= 0.02 && nLm[k].y <= 0.98);
       if (fullVisible) {
@@ -1024,6 +1025,7 @@
         }
         if (held >= 1.4) {
           camCalibDoneSent = true;
+          camCalibActive = false;
           wsSend({ t: "cam_calib", stage: "done" });
         }
       } else {
@@ -1036,11 +1038,23 @@
     }
   }
 
-  async function enterCameraView() {
-    if (cameraActive) return;
+  async function enterCameraView(forCalibration = true) {
+    if (forCalibration) {
+      camCalibActive = true;
+      camCalibSteadySince = 0;
+      camCalibDoneSent = false;
+    }
+    if (cameraActive) {
+      if (forCalibration) {
+        wsSend({ t: "cam_calib", stage: "started" });
+        if (camStatusBar) {
+          camStatusBar.className = "cam-status-bar";
+          camStatusBar.textContent = "Step back so your full body is visible";
+        }
+      }
+      return;
+    }
     cameraActive = true;
-    camCalibSteadySince = 0;
-    camCalibDoneSent = false;
     modeModalEl.classList.remove("open");
     document.body.classList.remove("dance-locked");
     touchpadEl.style.display = "none";
@@ -1060,7 +1074,9 @@
       await camVideoEl.play().catch(() => {});
       await ensurePoseLandmarker();
       if (!cameraActive) return;
-      wsSend({ t: "cam_calib", stage: "started" });
+      if (camCalibActive) {
+        wsSend({ t: "cam_calib", stage: "started" });
+      }
       if (camStatusBar) {
         camStatusBar.className = "cam-status-bar";
         camStatusBar.textContent = "Step back so your full body is visible";
@@ -1080,6 +1096,7 @@
 
   function exitCameraView() {
     cameraActive = false;
+    camCalibActive = false;
     camCalibSteadySince = 0;
     camCalibDoneSent = false;
     if (camRafId !== null) {
@@ -1181,7 +1198,12 @@
     } else if (t === "ll_camera_selection") {
       modeModalEl.classList.toggle("open", !!msg.open);
     } else if (t === "ll_camera_calibration") {
-      if (msg.start) enterCameraView();
+      if (msg.start) {
+        enterCameraView(true);
+      } else {
+        camCalibActive = false;
+        if (!camCalibDoneSent && cameraActive) exitCameraView();
+      }
     } else if (t === "ll_camera_disabled") {
       modeModalEl.classList.remove("open");
       if (cameraActive) exitCameraView();
@@ -1314,7 +1336,9 @@
   document.getElementById("btnChooseCamera").addEventListener("click", () => {
     modeModalEl.classList.remove("open");
     wsSend({ t: "scoring_mode", camera: true });
-    enterCameraView();
+    // Preload MediaPipe model in background while user confirms coach in the lobby;
+    // camera view & calibration start automatically when Legacy Lab sends JD_CalibrateCameraScoring(start=1).
+    ensurePoseLandmarker().catch(() => {});
   });
 
   document.getElementById("btnCamBackHand").addEventListener("click", () => {
@@ -1324,6 +1348,7 @@
 
   document.getElementById("btnCamCalibDone").addEventListener("click", () => {
     camCalibDoneSent = true;
+    camCalibActive = false;
     wsSend({ t: "cam_calib", stage: "done" });
   });
 
