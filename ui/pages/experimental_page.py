@@ -235,7 +235,7 @@ class ExperimentalPage(QWidget):
 
         row_wa = SettingRow(
             "WebApp Controller",
-            "Replaces Phone Camera and Phone Controller with a unified Phone WebApp for Camera or Hand Tracking",
+            "Unifies Phone Camera & Phone Controller into one WebApp (Camera or Hand Tracking)",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,

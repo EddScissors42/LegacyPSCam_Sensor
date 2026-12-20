@@ -244,7 +244,7 @@ class UITrackingPageMixin:
         self.seg_silhouette_mode = SegmentedControl(
             ["Fast", "Accurate"],
             tooltips=[
-                "Fast (Recommended) — Retro pixelated",
+                "Fast (Recommended) — Lightweight retro silhouette",
                 "Accurate (Detailed) — Full-resolution smooth cutout",
             ],
             font_heading=self.font_heading,
@@ -285,7 +285,7 @@ class UITrackingPageMixin:
         # Row 4: Stage Focus ROI (Stabilized HD 1P crop for sharper arm/hand detail)
         row_stage_roi = SettingRow(
             "Stage Focus",
-            "Crops HD cameras around your dance area for sharper arm and hand tracking (1P)",
+            "Focuses HD cameras on your dance area for sharper hands (1P)",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,

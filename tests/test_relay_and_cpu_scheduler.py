@@ -7,15 +7,18 @@ Unit tests for:
 from __future__ import annotations
 
 from concurrent.futures import Future
+import math
+import sys
 import threading
 import time
 import unittest
 
 import numpy as np
 
-from sensor.cpu_scheduler import CpuScheduler, build_cpu_partition_plan
+from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor, build_cpu_partition_plan
 from skalitz.engine.async_pipeline import AsyncBridgeImageWorker, AsyncPoseWorker
 from skalitz.engine.tracker import SkalitzTracker
+from skalitz.overlay import TrackingOverlay
 
 
 class _MockRelayBackend:
@@ -230,6 +233,63 @@ class TestCpuSchedulerAndRelay(unittest.TestCase):
         edge_mask[60:180, 8:38] = 1
         proj_edge = project_mask_to_kinect_v2_aspect(edge_mask, src_aspect=16.0 / 9.0)
         self.assertGreater(int(np.count_nonzero(proj_edge)), int(np.count_nonzero(edge_mask)))
+
+    def test_process_resource_monitor_returns_valid_cpu_and_ram(self):
+        mon = ProcessResourceMonitor(sample_interval_s=0.5)
+        cpu1, ram1 = mon.sample(force=True)
+        self.assertTrue(math.isfinite(cpu1))
+        self.assertTrue(math.isfinite(ram1))
+        self.assertGreaterEqual(cpu1, 0.0)
+        self.assertLessEqual(cpu1, 100.0)
+        if sys.platform == "win32":
+            self.assertGreater(ram1, 0.0)
+        # Immediate non-forced call within sample_interval_s returns cached tuple
+        cpu2, ram2 = mon.sample(force=False)
+        self.assertEqual((cpu2, ram2), (cpu1, ram1))
+
+    def test_spatial_debug_overlay_normal_and_pip_render_cpu_ram(self):
+        ov = TrackingOverlay()
+        ov.debug_overlay = True
+        joints_3d = [(0.0, 0.0, 2.3, 0.9) for _ in range(20)]
+        joints_3d[8] = (0.18, 0.35, 2.3, 0.95)
+        joints_3d[11] = (0.35, 0.15, 2.2, 0.95)
+        joints_px = [(320.0, 240.0, 0.9) for _ in range(20)]
+        joints_px[6] = (250.0, 220.0, 0.9)
+        joints_px[7] = (230.0, 200.0, 0.9)
+        joints_px[10] = (390.0, 220.0, 0.9)
+        joints_px[11] = (410.0, 200.0, 0.9)
+
+        # Normal tracking canvas (640x480)
+        normal_frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        out_normal = ov.draw_spatial_debug(
+            normal_frame,
+            kinect_joints=joints_3d,
+            body_cache_summary={"learning_pct": 85, "floor_y_norm": 0.88},
+            pixel_joints=joints_px,
+            cpu_usage_pct=24.5,
+            ram_usage_mb=218.0,
+            cam_fps=60.0,
+            track_fps=58.0,
+            pip_mode=False,
+        )
+        self.assertGreater(int(np.count_nonzero(out_normal)), 0)
+
+        # Compact PiP window (360x202) — debug overlay must render cleanly without overlap or errors
+        pip_frame = np.zeros((202, 360, 3), dtype=np.uint8)
+        pip_px = [(x * 0.5, y * 0.4, c) for (x, y, c) in joints_px]
+        out_pip = ov.draw_spatial_debug(
+            pip_frame,
+            kinect_joints=joints_3d,
+            body_cache_summary={"learning_pct": 85},
+            pixel_joints=pip_px,
+            cpu_usage_pct=67.2,
+            ram_usage_mb=225.0,
+            cam_fps=60.0,
+            track_fps=55.0,
+            pip_mode=True,
+        )
+        self.assertGreater(int(np.count_nonzero(out_pip[:48, :240])), 0)
+        self.assertGreater(int(np.count_nonzero(out_pip[140:, :240])), 0)
 
 
 if __name__ == "__main__":

@@ -387,6 +387,11 @@ class TrackingOverlay:
         pixel_joints: Optional[List[Tuple[int, int, float]]] = None,
         camera_pitch_deg: float = 0.0,
         video_rect: Optional[Tuple[int, int, int, int]] = None,
+        cpu_usage_pct: Optional[float] = None,
+        ram_usage_mb: Optional[float] = None,
+        cam_fps: float = 0.0,
+        track_fps: float = 0.0,
+        pip_mode: bool = False,
     ) -> np.ndarray:
         """
         Renders lightweight (< 0.3 ms) spatial debug guides strictly on the preview window ([D] key):
@@ -396,8 +401,11 @@ class TrackingOverlay:
              TRACKED vs INFERRED state and pulsing with live hand energy).
           4. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
              ideal Kinect play-zone [1.75m..3.40m], torso position, and frontal hand reach.
-          5. Live CurrentEnergyFactor / Force bar (`m/s`, `E`, `g`, `CLEAN`/`PUNCH`/`MALUS!`) +
-             SessionBodyCache bone lengths (`Arm`, `Hand`, `Leg`), `Pitch`, and low-light gamma badge.
+          5. Live CurrentEnergyFactor / Force bar (`m/s`, `E`, `g`, `CLEAN`/`PUNCH`/`MALUS!`),
+             SessionBodyCache bone lengths (`Arm`, `Leg`), `Pitch`, low-light gamma, and live
+             process `CPU` (%) + `RAM` (MB) usage.
+          6. In PiP mode (`pip_mode=True`), switches automatically to an ultra-compact frosted
+             debug HUD so FPS, CPU/RAM, hand energy, and depth stay crisp without crowding PiP.
         """
         if not self.debug_overlay or frame is None:
             return frame
@@ -413,75 +421,79 @@ class TrackingOverlay:
         else:
             vx, vy, vw, vh = 0, 0, fw, fh
 
-        # 1. Safe framing margin (4% where SessionBodyCache learns bones) + 4-slot vertical guides
-        mx, my = vx + int(vw * 0.04), vy + int(vh * 0.04)
-        mx1, my1 = vx + vw - int(vw * 0.04), vy + vh - int(vh * 0.04)
-        cv2.rectangle(frame, (mx, my), (mx1, my1), (70, 95, 110), 1, cv2.LINE_AA)
-        for frac in (0.25, 0.50, 0.75):
-            sx = vx + int(vw * frac)
-            col = (95, 145, 165) if abs(frac - 0.50) < 0.01 else (55, 75, 85)
-            for yy in range(my, my1, 18):
-                cv2.line(frame, (sx, yy), (sx, min(my1, yy + 8)), col, 1, cv2.LINE_AA)
-
-        # 2. Detected floor line & perspective play-zone trapezoid
         summ = body_cache_summary or {}
-        floor_y_norm = summ.get("floor_y_norm")
-        floor_y = vy + (int(vh * float(floor_y_norm)) if floor_y_norm is not None else int(vh * 0.88))
-        floor_y = max(vy + int(vh * 0.55), min(vy + vh - 10, floor_y))
-        floor_col = COLOR_STATUS_OK if floor_y_norm is not None else (90, 150, 210)
-        for xx in range(mx, mx1, 16):
-            cv2.line(frame, (xx, floor_y), (min(mx1, xx + 9), floor_y), floor_col, 1, cv2.LINE_AA)
-        # Perspective side rays from vanishing band toward floor corners
-        van_y = max(my + 20, floor_y - int(vh * 0.22))
-        cv2.line(frame, (vx + int(vw * 0.28), van_y), (mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
-        cv2.line(frame, (vx + int(vw * 0.72), van_y), (mx1, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
-        floor_lbl = f"FLOOR ({floor_y_norm:.2f})" if floor_y_norm is not None else "FLOOR (est)"
-        cv2.putText(frame, floor_lbl, (mx + 6, floor_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.34, floor_col, 1, cv2.LINE_AA)
-
-        # 3. Top-Down X-Z Mini-Radar (bottom-right above shortcut bar)
-        rw, rh = 156, 128
-        rx = fw - rw - 16
-        ry = max(120, fh - rh - 54)
-        draw_rounded_glass_pill(frame, rx, ry, rw, rh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.80, border_color=(95, 130, 160))
-        cv2.putText(frame, f"RADAR X/Z  [{depth_source}]", (rx + 8, ry + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
-
-        # Radar plot area: X in [-1.2m..+1.2m], Z in [1.2m..3.6m] (camera at top center)
-        px0, py0, pw, ph = rx + 10, ry + 22, rw - 20, rh - 38
-        cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), (45, 58, 72), 1)
-
-        def _xz_to_px(xm: float, zm: float) -> Tuple[int, int]:
-            nx = max(0.0, min(1.0, (xm + 1.2) / 2.4))
-            nz = max(0.0, min(1.0, (zm - 1.2) / 2.4))
-            return int(px0 + nx * pw), int(py0 + nz * ph)
-
-        # Ideal Kinect play-zone band [1.75m .. 3.40m]
-        _, zy_near = _xz_to_px(0.0, 1.75)
-        _, zy_far = _xz_to_px(0.0, 3.40)
-        cv2.line(frame, (px0, zy_near), (px0 + pw, zy_near), (70, 150, 90), 1)
-        cv2.line(frame, (px0, zy_far), (px0 + pw, zy_far), (70, 130, 90), 1)
-        # Center X=0 line & camera triangle
-        cx_rad = px0 + pw // 2
-        cv2.line(frame, (cx_rad, py0), (cx_rad, py0 + ph), (50, 65, 80), 1)
-        cv2.circle(frame, (cx_rad, py0 + 3), 3, COLOR_NEON_CYAN, -1, cv2.LINE_AA)
-
         z_readout = "Z: --"
         if kinect_joints and len(kinect_joints) >= 12:
-            hip = kinect_joints[0]
-            hl = kinect_joints[7]
-            hr = kinect_joints[11]
-            # Mirror X visually so left on screen matches left on radar
-            hx, hy_r = _xz_to_px(-hip[0], hip[2])
-            lx, ly_r = _xz_to_px(-hl[0], hl[2])
-            rx_h, ry_h = _xz_to_px(-hr[0], hr[2])
-            cv2.line(frame, (hx, hy_r), (lx, ly_r), COLOR_P1_LEFT, 2, cv2.LINE_AA)
-            cv2.line(frame, (hx, hy_r), (rx_h, ry_h), COLOR_P1_RIGHT, 2, cv2.LINE_AA)
-            z_ok = 1.75 <= hip[2] <= 3.40
-            cv2.circle(frame, (hx, hy_r), 5, COLOR_STATUS_OK if z_ok else COLOR_STATUS_WAIT, -1, cv2.LINE_AA)
-            cv2.circle(frame, (lx, ly_r), 3, COLOR_P1_HAND_L, -1, cv2.LINE_AA)
-            cv2.circle(frame, (rx_h, ry_h), 3, COLOR_P1_HAND_R, -1, cv2.LINE_AA)
-            z_readout = f"Z:{hip[2]:.2f}m  X:{hip[0]:+.2f}m"
+            hip_0 = kinect_joints[0]
+            z_readout = f"Z:{hip_0[2]:.2f}m  X:{hip_0[0]:+.2f}m"
 
-        cv2.putText(frame, z_readout, (rx + 8, ry + rh - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        if not pip_mode:
+            # 1. Safe framing margin (4% where SessionBodyCache learns bones) + 4-slot vertical guides
+            mx, my = vx + int(vw * 0.04), vy + int(vh * 0.04)
+            mx1, my1 = vx + vw - int(vw * 0.04), vy + vh - int(vh * 0.04)
+            cv2.rectangle(frame, (mx, my), (mx1, my1), (70, 95, 110), 1, cv2.LINE_AA)
+            for frac in (0.25, 0.50, 0.75):
+                sx = vx + int(vw * frac)
+                col = (95, 145, 165) if abs(frac - 0.50) < 0.01 else (55, 75, 85)
+                for yy in range(my, my1, 18):
+                    cv2.line(frame, (sx, yy), (sx, min(my1, yy + 8)), col, 1, cv2.LINE_AA)
+
+            # 2. Detected floor line & perspective play-zone trapezoid
+            floor_y_norm = summ.get("floor_y_norm")
+            floor_y = vy + (int(vh * float(floor_y_norm)) if floor_y_norm is not None else int(vh * 0.88))
+            floor_y = max(vy + int(vh * 0.55), min(vy + vh - 10, floor_y))
+            floor_col = COLOR_STATUS_OK if floor_y_norm is not None else (90, 150, 210)
+            for xx in range(mx, mx1, 16):
+                cv2.line(frame, (xx, floor_y), (min(mx1, xx + 9), floor_y), floor_col, 1, cv2.LINE_AA)
+            # Perspective side rays from vanishing band toward floor corners
+            van_y = max(my + 20, floor_y - int(vh * 0.22))
+            cv2.line(frame, (vx + int(vw * 0.28), van_y), (mx, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+            cv2.line(frame, (vx + int(vw * 0.72), van_y), (mx1, floor_y), (60, 110, 95), 1, cv2.LINE_AA)
+            floor_lbl = f"FLOOR ({floor_y_norm:.2f})" if floor_y_norm is not None else "FLOOR (est)"
+            cv2.putText(frame, floor_lbl, (mx + 6, floor_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.34, floor_col, 1, cv2.LINE_AA)
+
+            # 3. Top-Down X-Z Mini-Radar (bottom-right above shortcut bar)
+            rw, rh = 156, 128
+            rx = fw - rw - 16
+            ry = max(120, fh - rh - 54)
+            draw_rounded_glass_pill(frame, rx, ry, rw, rh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.80, border_color=(95, 130, 160))
+            cv2.putText(frame, f"RADAR X/Z  [{depth_source}]", (rx + 8, ry + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+
+            # Radar plot area: X in [-1.2m..+1.2m], Z in [1.2m..3.6m] (camera at top center)
+            px0, py0, pw, ph = rx + 10, ry + 22, rw - 20, rh - 38
+            cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), (45, 58, 72), 1)
+
+            def _xz_to_px(xm: float, zm: float) -> Tuple[int, int]:
+                nx = max(0.0, min(1.0, (xm + 1.2) / 2.4))
+                nz = max(0.0, min(1.0, (zm - 1.2) / 2.4))
+                return int(px0 + nx * pw), int(py0 + nz * ph)
+
+            # Ideal Kinect play-zone band [1.75m .. 3.40m]
+            _, zy_near = _xz_to_px(0.0, 1.75)
+            _, zy_far = _xz_to_px(0.0, 3.40)
+            cv2.line(frame, (px0, zy_near), (px0 + pw, zy_near), (70, 150, 90), 1)
+            cv2.line(frame, (px0, zy_far), (px0 + pw, zy_far), (70, 130, 90), 1)
+            # Center X=0 line & camera triangle
+            cx_rad = px0 + pw // 2
+            cv2.line(frame, (cx_rad, py0), (cx_rad, py0 + ph), (50, 65, 80), 1)
+            cv2.circle(frame, (cx_rad, py0 + 3), 3, COLOR_NEON_CYAN, -1, cv2.LINE_AA)
+
+            if kinect_joints and len(kinect_joints) >= 12:
+                hip = kinect_joints[0]
+                hl = kinect_joints[7]
+                hr = kinect_joints[11]
+                # Mirror X visually so left on screen matches left on radar
+                hx, hy_r = _xz_to_px(-hip[0], hip[2])
+                lx, ly_r = _xz_to_px(-hl[0], hl[2])
+                rx_h, ry_h = _xz_to_px(-hr[0], hr[2])
+                cv2.line(frame, (hx, hy_r), (lx, ly_r), COLOR_P1_LEFT, 2, cv2.LINE_AA)
+                cv2.line(frame, (hx, hy_r), (rx_h, ry_h), COLOR_P1_RIGHT, 2, cv2.LINE_AA)
+                z_ok = 1.75 <= hip[2] <= 3.40
+                cv2.circle(frame, (hx, hy_r), 5, COLOR_STATUS_OK if z_ok else COLOR_STATUS_WAIT, -1, cv2.LINE_AA)
+                cv2.circle(frame, (lx, ly_r), 3, COLOR_P1_HAND_L, -1, cv2.LINE_AA)
+                cv2.circle(frame, (rx_h, ry_h), 3, COLOR_P1_HAND_R, -1, cv2.LINE_AA)
+
+            cv2.putText(frame, z_readout, (rx + 8, ry + rh - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
 
         # 3.5 Compute live CurrentEnergyFactor / Hand Force metrics (Right Hand relative to ShoulderRight)
         now_dbg = time.perf_counter()
@@ -581,13 +593,7 @@ class TrackingOverlay:
                 lbl = f"{tag}:INF" if is_inferred else tag
                 cv2.putText(frame, lbl, (hx - 8, hy - rad - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.36, col, 1, cv2.LINE_AA)
 
-        # 4. Compact SessionBodyCache + CurrentEnergyFactor & Low-Light badge (bottom-left above shortcut bar)
-        bones = summ.get("bones_cm") or {}
-        bw, bh = 286, 92
-        bx, by = 16, max(120, fh - bh - 54)
-        draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
-
-        # Live CurrentEnergyFactor status + force bar (calibrated to Legacy Lab scoring bands)
+        # 4. Compact SessionBodyCache + CurrentEnergyFactor + CPU/RAM badge
         acc_g = self._dbg_accel_g_ema
         if acc_g > 7.2:
             ef_tag, ef_col = "MALUS!", (75, 85, 255)      # Red warning (over-energy risk)
@@ -595,6 +601,87 @@ class TrackingOverlay:
             ef_tag, ef_col = "PUNCH", (50, 220, 255)      # Gold/Cyan (strong dance punch)
         else:
             ef_tag, ef_col = "CLEAN", COLOR_STATUS_OK     # Green (calm/controlled)
+
+        cpu_val = float(cpu_usage_pct) if cpu_usage_pct is not None else 0.0
+        ram_val = float(ram_usage_mb) if ram_usage_mb is not None else 0.0
+        if cpu_val >= 80.0:
+            sys_col = (75, 85, 255)       # High CPU load warning (Red)
+        elif cpu_val >= 55.0:
+            sys_col = COLOR_STATUS_WAIT   # Moderate-high CPU load (Amber)
+        else:
+            sys_col = COLOR_STATUS_OK     # Healthy CPU load (Green)
+        sys_line = (
+            f"CPU: {cpu_val:4.1f}%  |  RAM: {ram_val:.0f} MB"
+            if (cpu_usage_pct is not None or ram_usage_mb is not None)
+            else "CPU: --.-%  |  RAM: --- MB"
+        )
+
+        if pip_mode:
+            # Ultra-compact PiP Debug HUD (top-left FPS + CPU/RAM, bottom-left Energy + Z)
+            pw = min(fw - 16, 228)
+            ph_top = 38
+            draw_rounded_glass_pill(
+                frame, 8, 8, pw, ph_top, radius=8, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160)
+            )
+            fps_col = COLOR_STATUS_WAIT if (1.0 < track_fps < 26.0) else COLOR_NEON_CYAN
+            cv2.putText(
+                frame,
+                f"DBG  CAM:{cam_fps:.0f}  AI:{track_fps:.0f} FPS",
+                (16, 22),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.32,
+                fps_col,
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                frame,
+                sys_line,
+                (16, 38),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.32,
+                sys_col,
+                1,
+                cv2.LINE_AA,
+            )
+
+            ph_bot = 40
+            by_pip = max(52, fh - ph_bot - 8)
+            draw_rounded_glass_pill(
+                frame, 8, by_pip, pw, ph_bot, radius=8, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160)
+            )
+            cv2.putText(
+                frame,
+                f"EF:{self._dbg_speed_ema:.1f}m/s {acc_g:.1f}g [{ef_tag}]",
+                (16, by_pip + 13),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.31,
+                ef_col,
+                1,
+                cv2.LINE_AA,
+            )
+            bar_x, bar_y, bar_w, bar_h = 16, by_pip + 18, pw - 16, 4
+            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
+            fill_w = int(bar_w * min(1.0, acc_g / 10.0))
+            if fill_w > 0:
+                cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
+            short_src = "ST" if depth_source == "STEREO" else "MN"
+            cv2.putText(
+                frame,
+                f"{z_readout} [{short_src}]",
+                (16, by_pip + 34),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.30,
+                COLOR_TEXT_DIM,
+                1,
+                cv2.LINE_AA,
+            )
+            return frame
+
+        bones = summ.get("bones_cm") or {}
+        bw, bh = 296, 108
+        bx, by = 16, max(120, fh - bh - 54)
+        draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
 
         cv2.putText(
             frame,
@@ -622,9 +709,10 @@ class TrackingOverlay:
         pitch_s = f"Pitch:{camera_pitch_deg:+.1f}d" if abs(camera_pitch_deg) >= 0.5 else "Pitch:0d"
         lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean:0"
 
-        cv2.putText(frame, f"Body:{pct_val}%{apose_tag} | {arm_s} | {leg_s}", (bx + 8, by + 46), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}{skin_tag}", (bx + 8, by + 63), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"Body:{pct_val}%{apose_tag} | {arm_s} | {leg_s}", (bx + 8, by + 45), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}{skin_tag}", (bx + 8, by + 62), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 79), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
+        cv2.putText(frame, sys_line, (bx + 8, by + 97), cv2.FONT_HERSHEY_SIMPLEX, 0.33, sys_col, 1, cv2.LINE_AA)
 
         return frame
 
@@ -1338,12 +1426,12 @@ class TrackingOverlay:
         # =====================================================================
         # BOTTOM CENTER PILL: CONSOLE SHORTCUT BADGES
         # =====================================================================
-        bot_w, bot_h = min(fw - 24, 520), 32
+        bot_w, bot_h = min(fw - 24, 560), 32
         bot_x = (fw - bot_w) // 2
         bot_y = max(60, fh - bot_h - 12)
         draw_rounded_glass_pill(frame, bot_x, bot_y, bot_w, bot_h, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.78, border_color=COLOR_GLASS_BORDER)
 
-        controls_text = "[C] Calibrate | [O] Rotate |  [H] HUD  |  [P] PiP  |  [Q/ESC] Exit"
+        controls_text = "[C] Calibrate  |  [O] Rotate  |  [D] Debug  |  [H] HUD  |  [P] PiP  |  [Q] Exit"
         t_sz = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)[0]
         tx = bot_x + (bot_w - t_sz[0]) // 2
         cv2.putText(frame, controls_text, (tx, bot_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (225, 230, 240), 1, cv2.LINE_AA)

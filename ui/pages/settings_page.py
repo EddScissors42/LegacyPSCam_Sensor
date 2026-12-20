@@ -293,7 +293,7 @@ class SettingsPage(QWidget):
         # Row 1: Open Logs Folder + brief description
         row_logs = SettingRow(
             "Session Logs",
-            "Open the local folder containing diagnostic logs and motion telemetry CSV files",
+            "Open the folder with diagnostic logs and motion telemetry CSVs",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=True,
@@ -312,7 +312,7 @@ class SettingsPage(QWidget):
         # Row 2: Check for Updates (moved from About / Credits right below Logs Folder)
         row_upd = SettingRow(
             "Software Updates",
-            "Check GitHub for the latest stable release of Legacy PSCam Sensor",
+            "Check for the latest stable release of Legacy PSCam Sensor",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,

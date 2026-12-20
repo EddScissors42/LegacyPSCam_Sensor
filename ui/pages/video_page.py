@@ -409,7 +409,7 @@ class UIVideoPageMixin:
 
         hdr_ph_qr = CardSectionHeader(
             "Phone Camera",
-            "Connect your iPhone or Android on the same Wi-Fi.",
+            "Connect your iPhone or Android on the same Wi-Fi",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.phone_cam_qr_card,
@@ -462,7 +462,7 @@ class UIVideoPageMixin:
             "<div style='line-height: 155%;'>"
             "<b>1.</b> Join the same Wi-Fi as this PC.<br>"
             "<b>2.</b> Scan the QR Code with your phone camera.<br>"
-            "<b>3.</b> Tap <b>Advanced → Proceed</b> if asked, then allow camera."
+            "<b>3.</b> Tap <b>Advanced → Proceed</b> if asked, then allow Camera access."
             "</div>",
             self.phone_qr_instr_widget,
         )
@@ -692,7 +692,7 @@ class UIVideoPageMixin:
         # Highlighted Section Header Band
         hdr_disp = CardSectionHeader(
             "Display & Preview",
-            "Adjust camera rotation for sideways or upside-down mounts",
+            "Preview window orientation",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.display_card,

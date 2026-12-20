@@ -329,7 +329,7 @@ class CreditsInfoPage(QWidget):
         c_tools, l_tools = self._make_card()
         self._add_kicker(l_tools, "Other Tools")
         self.lbl_tools = QLabel(
-            "<b>Zero-File Game Bridge</b> - Connects directly to Legacy in memory "
+            "<b>Zero-File Game Bridge</b> — Connects directly to Legacy in memory "
             "(Kinect &amp; PlayStation Move) without replacing any files in your game folder."
         )
         self.lbl_tools.setWordWrap(True)

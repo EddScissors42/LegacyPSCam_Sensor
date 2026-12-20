@@ -586,9 +586,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     # Configure hybrid-aware CPU anti-contention scheduler (keeps Core 0/1 free for Just Dance,
     # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
-    from sensor.cpu_scheduler import CpuScheduler
+    from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor
     cpu_scheduler = CpuScheduler()
     cpu_scheduler.configure_current_thread("preview")
+    res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
     logical_cores = os.cpu_count() or 4
     enable_1p_relay = (
@@ -844,22 +845,28 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             max_players=max_players,
                         )
 
-                        # Optional preview-only spatial debug overlay ([D] key)
-                        if overlay.debug_overlay:
-                            p0_slot = tracker.slots[0]
-                            d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
-                            p0_px = ui_players_px[0] if ui_players_px else None
-                            rendered_frame = overlay.draw_spatial_debug(
-                                rendered_frame,
-                                kinect_joints=pkt.kinect_joints,
-                                body_cache_summary=p0_slot.body_cache.get_summary(),
-                                depth_source=d_src,
-                                stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
-                                low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
-                                pixel_joints=p0_px,
-                                camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
-                                video_rect=video_rect,
-                            )
+                    # Optional preview-only spatial debug overlay ([D] key — also stays visible in PiP!)
+                    if overlay.debug_overlay:
+                        cpu_pct, ram_mb = res_monitor.sample()
+                        p0_slot = tracker.slots[0]
+                        d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
+                        p0_px = ui_players_px[0] if ui_players_px else None
+                        rendered_frame = overlay.draw_spatial_debug(
+                            rendered_frame,
+                            kinect_joints=pkt.kinect_joints,
+                            body_cache_summary=p0_slot.body_cache.get_summary(),
+                            depth_source=d_src,
+                            stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
+                            low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
+                            pixel_joints=p0_px,
+                            camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
+                            video_rect=video_rect,
+                            cpu_usage_pct=cpu_pct,
+                            ram_usage_mb=ram_mb,
+                            cam_fps=pkt.cam_fps,
+                            track_fps=pkt.track_fps,
+                            pip_mode=overlay.pip_mode,
+                        )
 
                     cv2.imshow(window_name, rendered_frame)
                     preview_frames += 1
