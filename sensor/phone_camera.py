@@ -494,12 +494,11 @@ class PhoneCameraServer:
                     val = str(raw_val)
                     if f"LPort={port_str}" not in val:
                         continue
-                    # Parse pipe-delimited Windows Firewall rule string
-                    fields: Dict[str, List[str]] = {}
-                    for part in val.split("|"):
-                        if "=" in part:
-                            k, v = part.split("=", 1)
-                            fields.setdefault(k.strip().lower(), []).append(v.strip())
+                    fields = PhoneCameraServer._parse_firewall_rule(val)
+                    if PhoneCameraServer._is_unscoped_own_rule(fields, rule_name):
+                        # Our own rule from an older version, open to any remote address: offer to re-apply it
+                        result["needs_lan_scope"] = True
+                        continue
                     action = (fields.get("action") or [""])[0].lower()
                     active = (fields.get("active") or [""])[0].lower()
                     direction = (fields.get("dir") or [""])[0].lower()
@@ -522,11 +521,31 @@ class PhoneCameraServer:
             pass
         return result
 
+    @staticmethod
+    def _parse_firewall_rule(val: str) -> Dict[str, List[str]]:
+        """Splits a registry firewall rule string (`v2.33|Action=Allow|...`) into lower-case keys."""
+        fields: Dict[str, List[str]] = {}
+        for part in str(val).split("|"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                fields.setdefault(k.strip().lower(), []).append(v.strip())
+        return fields
+
+    @staticmethod
+    def _is_unscoped_own_rule(fields: Dict[str, List[str]], rule_name: str) -> bool:
+        """True for this app's own rule when it accepts any remote address instead of the local subnet only."""
+        names = fields.get("name", [])
+        if not names or names[0] != rule_name:
+            return False
+        remote = [r.lower() for r in fields.get("ra4", []) + fields.get("ra6", [])]
+        return "localsubnet" not in remote
+
     @classmethod
     def ensure_windows_firewall_rule(cls, port: int = 8443, rule_name: str = _FIREWALL_RULE_NAME) -> Tuple[bool, str]:
         """
-        Adds an inbound Windows Defender Firewall allow rule for TCP `port` on all profiles
-        (Private, Public, Domain) so smartphones on the local Wi-Fi do not hit ERR_CONNECTION_TIMED_OUT.
+        Adds an inbound Windows Defender Firewall allow rule for TCP `port`, limited to the local subnet,
+        on all profiles (home Wi-Fi is often classified as Public) so smartphones on the same network
+        do not hit ERR_CONNECTION_TIMED_OUT while hosts outside the network stay blocked.
         Triggers a standard Windows UAC elevation prompt only if not already running as Administrator.
         """
         port_int = int(port)
@@ -542,7 +561,7 @@ class PhoneCameraServer:
         cmd_str = (
             f'netsh advfirewall firewall delete rule name="{safe_rule}" >nul 2>&1 & '
             f'netsh advfirewall firewall add rule name="{safe_rule}" '
-            f'dir=in action=allow protocol=TCP localport={port_int} profile=any enable=yes'
+            f'dir=in action=allow protocol=TCP localport={port_int} remoteip=localsubnet profile=any enable=yes'
         )
         try:
             is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -560,7 +579,7 @@ class PhoneCameraServer:
                     **hidden_subprocess_kwargs(),
                 )
                 if proc.returncode == 0:
-                    return True, f"Windows Firewall rule enabled for TCP port {port_int} (Private & Public Wi-Fi)."
+                    return True, f"Windows Firewall rule enabled for TCP port {port_int} (local network only)."
                 return False, f"Failed to add Windows Firewall rule (exit {proc.returncode})."
             except Exception as e:
                 return False, f"Failed to configure Windows Firewall: {e}"
@@ -591,7 +610,7 @@ class PhoneCameraServer:
             deadline = time.time() + 4.5
             while time.time() < deadline:
                 if cls.check_windows_firewall_rule(port_int, rule_name=safe_rule).get("port_rule_allowed"):
-                    return True, f"Windows Firewall rule enabled for TCP port {port_int} (Private & Public Wi-Fi)."
+                    return True, f"Windows Firewall rule enabled for TCP port {port_int} (local network only)."
                 time.sleep(0.25)
             return False, f"Firewall rule for TCP port {port_int} could not be confirmed in Windows Registry."
         except Exception as e:

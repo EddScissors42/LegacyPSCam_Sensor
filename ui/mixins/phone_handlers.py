@@ -100,7 +100,7 @@ class UIPhoneHandlersMixin:
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
                 self.btn_phone_firewall.setToolTip(
-                    f"Windows Firewall allows inbound TCP port {port} on Private & Public Wi-Fi. Click to re-apply rule."
+                    f"Windows Firewall allows inbound TCP port {port} from your local network. Click to re-apply rule."
                 )
             else:
                 self.btn_phone_firewall.setText("Allow Firewall")
@@ -110,7 +110,7 @@ class UIPhoneHandlersMixin:
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
                 self.btn_phone_firewall.setToolTip(
-                    f"Windows Firewall rule for TCP port {port} not found. Click to allow Private & Public Wi-Fi and prevent ERR_CONNECTION_TIMED_OUT."
+                    (f"The firewall rule for TCP port {port} is open to any network. Click to limit it to your local network." if fw.get("needs_lan_scope") else f"Windows Firewall rule for TCP port {port} not found. Click to allow your local network and prevent ERR_CONNECTION_TIMED_OUT.")
                 )
         except Exception:
             pass

@@ -146,7 +146,7 @@ Para usar qualquer smartphone Android ou iOS como câmera de rastreamento sem in
 2. Na barra lateral do **Legacy PSCam Sensor**, selecione **Phone Camera**.
 3. Confira o adaptador/IP selecionado no menu suspenso acima da URL (escolha o IP do seu **Wi-Fi** ou **Ethernet**, evitando adaptadores VPN/Virtuais como Radmin, Tailscale, WSL ou VirtualBox).
 4. **Se ocorrer `ERR_CONNECTION_TIMED_OUT` ao ler o QR Code:**
-   - Clique no botão **`Allow Firewall`** ao lado do seletor de IP e confirme a elevação UAC do Windows. Isso cria automaticamente a regra de entrada TCP (porta `8443`, perfis **Private e Public**) no Windows Defender Firewall.
+   - Clique no botão **`Allow Firewall`** ao lado do seletor de IP e confirme a elevação UAC do Windows. Isso cria automaticamente a regra de entrada TCP (porta `8443`, todos os perfis de rede, **só para aparelhos da rede local** — `remoteip=localsubnet`) no Windows Defender Firewall. Uma regra criada por versões anteriores, aberta a qualquer endereço, aparece de novo como `Allow Firewall`: clique para restringi-la à rede local.
    - Caso o erro persista, verifique no roteador se a opção **AP Isolation / Isolamento de Clientes** está desativada.
 5. Escaneie o QR Code com a câmera do celular, aceite o aviso de certificado local HTTPS (*Avançado → Prosseguir*) e permita o acesso à câmera.
    - Em celulares **Android**, o **Cool Mode** (economia térmica) inicia ativado automaticamente com Auto-Dim e Standby Frio para evitar aquecimento prolongado.

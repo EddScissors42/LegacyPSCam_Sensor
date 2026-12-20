@@ -134,7 +134,7 @@ class UIPhoneCtrlHandlersMixin:
                     f"border: 1px solid {PALETTE['status_ok_border']}; "
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
-                tip = f"Windows Firewall allows inbound TCP port {port} on Private & Public Wi-Fi. Click to re-apply rule."
+                tip = f"Windows Firewall allows inbound TCP port {port} from your local network. Click to re-apply rule."
             else:
                 txt = "Allow Firewall"
                 css = (
@@ -142,7 +142,11 @@ class UIPhoneCtrlHandlersMixin:
                     f"border: 1px solid {PALETTE['status_warn_border']}; "
                     f"border-radius: 6px; padding: 0 10px; font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold;"
                 )
-                tip = f"Windows Firewall rule for TCP port {port} not found. Click to allow Private & Public Wi-Fi."
+                tip = (
+                    f"The firewall rule for TCP port {port} is open to any network. Click to limit it to your local network."
+                    if fw.get("needs_lan_scope")
+                    else f"Windows Firewall rule for TCP port {port} not found. Click to allow your local network."
+                )
             for btn in fw_btns:
                 self._set_text_if_changed(btn, txt)
                 self._set_style_if_changed(btn, css)

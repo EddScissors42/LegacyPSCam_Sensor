@@ -61,7 +61,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ### 2.3 Phone Camera via Wi-Fi WebApp (`sensor/phone_camera.py` & `assets/webapp/`)
 - **Sem Aplicativo Externo:** Gera QR Code ISO/IEC 18004 puro em Python para emparelhamento instantâneo em navegadores Android e iOS via HTTPS/WSS local.
 - **Segurança TLS por Instalação (`sensor/tls_manager.py`):** Gera chave RSA-2048 exclusiva em `%APPDATA%\LegacyPSCam_Sensor\tls\device_key.pem` e certificado X.509v3 multi-IP SAN (`TLSv1.2+`, 365 dias).
-- **Resiliência de Rede & Firewall:** Prioriza adaptadores físicos Wi-Fi/Ethernet acima de VPNs/adapters virtuais, oferece seletor de IP no card do QR Code e botão `Allow Firewall` sob demanda.
+- **Resiliência de Rede & Firewall:** Prioriza adaptadores físicos Wi-Fi/Ethernet acima de VPNs/adapters virtuais, oferece seletor de IP no card do QR Code e botão `Allow Firewall` sob demanda (a regra só aceita aparelhos da rede local).
 - **Reconexão:** a página detecta link Wi-Fi morto (`10 s` sem resposta do PC) e reconecta ao voltar a ficar visível.
 - **Cool Mode Térmico (Android):** Ativo por padrão no Android com teto de encode `480×360`, Auto-Dim após 15 s, governador térmico adaptativo (`24 → 20 → 15 FPS`), Standby Frio desligando o `MediaStream` após 25 s ociosos e aviso visual reativo de orientação horizontal.
 

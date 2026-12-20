@@ -70,6 +70,8 @@ Figures below come from synthetic motion with a known true position (unseen nois
 ### Security
 - **Updater script (`sensor/auto_updater.py`, `sensor/update_checker.py`):** the release tag was written inside a double-quoted PowerShell string, so a tag such as `v1$(command)` would have run as code (elevated when installed under Program Files). Tags with characters other than letters, digits, `.`, `_` and `-` are now refused, and the tag is written as literal text.
 
+- **Firewall rule for the phone servers (`sensor/phone_camera.py`):** the rule for ports 8443–8445 accepted any remote address on every network; it now accepts the local subnet only (still on all profiles, since home Wi-Fi is often marked Public). A rule from an older version shows `Allow Firewall` again so it can be re-applied.
+
 ### Development
 - **Tests next to the app or the game:** the suite opens its own copies of the shared-memory channels (`LEGACYPSCAM_IPC_NAMESPACE`), and its Kinect emulator never attaches to a running game. The 4 tests that load `Legacy20_x64.dll` are skipped while the app or a game uses the real channels.
 
