@@ -13,6 +13,7 @@ O jogo Just Dance PC lê continuamente as coordenadas do esqueleto humano atrav�
 - **Mecanismo:** Windows Paging File Anonymous Mapped Memory (`mmap.mmap(-1, 344, tagname=...)`)
 - **Tamanho Total:** Exatamente **344 bytes** (estrito, sem padding adicional)
 - **Endianness:** Little-Endian (padrão x86 / x64 do Windows)
+- **Modo de teste:** com a variável de ambiente `LEGACYPSCAM_IPC_NAMESPACE` definida, todos os canais (`Local\LegacyWebcamKinect*` e `Local\LegacyPSMove*`) são abertos com o sufixo `_<valor>` (`sensor/ipc_names.py`) e o emulador não conecta ao jogo. Só a suíte de testes define essa variável; sem ela, os nomes são exatamente os do contrato.
 
 ---
 

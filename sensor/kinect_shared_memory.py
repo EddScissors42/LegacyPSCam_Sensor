@@ -14,6 +14,8 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from .ipc_names import ipc_name
+
 # --- 1. Pose Bridge Constants (344 bytes) ---
 JOINT_COUNT = 20
 HEADER_FMT = '<IIIIQ'
@@ -172,7 +174,7 @@ class KinectSharedMemory:
     def _init_shared_memory(self):
         with self._lock:
             try:
-                self.mm = mmap.mmap(-1, SHARED_SIZE, tagname=self.tagname)
+                self.mm = mmap.mmap(-1, SHARED_SIZE, tagname=ipc_name(self.tagname))
                 self.is_connected = True
                 self.write_empty()
                 print(f"[OK] Shared Memory Pose: {self.tagname} ({SHARED_SIZE} bytes)")
@@ -263,7 +265,7 @@ class KinectMultiPoseSharedMemory:
     def _init_shared_memory(self):
         with self._lock:
             try:
-                self.mm = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=self.tagname)
+                self.mm = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=ipc_name(self.tagname))
                 self.is_connected = True
                 self.write_empty()
                 print(f"[OK] Shared Memory Pose V2: {self.tagname} ({MULTI_SHARED_SIZE} bytes)")
@@ -449,7 +451,7 @@ class KinectBody25SharedMemory:
     def _init_shared_memory(self):
         with self._lock:
             try:
-                self.mm = mmap.mmap(-1, BODY25_SHARED_SIZE, tagname=self.tagname)
+                self.mm = mmap.mmap(-1, BODY25_SHARED_SIZE, tagname=ipc_name(self.tagname))
                 self.is_connected = True
                 self.write_empty()
                 print(f"[OK] Shared Memory Body25 (Durango): {self.tagname} ({BODY25_SHARED_SIZE} bytes)")
@@ -658,14 +660,14 @@ class KinectImageSharedMemory:
     def _init_shared_memory(self):
         with self._lock:
             try:
-                self.mm_v1 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=self.tagname)
+                self.mm_v1 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(self.tagname))
                 self.mm = self.mm_v1
                 print(f"[OK] Shared Memory Image/Mask V1: {self.tagname} ({IMAGE_SHARED_SIZE} bytes)")
             except Exception as e:
                 print(f"[ERROR] Failed to initialize image memory V1 ({self.tagname}): {e}")
 
             try:
-                self.mm_v2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=self.tagname_v2)
+                self.mm_v2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(self.tagname_v2))
                 print(f"[OK] Shared Memory Image/Mask V2: {self.tagname_v2} ({IMAGE_SHARED_SIZE} bytes)")
             except Exception as e:
                 print(f"[WARN] Failed to initialize image memory V2 ({self.tagname_v2}): {e}")
@@ -874,7 +876,7 @@ class KinectCoachXSharedMemory:
     def _init_shared_memory(self):
         with self._lock:
             try:
-                self.mm = mmap.mmap(-1, COACHX_SHARED_SIZE, tagname=self.tagname)
+                self.mm = mmap.mmap(-1, COACHX_SHARED_SIZE, tagname=ipc_name(self.tagname))
                 self.is_connected = True
                 self.seq = 0
                 self.write_coach_x(coach_x=0.0, enabled=False)

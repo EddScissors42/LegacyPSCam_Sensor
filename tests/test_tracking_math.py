@@ -3312,7 +3312,9 @@ class TestTrackingMath(unittest.TestCase):
 
         dll_path = ROOT_DIR / "tools" / "Legacy20_x64.dll"
         self.assertTrue(dll_path.exists(), f"tools/Legacy20_x64.dll missing at {dll_path}")
+        from tests._real_ipc import real_ipc_channels
 
+        ipc_env = self.enterContext(real_ipc_channels(self))   # the DLL reads the real channel names
         b25 = KinectBody25SharedMemory()
         try:
             joints20 = [(0.0, 0.9, 2.0, 0.95) for _ in range(20)]
@@ -3393,7 +3395,7 @@ class TestTrackingMath(unittest.TestCase):
                 "vcall(s, 2, ctypes.c_ulong)(s)\n"
                 "print(json.dumps(out))\n"
             )
-            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=10)
+            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=10, env=ipc_env)
             self.assertEqual(proc.returncode, 0, f"Legacy20_x64 COM probe failed: {proc.stderr}\n{proc.stdout}")
             res = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertEqual(res["avail"], 1)

@@ -363,8 +363,8 @@ class SessionLogger:
             idx = getattr(c, "index", -1)
             name = getattr(c, "name", "Unknown")
             is_ps = getattr(c, "is_pscam", False)
-            res_list = getattr(c, "supported_resolutions", [])
-            lines.append(f"  • [{idx}] {name} {'(PlayStation 4 Camera)' if is_ps else '(Standard Webcam)'} — Resolutions: {len(res_list)}")
+            # Discovery reads device names only (no device is opened), so there is no resolution list to report
+            lines.append(f"  • [{idx}] {name} {'(PlayStation 4 Camera)' if is_ps else '(Standard Webcam)'}")
 
         lines.append(f"PSCam4Win Legacy Status: Installed={pscam_installed}, Running={pscam_running}")
         self.log_event("INFO", "CAMERA", "\n".join(lines))

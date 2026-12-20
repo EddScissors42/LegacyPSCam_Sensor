@@ -62,6 +62,10 @@ Figures below come from synthetic motion with a known true position (unseen nois
 - Cards and dropdowns recovered their borders and backgrounds; tab names follow the selected device; a maximized window stays maximized after tracking.
 - A declined update keeps the app running and explains why; failed update checks, unsaved settings and phone-server failures are now reported.
 - Device and preset cards work from the keyboard, with a visible focus ring and accessible names. Minimum window height is now `540`.
+- **Camera discovery runs once:** startup no longer scans twice about a second apart, and the end of a session no longer rescans unless a device was plugged or unplugged meanwhile. The discovery log no longer shows a meaningless `Resolutions: 0`.
+
+### Development
+- **Tests next to the app or the game:** the suite opens its own copies of the shared-memory channels (`LEGACYPSCAM_IPC_NAMESPACE`), and its Kinect emulator never attaches to a running game. The 3 tests that load `Legacy20_x64.dll` are skipped while the app or a game uses the real channels.
 
 ---
 

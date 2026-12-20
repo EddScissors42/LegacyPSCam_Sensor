@@ -14,6 +14,8 @@ import threading
 from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List, Set, Tuple
 
+from .ipc_names import ipc_namespace
+
 # Win32 Constants
 PROCESS_CREATE_THREAD = 0x0002
 PROCESS_QUERY_INFORMATION = 0x0400
@@ -591,7 +593,9 @@ class KinectEmulatorDaemon:
                     continue
 
                 want_ds4 = self._is_ds4_mode()
-                targets = self._scan_for_game_processes()
+                # Under a test IPC namespace the hooked game would read the real channels, not the test ones:
+                # never attach to a running game from a test.
+                targets = [] if ipc_namespace() else self._scan_for_game_processes()
                 for target in targets:
                     pid = target["pid"]
                     name = target["name"]

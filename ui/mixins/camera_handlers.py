@@ -635,8 +635,9 @@ class UICameraHandlersMixin:
     def _refresh_cameras(self):
         self._refresh_cameras_async()
 
-    def _refresh_cameras_async(self):
-        started = self.controller.camera.refresh_cameras_async()
+    def _refresh_cameras_async(self, only_if_changed: bool = False):
+        cam = self.controller.camera
+        started = cam.refresh_cameras_if_changed() if only_if_changed else cam.refresh_cameras_async()
         if not started:
             return
         if hasattr(self, "btn_refresh"):

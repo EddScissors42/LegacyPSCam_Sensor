@@ -12,3 +12,7 @@ _tmp_root = _Path(_tempfile.gettempdir()).resolve()
 if _tmp_root not in _Path(_os.environ.get("APPDATA") or _Path.home()).resolve().parents:
     _os.environ["APPDATA"] = _tempfile.mkdtemp(prefix="legacy_pscam_tests_")
     _atexit.register(_shutil.rmtree, _os.environ["APPDATA"], ignore_errors=True)
+
+# Same for the shared-memory channels: tests open suffixed copies, never the ones a running app or game uses,
+# and the Kinect emulator never attaches to a running game (see sensor/ipc_names.py).
+_os.environ.setdefault("LEGACYPSCAM_IPC_NAMESPACE", f"Test{_os.getpid()}")

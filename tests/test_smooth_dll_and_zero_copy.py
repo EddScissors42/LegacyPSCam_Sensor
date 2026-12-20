@@ -137,7 +137,10 @@ finally:
     vcall(s, 2, ctypes.c_ulong)(s)
     b25.close()
 """
-        proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+        from tests._real_ipc import real_ipc_channels
+
+        ipc_env = self.enterContext(real_ipc_channels(self))   # the DLL reads the real channel names
+        proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15, env=ipc_env)
         self.assertEqual(proc.returncode, 0, f"COM smoothing probe failed:\n{proc.stderr}\n{proc.stdout}")
         res = json.loads(proc.stdout.strip().splitlines()[-1])
 

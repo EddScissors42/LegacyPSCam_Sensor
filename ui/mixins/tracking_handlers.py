@@ -375,7 +375,9 @@ class UITrackingHandlersMixin:
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.activateWindow()
-        self._refresh_cameras()
+        # The camera list is still valid unless a device was plugged or unplugged during the session
+        self._refresh_cameras_async(only_if_changed=True)
+        self._update_pscam_status()
         if mode == "phone_cam":
             self._update_phone_cam_status()
             if not bool(self.controller.devices.get_phone_cam_status().get("is_connected", False)):

@@ -59,8 +59,15 @@ class CameraController(QObject):
         """Returns PnP hardware device instance tuple (<3ms via Win32 CfgMgr32)."""
         return CameraManager.get_hardware_snapshot()
 
+    def _record_hw_baseline(self) -> None:
+        """Remembers the PnP state a discovery saw, so the periodic check does not repeat that discovery."""
+        try:
+            self._last_hw_snapshot = self.get_hardware_snapshot()
+        except Exception:
+            pass
+
     def check_hardware_changes(self) -> bool:
-        """Checks if USB camera hardware was plugged/unplugged."""
+        """Checks if USB camera hardware was plugged/unplugged since the last discovery."""
         current_snapshot = self.get_hardware_snapshot()
         if current_snapshot != self._last_hw_snapshot:
             self._last_hw_snapshot = current_snapshot
@@ -74,12 +81,19 @@ class CameraController(QObject):
 
     def refresh_cameras(self, probe_hardware: bool = False) -> List[CameraInfo]:
         """Synchronously enumerates present cameras and updates internal cache."""
+        self._record_hw_baseline()
         try:
             cams = CameraManager.enumerate_cameras(probe_hardware=probe_hardware)
         except Exception:
             cams = []
         self.camera_list = cams
         return cams
+
+    def refresh_cameras_if_changed(self) -> bool:
+        """Rediscovers cameras in the background only if a device was plugged or unplugged since the last discovery."""
+        if not self.camera_list or self.check_hardware_changes():
+            return self.refresh_cameras_async()
+        return False
 
     def refresh_cameras_async(self, callback: Optional[Callable[[List[CameraInfo]], None]] = None) -> bool:
         """Asynchronously enumerates cameras on a background thread without blocking UI.
@@ -92,6 +106,7 @@ class CameraController(QObject):
             try:
                 if self._is_tracking_active or self._is_closing:
                     return
+                self._record_hw_baseline()
                 try:
                     cams = CameraManager.enumerate_cameras()
                 except Exception:

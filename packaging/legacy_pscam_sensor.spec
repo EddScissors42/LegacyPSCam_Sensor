@@ -130,6 +130,7 @@ a = Analysis(
         'sensor.ds4_controller',
         'sensor.framebus_reader',
         'sensor.gesture_win32',
+        'sensor.ipc_names',
         'sensor.kinect_emulator',
         'sensor.kinect_shared_memory',
         'sensor.legacylab_bridge',

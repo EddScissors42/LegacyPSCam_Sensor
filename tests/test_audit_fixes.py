@@ -1155,7 +1155,10 @@ class TestAuditRegressionFixes(unittest.TestCase):
         import json, subprocess, sys
         from sensor.kinect_shared_memory import KinectBody25SharedMemory, expand_joints20_to_body25
 
+        from tests._real_ipc import real_ipc_channels
+
         dll_path = Path(__file__).resolve().parent.parent / "tools" / "Legacy20_x64.dll"
+        ipc_env = self.enterContext(real_ipc_channels(self))   # the DLL reads the real channel names
         b25 = KinectBody25SharedMemory()
         try:
             joints20 = [(0.15, 1.00, 2.20, 1.0)] * 20
@@ -1199,7 +1202,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 "print(json.dumps({'x': clp.X, 'y': clp.Y, 'dx': clp_r.X - clp.X, 'dy': clp.Y - clp_t.Y}))\n"
                 "assert vcall(s, 7, ctypes.c_long)(s) == 0\n"
             )
-            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+            proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15, env=ipc_env)
             self.assertEqual(proc.returncode, 0, f"Probe failed: {proc.stderr}\n{proc.stdout}")
             res = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertAlmostEqual(res["x"], target_u * 1920.0, delta=0.5)

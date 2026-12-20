@@ -80,6 +80,7 @@ LegacyPSCam_Sensor/
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
 │   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
+│   ├── ipc_names.py            # Nome efetivo de cada canal: o do contrato, ou com sufixo de teste (LEGACYPSCAM_IPC_NAMESPACE)
 │   ├── cpu_scheduler.py        # Escalonador anti-contenção Windows (detecção P/E-cores, prioridade por thread e afinidade de threads auxiliares)
 │   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + CpuScheduler + preview OpenCV + hotkeys)
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, extração de assets & changelog)
@@ -335,7 +336,7 @@ flowchart TD
 ### 16. `ui/controllers/` — Camada de Controle Desacoplada (MVP / Controller Facade)
 - **Responsabilidade:** Isola completamente a camada visual (`gui_qt.py`) da lógica de baixo nível, hardware, sockets e threads IPC:
   1. **`app_controller.py` (`SensorAppController`):** Fachada central (`QObject`) que atua como ponto único de coordenação entre os subcontroladores e a interface gráfica. Expõe sinais Qt thread-safe (`cameras_refreshed`, `pscam_state_changed`, `tracking_finished`), validação unificada pré-rastreamento (`validate_pre_tracking`) e limpeza determinística (`cleanup`).
-  2. **`camera_controller.py` (`CameraController`):** Gerencia a descoberta de hardware PnP em tempo real, monitoramento da máquina de estados da PS4 Camera, thread pool de warm-up em standby com throttling adaptativo, compatibilidade de presets e transição atômica de câmera.
+  2. **`camera_controller.py` (`CameraController`):** Gerencia a descoberta de hardware PnP em tempo real (cada descoberta grava o snapshot PnP que viu; a checagem periódica e o fim de uma sessão só descobrem de novo se um dispositivo foi conectado ou removido), monitoramento da máquina de estados da PS4 Camera, thread pool de warm-up em standby com throttling adaptativo, compatibilidade de presets e transição atômica de câmera.
   3. **`device_controller.py` (`DeviceController`):** Orquestra o ciclo de vida dos servidores **Phone Camera** e **Phone Controller** (HTTPS/WSS, seleção de IP LAN, regras de Firewall, geração PIL de QR Code e desconexão), DualShock 4 (descoberta HID/Bluetooth, rumble, verificação de IMU congelada, leitura contínua de acelerômetro e preferência de sincronia da Light Bar) e readout em tempo real da emulação PlayStation Move (`get_psmove_readout`). Opera inteiramente sob demanda via PEP 562.
   4. **`session_controller.py` (`SessionController`):** Gerencia a thread de execução do rastreamento corporal/controle em background (`tracking_session.py`), a instância do emulador em memória (`KinectEmulatorDaemon`) e o fechamento seguro dos canais de memória compartilhada Windows (`KinectBridge` e `close_psmove_bridge`).
 
