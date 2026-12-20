@@ -42,6 +42,16 @@ LEGACYLAB_WS_PATH = "/legacylab/11bebfa47fc6888d5ebd4254"
 LEGACYLAB_WS_PROTOCOL = "v1.phonescoring.jd.ubisoft.com"
 LEGACYLAB_DISCOVERY_QUERY = b"phonescoring.jd.ubisoft.com"
 
+# Official Just Dance Next / Legacy Lab 6-player color palette (P1 Orange, P2 Blue, ...)
+LEGACYLAB_PLAYER_PALETTE: List[List[int]] = [
+    [255, 118, 20],   # P1 Orange
+    [0, 140, 255],    # P2 Blue
+    [236, 72, 153],   # P3 Pink
+    [34, 197, 94],    # P4 Green
+    [168, 85, 247],   # P5 Purple
+    [234, 179, 8],    # P6 Yellow
+]
+
 # Native Legacy Lab UbiArt Action StringIDs accepted by `JD_Input_PhoneCommandData` (`input` uint32).
 # `JD_InputCollectionPhoneData` only populates directional + VALID + TOUCH payloads, whereas
 # menu shortcuts (Back, Sweat, Group/Friends, Stickers/Emoji) are dispatched via these exact IDs.
@@ -397,54 +407,48 @@ class LegacyLabPhoneClient:
             return
 
         if cls == "JD_ProfilePhoneUiData":
-            col = obj.get("color")
-            rgb = None
-            if isinstance(col, (list, tuple)):
-                if len(col) >= 4:
-                    # UbiArt ITF::Color serializes as [A, R, G, B]
-                    rgb = [
-                        max(0, min(255, int(round(float(col[i]) * 255.0))))
-                        for i in (1, 2, 3)
-                    ]
-                elif len(col) == 3:
-                    rgb = [
-                        max(0, min(255, int(round(float(col[i]) * 255.0))))
-                        for i in (0, 1, 2)
-                    ]
-            if not rgb:
-                rgb = [255, 118, 20]
-            prof = {
-                "name": str(obj.get("name") or self.phone_name),
-                "player_id": int(obj.get("playerId", 0)),
-                "rgb": rgb,
-                "image": str(obj.get("image") or ""),
-                "alias": str(obj.get("aliasName") or ""),
-            }
+            pid = int(obj.get("playerId", 0) or 0)
+            rgb = list(LEGACYLAB_PLAYER_PALETTE[pid % len(LEGACYLAB_PLAYER_PALETTE)])
             with self._lock:
+                has_dancer_card = bool(self.profile.get("_from_dancer_card"))
+                prof = dict(self.profile)
+                prof["player_id"] = pid
+                if not has_dancer_card:
+                    prof["name"] = str(obj.get("name") or self.phone_name)
+                    prof["rgb"] = rgb
+                    if obj.get("image"):
+                        prof["image"] = str(obj.get("image"))
+                else:
+                    prof.setdefault("rgb", rgb)
+                if obj.get("aliasName"):
+                    prof["alias"] = str(obj.get("aliasName"))
                 self.profile = prof
-            self._emit({"t": "ll_profile", "profile": prof})
+                prof_copy = dict(prof)
+            self._emit({"t": "ll_profile", "profile": prof_copy})
             return
 
         if cls == "JD_PhoneDancerCard_ConsoleCommandData":
-            updated = False
+            # Legacy Lab Next Dancer Card is authoritative for real avatar, nickname, and player color
             with self._lock:
-                if obj.get("name") and not self.profile.get("name"):
-                    self.profile["name"] = str(obj.get("name"))
-                    updated = True
-                if obj.get("avatar") and not self.profile.get("image"):
-                    self.profile["image"] = str(obj.get("avatar"))
-                    updated = True
+                prof = dict(self.profile)
+                prof["_from_dancer_card"] = True
+                if obj.get("name"):
+                    prof["name"] = str(obj.get("name"))
+                if obj.get("avatar"):
+                    prof["image"] = str(obj.get("avatar"))
                 pcol = obj.get("playerColor")
-                if isinstance(pcol, int) and pcol > 0:
-                    self.profile["rgb"] = [
-                        (pcol >> 16) & 0xFF,
-                        (pcol >> 8) & 0xFF,
-                        pcol & 0xFF,
-                    ]
-                    updated = True
-                prof_copy = dict(self.profile)
-            if updated:
-                self._emit({"t": "ll_profile", "profile": prof_copy})
+                if isinstance(pcol, int):
+                    if 0 <= pcol < len(LEGACYLAB_PLAYER_PALETTE):
+                        prof["rgb"] = list(LEGACYLAB_PLAYER_PALETTE[pcol])
+                    elif pcol > 0xFF:
+                        prof["rgb"] = [
+                            (pcol >> 16) & 0xFF,
+                            (pcol >> 8) & 0xFF,
+                            pcol & 0xFF,
+                        ]
+                self.profile = prof
+                prof_copy = dict(prof)
+            self._emit({"t": "ll_profile", "profile": prof_copy})
             return
 
         if cls == "JD_PhoneContext_ConsoleCommandData":

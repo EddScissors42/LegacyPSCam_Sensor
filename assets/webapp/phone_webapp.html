@@ -861,9 +861,14 @@
       connPill.textContent = "Waiting Game";
       connPill.className = "conn-pill warn";
     }
-    if (snap.profile && snap.profile.name) {
-      playerNameEl.textContent = snap.profile.name;
-      setPlayerRgb(snap.profile.rgb);
+    if (snap.profile) {
+      if (snap.profile.name) playerNameEl.textContent = snap.profile.name;
+      if (snap.profile.rgb) setPlayerRgb(snap.profile.rgb);
+      if (snap.profile.image_url) {
+        avatarImg.src = snap.profile.image_url;
+        avatarImg.style.display = "block";
+        playerDot.style.display = "none";
+      }
     }
     if (snap.context) applyContext(snap.context);
     setDanceLock(!!snap.accel_enabled);

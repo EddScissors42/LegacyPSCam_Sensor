@@ -500,14 +500,24 @@ class PhoneWebAppServer:
         if slot.ll_client is not None:
             return slot.ll_client
 
+        def _rewrite_profile_image(prof: Dict[str, Any]) -> Dict[str, Any]:
+            out = dict(prof or {})
+            img = str(out.get("image") or "").strip()
+            if img.startswith("/resources/"):
+                out["image_url"] = f"/ll-asset{img}?t={self.session_token}"
+            elif img.startswith("https://"):
+                out["image_url"] = img
+            return out
+
         def _on_ll_event(ev: Dict[str, Any]) -> None:
             # Rewrite Legacy Lab relative `/resources/...` avatar paths through our HTTPS proxy
             if ev.get("t") == "ll_profile":
-                prof = dict(ev.get("profile") or {})
-                img = str(prof.get("image") or "")
-                if img.startswith("/resources/"):
-                    prof["image_url"] = f"/ll-asset{img}?t={self.session_token}"
-                ev = {"t": "ll_profile", "profile": prof}
+                ev = {"t": "ll_profile", "profile": _rewrite_profile_image(ev.get("profile") or {})}
+            elif ev.get("t") == "ll_connected":
+                snap = dict(ev.get("snapshot") or {})
+                if snap.get("profile"):
+                    snap["profile"] = _rewrite_profile_image(snap["profile"])
+                ev = {"t": "ll_connected", "snapshot": snap}
             slot.enqueue_json(ev)
 
         ll_info = self.probe_legacylab(max_age_s=1.0) or {}
@@ -544,12 +554,21 @@ class PhoneWebAppServer:
 
         # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
         ll_cli = self._ensure_legacylab_client(slot)
+        snap = ll_cli.get_snapshot()
+        prof = dict(snap.get("profile") or {})
+        img = str(prof.get("image") or "").strip()
+        if img.startswith("/resources/"):
+            prof["image_url"] = f"/ll-asset{img}?t={self.session_token}"
+        elif img.startswith("https://"):
+            prof["image_url"] = img
+        if prof:
+            snap["profile"] = prof
         slot.enqueue_json({
             "t": "welcome",
             "slot": slot.slot_idx,
             "dark": self.dark_mode,
             "default_rgb": list(SLOT_DEFAULT_RGB[slot.slot_idx % len(SLOT_DEFAULT_RGB)]),
-            "ll": ll_cli.get_snapshot(),
+            "ll": snap,
         })
 
         def _drain_outbox() -> bool:
