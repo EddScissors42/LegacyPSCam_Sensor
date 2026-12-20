@@ -838,9 +838,17 @@ class LegacySensorQtGUI(
         """
         val = bool(enabled)
         if hasattr(self, "card_phone_cam"):
-            self.card_phone_cam.lbl_title.setText("Phone WebApp" if val else "Phone Camera")
+            self.card_phone_cam.lbl_title.setText("WebApp" if val else "Phone Camera")
             self.card_phone_cam.lbl_sub.setText(
                 "Camera or Hand Tracking" if val else "iPhone or Android Wi-Fi"
+            )
+        if hasattr(self, "lbl_phone_cam_conn_title"):
+            self.lbl_phone_cam_conn_title.setText("WebApp" if val else "Phone Camera")
+        if hasattr(self, "lbl_phone_cam_info"):
+            self.lbl_phone_cam_info.setText(
+                "Use your phone as a Hand Controller or Camera Sensor in Legacy Lab"
+                if val
+                else "Connect your iPhone or Android on the same Wi-Fi"
             )
         if hasattr(self, "card_phone_ctrl"):
             self.card_phone_ctrl.setVisible(not val)
@@ -849,8 +857,8 @@ class LegacySensorQtGUI(
         elif self.cfg.get("camera_mode") == "phone_cam":
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(not val)
-            if val and getattr(self, "active_tab", "video") == "calib":
-                self._switch_tab("video", animate=False)
+            target_tab = "video" if (val and getattr(self, "active_tab", "video") == "calib") else getattr(self, "active_tab", "video")
+            self._switch_tab(target_tab, animate=False)
             self._update_video_view_visibility()
             self._update_start_button_state()
 

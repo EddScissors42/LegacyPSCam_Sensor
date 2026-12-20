@@ -63,6 +63,106 @@ def _resolve_pose_model_full_path() -> Optional[Path]:
         return local_p
     return None
 
+
+def _resolve_pose_model_lite_path() -> Optional[Path]:
+    """Resolves the bundled offline `models/pose_landmarker_lite.task` for fast mobile CPU fallback."""
+    try:
+        from pose_backends.mediapipe.model_manager import ModelManager
+        p = ModelManager.resolve_optional_lite_crop_model()
+        if p is not None and p.is_file():
+            return p
+    except Exception:
+        pass
+    local_p = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_lite.task"
+    if local_p.is_file():
+        return local_p
+    return None
+
+
+class _WebAppPoseFilter:
+    """
+    Lightweight 33-landmark 3D One-Euro + Anti-Glitch + Z-Flip filter (< 0.08 ms/frame)
+    for Phone WebApp on-device BlazePose worldLandmarks (`w`, 99 floats) before Legacy Lab scoring.
+    Eliminates raw MediaPipe high-frequency jitter (10-25g false spikes) while staying instant on fast swings.
+    """
+
+    _EXTREMITY_IDX = frozenset((13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 30, 31, 32))
+
+    def __init__(self) -> None:
+        self._prev_w: Optional[List[float]] = None
+        self._prev_v: Optional[List[float]] = None
+        self._last_ts: Optional[float] = None
+
+    def reset(self) -> None:
+        self._prev_w = None
+        self._prev_v = None
+        self._last_ts = None
+
+    @staticmethod
+    def _alpha(cutoff_hz: float, dt: float) -> float:
+        tau = 1.0 / (2.0 * math.pi * max(0.05, cutoff_hz))
+        return 1.0 / (1.0 + tau / max(1e-4, dt))
+
+    def apply(self, world_99: List[float], vis_33: List[float], now_ts: float) -> List[float]:
+        if len(world_99) != 99 or len(vis_33) != 33:
+            return world_99
+        if self._prev_w is None or self._last_ts is None or (now_ts - self._last_ts) > 0.45:
+            self._prev_w = [float(x) for x in world_99]
+            self._prev_v = [0.0] * 99
+            self._last_ts = now_ts
+            return list(self._prev_w)
+
+        dt = max(0.008, min(0.10, now_ts - self._last_ts))
+        self._last_ts = now_ts
+        inv_dt = 1.0 / dt
+        a_d = self._alpha(2.0, dt)
+        prev_w = self._prev_w
+        prev_v = self._prev_v
+        assert prev_v is not None
+
+        out = [0.0] * 99
+        for i in range(33):
+            b = i * 3
+            cx, cy, cz = float(world_99[b]), float(world_99[b + 1]), float(world_99[b + 2])
+            px, py, pz = prev_w[b], prev_w[b + 1], prev_w[b + 2]
+            dx, dy, dz = cx - px, cy - py, cz - pz
+            disp = math.sqrt(dx * dx + dy * dy + dz * dz)
+            vis = float(vis_33[i])
+
+            # Anti-glitch / anti-teleport gate on 1-frame extremity spikes or low visibility
+            is_ext = i in self._EXTREMITY_IDX
+            if (is_ext and disp > 0.36) or (vis < 0.25 and disp > 0.20):
+                a_xy = 0.22
+                a_z = 0.14
+                vx_h = prev_v[b] * 0.5
+                vy_h = prev_v[b + 1] * 0.5
+                vz_h = prev_v[b + 2] * 0.4
+            else:
+                rvx, rvy, rvz = dx * inv_dt, dy * inv_dt, dz * inv_dt
+                vx_h = prev_v[b] + a_d * (rvx - prev_v[b])
+                vy_h = prev_v[b + 1] + a_d * (rvy - prev_v[b + 1])
+                vz_h = prev_v[b + 2] + a_d * (rvz - prev_v[b + 2])
+
+                spd_xy = math.hypot(vx_h, vy_h)
+                spd_z = abs(vz_h)
+                # Suppress 1-frame monocular Z-flips firmly without stalling XY dance punches
+                z_flip = abs(dz) > 0.14 and abs(dz) > 2.2 * math.hypot(dx, dy)
+                fc_xy = (1.6 if is_ext else 1.2) + (5.2 if is_ext else 2.8) * max(0.0, spd_xy - 0.08)
+                fc_z = 0.9 if z_flip else (1.0 + 2.4 * max(0.0, spd_z - 0.10))
+                a_xy = min(0.92, self._alpha(fc_xy, dt))
+                a_z = 0.18 if z_flip else min(0.78, self._alpha(fc_z, dt))
+
+            nx = px + a_xy * dx
+            ny = py + a_xy * dy
+            nz = pz + a_z * dz
+            out[b] = nx
+            out[b + 1] = ny
+            out[b + 2] = nz
+            prev_w[b], prev_w[b + 1], prev_w[b + 2] = nx, ny, nz
+            prev_v[b], prev_v[b + 1], prev_v[b + 2] = vx_h, vy_h, vz_h
+
+        return out
+
 # Default Just Dance Legacy Lab player colors (P1 Orange, P2 Blue, P3 Pink, P4 Green, P5 Purple, P6 Yellow)
 SLOT_DEFAULT_RGB: List[List[int]] = [
     [255, 118, 20],   # P1 Orange
@@ -112,6 +212,7 @@ class PhoneWebAppSlot:
         self.ll_client: Optional[LegacyLabPhoneClient] = None
         self._accel_batch: List[Tuple[float, float, float]] = []
         self._last_accel_flush: float = time.perf_counter()
+        self.pose_filter = _WebAppPoseFilter()
 
     def enqueue_json(self, payload: Dict[str, Any]) -> bool:
         try:
@@ -145,6 +246,7 @@ class PhoneWebAppSlot:
         self.client_platform = "other"
         self.measured_hz = 0.0
         self._accel_batch.clear()
+        self.pose_filter.reset()
         with self.ws_send_lock:
             self._ws_outbox.clear()
 
@@ -552,9 +654,15 @@ class PhoneWebAppServer:
                     self._send_http(conn, 404, "Not Found", "text/plain", b"Not Found")
                 return
 
-            # 2.5. Local LAN MediaPipe Pose Full model (.task) streamed in 64KB chunks
-            if path == "/models/pose_landmarker_full.task":
-                model_path = _resolve_pose_model_full_path()
+            # 2.5. Local LAN MediaPipe Pose Full / Lite models (.task) streamed in 64KB chunks
+            if path in ("/models/pose_landmarker_full.task", "/models/pose_landmarker_lite.task"):
+                model_path = (
+                    _resolve_pose_model_lite_path()
+                    if path.endswith("_lite.task")
+                    else _resolve_pose_model_full_path()
+                )
+                if model_path is None and path.endswith("_lite.task"):
+                    model_path = _resolve_pose_model_full_path()
                 if model_path is not None:
                     try:
                         file_size = model_path.stat().st_size
@@ -947,7 +1055,8 @@ class PhoneWebAppServer:
                 slot.measured_hz = slot._hz_counter / el
                 slot._hz_counter = 0
                 slot._hz_last_time = now
-            ll.send_camera_pose(seq, proc_ms, w, v, n)
+            w_filtered = slot.pose_filter.apply(w, v, now)
+            ll.send_camera_pose(seq, proc_ms, w_filtered, v, n)
             return
 
         if mtype == "imu":

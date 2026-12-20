@@ -42,16 +42,23 @@ class UIPhoneHandlersMixin:
             return
         if self.cfg.get("camera_mode") != "phone_cam":
             return
+        is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
         if ok:
+            if hasattr(self, "lbl_phone_cam_conn_title"):
+                self.lbl_phone_cam_conn_title.setText("WebApp" if is_unified else "Phone Camera")
             if hasattr(self, "lbl_phone_cam_info"):
                 self.lbl_phone_cam_info.setText(
-                    "Connect your iPhone or Android on the same Wi-Fi — no app install needed."
+                    "Use your phone as a Hand Controller or Camera Sensor in Legacy Lab"
+                    if is_unified
+                    else "Connect your iPhone or Android on the same Wi-Fi — no app install needed."
                 )
             self._refresh_phone_cam_qr()
             self._update_phone_cam_status()
             self._update_start_button_state()
         elif hasattr(self, "lbl_phone_cam_info"):
-            self.lbl_phone_cam_info.setText("Failed to start Phone Camera server.")
+            self.lbl_phone_cam_info.setText(
+                "Failed to start WebApp server." if is_unified else "Failed to start Phone Camera server."
+            )
             if hasattr(self, "lbl_phone_qr_img"):
                 self.lbl_phone_qr_img.clear()
                 self.lbl_phone_qr_img.setText("Server Error")
