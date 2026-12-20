@@ -636,7 +636,7 @@ class LegacySensorQtGUI(
             show_hud_enabled=bool(self.cfg.get("show_hud", True)),
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
-            webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", False)),
+            webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", True)),
             on_show_hud_toggled=self._on_show_hud_toggled,
             on_open_logs=self._open_logs_folder,
             on_check_updates=self._on_manual_update_check,
@@ -665,7 +665,7 @@ class LegacySensorQtGUI(
 
         # Enforce themed palette on all combobox popup views preserving their native style
         self._refresh_combobox_views()
-        self._apply_webapp_controller_sidebar_mode(bool(self.cfg.get("webapp_controller_enabled", False)))
+        self._apply_webapp_controller_sidebar_mode(bool(self.cfg.get("webapp_controller_enabled", True)))
 
     def _refresh_combobox_views(self) -> None:
         popup_css = (
@@ -851,6 +851,8 @@ class LegacySensorQtGUI(
             self.card_phone_cam.lbl_sub.setText(
                 "Camera or Hand Tracking" if val else "iPhone or Android Wi-Fi"
             )
+            if hasattr(self.card_phone_cam, "set_badge"):
+                self.card_phone_cam.set_badge("Experimental" if val else "")
         if hasattr(self, "lbl_phone_cam_conn_title"):
             self.lbl_phone_cam_conn_title.setText("WebApp" if val else "Phone Camera")
         if hasattr(self, "lbl_phone_cam_info"):
@@ -859,6 +861,8 @@ class LegacySensorQtGUI(
                 if val
                 else "Connect your iPhone or Android on the same Wi-Fi"
             )
+        if hasattr(self, "webapp_legacy_notice_box"):
+            self.webapp_legacy_notice_box.setVisible(val)
         if hasattr(self, "card_phone_ctrl"):
             self.card_phone_ctrl.setVisible(not val)
         if val and self.cfg.get("camera_mode") == "phone_ctrl":

@@ -151,7 +151,7 @@ class CameraController(QObject):
             return st == "READY"
         elif m == "phone_cam":
             try:
-                if bool(self.cfg.get("webapp_controller_enabled", False)):
+                if bool(self.cfg.get("webapp_controller_enabled", True)):
                     from sensor.phone_webapp import get_phone_webapp_server
                     return bool(get_phone_webapp_server().is_client_connected)
                 import sensor

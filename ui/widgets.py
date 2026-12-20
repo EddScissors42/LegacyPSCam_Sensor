@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor, QPen
 
-from ui.theme import PALETTE
+from ui.theme import PALETTE, is_dark_mode
 
 
 def pil_to_qpixmap(pil_img, dpr: float = 4.0) -> QPixmap:
@@ -150,6 +150,7 @@ class DeviceNavCard(QFrame):
         self.font_heading = font_heading
         self.font_body = font_body
         self._is_active = False
+        self._badge_text = ""
         self._pix_act = QPixmap()
         self._pix_inact = QPixmap()
 
@@ -170,11 +171,28 @@ class DeviceNavCard(QFrame):
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(1)
 
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+
         self.lbl_title = QLabel(title, self)
+        self.lbl_badge = QLabel("", self)
+        self.lbl_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_badge.setVisible(False)
+        title_row.addWidget(self.lbl_title)
+        title_row.addWidget(self.lbl_badge)
+        title_row.addStretch(1)
+
         self.lbl_sub = QLabel(subtitle, self)
-        text_col.addWidget(self.lbl_title)
+        text_col.addLayout(title_row)
         text_col.addWidget(self.lbl_sub)
         layout.addLayout(text_col, stretch=1)
+
+    def set_badge(self, text: str):
+        self._badge_text = str(text or "").strip()
+        self.lbl_badge.setText(self._badge_text)
+        self.lbl_badge.setVisible(bool(self._badge_text))
+        self._refresh_visuals(hovered=False)
 
     def set_icons(self, pix_act: QPixmap, pix_inact: QPixmap):
         self._pix_act = pix_act
@@ -200,6 +218,11 @@ class DeviceNavCard(QFrame):
             self.lbl_title.setStyleSheet(
                 f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_white']}; background: transparent; border: none;"
             )
+            self.lbl_badge.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 9px; font-weight: 700; "
+                "color: #FFFFFF; background-color: rgba(255, 255, 255, 0.22); "
+                "border: 1px solid rgba(255, 255, 255, 0.34); border-radius: 4px; padding: 1px 5px;"
+            )
             self.lbl_sub.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_nav_sub_active']}; background: transparent; border: none;"
             )
@@ -216,6 +239,14 @@ class DeviceNavCard(QFrame):
             """)
             self.lbl_title.setStyleSheet(
                 f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+            badge_bg = "rgba(96, 165, 250, 0.18)" if is_dark_mode() else "rgba(0, 112, 209, 0.11)"
+            badge_bd = "rgba(96, 165, 250, 0.36)" if is_dark_mode() else "rgba(0, 112, 209, 0.26)"
+            badge_fg = "#93C5FD" if is_dark_mode() else PALETTE["ps_blue"]
+            self.lbl_badge.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 9px; font-weight: 700; "
+                f"color: {badge_fg}; background-color: {badge_bg}; "
+                f"border: 1px solid {badge_bd}; border-radius: 4px; padding: 1px 5px;"
             )
             self.lbl_sub.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 10px; color: {PALETTE['text_muted']}; background: transparent; border: none;"

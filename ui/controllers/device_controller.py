@@ -46,7 +46,7 @@ class DeviceController:
     # PHONE CAMERA / UNIFIED PHONE WEBAPP (WI-FI HTTPS/WSS)
     # =========================================================================
     def is_unified_webapp_enabled(self) -> bool:
-        return bool(self.cfg.get("webapp_controller_enabled", False))
+        return bool(self.cfg.get("webapp_controller_enabled", True))
 
     def ensure_phone_cam_server_started(self):
         """Starts PhoneWebAppServer (:8445) when experimental WebApp Controller is enabled, else PhoneCameraServer (:8443)."""

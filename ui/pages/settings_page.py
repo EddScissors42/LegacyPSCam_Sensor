@@ -42,7 +42,7 @@ class SettingsPage(QWidget):
         show_hud_enabled: bool = True,
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
-        webapp_controller_enabled: bool = False,
+        webapp_controller_enabled: bool = True,
         on_show_hud_toggled: Optional[Callable[[bool], None]] = None,
         on_open_logs: Optional[Callable[[], None]] = None,
         on_check_updates: Optional[Callable[[], None]] = None,
@@ -67,6 +67,7 @@ class SettingsPage(QWidget):
         self._on_show_hud_toggled = on_show_hud_toggled
         self._on_open_logs = on_open_logs
         self._on_check_updates = on_check_updates
+        self._on_webapp_controller_toggled = on_webapp_controller_toggled
         self._on_experimental_opened = on_experimental_opened
         self._on_back = on_back
         self.active_tab: str = "general"
@@ -149,7 +150,10 @@ class SettingsPage(QWidget):
         outer.addWidget(self.tab_stack, 1)
 
         # Tab 0 — General
-        self.general_tab = self._build_general_tab(show_hud_enabled=show_hud_enabled)
+        self.general_tab = self._build_general_tab(
+            show_hud_enabled=show_hud_enabled,
+            legacy_phone_modes_enabled=not bool(webapp_controller_enabled),
+        )
         self.tab_stack.addWidget(self.general_tab)
 
         # Tab 1 — Experimental (embedded existing ExperimentalPage)
@@ -197,8 +201,12 @@ class SettingsPage(QWidget):
         footer.addStretch()
         outer.addLayout(footer)
 
-    def _build_general_tab(self, show_hud_enabled: bool) -> QWidget:
-        """Builds Tab 0 (General): Display Stats Overlay, Open Logs Folder, and Check for Updates."""
+    def _build_general_tab(
+        self,
+        show_hud_enabled: bool,
+        legacy_phone_modes_enabled: bool = False,
+    ) -> QWidget:
+        """Builds Tab 0 (General): Display Stats Overlay, Phone Input Modes, Logs Folder, and Updates."""
         container = QWidget(self.tab_stack)
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 4, 0, 0)
@@ -273,7 +281,40 @@ class SettingsPage(QWidget):
         ov_lay.addWidget(row_hud)
         col.addWidget(self.general_overlay_card)
 
-        # Card 2 — Diagnostics & Updates
+        # Card 2 — Phone Input Modes (Re-enable classic Phone Camera & Phone Controller)
+        self.general_phone_card = QFrame(col_widget)
+        self.general_phone_card.setProperty("class", "card")
+        ph_lay = QVBoxLayout(self.general_phone_card)
+        ph_lay.setContentsMargins(0, 0, 0, 4)
+        ph_lay.setSpacing(0)
+
+        hdr_ph = CardSectionHeader(
+            "Phone Input Modes",
+            "Switch between the unified WebApp and the classic smartphone tabs",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.general_phone_card,
+        )
+        self._general_theme_widgets.append(hdr_ph)
+        ph_lay.addWidget(hdr_ph)
+
+        row_legacy_ph = SettingRow(
+            "Legacy Phone Camera & Controller",
+            "Re-enable the classic Phone Camera (Kinect-style tracking) and Phone Controller menus instead of WebApp",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.general_phone_card,
+        )
+        self.chk_legacy_phone_modes = ToggleSwitch("", row_legacy_ph)
+        self.chk_legacy_phone_modes.setChecked(bool(legacy_phone_modes_enabled))
+        self.chk_legacy_phone_modes.toggled.connect(self._handle_legacy_phone_modes_toggled)
+        row_legacy_ph.control_layout.addWidget(self.chk_legacy_phone_modes)
+        self._general_theme_widgets.extend([row_legacy_ph, self.chk_legacy_phone_modes])
+        ph_lay.addWidget(row_legacy_ph)
+        col.addWidget(self.general_phone_card)
+
+        # Card 3 — Diagnostics & Updates
         self.general_diag_card = QFrame(col_widget)
         self.general_diag_card.setProperty("class", "card")
         diag_lay = QVBoxLayout(self.general_diag_card)
@@ -340,6 +381,16 @@ class SettingsPage(QWidget):
     def _handle_show_hud_toggled(self, checked: bool) -> None:
         if self._on_show_hud_toggled is not None:
             self._on_show_hud_toggled(bool(checked))
+
+    def _handle_legacy_phone_modes_toggled(self, checked: bool) -> None:
+        if self._on_webapp_controller_toggled is not None:
+            self._on_webapp_controller_toggled(not bool(checked))
+
+    def set_legacy_phone_modes_checked(self, checked: bool) -> None:
+        """Synchronizes Legacy Phone Modes toggle without re-emitting callback."""
+        prev = self.chk_legacy_phone_modes.blockSignals(True)
+        self.chk_legacy_phone_modes.setChecked(bool(checked))
+        self.chk_legacy_phone_modes.blockSignals(prev)
 
     def switch_tab(self, tab_id: str, animate: bool = True) -> None:
         """Switches smoothly between 'general', 'experimental', and 'about' tabs."""

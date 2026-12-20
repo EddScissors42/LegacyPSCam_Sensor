@@ -216,42 +216,7 @@ class ExperimentalPage(QWidget):
 
         col.addWidget(self.perf_card)
 
-        # Card 3 — Unified Phone WebApp Controller (Experimental)
-        self.webapp_ctrl_card = QFrame(col_widget)
-        self.webapp_ctrl_card.setProperty("class", "card")
-        wa_layout = QVBoxLayout(self.webapp_ctrl_card)
-        wa_layout.setContentsMargins(0, 0, 0, 4)
-        wa_layout.setSpacing(0)
-
-        hdr_wa = CardSectionHeader(
-            "Unified Phone Experience",
-            "Next-generation smartphone WebApp for camera & hand tracking",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            parent=self.webapp_ctrl_card,
-        )
-        self._exp_theme_widgets.append(hdr_wa)
-        wa_layout.addWidget(hdr_wa)
-
-        row_wa = SettingRow(
-            "WebApp Controller",
-            "Unifies Phone Camera & Phone Controller into one WebApp (Camera or Hand Tracking)",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            show_divider=False,
-            parent=self.webapp_ctrl_card,
-        )
-        self.chk_webapp_controller = ToggleSwitch("", row_wa)
-        self.chk_webapp_controller.setChecked(webapp_controller_enabled)
-        self.chk_webapp_controller.toggled.connect(self._handle_webapp_controller_toggled)
-        row_wa.control_layout.addWidget(self.chk_webapp_controller)
-        self.webapp_controller_block = row_wa
-        self._exp_theme_widgets.extend([row_wa, self.chk_webapp_controller])
-        wa_layout.addWidget(row_wa)
-
-        col.addWidget(self.webapp_ctrl_card)
-
-        # Card 4 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
+        # Card 3 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
         self.phone_telem_card = QFrame(col_widget)
         self.phone_telem_card.setProperty("class", "card")
         pt_layout = QVBoxLayout(self.phone_telem_card)

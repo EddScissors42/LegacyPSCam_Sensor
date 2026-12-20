@@ -56,7 +56,7 @@ DEFAULT_CONFIG = {
     "slot_snap_enabled": False,
     "slot_snap_gain": 1.0,
     "slot_snap_deadzone": 0.06,
-    "tracking_tuning_version": 5,
+    "tracking_tuning_version": 6,
     "person_lock_enabled": True,
     "inertial_coasting_enabled": True,
     "inertial_coasting_max_ms": 250,
@@ -80,7 +80,7 @@ DEFAULT_CONFIG = {
     "room_calibration_cache": {},
     "dark_mode": False,
     "gpu_acceleration_enabled": False,
-    "webapp_controller_enabled": False,
+    "webapp_controller_enabled": True,
 }
 
 PRESETS_PSCAM = [
@@ -444,7 +444,7 @@ class ConfigManager:
             ver = int(loaded_data.get("tracking_tuning_version", 1))
         except (ValueError, TypeError):
             ver = 1
-        if ver >= 5:
+        if ver >= 6:
             return False
         if ver < 2:
             try:
@@ -483,7 +483,11 @@ class ConfigManager:
                 and str(self.config.get("segmentation_mode", "accurate")).strip().lower() == "accurate"
             ):
                 self.config["segmentation_mode"] = "fast"
-        self.config["tracking_tuning_version"] = 5
+        # v6: Promote Unified Phone WebApp to default smartphone mode (users can still
+        # re-enable classic Phone Camera & Phone Controller anytime in Settings -> General).
+        if ver < 6:
+            self.config["webapp_controller_enabled"] = True
+        self.config["tracking_tuning_version"] = 6
         return True
 
     def update_room_calibration(

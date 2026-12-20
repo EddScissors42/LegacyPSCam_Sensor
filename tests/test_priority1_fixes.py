@@ -369,9 +369,16 @@ class TestPriority1QtUIFixes(unittest.TestCase):
         self.assertIn("Generating TLS", win.lbl_phone_qr_img.text())
 
         win._on_phone_server_ready(False)
-        self.assertEqual(win.lbl_phone_cam_info.text(), "Failed to start Phone Camera server.")
+        self.assertEqual(win.lbl_phone_cam_info.text(), "Failed to start WebApp server.")
         self.assertEqual(win.lbl_phone_qr_img.text(), "Server Error")
 
+        win._on_phone_server_ready(True)
+        self.assertIn("Hand Controller or Camera Sensor", win.lbl_phone_cam_info.text())
+
+        # Legacy Phone Camera mode (when re-enabled in Settings -> General)
+        win.cfg["webapp_controller_enabled"] = False
+        win._on_phone_server_ready(False)
+        self.assertEqual(win.lbl_phone_cam_info.text(), "Failed to start Phone Camera server.")
         win._on_phone_server_ready(True)
         self.assertIn("same Wi-Fi", win.lbl_phone_cam_info.text())
 

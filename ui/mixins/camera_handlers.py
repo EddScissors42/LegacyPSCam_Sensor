@@ -129,7 +129,7 @@ class UICameraHandlersMixin:
                 self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
                 self.btn_start.setToolTip("PlayStation Camera not connected. Connect via USB 3.0 to start tracking.")
         elif mode == "phone_cam":
-            is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
+            is_unified = bool(self.cfg.get("webapp_controller_enabled", True))
             if is_unified:
                 # Unified Phone WebApp connects directly to Legacy Lab; no desktop Start Tracking or Disconnect needed
                 self.btn_start.setVisible(False)
@@ -180,7 +180,7 @@ class UICameraHandlersMixin:
         """Disables and grays out the Tracking tab when the camera is not connected/accessible."""
         is_unified_phone = (
             self.cfg.get("camera_mode") == "phone_cam"
-            and bool(self.cfg.get("webapp_controller_enabled", False))
+            and bool(self.cfg.get("webapp_controller_enabled", True))
         )
         if is_unified_phone:
             if hasattr(self, "btn_tab_calib"):
@@ -235,7 +235,7 @@ class UICameraHandlersMixin:
         # Video / Phone Tab
         is_unified_webapp = (
             self.cfg.get("camera_mode") == "phone_cam"
-            and bool(self.cfg.get("webapp_controller_enabled", False))
+            and bool(self.cfg.get("webapp_controller_enabled", True))
         )
         if is_unified_webapp:
             self.btn_tab_video.setText("  Phone")
@@ -285,7 +285,7 @@ class UICameraHandlersMixin:
             not self.is_camera_accessible()
             or (
                 self.cfg.get("camera_mode") == "phone_cam"
-                and bool(self.cfg.get("webapp_controller_enabled", False))
+                and bool(self.cfg.get("webapp_controller_enabled", True))
             )
         ):
             return
@@ -348,7 +348,7 @@ class UICameraHandlersMixin:
                 self.btn_tab_video.setVisible(True)
             if hasattr(self, "btn_tab_calib"):
                 is_unified_phone = (
-                    mode == "phone_cam" and bool(self.cfg.get("webapp_controller_enabled", False))
+                    mode == "phone_cam" and bool(self.cfg.get("webapp_controller_enabled", True))
                 )
                 self.btn_tab_calib.setVisible(not is_unified_phone)
             if mode == "phone_cam":
@@ -416,7 +416,7 @@ class UICameraHandlersMixin:
             self.webcam_disconnected_box.setVisible(False)
             self.webcam_card.setVisible(False)
 
-            is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
+            is_unified = bool(self.cfg.get("webapp_controller_enabled", True))
             is_phone_conn = bool(self.controller.devices.get_phone_cam_status().get("is_connected", False))
             if is_unified:
                 # Keep QR Code card always visible in Phone WebApp mode (6 slots appear beside it on connect)

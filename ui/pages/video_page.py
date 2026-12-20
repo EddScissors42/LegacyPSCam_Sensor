@@ -73,6 +73,22 @@ class UIVideoPageMixin:
             """)
         if hasattr(self, "phone_cam_net_divider"):
             self.phone_cam_net_divider.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; border: none;")
+        if hasattr(self, "webapp_legacy_notice_box"):
+            self.webapp_legacy_notice_box.setStyleSheet(f"""
+                QFrame#webappLegacyNoticeBox {{
+                    background-color: {PALETTE["bg_card_subtle"]};
+                    border: 1px solid {PALETTE["border_subtle"]};
+                    border-radius: 12px;
+                }}
+            """)
+        if hasattr(self, "lbl_webapp_legacy_title"):
+            self.lbl_webapp_legacy_title.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 700; color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_webapp_legacy_desc"):
+            self.lbl_webapp_legacy_desc.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 10.5px; color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
         if hasattr(self, "btn_refresh_phone_qr"):
             self.btn_refresh_phone_qr.setIcon(getattr(self, "icon_reload", QIcon()))
         if hasattr(self, "lbl_webcam_icon"):
@@ -587,6 +603,42 @@ class UIVideoPageMixin:
         qr_card_layout.addWidget(net_footer)
 
         ph_disc_layout.addWidget(self.phone_cam_qr_card)
+
+        # Bottom Notice Banner (WebApp mode only): guides users who want classic Kinect-style Phone Camera / Controller
+        self.webapp_legacy_notice_box = QFrame(self.phone_cam_disconnected_box)
+        self.webapp_legacy_notice_box.setObjectName("webappLegacyNoticeBox")
+        notice_lay = QHBoxLayout(self.webapp_legacy_notice_box)
+        notice_lay.setContentsMargins(14, 10, 14, 10)
+        notice_lay.setSpacing(12)
+
+        notice_text_col = QVBoxLayout()
+        notice_text_col.setContentsMargins(0, 0, 0, 0)
+        notice_text_col.setSpacing(2)
+
+        self.lbl_webapp_legacy_title = QLabel(
+            "Want to use your phone camera as a full-body Kinect sensor?",
+            self.webapp_legacy_notice_box,
+        )
+        self.lbl_webapp_legacy_title.setWordWrap(True)
+        notice_text_col.addWidget(self.lbl_webapp_legacy_title)
+
+        self.lbl_webapp_legacy_desc = QLabel(
+            "You can re-enable the classic Phone Camera and Phone Controller menus anytime in Settings → General.",
+            self.webapp_legacy_notice_box,
+        )
+        self.lbl_webapp_legacy_desc.setWordWrap(True)
+        notice_text_col.addWidget(self.lbl_webapp_legacy_desc)
+        notice_lay.addLayout(notice_text_col, stretch=1)
+
+        self.btn_webapp_open_settings = QPushButton("Open Settings", self.webapp_legacy_notice_box)
+        self.btn_webapp_open_settings.setProperty("class", "btn_secondary")
+        self.btn_webapp_open_settings.setFixedHeight(30)
+        self.btn_webapp_open_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_webapp_open_settings.clicked.connect(lambda: self._open_settings_page("general"))
+        notice_lay.addWidget(self.btn_webapp_open_settings, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.webapp_legacy_notice_box.setVisible(bool(self.cfg.get("webapp_controller_enabled", True)))
+        ph_disc_layout.addWidget(self.webapp_legacy_notice_box)
         layout.addWidget(self.phone_cam_disconnected_box)
 
         # 2.5.2 Connected Card — Modern Grouped Settings Design

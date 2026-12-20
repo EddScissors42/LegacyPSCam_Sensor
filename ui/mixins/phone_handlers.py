@@ -42,7 +42,7 @@ class UIPhoneHandlersMixin:
             return
         if self.cfg.get("camera_mode") != "phone_cam":
             return
-        is_unified = bool(self.cfg.get("webapp_controller_enabled", False))
+        is_unified = bool(self.cfg.get("webapp_controller_enabled", True))
         if ok:
             if hasattr(self, "lbl_phone_cam_conn_title"):
                 self.lbl_phone_cam_conn_title.setText("WebApp" if is_unified else "Phone Camera")

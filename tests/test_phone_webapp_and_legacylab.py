@@ -385,6 +385,32 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_webapp_default_and_v6_migration(self):
+        import tempfile
+        from pathlib import Path
+        from sensor.config_manager import ConfigManager, DEFAULT_CONFIG
+
+        self.assertTrue(DEFAULT_CONFIG["webapp_controller_enabled"])
+        self.assertEqual(DEFAULT_CONFIG["tracking_tuning_version"], 6)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.json"
+            # Legacy v5 config with webapp_controller_enabled=False migrates once to True
+            p.write_text(
+                json.dumps({"tracking_tuning_version": 5, "webapp_controller_enabled": False}),
+                encoding="utf-8",
+            )
+            cm = ConfigManager(config_path=p)
+            self.assertTrue(cm.config["webapp_controller_enabled"])
+            self.assertEqual(cm.config["tracking_tuning_version"], 6)
+
+            # User explicitly re-enabling legacy phone modes (False at v6) must persist
+            cm.config["webapp_controller_enabled"] = False
+            cm.save()
+            cm2 = ConfigManager(config_path=p)
+            self.assertFalse(cm2.config["webapp_controller_enabled"])
+            self.assertEqual(cm2.config["tracking_tuning_version"], 6)
+
 
 if __name__ == "__main__":
     unittest.main()
