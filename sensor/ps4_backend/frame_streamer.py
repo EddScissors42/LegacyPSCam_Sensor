@@ -543,20 +543,27 @@ class PS4CameraBackend:
         Main background loop managing the 8-URB Overlapped Isochronous Ring
         and automatic hot-plug reconnection.
         """
-        while self.running:
-            if not self.usb_dev.is_open:
-                if not self.auto_reconnect:
-                    break
-                if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
-                    time.sleep(0.5)
-                    continue
+        try:
+            while self.running:
+                if not self.usb_dev.is_open:
+                    if not self.auto_reconnect:
+                        break
+                    if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
+                        time.sleep(0.5)
+                        continue
 
-            self._run_single_session()
+                self._run_single_session()
 
-            if self.running and self.auto_reconnect:
-                print("[PS4-STREAM] USB stream interrupted; attempting automatic reconnection...")
+                if self.running and self.auto_reconnect:
+                    print("[PS4-STREAM] USB stream interrupted; attempting automatic reconnection...")
+                    self.usb_dev.close()
+                    time.sleep(0.4)
+        finally:
+            # stop() gives up waiting after 2.5 s (a firmware upload inside open() can take ~20 s) and then
+            # leaves the handle to this thread: close it here, or WinUSB keeps the camera locked for the
+            # next session. Skip it if a newer start() already owns the device.
+            if not self.running and self.thread in (None, threading.current_thread()):
                 self.usb_dev.close()
-                time.sleep(0.4)
 
     def _run_single_session(self) -> None:
         api = self.api

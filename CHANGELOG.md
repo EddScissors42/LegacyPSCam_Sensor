@@ -64,6 +64,9 @@ Figures below come from synthetic motion with a known true position (unseen nois
 - Device and preset cards work from the keyboard, with a visible focus ring and accessible names. Minimum window height is now `540`.
 - **Camera discovery runs once:** startup no longer scans twice about a second apart, and the end of a session no longer rescans unless a device was plugged or unplugged meanwhile. The discovery log no longer shows a meaningless `Resolutions: 0`.
 
+### PS4 Camera
+- **Camera locked after a stop (`sensor/ps4_backend/frame_streamer.py`):** stopping a session while the stream thread was still opening the camera (a firmware upload can take ~20 s) left the WinUSB handle open, and the next session could not open the camera until the app restarted. The thread now closes the device when it exits after a stop.
+
 ### Game DLLs
 - **No frozen dancer when the app stops (`tools/Legacy20*.dll`, `tools/LegacyMove*.dll`):** if the app crashed, was killed or hung while the game ran, the game kept the last pose as tracked forever, with a frozen silhouette, and a PS Move stayed active with the physical DS4 hidden. The DLLs now watch whether the app still writes: after 1.5 s (body and silhouette) or 2 s (PS Move) without new data they report the player as gone.
 
