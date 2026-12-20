@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/)
-├── tests/                      # 14 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, priority1_fixes, priority2_fixes, priority3_contracts, ...)
+├── tests/                      # 21 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, phone_webapp_and_legacylab, priority1/2/3, p0/p1_audit_fixes, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
 │   ├── legacy_pscam_sensor.spec
@@ -22,7 +22,7 @@ LegacyPSCam_Sensor/
 │   └── driver/
 │       └── legacy_pscam_device.inf # Pacote INF associando o WinUSB.sys nativo da Microsoft à PS4 Camera
 ├── skalitz/                    # Pacote Autônomo do Skalitz Tracking Engine (0 mediapipe, 0 PySide6/ui, 0 sensor, 0 Win32)
-│   ├── __init__.py             # API pública com PEP 562 lazy-loading (ENGINE_VERSION = "0.2.0")
+│   ├── __init__.py             # API pública com PEP 562 lazy-loading (re-exporta ENGINE_VERSION de version.py)
 │   ├── types.py                # Contratos neutros: RawPoseDetection e protocolo PoseBackend
 │   ├── logging_bridge.py       # Ponte de logs injetável (set_logger_sink, log_event, log_throttled)
 │   ├── overlay.py              # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
@@ -31,7 +31,8 @@ LegacyPSCam_Sensor/
 │   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), MaskBuildJob / compose_mask_jobs, 20/25 joints Durango e JMI2
 │   │   ├── async_pipeline.py   # Pipeline multi-core (FrameBufferPool Zero-Copy, AsyncPoseWorker c/ 1P 2-Worker Relay FIFO, AsyncBridgeImageWorker c/ Mask Offload & Ping-Pong, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
-│   ├── kinematics/             # Cinemática, calibração métrica, guardas de braço e filtros anti-jitter
+│   ├── kinematics/             # Cinemática, Durango 25-joint, calibração métrica, guardas de braço e filtros anti-jitter
+│   │   ├── durango_body25.py   # Construtor Kinect v2 / Durango 25 joints, quatérnios de palma e HandState
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
 │   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
@@ -66,8 +67,10 @@ LegacyPSCam_Sensor/
 │   ├── gesture_win32.py        # Callbacks Win32 isolados para gesto de braço levantado (SendInput ENTER e detecção de janela/processo)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
 │   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
-│   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi
-│   ├── phone_controller.py     # Servidor WebApp HTTPS/WSS para Phone Controller (IMU iOS/Android -> PS Move ZCM2)
+│   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi (:8443)
+│   ├── phone_controller.py     # Servidor WebApp HTTPS/WSS para Phone Controller (IMU iOS/Android -> PS Move ZCM2, :8444)
+│   ├── phone_webapp.py         # Servidor HTTPS/WSS unificado 6 slots (:8445) para WebApp Controller do Legacy Lab
+│   ├── legacylab_bridge.py     # Descoberta UDP :6000 e cliente WebSocket nativo para Legacy Lab.exe (sem injeção de DLL)
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
 │   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
@@ -113,7 +116,8 @@ LegacyPSCam_Sensor/
 ├── assets/                     # Recursos visuais e mídias
 │   ├── icons/                  # Ícones SVG/PNG, app_icon.ico e splash.png ("Hold on... and warm up!")
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
-│   └── webapp/                 # Templates HTML5/CSS/JS estáticos dos WebApps (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
+│   ├── sfx/                    # SFX funcional de gameplay (`gold_move.mp3`, servido em Base64 para cue de Gold Move no iOS Safari)
+│   └── webapp/                 # Templates HTML5/CSS/JS estáticos dos WebApps (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html`, `expired_session.html`)
 ├── models/
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full AI (embutido offline para todos os perfis)
 └── tools/

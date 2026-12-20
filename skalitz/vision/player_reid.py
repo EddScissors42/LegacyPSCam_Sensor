@@ -718,11 +718,16 @@ class LongTermIdentityProfile:
             if spd > max_v and spd > 1e-5:
                 inst_vx *= max_v / spd
                 inst_vy *= max_v / spd
-            self.vx = 0.55 * self.vx + 0.45 * inst_vx
-            self.vy = 0.55 * self.vy + 0.45 * inst_vy
-            self.cx = 0.30 * self.cx + 0.70 * cx
-            self.cy = 0.30 * self.cy + 0.70 * cy
-            self.sh_w = 0.80 * self.sh_w + 0.20 * sh_w
+            # Continuous-time dt-normalized EMA (exact match at 30 FPS, identical physical tau at 60 FPS)
+            dt_ratio = dt_s * 30.0
+            k_vel = 0.55 ** dt_ratio
+            k_pos = 0.30 ** dt_ratio
+            k_shw = 0.80 ** dt_ratio
+            self.vx = k_vel * self.vx + (1.0 - k_vel) * inst_vx
+            self.vy = k_vel * self.vy + (1.0 - k_vel) * inst_vy
+            self.cx = k_pos * self.cx + (1.0 - k_pos) * cx
+            self.cy = k_pos * self.cy + (1.0 - k_pos) * cy
+            self.sh_w = k_shw * self.sh_w + (1.0 - k_shw) * sh_w
         else:
             self.cx = cx
             self.cy = cy

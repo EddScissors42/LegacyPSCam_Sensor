@@ -36,7 +36,8 @@ All non-essential overhead has been removed while perfecting the core components
 | 6-Player Coach Selection Support | Expanded lateral tracking range allowing selection of all dancer slots (Slots 1 to 6). | Implemented |
 | 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 1680B + `JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
-| Dark Mode & Relocated Experimental Page | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Experimental view launched from the sidebar. | Implemented |
+| Dark Mode & Unified Settings View | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Settings view (`ui/pages/settings_page.py`: General, Experimental, About) launched from the sidebar. | Implemented |
+| Unified Phone WebApp (Legacy Lab Bridge — Experimental) | Experimental 6-slot HTTPS/WSS server (`sensor/phone_webapp.py` :8445 + `assets/webapp/phone_webapp.html`) bridging iOS/Android smartphones directly to `Legacy Lab.exe`'s native WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection) with Hand Tracking & on-device Camera Tracking modes. | Experimental |
 | GPU Camera Assist (5th Thread — Experimental) | Lightweight asynchronous OpenCL background thread (`AsyncGPUCameraWorker`) running in parallel with CPU pose tracking to prepare `640x480 BGRA` IPC frames with iGPU Eco Cap (`30 Hz` iGPU / `60 Hz` dGPU), Contention Guard (`15 Hz` backoff), DirectML-ready `GPUPoseBackend` protocol, and `[GPU-AUX]` telemetry. | Experimental |
 | Camera Orientation Control | Real-time 0°, 90°, 180°, and 270° rotation block supporting inverted or sideways camera mounts. | Implemented |
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
@@ -66,9 +67,9 @@ All non-essential overhead has been removed while perfecting the core components
 ```
 LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
-├── version.py                  # Official versioning & build metadata (see version.py)
+├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # 14 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts)
+├── tests/                      # 21 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, phone_webapp_and_legacylab, ps4_camera_enhancements, relay_and_cpu_scheduler, smooth_dll_and_zero_copy, mediapipe_turbo, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts, p0_audit_fixes, p1_audit_fixes)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -83,7 +84,7 @@ LegacyPSCam_Sensor/
 │   └── driver/
 │       └── legacy_pscam_device.inf # WinUSB association package for PS4 Camera
 ├── skalitz/                    # Standalone Skalitz Tracking Engine (zero mediapipe, PySide6/ui, sensor, or Win32)
-│   ├── __init__.py             # Public PEP 562 lazy-load API (ENGINE_VERSION = "0.2.0")
+│   ├── __init__.py             # Public PEP 562 lazy-load API (re-exports ENGINE_VERSION from version.py)
 │   ├── types.py                # Backend-agnostic RawPoseDetection & PoseBackend protocol
 │   ├── logging_bridge.py       # Injectable logging sink (set_logger_sink, log_event, log_throttled)
 │   ├── overlay.py              # Skeleton, HUD, and silhouette renderer
@@ -92,7 +93,8 @@ LegacyPSCam_Sensor/
 │   │   ├── player_slot.py      # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
 │   │   ├── async_pipeline.py   # Multi-core 4/5-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # Experimental GPU Camera Assist (OpenCL UMat, Eco Cap, Contention Guard & GPUPoseBackend hook)
-│   ├── kinematics/             # Metric calibration, arm surgery, arm guards, body proportions & kinematic filters
+│   ├── kinematics/             # Metric calibration, Durango 25-joint builder, arm surgery, arm guards & kinematic filters
+│   │   ├── durango_body25.py   # Kinect v2 / Durango 25-joint skeleton, palm-roll quaternions & HandState builder
 │   │   ├── landmarks.py        # Canonical MediaPipe 33-landmark indices, KINECT_CONNECTIONS & avg/lerp helpers
 │   │   ├── arm_guards.py       # Torso frame, 360° spin continuity, entanglement, rear-occlusion & spike guards mixin
 │   │   ├── pose_filters.py     # HandAnchorFilter & dt-compensated AdaptiveSmoother
@@ -117,8 +119,11 @@ LegacyPSCam_Sensor/
 │   ├── gesture_win32.py        # Isolated Win32 callbacks for raised-arm ENTER gesture
 │   ├── framebus_reader.py      # Direct seqlock IPC reader for PSCam4Win FrameBus YUY2 memory
 │   ├── camera_capture.py       # Zero-latency event-driven LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, MSMF/DSHOW + USB stall recovery)
-│   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones
-│   ├── phone_controller.py     # HTTPS/WSS Phone Controller server (iOS/Android IMU -> PS Move ZCM2)
+│   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones (:8443)
+│   ├── phone_controller.py     # HTTPS/WSS Phone Controller server (iOS/Android IMU -> PS Move ZCM2, :8444)
+│   ├── phone_webapp.py         # Experimental 6-slot Unified Phone WebApp server (:8445) for Legacy Lab
+│   ├── legacylab_bridge.py     # Native Legacy Lab UDP :6000 discovery & WebSocket client bridge (zero DLL injection)
+│   ├── cpu_scheduler.py        # Windows P/E-core thread priority & affinity scheduler
 │   ├── qr_encoder.py           # Pure-Python ISO/IEC 18004 QR Code encoder
 │   ├── tls_manager.py          # Per-installation RSA-2048 & X.509v3 TLS certificate manager
 │   ├── psmove_shared_memory.py # Windows shared memory IPC driver (Local\LegacyPSMoveState, PSM1 128B) & ZCM2 encoder
@@ -134,7 +139,7 @@ LegacyPSCam_Sensor/
 ├── ui/                         # User Interface package
 │   ├── controllers/            # Decoupled MVP controllers (App, Camera, Device, Session)
 │   ├── gui_qt.py               # Lean PlayStation-themed Qt 6 window shell (signals, layout shell, pixmaps, lifecycle)
-│   ├── pages/                  # Declarative Qt 6 page builders package (video, tracking, ds4, phone_ctrl, experimental)
+│   ├── pages/                  # Declarative Qt 6 page builders package (video, tracking, ds4, phone_ctrl, settings, experimental)
 │   ├── styles.py               # Centralized QSS stylesheet builder
 │   ├── mixins/                 # 6 modular Qt 6 event/readout mixins (device_readout, camera, phone, phone_ctrl, ds4, tracking)
 │   ├── widgets.py              # Reusable Qt 6 widgets (SlidingStackedWidget, DeviceNavCard, CalibPresetCard, SettingBlock)
@@ -143,7 +148,8 @@ LegacyPSCam_Sensor/
 ├── assets/                     # Visual assets and media
 │   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
-│   └── webapp/                 # Static HTML5/CSS/JS templates for Phone Camera & Phone Controller WebApps (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
+│   ├── sfx/                    # Functional gameplay SFX (`gold_move.mp3`, Base64-embedded for iOS Safari Gold Move cue)
+│   └── webapp/                 # Static HTML5/CSS/JS templates (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html`, `expired_session.html`)
 ├── models/                     # Pre-trained neural network models (bundled offline)
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full AI model (bundled offline)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs

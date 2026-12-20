@@ -669,6 +669,7 @@ class SettingRow(QFrame):
             self.lbl_subtitle.setWordWrap(True)
             text_col.addWidget(self.lbl_subtitle)
 
+        self.text_layout = text_col
         row_layout.addLayout(text_col, stretch=1)
 
         self.control_layout = QHBoxLayout()

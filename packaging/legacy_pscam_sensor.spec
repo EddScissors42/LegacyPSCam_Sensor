@@ -102,6 +102,7 @@ a = Analysis(
         'skalitz.kinematics.arm_surgery',
         'skalitz.kinematics.body_cache',
         'skalitz.kinematics.calibration',
+        'skalitz.kinematics.durango_body25',
         'skalitz.kinematics.landmarks',
         'skalitz.kinematics.pose_filters',
         'skalitz.vision',

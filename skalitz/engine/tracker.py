@@ -218,7 +218,7 @@ class SkalitzTracker:
     def _apply_quality_settings(self, cfg: dict) -> bool:
         """
         Applies `infer_quality_mode` ('low' | 'auto' | 'high') and `segmentation_mode`
-        ('fast' | 'accurate') from config. Returns True if detector re-initialization is needed.
+        ('fast' | 'accurate') from config. Returns True if segmentation mode changed.
         """
         prev_seg = getattr(self, "segmentation_mode", "accurate")
         raw_seg = str(cfg.get("segmentation_mode", "accurate")).strip().lower()

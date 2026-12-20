@@ -238,8 +238,8 @@ class UIDS4PageMixin:
         self.lbl_ds4_status.setWordWrap(True)
         dev_info_row.addWidget(self.lbl_ds4_status, stretch=1)
 
-        # Attach dev_info_row right under lbl_title inside SettingRow's left text column
-        row_ds4_dev.lbl_title.parentWidget().layout().itemAt(0).layout().addLayout(dev_info_row)
+        # Attach dev_info_row cleanly under lbl_title via SettingRow.text_layout
+        row_ds4_dev.text_layout.addLayout(dev_info_row)
 
         self.btn_ds4_rumble = QPushButton("Test Vibration", row_ds4_dev)
         self.btn_ds4_rumble.setProperty("class", "btn_secondary")

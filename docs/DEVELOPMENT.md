@@ -24,11 +24,13 @@ O projeto segue estritamente as convenções padrão do ecossistema Python (PEP 
 O projeto adota uma convenção estrita de versionamento semântico pragmático centralizada em `version.py`:
 
 ```python
-__version__ = "0.14.0"
+__version__ = "0.14.2"
 STAGE = "Alpha"
 VERSION_STRING = f"v{__version__} ({STAGE})"
 APP_NAME = "Legacy PSCam Sensor"
 WINDOW_TITLE = f"{APP_NAME} {VERSION_STRING}"
+ENGINE_NAME = "Skalitz Tracking Engine"
+ENGINE_VERSION = "0.1.1"
 ```
 
 ### Regras de Versionamento e Release:
@@ -77,7 +79,7 @@ O arquivo mapeado `Local\LegacyWebcamKinectPose` deve ter exatamente **344 bytes
 Toda lógica de hardware (câmeras, DirectShow, WinUSB), rede (servidores HTTPS/WSS Phone Camera e Phone Controller), dispositivos (DualShock 4 HID e ponte IPC PlayStation Move) e ciclo de vida de sessões de tracking DEVE residir exclusivamente nos controladores em `ui/controllers/` (`CameraController`, `DeviceController`, `SessionController`, unificados por `SensorAppController`). A classe `LegacySensorQtGUI` em `ui/gui_qt.py` deve atuar puramente como camada View de apresentação visual, delegando operações para `self.controller` e reagindo a sinais Qt thread-safe.
 
 ### 6. Templates Estáticos WebApp, Rastreabilidade de Exceções, Lint Ruff e Dependências Limitadas
-- **Templates HTML5 Externos:** Os templates HTML/CSS/JS dos WebApps residem em `assets/webapp/` (`mobile_webapp.html`, `phone_controller.html` e `expired_session.html`) e são carregados dinamicamente por `sensor/phone_camera.py` e `sensor/phone_controller.py`, evitando strings HTML/JS gigantes hardcoded no código Python.
+- **Templates HTML5 Externos:** Os templates HTML/CSS/JS dos WebApps residem em `assets/webapp/` (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html` e `expired_session.html`) e são carregados dinamicamente por `sensor/phone_camera.py`, `sensor/phone_controller.py` e `sensor/phone_webapp.py`, evitando strings HTML/JS gigantes hardcoded no código Python.
 - **Análise Estática (`pyproject.toml` / Ruff):** O projeto impõe `select = ["E9", "F", "B"]` (erros de sintaxe, Pyflakes e flake8-bugbear) com **0 erros** em `main.py`, `version.py`, `test_suite.py`, `sensor/`, `ui/`, `skalitz/`, `pose_backends/` e `tests/`.
 - **Isolamento do Skalitz Tracking Engine (`tests/test_skalitz_isolation.py`):** O pacote `skalitz/` não pode importar `mediapipe`, `PySide6`, `ui`, `sensor` ou `ctypes.windll`. Todo acesso ao MediaPipe fica confinado em `pose_backends/mediapipe/`.
 - **Logging Estruturado com Throttling:** Em loops de alta frequência (30/60 FPS, captura de câmera, decodificação JPEG/FrameBus e sessões WebSocket), evite `except Exception: pass` silencioso; utilize `get_session_logger().log_throttled(key, level, category, message)` para registrar falhas em `session.log` sem inundar o disco.
@@ -100,7 +102,7 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os 14 módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`, `test_priority3_contracts.py`):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os 21 módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_phone_webapp_and_legacylab.py`, `test_ps4_camera_enhancements.py`, `test_relay_and_cpu_scheduler.py`, `test_smooth_dll_and_zero_copy.py`, `test_mediapipe_turbo.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`, `test_priority3_contracts.py`, `test_p0_audit_fixes.py`, `test_p1_audit_fixes.py`):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|

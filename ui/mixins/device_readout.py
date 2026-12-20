@@ -181,7 +181,11 @@ class UIDeviceReadoutMixin:
             self._update_phone_cam_status()
         elif mode == "phone_ctrl":
             self._update_phone_ctrl_status()
-        if hasattr(self, "_update_exp_phone_telemetry_status"):
+        if (
+            hasattr(self, "_update_exp_phone_telemetry_status")
+            and hasattr(self, "phone_telem_card")
+            and self.phone_telem_card.isVisible()
+        ):
             self._update_exp_phone_telemetry_status()
 
     def _update_psmove_ui_readout(self):

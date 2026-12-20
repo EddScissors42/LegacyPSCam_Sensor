@@ -312,6 +312,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `detection_confidence`: Limiar mínimo de confiança da IA MediaPipe (0.30 a 0.80).
 - `depth_gain`: Ganho de profundidade Z monocular calibrado (`0.78` padrão).
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
+- Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `webapp_controller_enabled`, `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `stage_zone_roi_enabled`, `relay_1p_enabled`, `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
 
 ---
 
@@ -338,7 +339,7 @@ O pacote `ui` expõe uma interface modular baseada exclusivamente em **PySide6 (
 - `ui.launch_app(cli_overrides=None) -> int`: Inicializador principal da interface gráfica Qt 6 (`PySide6`).
 - `ui.LegacySensorQtGUI`: Janela principal baseada em PySide6 / Qt 6, com detecção de hotplug por sinais Qt e balão contextual de estado de hardware.
 - `ui.LegacySensorGUI`: Alias padrão para `LegacySensorQtGUI`.
-- `ui.pages`: Exporta `UIPagesMixin` com os construtores declarativos das abas (`_build_video_view`, `_build_calib_view`, `_build_ds4_view`, `_build_phone_ctrl_view`) e `ExperimentalPage` (tela em janela inteira no `root_stack`).
+- `ui.pages`: Exporta `UIPagesMixin` com os construtores declarativos das abas (`_build_video_view`, `_build_calib_view`, `_build_ds4_view`, `_build_phone_ctrl_view`), `SettingsPage` (tela unificada de configurações no `root_stack` índice 1) e `ExperimentalPage` (aba Experimental embutida em `SettingsPage`).
 - `ui.widgets`: Exporta `pil_to_qpixmap`, `SlidingStackedWidget`, `DeviceNavCard`, `CalibPresetCard` e `SettingBlock`.
 - `ui.HAS_QT -> bool`: Booleano que indica se o PySide6 está instalado e operacional.
 

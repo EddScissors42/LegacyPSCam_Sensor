@@ -77,7 +77,7 @@ Você também pode executar diretamente via Python com `python main.py`:
 LegacyPSCam.exe
 ```
 
-- Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue, com Dark Mode ao vivo em *Experimental*) sem janela de console/terminal.
+- Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue, com Dark Mode ao vivo em **Settings → Experimental**) sem janela de console/terminal.
 - Permite alternar na barra lateral entre **PlayStation®Camera**, **Standard Webcam**, **DualShock 4**, **Phone Camera (Wi-Fi WebApp)** e **Phone Controller (iOS / Android Motion)**.
 - Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), modo de jogadores (**1 Player** ou **2 Players [Experimental]**) e preset de qualidade (**Performance**, **Balanced [RECOMMENDED]**, **High** ou **Custom**).
 - Clique em **`START TRACKING`** para iniciar a captura.
@@ -171,5 +171,5 @@ O **Legacy PSCam Sensor** armazena todas as configurações e arquivos de log no
   - `config.json`: preferências de câmera, resoluções, presets e modo de jogadores.
   - `logs\`: gravações de diagnóstico (`session.log`), telemetria de dança em tempo real e benchmarks.
 - **Área de Trabalho Limpa:** Executar o `.exe` diretamente da Área de Trabalho ou pasta de Downloads nunca mais criará arquivos soltos no Desktop.
-- **Botão "Open Logs Folder":** Na barra lateral inferior, clique em *"Open Logs Folder"* para abrir instantaneamente o diretório de logs no Windows Explorer.
+- **Botão "Open Logs Folder":** Em **Settings → General**, clique em *"Open Logs Folder"* para abrir instantaneamente o diretório de logs no Windows Explorer.
 - **Modo Portátil (Opcional para Pendrives):** Para manter tudo junto ao executável sem tocar no AppData, crie um arquivo vazio chamado `portable.txt` ao lado do `.exe` ou execute com `--portable`.

@@ -856,10 +856,16 @@ class AsyncPoseWorker:
             )
 
             fh, fw = frame.shape[:2]
-            # Claim GPU-precomputed BGRA ONCE up front so there is zero TOCTOU between
-            # checking readiness here and submitting to AsyncBridgeImageWorker below.
+            # Claim GPU-precomputed BGRA ONCE up front (only when split-IPC image worker is active)
+            # so there is zero TOCTOU between checking readiness here and submitting to AsyncBridgeImageWorker.
             claimed_gpu_bgra = None
-            if not skip_bgra_tick and not preview_fg and self._gpu_aux_worker is not None:
+            if (
+                use_split_ipc
+                and self._image_worker is not None
+                and not skip_bgra_tick
+                and not preview_fg
+                and self._gpu_aux_worker is not None
+            ):
                 claimed_gpu_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
             display_slot: Optional[ManagedFrameBuffer] = None

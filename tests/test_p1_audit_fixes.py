@@ -182,6 +182,87 @@ class TestP1AuditFixes(unittest.TestCase):
         self.assertGreater(int(out[240, 320].sum()), 0)
         self.assertEqual(int(out[10, 10].sum()), 0)
 
+    def test_background_camera_no_black_flicker_after_precomputed_bgra_and_skip_tick(self):
+        import os
+        from sensor.kinect_shared_memory import (
+            IMAGE_BGRA_SIZE,
+            IMAGE_HEADER_SIZE,
+            IMAGE_H,
+            IMAGE_W,
+            KinectImageSharedMemory,
+        )
+
+        tag = f"Local\\TestBgFlicker_{os.getpid()}"
+        shm = KinectImageSharedMemory(tagname=tag)
+        try:
+            self.assertTrue(shm.is_connected)
+            face_bgra = np.full((IMAGE_H, IMAGE_W, 4), 177, dtype=np.uint8)
+            mask1 = np.full((240, 320), 1, dtype=np.uint8)
+            mask2 = np.full((240, 320), 2, dtype=np.uint8)
+
+            # Frame 0 (even, background + GPU Aux): frame_bgr=None, precomputed_bgra=face_bgra
+            self.assertTrue(
+                shm.write_image_and_mask(
+                    None,
+                    mask1,
+                    tracked=True,
+                    tracked_mask=1,
+                    is_player_index_mask=True,
+                    skip_bgra=False,
+                    precomputed_bgra=face_bgra,
+                )
+            )
+            self.assertTrue(shm._has_bgra_written, "_has_bgra_written must be True after precomputed_bgra write")
+
+            # Frame 1 (odd, background skip_bgra=True): MUST preserve face BGRA (never write black!) while updating mask
+            self.assertTrue(
+                shm.write_image_and_mask(
+                    None,
+                    mask2,
+                    tracked=True,
+                    tracked_mask=2,
+                    is_player_index_mask=True,
+                    skip_bgra=True,
+                    precomputed_bgra=None,
+                )
+            )
+            shm.mm_v2.seek(IMAGE_HEADER_SIZE)
+            bgra_sample = shm.mm_v2.read(16)
+            self.assertEqual(bgra_sample, bytes([177] * 16), "Background skip_bgra tick overwrote camera with black!")
+            shm.mm_v2.seek(IMAGE_HEADER_SIZE + IMAGE_BGRA_SIZE)
+            mask_sample = shm.mm_v2.read(8)
+            self.assertEqual(mask_sample, bytes([2] * 8), "Silhouette mask failed to update on skip_bgra tick")
+
+            # Frame 2 (tracked mask-only fallback with skip_bgra=False, frame_bgr=None, precomputed_bgra=None)
+            self.assertTrue(
+                shm.write_image_and_mask(
+                    None,
+                    mask1,
+                    tracked=True,
+                    tracked_mask=1,
+                    is_player_index_mask=True,
+                    skip_bgra=False,
+                    precomputed_bgra=None,
+                )
+            )
+            shm.mm_v2.seek(IMAGE_HEADER_SIZE)
+            self.assertEqual(shm.mm_v2.read(16), bytes([177] * 16))
+        finally:
+            shm.close()
+
+    def test_durango_body25_extraction_and_config_manager_lock(self):
+        from sensor.config_manager import ConfigManager
+        from skalitz.engine import player_slot
+        from skalitz.kinematics import durango_body25
+
+        self.assertIs(player_slot.build_durango_body25, durango_body25.build_durango_body25)
+        self.assertIs(player_slot._DURANGO_BONE_PARENTS, durango_body25._DURANGO_BONE_PARENTS)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cm = ConfigManager(config_path=Path(tmpdir) / "cfg.json")
+            cm.set("dark_mode", True)
+            self.assertTrue(cm.get("dark_mode"))
+
 
 if __name__ == "__main__":
     unittest.main()

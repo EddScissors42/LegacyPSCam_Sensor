@@ -19,7 +19,17 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from sensor.config_manager import get_models_dir
+def get_models_dir(portable: Optional[bool] = None) -> Path:
+    """Resolves persistent models cache dir lazily (decoupled from sensor.config_manager)."""
+    try:
+        from sensor.config_manager import get_models_dir as _sensor_models_dir
+        return _sensor_models_dir(portable=portable)
+    except Exception:
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) / "LegacyPSCam_Sensor" if appdata else (Path.home() / ".legacy_pscam_sensor")
+        d = base / "models"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
 
 
 MODEL_SPECS: Dict[str, Dict[str, object]] = {
@@ -208,6 +218,10 @@ class ModelManager:
                         os.replace(tmp_path, target_cache)
                         return target_cache
                     except Exception:
+                        try:
+                            target_cache.with_suffix(".task.part").unlink(missing_ok=True)
+                        except Exception:
+                            pass
                         return candidate
             return candidate
         return None
@@ -272,13 +286,16 @@ class ModelManager:
                         hdr_len = resp.headers.get("Content-Length")
                         total_bytes = int(hdr_len) if (hdr_len and hdr_len.isdigit()) else int(spec["size_bytes"])
                         downloaded = 0
+                        max_download_bytes = 50 * 1024 * 1024
                         with open(tmp_path, "wb") as out_f:
                             while True:
                                 chunk = resp.read(65536)
                                 if not chunk:
                                     break
-                                out_f.write(chunk)
                                 downloaded += len(chunk)
+                                if downloaded > max_download_bytes:
+                                    raise ValueError("Model download exceeded 50 MB safety limit")
+                                out_f.write(chunk)
                                 if progress_cb:
                                     try:
                                         progress_cb(downloaded, max(total_bytes, downloaded))

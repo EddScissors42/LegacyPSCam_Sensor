@@ -706,16 +706,23 @@ class KinectImageSharedMemory:
                     v1_tracked_val = 1 if tracked else 0
                     v2_tracked_mask = 1 if tracked else 0
 
-                do_skip_bgra = bool(skip_bgra and self._has_bgra_written)
+                has_valid_precomp = (
+                    precomputed_bgra is not None
+                    and precomputed_bgra.shape == (IMAGE_H, IMAGE_W, 4)
+                    and precomputed_bgra.dtype == np.uint8
+                )
+                # Preserve existing BGRA in shared memory when skip_bgra is requested OR when a tracked
+                # update supplies mask-only (frame_bgr=None & precomputed_bgra=None) after BGRA was written.
+                # Prevents black-frame camera flicker in background/minimized mode while keeping silhouette live.
+                do_skip_bgra = bool(
+                    self._has_bgra_written
+                    and (skip_bgra or (tracked and frame_bgr is None and not has_valid_precomp))
+                )
 
                 # 1. Prepare 640x480 BGRA buffer in-place (or consume GPU-prepared BGRA zero-convert)
                 bgra_payload = None
                 if not do_skip_bgra:
-                    if (
-                        precomputed_bgra is not None
-                        and precomputed_bgra.shape == (IMAGE_H, IMAGE_W, 4)
-                        and precomputed_bgra.dtype == np.uint8
-                    ):
+                    if has_valid_precomp:
                         bgra_payload = memoryview(np.ascontiguousarray(precomputed_bgra))
                     elif frame_bgr is not None:
                         if frame_bgr.shape[0] != IMAGE_H or frame_bgr.shape[1] != IMAGE_W:
@@ -807,7 +814,7 @@ class KinectImageSharedMemory:
                     v2_odd = False
 
                 if not do_skip_bgra:
-                    self._has_bgra_written = (frame_bgr is not None)
+                    self._has_bgra_written = bool(has_valid_precomp or frame_bgr is not None)
                 return True
             except Exception as e:
                 if v1_odd and self.mm_v1 is not None:

@@ -1,10 +1,12 @@
 """
 Declarative Qt 6 Page Builders package for Legacy PSCam Sensor UI.
 Separates the layout construction of navigation pages into focused modules:
-- video_page.py:        Page 0 — Video Settings (PS4 Camera, Webcam, Phone Camera, Display)
+- video_page.py:        Page 0 — Video Settings (PS4 Camera, Webcam, Phone Camera / Unified WebApp, Display)
 - tracking_page.py:     Page 1 — Tracking & Motion Profiles (1P/2P, Auto-Height, Advanced Drawer)
 - ds4_page.py:          Page 2 — DualShock 4 Controller Settings & PlayStation Move Bridge
-- experimental_page.py: Full-Window Experimental View (root_stack index 2, Dark Mode)
+- phone_ctrl_page.py:   Page 3 — Phone Controller (iOS/Android Wi-Fi IMU -> PS Move ZCM2)
+- settings_page.py:     Full-Window Settings View (root_stack index 1: General, Experimental, About)
+- experimental_page.py: Experimental tab embedded inside SettingsPage (Dark Mode, GPU Assist, Unified WebApp)
 """
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon

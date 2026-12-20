@@ -11,7 +11,7 @@ preserving true 3D limb orientation (`pose_FlatAngle`, `pose_GlobalOrientation`,
 `pose_LocalOrientation`) while preventing foreshortening/occlusion limb distortion.
 
 Lifecycle:
-  - Ephemeral in-memory only (zero persistent files written to disk).
+  - In-memory O(1) per session with optional lightweight session snapshot persistence (`body_cache_session.json` in `%APPDATA%`).
   - Survives transient dropouts/spins (`reset_transient()`) within the same session.
   - Completely wiped on recalibration (`[C]`) or whenever a new tracking session starts.
 """
