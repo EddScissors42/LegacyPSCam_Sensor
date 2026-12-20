@@ -192,7 +192,63 @@
     box-shadow:
       0 0 0 3px rgba(var(--player-r), var(--player-g), var(--player-b), 0.12),
       var(--shadow-card);
-    transition: border-color 0.18s ease, box-shadow 0.14s ease;
+    cursor: pointer;
+    transition: transform 0.08s ease, border-color 0.18s ease, box-shadow 0.14s ease;
+  }
+  .ready-pill:active {
+    transform: scale(0.985);
+  }
+  body.dance-locked .ready-pill {
+    cursor: default;
+  }
+  body.dance-locked .ready-pill:active {
+    transform: none;
+  }
+  .avatar-stack {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 6px;
+    margin-right: 2px;
+    flex-shrink: 0;
+  }
+  .avatar-stack::before,
+  .avatar-stack::after {
+    content: "";
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .avatar-stack::before {
+    left: -8px;
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.22);
+    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.45);
+    z-index: 0;
+  }
+  .avatar-stack::after {
+    left: -4px;
+    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.36);
+    border: 1.5px solid rgba(var(--player-r), var(--player-g), var(--player-b), 0.65);
+    z-index: 1;
+  }
+  body.dance-locked .avatar-stack::before,
+  body.dance-locked .avatar-stack::after {
+    opacity: 0;
+  }
+  .ready-pill.can-switch .avatar-stack::before {
+    transform: translateX(-1px);
+  }
+  .ready-pill.can-switch .avatar-stack::after {
+    transform: translateX(-0.5px);
+  }
+  .avatar-stack .player-avatar,
+  .avatar-stack .player-dot {
+    position: relative;
+    z-index: 2;
   }
   .filter-pill-btn {
     display: none;
@@ -219,30 +275,6 @@
     background: var(--key-pressed-bg);
     border-color: var(--key-pressed-bd);
     color: var(--key-pressed-fg);
-  }
-  .ready-pill.can-switch {
-    cursor: pointer;
-  }
-  .ready-pill.can-switch:active {
-    transform: scale(0.985);
-  }
-  .switch-tag {
-    display: none;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 800;
-    color: rgb(var(--player-r), var(--player-g), var(--player-b));
-    background: rgba(var(--player-r), var(--player-g), var(--player-b), 0.14);
-    flex-shrink: 0;
-  }
-  .ready-pill.can-switch .switch-tag {
-    display: inline-flex;
-  }
-  body.dance-locked .ready-pill.can-switch .switch-tag {
-    display: none;
   }
   .ready-left {
     display: flex;
@@ -601,12 +633,13 @@
   <div class="pill-row">
     <div class="ready-pill" id="readyPill">
       <div class="ready-left">
-        <img class="player-avatar" id="avatarImg" alt="" />
-        <span class="player-dot" id="playerDot"></span>
+        <span class="avatar-stack">
+          <img class="player-avatar" id="avatarImg" alt="" />
+          <span class="player-dot" id="playerDot"></span>
+        </span>
         <span class="player-badge" id="playerBadge">P1</span>
         <span class="ready-title" id="playerName">Ready to Dance</span>
       </div>
-      <span class="switch-tag" id="switchTag">Card &#8644;</span>
       <span class="ready-hz" id="hzLabel">0 Hz</span>
     </div>
     <button class="filter-pill-btn" id="btnFilters" data-nav="FILTERS" aria-label="Filters" title="Filters" type="button">
@@ -1070,7 +1103,7 @@
 
   if (readyPill) {
     readyPill.addEventListener("click", () => {
-      if (quickswitchAvail && !document.body.classList.contains("dance-locked")) {
+      if (!document.body.classList.contains("dance-locked")) {
         wsSend({ t: "nav", a: "QUICKSWITCH" });
       }
     });
