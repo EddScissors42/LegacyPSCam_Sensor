@@ -24,6 +24,7 @@ def create_pose_backend(
     infer_quality_mode: str = "auto",
     segmentation_mode: str = "accurate",
     gpu_accelerator: Any = None,
+    use_lite_model: bool = False,
 ) -> PoseBackend:
     """
     Factory creating the configured neural PoseBackend (`MediaPipePoseBackend`).
@@ -41,6 +42,7 @@ def create_pose_backend(
         segmentation_mode=segmentation_mode,
         gpu_acceleration_enabled=bool(cfg_dict.get("gpu_acceleration_enabled", False)),
         gpu_accelerator=gpu_accelerator,
+        use_lite_model=bool(use_lite_model or cfg_dict.get("low_end_mode", False)),
     )
 
 

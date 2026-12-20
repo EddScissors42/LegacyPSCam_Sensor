@@ -80,6 +80,7 @@ DEFAULT_CONFIG = {
     "room_calibration_cache": {},
     "dark_mode": False,
     "gpu_acceleration_enabled": False,
+    "low_end_mode": False,
     "webapp_controller_enabled": True,
 }
 
@@ -418,7 +419,13 @@ class ConfigManager:
                 sanitized = self._sanitize_loaded_config(data)
                 with self._io_lock:
                     self.config.update(sanitized)
+                migrated = False
                 if isinstance(data, dict) and self._migrate_legacy_tracking_defaults(data):
+                    migrated = True
+                if isinstance(data, dict) and "low_end_mode" not in data and (os.cpu_count() or 8) <= 4:
+                    self.config["low_end_mode"] = True
+                    migrated = True
+                if migrated:
                     self.save()
             except Exception as e:
                 print(f"[WARN] Failed to load config: {e}. Using defaults.")
@@ -432,6 +439,8 @@ class ConfigManager:
                             shutil.copy2(self.config_path, backup_path)
                 except Exception:
                     pass
+        elif (os.cpu_count() or 8) <= 4:
+            self.config["low_end_mode"] = True
         return self.config
 
     def _migrate_legacy_tracking_defaults(self, loaded_data: dict) -> bool:

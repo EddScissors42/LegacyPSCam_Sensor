@@ -376,10 +376,13 @@ class AsyncBridgeImageWorker:
         gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None,
         *,
         thread_init_cb: Optional[Any] = None,
+        bgra_fps_cap: float = 0.0,
     ) -> None:
         self._bridge = bridge
         self._gpu_aux_worker = gpu_aux_worker
         self._thread_init_cb = thread_init_cb
+        self._bgra_fps_cap: float = max(0.0, float(bgra_fps_cap))
+        self._last_bgra_write_ts: float = 0.0
         self._cond = threading.Condition()
         self._pending: Optional[tuple] = None
         self._running = False
@@ -438,6 +441,13 @@ class AsyncBridgeImageWorker:
         precomp_bgra: Optional[np.ndarray] = None,
     ) -> None:
         """Publishes the latest frame/mask pair (or deferred mask_jobs) for async IPC writing."""
+        if not skip_bgra and self._bgra_fps_cap > 0.0:
+            now_bgra = time.perf_counter()
+            if self._last_bgra_write_ts > 0.0 and (now_bgra - self._last_bgra_write_ts) < (1.0 / self._bgra_fps_cap):
+                skip_bgra = True
+            else:
+                self._last_bgra_write_ts = now_bgra
+
         # Atomically claim GPU-precomputed BGRA at submit time (unless caller already claimed it);
         # otherwise use zero-copy managed_frame or pre-allocated fallback pool (zero heap churn).
         if precomp_bgra is None and not skip_bgra and self._gpu_aux_worker is not None:

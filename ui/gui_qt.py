@@ -1012,6 +1012,11 @@ class LegacySensorQtGUI(
         if self.cfg.get("camera_mode") == "phone_cam":
             self._start_phone_cam_server_async()
 
+    def _on_low_end_mode_toggled(self, enabled: bool) -> None:
+        """Persists Low-End PC / Eco Mode (Lite AI 256p + 12 Hz BGRA IPC + 10 FPS preview)."""
+        self.cfg["low_end_mode"] = bool(enabled)
+        self._save_settings()
+
     def _refresh_gpu_status_async(self, run_benchmark: bool = False, log_result: bool = False) -> None:
         """Probes/configures GPUAccelerator in a daemon thread so Qt 6 UI never blocks."""
         import threading

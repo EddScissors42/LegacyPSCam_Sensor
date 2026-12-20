@@ -79,6 +79,7 @@ class CpuPartitionPlan:
     aux_affinity_mask: int = 0
     aux_cores: List[int] = field(default_factory=list)
     ideal_cores: Dict[str, int] = field(default_factory=dict)
+    low_core_guard: bool = False
 
     def summary(self) -> str:
         topo = (
@@ -88,7 +89,11 @@ class CpuPartitionPlan:
         )
         aux_str = ",".join(str(c) for c in self.aux_cores) if self.aux_cores else "unpinned"
         ideal_str = ",".join(f"{k}:{v}" for k, v in sorted(self.ideal_cores.items())) if self.ideal_cores else "os"
-        return f"cores={self.logical_cores} ({topo}) | aux_cores=[{aux_str}] | ideal=[{ideal_str}]"
+        guard_str = "ON" if self.low_core_guard else "OFF"
+        return (
+            f"cores={self.logical_cores} ({topo}) | aux_cores=[{aux_str}] | "
+            f"ideal=[{ideal_str}] | low_core_guard={guard_str}"
+        )
 
 
 def _query_process_affinity_mask() -> int:
@@ -167,6 +172,7 @@ def build_cpu_partition_plan(
     logical_cores: Optional[int] = None,
     cpu_sets: Optional[List[Tuple[int, int]]] = None,
     process_mask: Optional[int] = None,
+    low_end_mode: bool = False,
 ) -> CpuPartitionPlan:
     """Computes a safe, non-contending CPU core partition plan for Legacy PSCam threads."""
     n_cores = max(1, int(logical_cores if logical_cores is not None else (os.cpu_count() or 4)))
@@ -243,6 +249,7 @@ def build_cpu_partition_plan(
         aux_affinity_mask=aux_mask,
         aux_cores=aux_cores,
         ideal_cores=ideal_cores,
+        low_core_guard=(n_cores <= 4 or bool(low_end_mode)),
     )
 
 
@@ -260,6 +267,19 @@ class CpuScheduler:
         "telemetry": THREAD_PRIORITY_BELOW_NORMAL,
     }
 
+    # On <= 4-thread CPUs (or Low-End Mode), keep tracking at NORMAL and aux/preview at
+    # BELOW_NORMAL so MediaPipe never starves Just Dance's audio or video render loop.
+    ROLE_PRIORITIES_LOW_CORE: Dict[str, int] = {
+        "capture": THREAD_PRIORITY_NORMAL,
+        "pose": THREAD_PRIORITY_NORMAL,
+        "relay_a": THREAD_PRIORITY_NORMAL,
+        "relay_b": THREAD_PRIORITY_NORMAL,
+        "ipc_image": THREAD_PRIORITY_BELOW_NORMAL,
+        "gpu_aux": THREAD_PRIORITY_BELOW_NORMAL,
+        "preview": THREAD_PRIORITY_BELOW_NORMAL,
+        "telemetry": THREAD_PRIORITY_BELOW_NORMAL,
+    }
+
     AUX_AFFINITY_ROLES = frozenset(("ipc_image", "gpu_aux", "preview", "telemetry"))
 
     def __init__(self, plan: Optional[CpuPartitionPlan] = None) -> None:
@@ -269,10 +289,12 @@ class CpuScheduler:
         return self.plan.summary()
 
     @staticmethod
-    def configure_process_qos(enable: bool = True) -> None:
+    def configure_process_qos(enable: bool = True, low_core_guard: bool = False) -> None:
         """
         Raises process priority to ABOVE_NORMAL_PRIORITY_CLASS and opts out of Windows 11
         EcoQoS throttling during active tracking, cleanly restoring NORMAL_PRIORITY_CLASS on stop.
+        When `low_core_guard=True` (<= 4-thread CPUs or Low-End Mode), stays at
+        NORMAL_PRIORITY_CLASS to prevent starving Just Dance's audio/video threads.
         """
         if os.name != "nt":
             return
@@ -283,10 +305,10 @@ class CpuScheduler:
 
             k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
             k32.SetPriorityClass.restype = wintypes.BOOL
-            k32.SetPriorityClass(
-                hproc,
-                ABOVE_NORMAL_PRIORITY_CLASS if enable else NORMAL_PRIORITY_CLASS,
+            target_prio_class = (
+                ABOVE_NORMAL_PRIORITY_CLASS if (enable and not low_core_guard) else NORMAL_PRIORITY_CLASS
             )
+            k32.SetPriorityClass(hproc, target_prio_class)
 
             if hasattr(k32, "SetProcessInformation"):
                 k32.SetProcessInformation.argtypes = [
@@ -309,12 +331,17 @@ class CpuScheduler:
         except Exception:
             pass
 
+    def get_role_priority(self, role: str) -> int:
+        role_key = str(role or "").strip().lower()
+        table = self.ROLE_PRIORITIES_LOW_CORE if self.plan.low_core_guard else self.ROLE_PRIORITIES
+        return table.get(role_key, THREAD_PRIORITY_NORMAL)
+
     def configure_current_thread(self, role: str) -> bool:
         """Applies priority + ideal processor or auxiliary affinity mask to the calling thread."""
         if os.name != "nt":
             return False
         role_key = str(role or "").strip().lower()
-        prio = self.ROLE_PRIORITIES.get(role_key, THREAD_PRIORITY_NORMAL)
+        prio = self.get_role_priority(role_key)
         applied = False
         try:
             k32 = ctypes.windll.kernel32

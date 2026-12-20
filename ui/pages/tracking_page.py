@@ -4,6 +4,8 @@ Constructs the 2x2 Quality Presets grid (Performance, Balanced, High, Custom),
 model download & 2P tip banners, 1P/2P selector, and the Fine-Tune Tracking card
 (Tracking Detail, Body Silhouette, Dancer Lock).
 """
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
@@ -118,7 +120,7 @@ class UITrackingPageMixin:
             "Dance solo or with up to 4 friends simultaneously",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=False,
+            show_divider=True,
             parent=main_card,
         )
         self.seg_players_mode = SegmentedControl(
@@ -146,6 +148,23 @@ class UITrackingPageMixin:
         row_players.control_layout.addWidget(self.seg_players_mode)
         self._tracking_theme_widgets.extend([row_players, self.seg_players_mode])
         card_layout.addWidget(row_players)
+
+        # Low-End PC / Eco Mode Row (Lite AI 256p, 12 Hz BGRA IPC, 10 FPS Preview, Low-Core Guard)
+        low_core_hint = " — Recommended for your CPU" if (os.cpu_count() or 8) <= 4 else ""
+        row_low_end = SettingRow(
+            "Low-End PC / Eco Mode",
+            f"Uses Lite AI (256p), lowers preview & video overhead, and prevents stutter on 2–4 thread CPUs{low_core_hint}",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=main_card,
+        )
+        self.chk_low_end_mode = ToggleSwitch("", row_low_end)
+        self.chk_low_end_mode.setChecked(bool(self.cfg.get("low_end_mode", False)))
+        self.chk_low_end_mode.toggled.connect(self._on_low_end_mode_toggled)
+        row_low_end.control_layout.addWidget(self.chk_low_end_mode)
+        self._tracking_theme_widgets.extend([row_low_end, self.chk_low_end_mode])
+        card_layout.addWidget(row_low_end)
 
         # Advanced settings controls (hidden legacy drawer)
         self.btn_toggle_adv = QPushButton("Show Advanced Filter Settings ▼", main_card)

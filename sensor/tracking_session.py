@@ -230,15 +230,15 @@ class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
     ]
 
 
-def set_realtime_process_qos(enable: bool = True) -> None:
+def set_realtime_process_qos(enable: bool = True, low_core_guard: bool = False) -> None:
     """
     Delegates process QoS to `sensor.cpu_scheduler.CpuScheduler.configure_process_qos`
     (ABOVE_NORMAL_PRIORITY_CLASS + Windows 11 EcoQoS opt-out during active tracking,
-    cleanly restoring NORMAL_PRIORITY_CLASS on exit).
+    or NORMAL_PRIORITY_CLASS when `low_core_guard=True` on <= 4-thread CPUs).
     """
     try:
         from sensor.cpu_scheduler import CpuScheduler
-        CpuScheduler.configure_process_qos(enable=enable)
+        CpuScheduler.configure_process_qos(enable=enable, low_core_guard=low_core_guard)
     except Exception:
         pass
 
@@ -311,9 +311,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     print(f"  Smoothing: {smoothing_alpha}")
     print("==========================================\n")
 
-    # Enable Windows 1ms high-precision timer + disable Windows 11 EcoQoS background throttling
+    low_end_mode = bool(config.get("low_end_mode", False))
+    logical_cores_init = os.cpu_count() or 4
+    low_core_guard_active = low_end_mode or (logical_cores_init <= 4)
+
+    # Enable Windows 1ms high-precision timer + Windows 11 EcoQoS opt-out (with Low-Core Guard on <= 4T)
     set_high_resolution_timer(True)
-    set_realtime_process_qos(True)
+    set_realtime_process_qos(True, low_core_guard=low_core_guard_active)
     from skalitz.engine.async_pipeline import (
         AsyncBridgeImageWorker,
         AsyncGPUCameraWorker,
@@ -588,14 +592,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     # Configure hybrid-aware CPU anti-contention scheduler (keeps Core 0/1 free for Just Dance,
     # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
-    from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor
-    cpu_scheduler = CpuScheduler()
+    from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor, build_cpu_partition_plan
+    cpu_scheduler = CpuScheduler(build_cpu_partition_plan(low_end_mode=low_end_mode))
     cpu_scheduler.configure_current_thread("preview")
     res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
     logical_cores = os.cpu_count() or 4
     enable_1p_relay = (
-        bool(config.get("relay_1p_enabled", True))
+        (not low_end_mode)
+        and bool(config.get("relay_1p_enabled", True))
         and max_players == 1
         and float(target_fps) >= 50.0
         and logical_cores >= 6
@@ -642,6 +647,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         bridge,
         gpu_aux_worker=gpu_aux_worker,
         thread_init_cb=cpu_scheduler.configure_current_thread,
+        bgra_fps_cap=12.0 if low_end_mode else 0.0,
     )
     image_worker.start()
     pose_worker = AsyncPoseWorker(
@@ -663,6 +669,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     last_rendered_seq = -1
     last_pkt_w, last_pkt_h = int(camera.actual_w or w), int(camera.actual_h or h)
+    _eco_preview_interval_s = 0.10 if low_end_mode else 0.0
+    _last_eco_preview_ts = 0.0
 
     def _handle_preview_hotkey(key_code: int, cur_fw: int, cur_fh: int) -> bool:
         """Processes keyboard shortcuts on the OpenCV main thread. Returns True to exit session."""
@@ -745,7 +753,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 is_bg_preview = False
                 if not preview_minimized:
                     if preview_fg:
-                        should_render_preview = True
+                        if _eco_preview_interval_s > 0.0:
+                            now_eco = time.perf_counter()
+                            if (now_eco - _last_eco_preview_ts) >= _eco_preview_interval_s:
+                                _last_eco_preview_ts = now_eco
+                                should_render_preview = True
+                        else:
+                            should_render_preview = True
                     elif need_bg_thumb:
                         _last_bg_preview_ts = time.perf_counter()
                         should_render_preview = True

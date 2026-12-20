@@ -50,9 +50,21 @@ class MediaPipePoseBackend:
         segmentation_mode: str = "accurate",
         gpu_acceleration_enabled: bool = False,
         gpu_accelerator: Any = None,
+        use_lite_model: bool = False,
     ) -> None:
         self.model_variant = ModelManager.normalize_variant(model_variant or "full")
-        self.model_path = Path(model_path) if model_path else resolve_mediapipe_model_path(self.model_variant)
+        self.use_lite_model = bool(use_lite_model)
+        if model_path:
+            self.model_path = Path(model_path)
+        elif self.use_lite_model:
+            lite_path = ModelManager.resolve_optional_lite_crop_model()
+            if lite_path is not None and lite_path.is_file():
+                self.model_path = lite_path
+                self.model_variant = "lite"
+            else:
+                self.model_path = resolve_mediapipe_model_path(self.model_variant)
+        else:
+            self.model_path = resolve_mediapipe_model_path(self.model_variant)
         if not self.model_path.exists():
             raise FileNotFoundError(f"Modelo do MediaPipe não encontrado: {self.model_path}")
 

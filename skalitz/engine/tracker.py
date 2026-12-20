@@ -231,12 +231,16 @@ class SkalitzTracker:
         else:
             self.segmentation_mode = "accurate"
 
+        self.low_end_mode = bool(cfg.get("low_end_mode", False))
         raw_q = str(cfg.get("infer_quality_mode", "auto")).strip().lower()
         if raw_q not in ("low", "auto", "high"):
             raw_q = "auto"
         self.infer_quality_mode = raw_q
 
-        if raw_q == "low":
+        if self.low_end_mode:
+            self._adaptive_infer_enabled = False
+            self._fixed_infer_max_w = 256
+        elif raw_q == "low":
             self._adaptive_infer_enabled = False
             self._fixed_infer_max_w = 320
         elif raw_q == "high":
@@ -287,10 +291,12 @@ class SkalitzTracker:
 
     def _effective_segmentation_mode(self) -> str:
         """
-        Resolves the active segmentation mode. In 3P/4P with `auto_geometric_3p4p=True`
-        (default), automatically upgrades non-accurate modes to `'geometric'`
-        (`output_segmentation_masks=False`, < 0.15 ms/player) to keep CPU usage low.
+        Resolves the active segmentation mode. In Low-End PC / Eco Mode or 3P/4P with
+        `auto_geometric_3p4p=True`, uses `'geometric'` (`output_segmentation_masks=False`,
+        < 0.15 ms/player) to minimize CPU load while preserving a crisp HUD silhouette.
         """
+        if getattr(self, "low_end_mode", False):
+            return "geometric"
         seg_m = getattr(self, "segmentation_mode", "accurate")
         if (
             self.max_players >= 3
@@ -327,6 +333,7 @@ class SkalitzTracker:
             infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
             segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
             gpu_accelerator=get_gpu_accelerator(),
+            use_lite_model=bool(getattr(self, "low_end_mode", False)),
         )
         if self.model_path is None and hasattr(self.backend, "model_path"):
             self.model_path = self.backend.model_path
@@ -953,7 +960,9 @@ class SkalitzTracker:
         """
         h, w = frame_bgr.shape[:2]
         if self.max_players >= 2:
-            if getattr(self, "infer_quality_mode", "auto") == "low":
+            if getattr(self, "low_end_mode", False):
+                max_infer_w = min(320, int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P)))
+            elif getattr(self, "infer_quality_mode", "auto") == "low":
                 max_infer_w = min(480, int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P)))
             else:
                 max_infer_w = int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P))
