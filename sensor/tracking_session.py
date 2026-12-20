@@ -855,6 +855,10 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                             tracked_mask=pkt.tracked_mask,
                             phone_portrait_warning=(mode == "phone_cam" and fh > fw),
                             kinect_emu_status=emu_st,
+                            small_space_notice=(
+                                next((s.small_space.notice for s in tracker.slots[:max_players] if s.small_space.notice), "")
+                                if session_cfg.get("small_space_assist_enabled", False) else None
+                            ),
                         )
 
                         # Render modern gesture radial progress ring & success pulse

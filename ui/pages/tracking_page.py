@@ -156,7 +156,7 @@ class UITrackingPageMixin:
             f"Uses Lite AI (256p), lowers preview & video overhead, and prevents stutter on 2–4 thread CPUs{low_core_hint}",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=False,
+            show_divider=True,
             parent=main_card,
         )
         self.chk_low_end_mode = ToggleSwitch("", row_low_end)
@@ -165,6 +165,22 @@ class UITrackingPageMixin:
         row_low_end.control_layout.addWidget(self.chk_low_end_mode)
         self._tracking_theme_widgets.extend([row_low_end, self.chk_low_end_mode])
         card_layout.addWidget(row_low_end)
+
+        # Small Space Assist Row (completes limbs cut by the image border, lateral boost, full field of view)
+        row_small_space = SettingRow(
+            "Small Space Assist",
+            "For dancing close to the camera (1.1–1.6 m): keeps arms and legs steady when they leave the picture",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=main_card,
+        )
+        self.chk_small_space = ToggleSwitch("", row_small_space)
+        self.chk_small_space.setChecked(bool(self.cfg.get("small_space_assist_enabled", False)))
+        self.chk_small_space.toggled.connect(self._on_small_space_toggled)
+        row_small_space.control_layout.addWidget(self.chk_small_space)
+        self._tracking_theme_widgets.extend([row_small_space, self.chk_small_space])
+        card_layout.addWidget(row_small_space)
 
         # Advanced settings controls (hidden legacy drawer)
         self.btn_toggle_adv = QPushButton("Show Advanced Filter Settings ▼", main_card)

@@ -435,7 +435,7 @@ class SkeletonCalibrator:
 
         return False
 
-    def transform(self, joints, stereo_depths=None, monocular_baseline_z=None, dt=None):
+    def transform(self, joints, stereo_depths=None, monocular_baseline_z=None, dt=None, depth_gain=None):
         dt_sec = min(0.25, max(0.004, float(dt))) if dt else _REF_DT_30HZ
         self._room_dt = min(0.25, self._room_dt + dt_sec)
         out = []
@@ -452,7 +452,7 @@ class SkeletonCalibrator:
 
         hip_h = float(self.cfg.get('hip_height_m', 1.0))
         baseline_z = float(self.cfg.get('baseline_z_m', 2.0))
-        depth_gain = float(self.cfg.get('depth_gain', 0.78))
+        depth_gain = float(self.cfg.get('depth_gain', 0.78) if depth_gain is None else depth_gain)
         torso_z_joints = (1, 2, 4, 8, 12, 16)
 
         raw_torso_z = None
@@ -625,6 +625,7 @@ class CameraSpaceXTracker:
     and computes the lateral offset (dx in meters) to translate the 3D skeleton.
     """
     REF_DT = 1.0 / 30.0
+    BOOST_FULL_AT = 0.12   # image widths from the centre where the Small Space lateral boost is complete
 
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
@@ -678,6 +679,11 @@ class CameraSpaceXTracker:
 
             if self.cfg.get('coach_assist_enabled', False):
                 target = target * float(self.cfg.get('coach_assist_multiplier', 1.0))
+            elif self.cfg.get('small_space_assist_enabled', False):
+                # Small Space Assist: half a step is enough to change coach; small sways in the middle stay 1:1
+                boost = max(1.0, min(1.8, float(self.cfg.get('small_space_lateral_boost', 1.40))))
+                away = min(1.0, abs(centered) / self.BOOST_FULL_AT)
+                target = target * (1.0 + (boost - 1.0) * away * away * (3.0 - 2.0 * away))
             max_m = float(self.cfg.get('coach_assist_max_m', 1.20))
             target = max(-max_m, min(max_m, float(target)))
 

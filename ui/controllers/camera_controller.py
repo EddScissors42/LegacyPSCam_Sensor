@@ -340,7 +340,9 @@ class CameraController(QObject):
                         shutter_exposure_ev=shutter_exposure_ev,
                     )
                     with self._warmup_lock:
-                        if self._is_closing or self._is_tracking_active or my_gen != getattr(self, "_warmup_gen", 0):
+                        # A session that started meanwhile adopts this camera (take_prewarmed_camera waits for it):
+                        # releasing it now would stop the stream the session is about to use.
+                        if self._is_closing or my_gen != getattr(self, "_warmup_gen", 0):
                             cam.release()
                         else:
                             self._prewarmed_camera = cam
@@ -358,8 +360,11 @@ class CameraController(QObject):
             self._warmup_thread = t
         t.start()
 
-    def take_prewarmed_camera(self) -> Optional[LatestFrameCamera]:
-        """Atomically extracts the pre-warmed camera instance for handoff to tracking session."""
+    def take_prewarmed_camera(self, wait_s: float = 1.5) -> Optional[LatestFrameCamera]:
+        """
+        Atomically extracts the pre-warmed camera instance for handoff to tracking session. `wait_s` bounds the wait
+        for a warm-up still opening the device; never pass a long wait from the Qt main thread.
+        """
         with self._warmup_lock:
             closer = self._closer_thread
             th = self._warmup_thread
@@ -370,14 +375,16 @@ class CameraController(QObject):
                 pass
         if th is not None and th.is_alive():
             try:
-                th.join(timeout=1.5)
+                th.join(timeout=max(0.0, float(wait_s)))
             except Exception:
                 pass
 
         with self._warmup_lock:
             cam = self._prewarmed_camera
             self._prewarmed_camera = None
-            self._warmup_thread = None
+            # A warm-up still opening the device stays known, so a later call (the session thread) can wait for it
+            if self._warmup_thread is not None and not self._warmup_thread.is_alive():
+                self._warmup_thread = None
             return cam
 
     # =========================================================================

@@ -5,7 +5,7 @@ and Windows Shared Memory IPC (KinectBridge).
 Decoupled from Qt UI presentation.
 """
 import threading
-from typing import Optional, Callable
+from typing import Any, Callable, Optional
 
 from sensor.config_manager import ConfigManager
 from sensor.kinect_shared_memory import close_kinect_bridge
@@ -38,6 +38,7 @@ class SessionController:
         self,
         prewarmed_camera=None,
         on_finished: Optional[Callable[[bool, str], None]] = None,
+        prewarmed_provider: Optional[Callable[[], Any]] = None,
     ) -> bool:
         """
         Starts tracking session asynchronously on a background thread.
@@ -53,10 +54,13 @@ class SessionController:
             success = False
             err_msg = ""
             try:
+                camera = prewarmed_camera
+                if camera is None and prewarmed_provider is not None:
+                    camera = prewarmed_provider()
                 success = tracking_session.run_tracking_session(
                     self.cfg,
                     stop_event=self._tracking_stop_event,
-                    prewarmed_camera=prewarmed_camera,
+                    prewarmed_camera=camera,
                 )
             except Exception as e:
                 err_msg = str(e)

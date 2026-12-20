@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/)
-├── tests/                      # 28 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, phone_webapp_and_legacylab, priority1/2/3, p0/p1_audit_fixes, ...)
+├── tests/                      # 30 suítes modulares unittest (tracking_math, controllers_and_cli, audit_fixes, skalitz_isolation, phone_controller, phone_webapp_and_legacylab, priority1/2/3, p0/p1_audit_fixes, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
 │   ├── legacy_pscam_sensor.spec
@@ -36,6 +36,7 @@ LegacyPSCam_Sensor/
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
 │   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # Filtros cinemáticos (HandAnchorFilter, AdaptiveSmoother)
+│   │   ├── small_space.py        # Small Space Assist: completa braços, quadril e pernas cortados pela borda da imagem
 │   │   ├── skeleton_estimator.py # Estimador único padrão (UnifiedSkeletonEstimator): incerteza, ossos, limites e previsão
 │   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator + fusão Stereo Z responsiva), CameraSpaceX/YTracker e SlotSnap
 │   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow c/ Motion-Blur Hand Assist + 2-Bone Arm IK)
@@ -230,6 +231,7 @@ flowchart TD
 - **Garantia de Monotonicidade:** Força que `timestamp_ms` seja estritamente incremental a cada frame (`timestamp_ms = max(now_ms, last_ms + 1)`), prevenindo quebras em 60 FPS estáveis.
 - **Sintetizador Independente de Membros Inferiores (Por Perna & Segmento):** Quando o jogador está diante de uma mesa ou executa chutes/giros com oclusão temporária de um único tornozelo, cada perna é avaliada de forma independente (mantendo a perna visível e joelhos visíveis intactos e sintetizando apenas o segmento oculto com confiança `0.35` / `INFERRED`, e quadris com confiança >= 0.48 / `TRACKED`).
 - **`HandAnchorFilter` + Centro de Palma (`INDEX + PINKY`):** Sintetiza `HandLeft`/`HandRight` no ponto médio ponderado por confiança entre `INDEX` e `PINKY` (alinhado ao centro da palma do Kinect v1) e aplica proteção anatômica contra distensão (>16 cm), colapso (<4 cm) ou dobramento invertido do punho, extrapolando ao longo do vetor `cotovelo -> pulso` quando a confiança dos dedos cai.
+- **`SmallSpaceAssist` (`skalitz/kinematics/small_space.py`, opcional; `small_space_assist_enabled`):** Primeiro passo de `PlayerSlotState.process_detection`. Recebe os landmarks brutos e devolve uma cópia com os membros cortados pela borda completados nos dois espaços (mundo e imagem), de modo que calibração, estimador, silhueta e preview usam o mesmo corpo. Landmarks visíveis nunca são alterados, e os membros completados têm confiança de 0,40 a 0,50, abaixo do exigido para calibrar. `last_norm_landmarks` (associação, ROI) continua com os landmarks originais.
 - **`UnifiedSkeletonEstimator` (`skalitz/kinematics/skeleton_estimator.py`, padrão; `unified_estimator_enabled`):** Um único ajuste probabilístico substitui a sequência `SessionBodyCache.constrain` → `ArmTwoBoneIKSolver` → `AdaptiveSmoother.apply`, que continua disponível com a chave em `false`:
   - **Três modelos de movimento por articulação** (parado, dançando, brusco) em filtros de Kalman de posição e velocidade; o peso de cada um vem de quão bem explica as medições.
   - **Incerteza por coordenada:** confiança do landmark, profundidade monocular ou estéreo, e o ruído real da câmera, aprendido pela terceira diferença das posições (mediana do corpo, para que dançar não conte como ruído). Uma medição absurda de 1 frame perde peso; se a seguinte a confirma, o movimento é aceito.

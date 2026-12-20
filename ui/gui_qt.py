@@ -1019,6 +1019,11 @@ class LegacySensorQtGUI(
         self.cfg["low_end_mode"] = bool(enabled)
         self._save_settings()
 
+    def _on_small_space_toggled(self, enabled: bool) -> None:
+        """Persists Small Space Assist (dancing 1.1-1.6 m from the camera)."""
+        self.cfg["small_space_assist_enabled"] = bool(enabled)
+        self._save_settings()
+
     def _refresh_gpu_status_async(self, run_benchmark: bool = False, log_result: bool = False) -> None:
         """Probes/configures GPUAccelerator in a daemon thread so Qt 6 UI never blocks."""
         import threading

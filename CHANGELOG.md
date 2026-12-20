@@ -41,6 +41,8 @@ Figures below come from synthetic motion with a known true position (unseen nois
 - **Re-acquisition blend and 2P overlap flag** now take effect (`pose_filters.py`, `player_reid.py`).
 
 ### Capture & Latency
+- **Webcam stuck at 1-2 FPS after pressing Start (`ui/controllers/`):** if the camera warm-up was still opening the webcam (Media Foundation takes about 3 s), the session opened it a second time and the warm-up then closed its own handle, stopping the stream. The session now waits for the warm-up and adopts that camera, so the webcam is opened once.
+- **Inference width flapping (`skalitz/engine/tracker.py`):** with a game sharing the CPU, the 1P inference width bounced between 640 and 384 px every few seconds. A step down that follows a restore too soon now delays the next try (3 s, doubling up to 60 s); a normal recovery is as fast as before. Simulated with the per-frame times of a real session with Legacy Lab open: `491 → 18` width changes in 4 minutes.
 - **Wake on inference completion (`skalitz/engine/async_pipeline.py`, `sensor/camera_capture.py`):** the 60 FPS relay publishes as soon as a pose is ready instead of on the next camera frame (synthetic benchmark: `-1.4 ms` at 8 ms inference, `-3.6 ms` at 12 ms, unchanged at 20 ms).
 - **OV580 hardware clock:** the tick rate is refined continuously instead of being fixed by the first samples.
 - **Camera stall:** after `0.75 s` without frames the game is told that the player is not tracked, instead of keeping a frozen body.

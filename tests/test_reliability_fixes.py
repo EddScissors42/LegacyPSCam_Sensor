@@ -512,3 +512,92 @@ class TestUiReliability(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
+    """Webcam opened only once at session start, and no inference-width flapping when a game shares the CPU."""
+
+    def test_session_adopts_a_warmup_still_opening_the_webcam(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from sensor.config_manager import ConfigManager
+        from ui.controllers import CameraController, SessionController
+        import ui.controllers.camera_controller as cc
+
+        _ = QApplication.instance() or QApplication([])
+        opened = []
+
+        class _SlowCamera:
+            """Media Foundation takes about 3 s to open a webcam; scaled down here."""
+            def __init__(self, **kw):
+                time.sleep(0.6)
+                self.running, self.released = True, False
+                opened.append(self)
+
+            def is_compatible(self, **kw):
+                return True
+
+            def release(self):
+                self.released, self.running = True, False
+
+        with tempfile.TemporaryDirectory(prefix="legacy_handoff_") as td, \
+                mock.patch.object(cc, "LatestFrameCamera", _SlowCamera):
+            cfg_mgr = ConfigManager(config_path=Path(td) / "config.json")
+            cfg_mgr.set("camera_mode", "webcam")
+            cfg_mgr.set("webcam_index", 0)
+            cam_ctrl = CameraController(cfg_mgr)
+            cam_ctrl.camera_list = [SimpleNamespace(index=0, is_pscam=False, name="Webcam")]
+            cam_ctrl.start_warmup_async()
+            time.sleep(0.1)
+            self.assertIsNone(cam_ctrl.take_prewarmed_camera(wait_s=0.0))   # still opening
+            cam_ctrl.set_tracking_active(True)                               # the player pressed Start
+
+            seen = {}
+            sess = SessionController(cfg_mgr)
+            with mock.patch(
+                "ui.controllers.session_controller.tracking_session.run_tracking_session",
+                side_effect=lambda cfg, stop_event=None, prewarmed_camera=None: seen.setdefault("cam", prewarmed_camera),
+            ):
+                done = threading.Event()
+                sess.start_tracking(
+                    prewarmed_provider=lambda: cam_ctrl.take_prewarmed_camera(wait_s=5.0),
+                    on_finished=lambda ok, err: done.set(),
+                )
+                self.assertTrue(done.wait(5.0))
+            self.assertEqual(len(opened), 1)
+            self.assertIs(seen["cam"], opened[0])
+            self.assertFalse(opened[0].released)
+            cam_ctrl.set_closing(True)
+
+    def test_inference_width_settles_when_a_game_shares_the_cpu(self):
+        import random
+        import skalitz.engine.tracker as trk
+
+        with mock.patch.object(trk.PoseTracker, "_init_detector", lambda self: None):
+            tracker = trk.PoseTracker(cfg={"camera_mode": "pscam", "max_players": 1})
+        tracker._target_fps, tracker._source_width = 60, 1280
+        cost = {640: 36.0, 480: 32.0, 384: 21.0}   # ms per frame, as logged with Legacy Lab open
+        clock, rng, changes, prev = [0.0], random.Random(1), 0, None
+        with mock.patch.object(trk.time, "perf_counter", lambda: clock[0]):
+            for i in range(240 * 60):
+                clock[0] = i / 60
+                width = trk.PoseTracker._ADAPTIVE_WIDTH_TIERS[tracker._adaptive_tier_idx]
+                new = tracker._update_adaptive_infer_width(cost[width] * rng.uniform(0.8, 1.25))
+                changes += prev is not None and new != prev
+                prev = new
+        self.assertLess(changes, 30)   # previously about 490 changes in these 4 minutes
+        self.assertEqual(prev, 384)
+
+    def test_inference_width_still_recovers_when_the_load_goes_away(self):
+        import skalitz.engine.tracker as trk
+
+        with mock.patch.object(trk.PoseTracker, "_init_detector", lambda self: None):
+            tracker = trk.PoseTracker(cfg={"camera_mode": "pscam", "max_players": 1})
+        tracker._target_fps, tracker._source_width = 60, 1280
+        clock = [0.0]
+        with mock.patch.object(trk.time, "perf_counter", lambda: clock[0]):
+            for i in range(120 * 60):
+                clock[0] = i / 60
+                busy = 10 <= clock[0] < 30
+                tracker._update_adaptive_infer_width(40.0 if busy else 12.0)
+        self.assertEqual(tracker._adaptive_tier_idx, 0)

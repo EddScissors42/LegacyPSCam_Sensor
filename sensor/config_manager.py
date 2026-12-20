@@ -83,6 +83,8 @@ DEFAULT_CONFIG = {
     "dark_mode": False,
     "gpu_acceleration_enabled": False,
     "low_end_mode": False,
+    "small_space_assist_enabled": False,
+    "small_space_lateral_boost": 1.40,
     "webapp_controller_enabled": True,
 }
 

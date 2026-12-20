@@ -124,6 +124,9 @@ class SkalitzTracker:
     INFER_MAX_W_2P = 640
     # Adaptive 1P inference width ladder to sustain >= 30 FPS (above Kinect v1's 33ms pacer)
     _ADAPTIVE_WIDTH_TIERS = (640, 480, 384, 320)
+    ADAPTIVE_UP_HOLD_MIN_S = 3.0     # after a flap, wait this long before trying the larger width again ...
+    ADAPTIVE_UP_HOLD_MAX_S = 60.0    # ... doubled each time it does not fit, up to this
+    ADAPTIVE_FLAP_WINDOW_S = 15.0    # a step down this soon after a restore counts as "did not fit"
     _MORPH_KERNEL_SMALL = MORPH_KERNEL_SMALL
     _MORPH_KERNEL_LARGE = MORPH_KERNEL_LARGE
 
@@ -288,6 +291,15 @@ class SkalitzTracker:
     @last_norm_landmarks.setter
     def last_norm_landmarks(self, val):
         self.slots[0].last_norm_landmarks = val
+
+    def _silhouette_mode(self) -> str:
+        """
+        Mode used to draw the silhouette. Small Space Assist draws it from the skeleton, so a bed or wall next to
+        the dancer never leaks in; the neural mask still runs because it rejects furniture on acquisition.
+        """
+        if bool(self.cfg.get("small_space_assist_enabled", False)):
+            return "geometric"
+        return self._effective_segmentation_mode()
 
     def _effective_segmentation_mode(self) -> str:
         """
@@ -490,6 +502,7 @@ class SkalitzTracker:
             cam_mode = str((getattr(self, "cfg", None) or {}).get("camera_mode", "")).strip().lower()
             if cam_mode == "pscam":
                 max_tier = min(max_tier, 2)
+        now = time.perf_counter()
         step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
         step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
         step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]
@@ -497,6 +510,14 @@ class SkalitzTracker:
             self._slow_streak += 1
             self._fast_streak = 0
             if self._slow_streak >= 15:
+                # Stepping down soon after a restore means the higher width does not fit (e.g. a game is sharing
+                # the CPU): wait twice as long before the next try instead of flapping every few seconds.
+                last_up = getattr(self, "_adaptive_last_up_ts", None)
+                hold = getattr(self, "_adaptive_up_hold_s", 0.0)
+                if last_up is not None and now - last_up < self.ADAPTIVE_FLAP_WINDOW_S:
+                    hold = min(self.ADAPTIVE_UP_HOLD_MAX_S, max(self.ADAPTIVE_UP_HOLD_MIN_S, hold * 2.0))
+                self._adaptive_up_hold_s = hold
+                self._adaptive_last_down_ts = now
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx += 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
@@ -508,10 +529,16 @@ class SkalitzTracker:
                     f"Adaptive 1P inference width stepped down: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
                     interval_s=10.0,
                 )
-        elif self._adaptive_tier_idx > 0 and self._infer_ms_ema < step_up_ms:
+        elif (
+            self._adaptive_tier_idx > 0
+            and self._infer_ms_ema < step_up_ms
+            and now - getattr(self, "_adaptive_last_down_ts", -1e9)
+            >= getattr(self, "_adaptive_up_hold_s", 0.0)
+        ):
             self._fast_streak += 1
             self._slow_streak = 0
             if self._fast_streak >= step_up_req:
+                self._adaptive_last_up_ts = now
                 prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
                 self._adaptive_tier_idx -= 1
                 new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
@@ -726,7 +753,7 @@ class SkalitzTracker:
             stage_enabled = bool(self.cfg.get("stage_zone_roi_enabled"))
         else:
             stage_enabled = bool(self.cfg.get("dynamic_body_roi_enabled", False))
-        if self.max_players != 1 or not stage_enabled:
+        if self.max_players != 1 or not stage_enabled or bool(self.cfg.get("small_space_assist_enabled", False)):
             self._roi_box = None
             self._roi_oversize_streak = 0
             return None
@@ -1202,7 +1229,7 @@ class SkalitzTracker:
     ) -> List[Optional[PlayerFrame]]:
         """Associates detections to persistent 2..4P slots with Long-Term Identity Memory."""
         players_out: List[Optional[PlayerFrame]] = [None] * self.max_players
-        eff_seg_mode = self._effective_segmentation_mode()
+        eff_seg_mode = self._silhouette_mode()
         shared_luma_cache: dict[str, Optional[np.ndarray]] = {"snap": None, "gray": None}
 
         # Fast path for Checkerboard 2+2 ticks: each inferred crop maps directly to its own slot,
@@ -1736,7 +1763,7 @@ class SkalitzTracker:
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 rectified_stereo=rectified_stereo,
                 defer_mask=defer_mask,
-                segmentation_mode=self._effective_segmentation_mode(),
+                segmentation_mode=self._silhouette_mode(),
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:

@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (19/19 PASSED)
-├── tests/                      # 29 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, phone_webapp_and_legacylab, ps4_camera_enhancements, relay_and_cpu_scheduler, smooth_dll_and_zero_copy, mediapipe_turbo, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts, p0_audit_fixes, p1_audit_fixes, capture_resilience, reliability_fixes, skeleton_estimator, ...)
+├── tests/                      # 30 modular unittest suites (tracking_math, controllers_and_cli, audit_fixes, session_and_ps4_backend, tracking_phase5, gpu_accelerator, async_pipeline_and_webcam, auto_updater, level1_optimizations, phone_controller, phone_webapp_and_legacylab, ps4_camera_enhancements, relay_and_cpu_scheduler, smooth_dll_and_zero_copy, mediapipe_turbo, skalitz_isolation, priority1_fixes, priority2_fixes, priority3_contracts, p0_audit_fixes, p1_audit_fixes, capture_resilience, reliability_fixes, skeleton_estimator, small_space, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -98,6 +98,7 @@ LegacyPSCam_Sensor/
 │   │   ├── landmarks.py        # Canonical MediaPipe 33-landmark indices, KINECT_CONNECTIONS & avg/lerp helpers
 │   │   ├── arm_guards.py       # Torso frame, 360° spin continuity, entanglement, rear-occlusion & spike guards mixin
 │   │   ├── pose_filters.py     # HandAnchorFilter & dt-compensated AdaptiveSmoother
+│   │   ├── small_space.py        # SmallSpaceAssist (optional mode): completes limbs cut by the image border
 │   │   ├── skeleton_estimator.py # UnifiedSkeletonEstimator (default): per-measurement uncertainty, fixed bones, joint limits, latency prediction
 │   │   ├── calibration.py      # Metric 3-tier SkeletonCalibrator, uncertainty-weighted stereo fusion, CameraSpaceX/YTracker & SlotSnap
 │   │   ├── arm_surgery.py      # Post-detection arm surgery (PyrLK wrist optical flow + 2-Bone Arm IK)

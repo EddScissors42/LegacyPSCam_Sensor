@@ -52,6 +52,7 @@ from skalitz.vision.person_lock import PersonLockController
 from skalitz.kinematics.body_cache import SessionBodyCache
 from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
 from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
+from skalitz.kinematics.small_space import SmallSpaceAssist
 from skalitz.vision.stereo_matcher import STEREO_MODE_DISABLED
 from skalitz.vision.player_reid import (
     AppearanceSignature,
@@ -203,6 +204,7 @@ class PlayerSlotState:
         # Seconds since the filters last saw a real detection / since the coasting state last advanced
         self._dt_since_detection: float = 0.0
         self._dt_since_advance: float = 0.0
+        self.small_space = SmallSpaceAssist()
 
     def elapsed_dt(self, dt: Optional[float]) -> Optional[float]:
         """Time since this slot's last real detection, given the current tick's `dt`."""
@@ -233,6 +235,7 @@ class PlayerSlotState:
 
     def reset(self, reset_identity: bool = True) -> None:
         self.calibrator.reset()
+        self.small_space.reset()
         self.body_cache.reset()
         self.wrist_flow.reset()
         self.arm_ik.reset()
@@ -256,6 +259,7 @@ class PlayerSlotState:
 
     def reset_transient(self) -> None:
         """Resets kinematic filters after dropout expiration while preserving long-term identity memory."""
+        self.small_space.reset()
         self.wrist_flow.reset()
         self.arm_ik.reset()
         self.smoother.reset(preserve_reacquire=True)
@@ -449,6 +453,16 @@ class PlayerSlotState:
         dt_infer = self.elapsed_dt(dt_infer)
         self._dt_since_detection = 0.0
         self._dt_since_advance = 0.0
+
+        # 0. Small Space Assist: complete the limbs that the image border cuts off
+        small_space = bool(self.cfg.get("small_space_assist_enabled", False))
+        if small_space:
+            world_lm, norm_lm = self.small_space.complete(
+                world_lm, norm_lm, aspect=(float(w) / float(h)) if h > 0 else 4.0 / 3.0, dt=dt_infer,
+                body_cache=self.body_cache,
+                scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0,
+                drop_m=-self.camera_y_tracker.offset,
+            )
 
         def get_joint(idx: int) -> Tuple[float, float, float, float]:
             wl = world_lm[idx]
@@ -651,9 +665,10 @@ class PlayerSlotState:
             and raw_ank_r[3] >= 0.50
             and float(norm_lm[LEFT_ANKLE].y) <= 0.96
             and float(norm_lm[RIGHT_ANKLE].y) <= 0.96
+            and (not small_space or self.small_space.legs_trusted)
         )
         if not self.calibrator.is_calibrated or (self.calibrator.calibration_tier != "full_body" and ankles_in_frame):
-            self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=hips_visible)
+            self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=hips_visible and (not small_space or self.small_space.hips_seen))
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
         else:
@@ -818,8 +833,11 @@ class PlayerSlotState:
             focal, base_m = getattr(stereo_cal, "fx", None), getattr(stereo_engine, "baseline_m", None)
             if isinstance(focal, (int, float)) and isinstance(base_m, (int, float)) and focal * base_m > 1.0:
                 self.calibrator.stereo_fb = float(focal * base_m)
+        depth_gain = float(self.cfg.get("depth_gain", 0.78))
+        if small_space and mono_room_z is not None:
+            depth_gain = self.small_space.depth_gain(depth_gain)
         kinect_space = self.calibrator.transform(
-            anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z, dt=dt_infer
+            anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z, dt=dt_infer, depth_gain=depth_gain
         )
 
         # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
@@ -1042,13 +1060,12 @@ class PlayerSlotState:
 
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0
         cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
-        cal_dg = float(self.cfg.get("depth_gain", 0.78))
         body25 = build_durango_body25(
             snapped,
             world_lm=world_lm,
             norm_lm=norm_lm,
             scale=cal_scale,
-            depth_gain=cal_dg,
+            depth_gain=depth_gain,
         )
         pixel_hand_details = {
             "left": {

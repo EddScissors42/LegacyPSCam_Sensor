@@ -46,6 +46,8 @@ class SensorAppController(QObject):
         self._staged_lock = threading.Lock()
         self._staged_prewarmed_cam = None
 
+    CAMERA_HANDOFF_WAIT_S = 8.0
+
     @Slot(list)
     def _on_sub_cameras_refreshed(self, cams):
         self.cameras_refreshed.emit(cams)
@@ -226,8 +228,6 @@ class SensorAppController(QObject):
         with self._staged_lock:
             prewarmed = self._staged_prewarmed_cam
             self._staged_prewarmed_cam = None
-        if prewarmed is None:
-            prewarmed = self.camera.take_prewarmed_camera()
 
         def _handle_finished(success: bool, err_msg: str):
             self.camera.set_tracking_active(False)
@@ -241,9 +241,14 @@ class SensorAppController(QObject):
                 except Exception:
                     pass
 
+        # A webcam opened twice stalls: if the warm-up is still opening the device (Media Foundation takes ~3 s),
+        # the session thread waits for it and adopts that camera instead of opening a second one.
         started = self.session.start_tracking(
             prewarmed_camera=prewarmed,
             on_finished=_handle_finished,
+            prewarmed_provider=None if prewarmed is not None else (
+                lambda: self.camera.take_prewarmed_camera(wait_s=self.CAMERA_HANDOFF_WAIT_S)
+            ),
         )
         if not started:
             self.camera.set_tracking_active(False)

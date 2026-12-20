@@ -1535,7 +1535,9 @@ class StaticBackgroundRejector:
         Filters sorted `(score, (w_lm, n_lm, seg_obj))` candidates through exclusion zones and
         secondary static-ghost rejection. Returns `(kept_candidates, suppressed_count)`.
         """
-        if not candidates or not bool(self.cfg.get("static_ghost_filter_enabled", True)):
+        if not candidates or not (
+            bool(self.cfg.get("static_ghost_filter_enabled", True)) or bool(self.cfg.get("small_space_assist_enabled", False))
+        ):
             self.last_suppressed_count = 0
             return candidates, 0
 

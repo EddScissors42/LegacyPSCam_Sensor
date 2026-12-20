@@ -63,6 +63,8 @@
     "dark_mode": false,
     "gpu_acceleration_enabled": false,
     "low_end_mode": false,
+    "small_space_assist_enabled": false,
+    "small_space_lateral_boost": 1.4,
     "webapp_controller_enabled": true,
     "adaptive_phase_lead_enabled": true,
     "unified_estimator_enabled": true,

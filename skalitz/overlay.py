@@ -1291,6 +1291,17 @@ class TrackingOverlay:
         cv2.line(frame, (tip_x, tip_y), (tip_x - 4, tip_y - 2), arrow_col, 2, cv2.LINE_AA)
         cv2.line(frame, (tip_x, tip_y), (tip_x + 1, tip_y - 5), arrow_col, 2, cv2.LINE_AA)
 
+    @staticmethod
+    def _draw_small_space_pill(frame: np.ndarray, y: int, notice: str) -> None:
+        """Framing guide of Small Space Assist: shown only while the dancer touches the image border."""
+        if notice == "edge":
+            sub, border = "Too close to the edge: move to the middle", COLOR_STATUS_WAIT
+        else:
+            sub, border = "Arm out of view: completing your reach", COLOR_GLASS_BORDER
+        draw_rounded_glass_pill(frame, 16, y, 260, 40, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.74, border_color=border)
+        cv2.putText(frame, "Small Space Assist active", (28, y + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.38, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, sub, (28, y + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+
     def _draw_phone_orientation_pill(self, frame: np.ndarray, bot_y: int, now: float) -> None:
         """
         Renders a floating notification pill above the controls bar prompting the user
@@ -1359,9 +1370,11 @@ class TrackingOverlay:
         tracked_mask: Optional[int] = None,
         phone_portrait_warning: bool = False,
         kinect_emu_status: Optional[Dict[str, Any]] = None,
+        small_space_notice: Optional[str] = None,
     ) -> np.ndarray:
         """
         Renders the modern PlayStation-inspired floating glass pill HUD.
+        `small_space_notice`: None = mode off, "" = on, "reach" / "edge" = framing guide to show.
         """
         now = time.time()
         fh, fw = frame.shape[:2]
@@ -1466,7 +1479,7 @@ class TrackingOverlay:
             if is_tracked:
                 tier_desc = "Full Body Calibrated" if calibration_tier == "full_body" else "Flexible Half Body / Desk"
                 status_text = "DANCER ACTIVE"
-                status_sub = tier_desc
+                status_sub = tier_desc if small_space_notice is None else "Small Space Assist"
                 badge_color = COLOR_STATUS_OK
             else:
                 status_text = "SEARCHING DANCER..."
@@ -1487,6 +1500,9 @@ class TrackingOverlay:
 
         cv2.putText(frame, status_text, (status_x + 34, status_y + 20), cv2.FONT_HERSHEY_DUPLEX, 0.42, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
         cv2.putText(frame, status_sub, (status_x + 34, status_y + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+
+        if small_space_notice and tracked_mask:
+            self._draw_small_space_pill(frame, 14 if self.hud_mode == 1 else 66, small_space_notice)
 
         # In Minimalist Mode (hud_mode == 1), only the status badge (and phone rotate alert if portrait) is shown
         if self.hud_mode == 1:
