@@ -793,7 +793,7 @@ def test_project_structure():
     assert (BASE_DIR / "assets" / "icons" / "guide_ds4_grip.png").exists(), "Asset guide_ds4_grip.png must exist in assets/icons/"
     assert (BASE_DIR / "assets" / "webapp" / "mobile_webapp.html").exists(), "Asset mobile_webapp.html must exist in assets/webapp/"
     assert (BASE_DIR / "assets" / "webapp" / "expired_session.html").exists(), "Asset expired_session.html must exist in assets/webapp/"
-    assert not (BASE_DIR / "models" / "pose_landmarker_lite.task").exists(), "models/pose_landmarker_lite.task must be removed (Full AI only)"
+    assert (BASE_DIR / "models" / "pose_landmarker_lite.task").exists(), "models/pose_landmarker_lite.task must be bundled for 3P/4P crop workers"
     assert (BASE_DIR / "models" / "pose_landmarker_full.task").exists(), "models/pose_landmarker_full.task must exist"
     assert not (BASE_DIR / "models" / "pose_landmarker_heavy.task").exists(), "models/pose_landmarker_heavy.task must be removed"
 

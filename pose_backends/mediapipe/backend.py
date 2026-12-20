@@ -56,7 +56,7 @@ class MediaPipePoseBackend:
         if not self.model_path.exists():
             raise FileNotFoundError(f"Modelo do MediaPipe não encontrado: {self.model_path}")
 
-        self.max_players = max(1, min(2, int(max_players)))
+        self.max_players = max(1, min(4, int(max_players)))
         self.detection_confidence = float(detection_confidence)
         self.use_segmentation = bool(use_segmentation)
         self.infer_quality_mode = str(infer_quality_mode)
@@ -67,9 +67,10 @@ class MediaPipePoseBackend:
         self._main_last_ts: int = 0
         self._slot_detectors: List[Any] = []
         self._slot_pool: Optional[ThreadPoolExecutor] = None
-        self._slot_last_ts: List[int] = [0, 0]
-        self._slot_crop_bufs: List[Optional[np.ndarray]] = [None, None]
-        self._slot_resize_bufs: List[Optional[np.ndarray]] = [None, None]
+        self._slot_last_ts: List[int] = [0] * self.max_players
+        self._slot_crop_bufs: List[Optional[np.ndarray]] = [None] * self.max_players
+        self._slot_resize_bufs: List[Optional[np.ndarray]] = [None] * self.max_players
+        self._slot_model_variant: str = "full"
         self.supports_bgr_crops: bool = True
         self._relay_detectors: List[Any] = []
         self._relay_pools: List[ThreadPoolExecutor] = []
@@ -90,13 +91,15 @@ class MediaPipePoseBackend:
         track_c: float,
         use_neural_seg: bool,
         allow_gpu_probe: bool = True,
+        model_path_override: Optional[Path] = None,
     ) -> Tuple[Any, str]:
+        eff_model_path = Path(model_path_override) if model_path_override is not None else self.model_path
         delegate_label = "CPU"
         detector = None
         if allow_gpu_probe and self.gpu_acceleration_enabled and hasattr(python.BaseOptions, "Delegate"):
             try:
                 gpu_base = python.BaseOptions(
-                    model_asset_path=str(self.model_path),
+                    model_asset_path=str(eff_model_path),
                     delegate=python.BaseOptions.Delegate.GPU,
                 )
                 gpu_opts = vision.PoseLandmarkerOptions(
@@ -125,7 +128,7 @@ class MediaPipePoseBackend:
                 detector = None
 
         if detector is None:
-            base_options = python.BaseOptions(model_asset_path=str(self.model_path))
+            base_options = python.BaseOptions(model_asset_path=str(eff_model_path))
             options = vision.PoseLandmarkerOptions(
                 base_options=base_options,
                 running_mode=vision.RunningMode.VIDEO,
@@ -143,9 +146,9 @@ class MediaPipePoseBackend:
             det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
             pres_c = max(0.25, min(0.45, det_c * 0.72))
             track_c = max(0.20, min(0.38, det_c * 0.58))
-            # Use exact num_poses=2 (not 3!) so MediaPipe disables pose_detector.tflite
-            # as soon as both dancers are locked, saving ~28 ms/frame in 2P mode.
-            detector_num_poses = 2
+            # Use exact num_poses=max_players so MediaPipe disables pose_detector.tflite
+            # as soon as all active dancers are locked.
+            detector_num_poses = self.max_players
         else:
             det_c = max(0.50, min(0.72, float(self.detection_confidence)))
             pres_c = max(0.50, min(0.68, det_c))
@@ -173,17 +176,31 @@ class MediaPipePoseBackend:
         )
 
     def _ensure_slot_detectors(self) -> bool:
-        """Lazily initializes 2 independent num_poses=1 detectors for Parallel 2P crop inference."""
-        if len(self._slot_detectors) == 2 and self._slot_pool is not None:
+        """
+        Lazily initializes `max_players` independent num_poses=1 detectors (one per slot so each
+        dancer keeps isolated RunningMode.VIDEO tracking state) backed by a 2-worker ThreadPoolExecutor
+        (caps concurrent XNNPACK pools at 2 to prevent L2/L3 cache thrashing in 3P/4P).
+        In 3P/4P, automatically uses the bundled `pose_landmarker_lite.task` when available.
+        """
+        n_slots = self.max_players
+        if len(self._slot_detectors) == n_slots and self._slot_pool is not None:
             return True
-        if self.max_players < 2:
+        if n_slots < 2:
             return False
+        if self._slot_detectors:
+            self._close_slot_detectors()
         try:
             det_c = max(0.42, min(0.65, float(self.detection_confidence)))
             pres_c = max(0.38, min(0.58, det_c * 0.85))
             track_c = max(0.35, min(0.55, det_c * 0.78))
+            crop_model_path = (
+                ModelManager.resolve_optional_lite_crop_model()
+                if n_slots >= 3
+                else None
+            )
+            self._slot_model_variant = "lite" if crop_model_path is not None else "full"
             dets = []
-            for _ in range(2):
+            for _ in range(n_slots):
                 d, _ = self._create_single_landmarker(
                     num_poses=1,
                     det_c=det_c,
@@ -191,20 +208,24 @@ class MediaPipePoseBackend:
                     track_c=track_c,
                     use_neural_seg=bool(self.use_segmentation),
                     allow_gpu_probe=False,
+                    model_path_override=crop_model_path,
                 )
                 dets.append(d)
             self._slot_detectors = dets
-            self._slot_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="MP2PSlot")
-            self._slot_last_ts = [0, 0]
+            self._slot_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="MPMultiSlot")
+            self._slot_last_ts = [0] * n_slots
+            self._slot_crop_bufs = [None] * n_slots
+            self._slot_resize_bufs = [None] * n_slots
             log_event(
                 "INFO",
-                "TRACKING_2P",
-                "Parallel 2P MediaPipe workers initialized (2x num_poses=1 concurrent slots).",
+                "TRACKING_MULTI",
+                f"Parallel {n_slots}P MediaPipe crop workers initialized "
+                f"({n_slots}x num_poses=1 on 2-worker pool, model={self._slot_model_variant}).",
             )
             return True
         except Exception as exc:
             self._close_slot_detectors()
-            log_event("WARN", "TRACKING_2P", f"Parallel 2P worker init failed; using full-frame 2P: {exc}")
+            log_event("WARN", "TRACKING_MULTI", f"Parallel {n_slots}P worker init failed; using full-frame: {exc}")
             return False
 
     def _close_slot_detectors(self) -> None:
@@ -376,27 +397,37 @@ class MediaPipePoseBackend:
         *,
         max_crop_w: int = 256,
         src_is_bgr: bool = False,
+        slot_indices: Optional[List[int]] = None,
     ) -> List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]]:
         """
-        Executes 2 independent `num_poses=1` MediaPipe PoseLandmarkers concurrently on
-        per-player normalized ROI crops `(rx0, ry0, rx1, ry1)`. Each detector runs in
-        pure tracking mode without `pose_detector.tflite` on its own CPU core.
-        Defaults `max_crop_w=256` (exact BlazePose input size) and reuses pre-allocated
-        per-slot contiguous buffers (zero per-frame allocations). When `src_is_bgr=True`,
-        slices directly from native HD BGR and converts BGR->RGB inside each slot buffer.
-        Returns `[(detection_or_None, snapped_norm_box), ...]` in slot order.
+        Executes independent `num_poses=1` MediaPipe PoseLandmarkers concurrently (capped at
+        2 active threads) on per-player normalized ROI crops `(rx0, ry0, rx1, ry1)`.
+        When `slot_indices` is supplied (e.g. `[0, 1]` or `[2, 3]` for 4P Checkerboard 2+2),
+        each crop runs on its own persistent slot detector & buffer so temporal VIDEO state
+        is never corrupted across players.
+        Returns `[(detection_or_None, snapped_norm_box), ...]` aligned with `crop_boxes`.
         """
-        if len(crop_boxes) != 2 or image_rgb is None or image_rgb.ndim != 3:
+        n_crops = len(crop_boxes)
+        if n_crops == 0 or n_crops > self.max_players or image_rgb is None or image_rgb.ndim != 3:
             return []
         if not self._ensure_slot_detectors() or self._slot_pool is None:
             return []
+
+        if slot_indices is None:
+            eff_indices = list(range(n_crops))
+        else:
+            if len(slot_indices) != n_crops:
+                return []
+            eff_indices = [int(i) for i in slot_indices]
+            if any(i < 0 or i >= len(self._slot_detectors) for i in eff_indices):
+                return []
 
         ih, iw = image_rgb.shape[:2]
         if iw < 32 or ih < 32:
             return []
 
         jobs = []
-        for slot_idx, box in enumerate(crop_boxes):
+        for slot_idx, box in zip(eff_indices, crop_boxes, strict=False):
             rx0, ry0, rx1, ry1 = box
             px0 = max(0, min(iw - 8, int(round(rx0 * iw))))
             py0 = max(0, min(ih - 8, int(round(ry0 * ih))))
@@ -466,7 +497,10 @@ class MediaPipePoseBackend:
         gpu_acceleration_enabled: bool = False,
     ) -> None:
         self.close()
-        self.max_players = max(1, min(2, int(max_players)))
+        self.max_players = max(1, min(4, int(max_players)))
+        self._slot_last_ts = [0] * self.max_players
+        self._slot_crop_bufs = [None] * self.max_players
+        self._slot_resize_bufs = [None] * self.max_players
         self.detection_confidence = float(detection_confidence)
         self.use_segmentation = bool(use_segmentation)
         self.infer_quality_mode = str(infer_quality_mode)

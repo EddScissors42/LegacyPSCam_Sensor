@@ -489,10 +489,14 @@ def suppress_duplicate_poses(
             core_med = float(np.median(shared_core)) if shared_core else torso_dist
 
             if extra_candidates:
-                # 3+ detections for 2 players: suppress any secondary proposal sitting on the same torso
+                # Extra detections beyond max_players: suppress secondary proposals on the same torso.
+                # In 3P/4P frames dancers occupy smaller normalized shoulder widths (~0.07..0.11),
+                # so lower the absolute floor to 0.042 to avoid suppressing an adjacent dancer.
+                t_floor = 0.042 if max_players >= 3 else 0.060
+                s_floor = 0.046 if max_players >= 3 else 0.065
                 if (
-                    (torso_dist < max(0.060, 0.45 * avg_sh_w) and sh_dist < max(0.065, 0.50 * avg_sh_w))
-                    or (torso_iou > 0.55 and core_med < max(0.065, 0.48 * avg_sh_w))
+                    (torso_dist < max(t_floor, 0.45 * avg_sh_w) and sh_dist < max(s_floor, 0.50 * avg_sh_w))
+                    or (torso_iou > 0.55 and core_med < max(s_floor, 0.48 * avg_sh_w))
                 ):
                     is_dup = True
                     break
@@ -799,11 +803,81 @@ class LongTermIdentityProfile:
         return 0.70 * s_anc + 0.30 * s_liv
 
 
+def _solve_linear_assignment(cost_matrix: List[List[float]]) -> List[Tuple[int, int]]:
+    """
+    Pure-Python Hungarian (Kuhn-Munkres) minimum-cost bipartite assignment solver.
+    Handles arbitrary rectangular R x C matrices in O(min(R,C)^2 * max(R,C)) (< 0.03 ms for 4x6)
+    with zero external dependencies. Returns list of `(row_idx, col_idx)` pairs.
+    """
+    if not cost_matrix or not cost_matrix[0]:
+        return []
+    n_rows = len(cost_matrix)
+    n_cols = len(cost_matrix[0])
+    transposed = False
+    if n_rows > n_cols:
+        mat = [[cost_matrix[r][c] for r in range(n_rows)] for c in range(n_cols)]
+        n_rows, n_cols = n_cols, n_rows
+        transposed = True
+    else:
+        mat = cost_matrix
+
+    # 1-indexed Jonker-Volgenant / Hungarian augmenting-path formulation
+    u = [0.0] * (n_rows + 1)
+    v = [0.0] * (n_cols + 1)
+    p = [0] * (n_cols + 1)
+    way = [0] * (n_cols + 1)
+
+    for i in range(1, n_rows + 1):
+        p[0] = i
+        j0 = 0
+        minv = [float("inf")] * (n_cols + 1)
+        used = [False] * (n_cols + 1)
+        row_i = mat[i - 1]
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            delta = float("inf")
+            j1 = 0
+            row_i0 = mat[i0 - 1] if i0 != i else row_i
+            for j in range(1, n_cols + 1):
+                if not used[j]:
+                    cur = row_i0[j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n_cols + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+
+    pairs: List[Tuple[int, int]] = []
+    for j in range(1, n_cols + 1):
+        if p[j] != 0:
+            r, c = p[j] - 1, j - 1
+            pairs.append((c, r) if transposed else (r, c))
+    pairs.sort()
+    return pairs
+
+
 class MultiPlayerAssociator:
     """
-    Matches 1..N MediaPipe Pose detections to persistent Player Slots (Slot 0 = P1, Slot 1 = P2)
+    Matches 1..N MediaPipe Pose detections to persistent Player Slots (1..4P)
     with Long-Term Identity Memory, Proximity/Waltz Freeze, Velocity Prediction, Multi-Candidate
-    Optimal Pairing, and Post-Separation Re-ID Audit.
+    Optimal Pairing (Hungarian N x M), per-slot crowding flags, and Post-Separation Re-ID Audit.
     """
     CROWD_DIST_THRESH = 0.22
     CROWD_IOU_THRESH = 0.08
@@ -812,14 +886,16 @@ class MultiPlayerAssociator:
     CURRENT_SLOT_INERTIA_BONUS = 0.22
 
     def __init__(self, max_players: int = 2):
-        self.max_players = max(1, min(2, int(max_players)))
+        self.max_players = max(1, min(4, int(max_players)))
         self.was_crowded: bool = False
+        self.last_crowded_slots: List[bool] = [False] * self.max_players
         self.swap_audit_streak: int = 0
         self.last_assignments: Dict[int, int] = {}
         self.last_swap_audit_triggered: bool = False
 
     def reset(self) -> None:
         self.was_crowded = False
+        self.last_crowded_slots = [False] * self.max_players
         self.swap_audit_streak = 0
         self.last_assignments = {}
         self.last_swap_audit_triggered = False
@@ -886,12 +962,14 @@ class MultiPlayerAssociator:
             return {}, self.was_crowded
 
         if len(slots) == 1:
+            self.last_crowded_slots = [False]
             self.last_assignments = {0: 0}
             return {0: 0}, False
 
         # Extract features for ALL plausible candidate detections (not prematurely sliced to 2)
+        cand_limit = max(6, len(slots) + 2) if len(slots) >= 3 else 4
         det_feats = []
-        for d_idx, nlm in enumerate(detections_norm_lm[:4]):
+        for d_idx, nlm in enumerate(detections_norm_lm[:cand_limit]):
             feats = extract_detection_features(sample_bgr, nlm)
             if feats is not None:
                 det_feats.append((d_idx, feats))
@@ -900,28 +978,10 @@ class MultiPlayerAssociator:
             self.last_assignments = {}
             return {}, self.was_crowded
 
-        p0 = slots[0].identity_profile
-        p1 = slots[1].identity_profile
-        p0_mem = p0.has_valid_memory(now=now_t)
-        p1_mem = p1.has_valid_memory(now=now_t)
-
-        assignments: Dict[int, int] = {}
-
         def _pair_is_crowded(f_a, f_b) -> bool:
             p_dist = math.hypot(f_b[0] - f_a[0], f_b[1] - f_a[1])
             p_iou = compute_bbox_iou(f_a[3], f_b[3])
             return (p_dist < self.CROWD_DIST_THRESH) or (p_iou > self.CROWD_IOU_THRESH)
-
-        # Case 1: Neither slot has been enrolled yet -> deterministic screen order
-        if not p0_mem and not p1_mem:
-            sorted_dets = sorted(det_feats[:2], key=lambda item: item[1][0])
-            is_crowded = _pair_is_crowded(sorted_dets[0][1], sorted_dets[1][1]) if len(sorted_dets) >= 2 else False
-            for s_idx, (d_idx, (cx, cy, sh_w, bbox, sig)) in enumerate(sorted_dets[:2]):
-                assignments[s_idx] = d_idx
-                slots[s_idx].identity_profile.update(cx, cy, sh_w, bbox, sig, is_crowded=is_crowded, dt=dt, now=now_t)
-            self.was_crowded = is_crowded
-            self.last_assignments = dict(assignments)
-            return assignments, is_crowded
 
         # Helper cost function combining kinematic trajectory distance + long-term appearance dissimilarity + velocity alignment
         def pair_cost(
@@ -957,6 +1017,36 @@ class MultiPlayerAssociator:
             else:
                 # Re-entry after temporary exit: rely primarily on long-term visual appearance memory!
                 return 0.25 * dist + 1.35 * app_cost + 0.30 * scale_cost
+
+        # N-Player (3P/4P) general path using Hungarian N x M solver + per-slot crowding + N-way swap audit
+        if len(slots) >= 3:
+            return self._match_n_players(
+                slots=slots,
+                det_feats=det_feats,
+                pair_cost_fn=pair_cost,
+                pair_crowded_fn=_pair_is_crowded,
+                dt=dt,
+                now_t=now_t,
+            )
+
+        p0 = slots[0].identity_profile
+        p1 = slots[1].identity_profile
+        p0_mem = p0.has_valid_memory(now=now_t)
+        p1_mem = p1.has_valid_memory(now=now_t)
+
+        assignments: Dict[int, int] = {}
+
+        # Case 1: Neither slot has been enrolled yet -> deterministic screen order
+        if not p0_mem and not p1_mem:
+            sorted_dets = sorted(det_feats[:2], key=lambda item: item[1][0])
+            is_crowded = _pair_is_crowded(sorted_dets[0][1], sorted_dets[1][1]) if len(sorted_dets) >= 2 else False
+            for s_idx, (d_idx, (cx, cy, sh_w, bbox, sig)) in enumerate(sorted_dets[:2]):
+                assignments[s_idx] = d_idx
+                slots[s_idx].identity_profile.update(cx, cy, sh_w, bbox, sig, is_crowded=is_crowded, dt=dt, now=now_t)
+            self.was_crowded = is_crowded
+            self.last_crowded_slots = [is_crowded, is_crowded]
+            self.last_assignments = dict(assignments)
+            return assignments, is_crowded
 
         # Case 2: Only 1 detection present in frame
         if len(det_feats) == 1:
@@ -1111,8 +1201,164 @@ class MultiPlayerAssociator:
         slots[0].identity_profile.update(*f_s0, is_crowded=is_crowded, dt=dt, now=now_t)
         slots[1].identity_profile.update(*f_s1, is_crowded=is_crowded, dt=dt, now=now_t)
         self.was_crowded = is_crowded
+        self.last_crowded_slots = [is_crowded, is_crowded]
         self.last_assignments = dict(assignments)
         return assignments, is_crowded
+
+    def _match_n_players(
+        self,
+        *,
+        slots: List["PlayerSlotState"],
+        det_feats: List[Tuple[int, Any]],
+        pair_cost_fn: Any,
+        pair_crowded_fn: Any,
+        dt: Optional[float],
+        now_t: float,
+    ) -> Tuple[Dict[int, int], bool]:
+        """
+        General N-player (3P/4P) association using Hungarian N x M minimum-cost assignment,
+        per-slot crowding flags (`last_crowded_slots`), and N-way Post-Separation Re-ID Audit.
+        """
+        n_slots = len(slots)
+        prev_crowded = (
+            list(self.last_crowded_slots[:n_slots])
+            if len(self.last_crowded_slots) >= n_slots
+            else ([False] * n_slots)
+        )
+        has_any_mem = any(s.identity_profile.has_valid_memory(now=now_t) for s in slots)
+        assignments: Dict[int, int] = {}
+        assigned_feats: Dict[int, Any] = {}
+
+        if not has_any_mem:
+            sorted_dets = sorted(det_feats[:n_slots], key=lambda item: item[1][0])
+            for s_idx, (d_idx, feat) in enumerate(sorted_dets):
+                assignments[s_idx] = d_idx
+                assigned_feats[s_idx] = feat
+        else:
+            # Build N_slots x N_dets cost matrix with spatial-continuity inertia bonus
+            n_dets = len(det_feats)
+            preds = [
+                s.identity_profile.predict_position(dt=dt)
+                if s.identity_profile.active
+                else (s.identity_profile.cx, s.identity_profile.cy)
+                for s in slots
+            ]
+            # For each detection, find the closest active slot to award gentle continuity inertia
+            closest_active_for_det: List[Optional[int]] = [None] * n_dets
+            for j, (_, feat) in enumerate(det_feats):
+                best_d = float("inf")
+                best_s: Optional[int] = None
+                for s_idx, slot in enumerate(slots):
+                    if not slot.identity_profile.active:
+                        continue
+                    d_s = math.hypot(feat[0] - preds[s_idx][0], feat[1] - preds[s_idx][1])
+                    if d_s < best_d:
+                        best_d = d_s
+                        best_s = s_idx
+                if best_s is not None and best_d < 0.25:
+                    closest_active_for_det[j] = best_s
+
+            cost_matrix: List[List[float]] = []
+            for s_idx in range(n_slots):
+                row: List[float] = []
+                for j, (_, feat) in enumerate(det_feats):
+                    c = float(pair_cost_fn(s_idx, feat, crowded=prev_crowded[s_idx]))
+                    if closest_active_for_det[j] == s_idx:
+                        bonus_scale = 1.0 if prev_crowded[s_idx] else 0.55
+                        c = max(0.0, c - self.CURRENT_SLOT_INERTIA_BONUS * bonus_scale)
+                    row.append(c)
+                cost_matrix.append(row)
+
+            for s_idx, det_pos in _solve_linear_assignment(cost_matrix):
+                d_idx, feat = det_feats[det_pos]
+                assignments[s_idx] = d_idx
+                assigned_feats[s_idx] = feat
+
+        # Compute per-slot crowding flags (so P1xP2 crossing on left never freezes P3/P4 on right!)
+        crowded_slots = [False] * n_slots
+        assigned_keys = sorted(assigned_feats.keys())
+        for idx_a in range(len(assigned_keys)):
+            sa = assigned_keys[idx_a]
+            fa = assigned_feats[sa]
+            for idx_b in range(idx_a + 1, len(assigned_keys)):
+                sb = assigned_keys[idx_b]
+                fb = assigned_feats[sb]
+                if pair_crowded_fn(fa, fb):
+                    crowded_slots[sa] = True
+                    crowded_slots[sb] = True
+            # Also check proximity to any recently-missing enrolled slot (momentary overlap occlusion)
+            for s_other in range(n_slots):
+                if s_other in assigned_feats:
+                    continue
+                op = slots[s_other].identity_profile
+                if op.is_enrolled and (op.active or (now_t - op.last_seen_time) <= 0.85):
+                    d_o = math.hypot(fa[0] - op.cx, fa[1] - op.cy)
+                    iou_o = compute_bbox_iou(fa[3], op.bbox)
+                    if d_o < self.CROWD_DIST_THRESH * 1.25 or iou_o > 0.03:
+                        crowded_slots[sa] = True
+                        crowded_slots[s_other] = True
+
+        # N-way Post-Separation Re-ID Audit on all non-crowded, enrolled slots with mature anchors
+        clean_slots = [
+            s_idx
+            for s_idx in assigned_keys
+            if (
+                not crowded_slots[s_idx]
+                and slots[s_idx].identity_profile.is_enrolled
+                and slots[s_idx].identity_profile.anchor_sig is not None
+                and slots[s_idx].identity_profile.clean_frames >= 10
+            )
+        ]
+        if len(clean_slots) >= 2:
+            sim_direct = 0.0
+            audit_cost: List[List[float]] = []
+            for r_i, s_anchor in enumerate(clean_slots):
+                a_sig = slots[s_anchor].identity_profile.anchor_sig
+                row_a: List[float] = []
+                for c_j, s_obs in enumerate(clean_slots):
+                    sim = compute_signature_similarity(a_sig, assigned_feats[s_obs][4])
+                    if r_i == c_j:
+                        sim_direct += sim
+                    row_a.append(1.0 - sim)
+                audit_cost.append(row_a)
+            opt_pairs = _solve_linear_assignment(audit_cost)
+            sim_opt = sum(1.0 - audit_cost[r][c] for r, c in opt_pairs)
+            is_perm_changed = any(r != c for r, c in opt_pairs)
+            if is_perm_changed and (sim_opt - sim_direct) >= self.AUDIT_SWAP_MARGIN:
+                self.swap_audit_streak += 1
+                if self.swap_audit_streak >= self.AUDIT_CONFIRM_FRAMES:
+                    # Decompose target permutation into pairwise swaps
+                    perm = {clean_slots[r]: clean_slots[c] for r, c in opt_pairs}
+                    visited: set = set()
+                    for start_s in clean_slots:
+                        if start_s in visited or perm[start_s] == start_s:
+                            continue
+                        cycle = []
+                        cur = start_s
+                        while cur not in visited:
+                            visited.add(cur)
+                            cycle.append(cur)
+                            cur = perm[cur]
+                        for ci in range(len(cycle) - 1):
+                            sa, sb = cycle[ci], cycle[ci + 1]
+                            self._swap_slot_kinematics(slots[sa], slots[sb])
+                            assignments[sa], assignments[sb] = assignments[sb], assignments[sa]
+                            assigned_feats[sa], assigned_feats[sb] = assigned_feats[sb], assigned_feats[sa]
+                    self.swap_audit_streak = 0
+                    self.last_swap_audit_triggered = True
+            else:
+                self.swap_audit_streak = 0
+        else:
+            self.swap_audit_streak = 0
+
+        for s_idx, feat in assigned_feats.items():
+            slots[s_idx].identity_profile.update(*feat, is_crowded=crowded_slots[s_idx], dt=dt, now=now_t)
+
+        any_crowded = any(crowded_slots)
+        self.was_crowded = any_crowded
+        self.last_crowded_slots = crowded_slots
+        self.last_assignments = dict(assignments)
+        return assignments, any_crowded
 
 
 class _StaticZoneTrack:
@@ -1159,7 +1405,7 @@ class StaticBackgroundRejector:
     so a real human dancer standing still in the Just Dance menu is never dropped.
     """
 
-    MAX_TRACKS = 8
+    MAX_TRACKS = 16
     STALE_TIMEOUT_S = 8.0
     MATCH_CENTER_TOL = 0.035
     MATCH_SIZE_TOL = 0.045
@@ -1329,7 +1575,7 @@ class StaticBackgroundRejector:
                 if idx >= min_protected:
                     suppressed += 1
                     continue
-                if idx >= 1 and not primary_is_static:
+                if min_protected == 2 and idx >= 1 and not primary_is_static:
                     suppressed += 1
                     continue
 

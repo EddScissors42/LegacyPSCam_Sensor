@@ -62,7 +62,7 @@ block_cipher = None
 # Collect all required binaries, data and hidden imports for mediapipe
 mp_datas, mp_binaries, mp_hiddenimports = collect_all('mediapipe')
 
-# Bundle Full AI (9.0 MB) offline
+# Bundle Full AI (9.0 MB) + optional 3P/4P Lite Crop AI (5.5 MB) offline
 added_datas = [
     (str(BASE_DIR / 'models' / 'pose_landmarker_full.task'), 'models'),
     (str(BASE_DIR / 'assets'), 'assets'),
@@ -72,6 +72,9 @@ added_datas = [
     (str(BASE_DIR / 'tools' / 'LegacyMove_x64.dll'), 'tools'),
     (str(BASE_DIR / 'tools' / 'get_cameras.ps1'), 'tools'),
 ] + mp_datas
+
+if (BASE_DIR / 'models' / 'pose_landmarker_lite.task').exists():
+    added_datas.append((str(BASE_DIR / 'models' / 'pose_landmarker_lite.task'), 'models'))
 
 if (BASE_DIR / 'tools' / 'PSCam4Win-Setup.exe').exists():
     added_datas.append((str(BASE_DIR / 'tools' / 'PSCam4Win-Setup.exe'), 'tools'))

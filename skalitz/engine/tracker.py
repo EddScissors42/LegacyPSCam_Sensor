@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import math
 import time
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import cv2
 
@@ -63,7 +63,7 @@ from skalitz.engine.player_slot import (
     explain_plausibility_rejection,
     suppress_duplicate_poses,
 )
-from skalitz.vision.player_reid import StaticBackgroundRejector
+from skalitz.vision.player_reid import StaticBackgroundRejector, extract_detection_features
 from skalitz.engine.gpu_accelerator import get_gpu_accelerator
 
 
@@ -147,7 +147,7 @@ class SkalitzTracker:
         self.model_path = Path(model_path) if model_path else None
 
         raw_mp = max_players if max_players is not None else self.cfg.get("max_players", 1)
-        self.max_players = max(1, min(2, int(raw_mp)))
+        self.max_players = max(1, min(4, int(raw_mp)))
         self.detection_confidence = float(detection_confidence)
         self.smoothing_alpha = float(smoothing_alpha)
         self.target_height_m = float(target_height_m)
@@ -171,7 +171,7 @@ class SkalitzTracker:
                 target_height_m=self.target_height_m,
                 cfg=self.cfg,
             )
-            for i in range(2)
+            for i in range(4)
         ]
         self.associator = MultiPlayerAssociator(max_players=self.max_players)
         self.static_rejector = StaticBackgroundRejector(cfg=self.cfg)
@@ -195,13 +195,14 @@ class SkalitzTracker:
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
         self._roi_oversize_streak: int = 0
-        self._slot_stage_rois: List[Optional[Tuple[float, float, float, float]]] = [None, None]
-        self._slot_roi_oversize: List[int] = [0, 0]
+        self._slot_stage_rois: List[Optional[Tuple[float, float, float, float]]] = [None] * 4
+        self._slot_roi_oversize: List[int] = [0] * 4
         self._parallel_2p_miss_cooldown: int = 0
         self._parallel_2p_partial_streak: int = 0
         # Turbo pipeline telemetry counters
         self.frames_stage_roi: int = 0
         self.frames_parallel_2p: int = 0
+        self.frames_checkerboard_4p: int = 0
         self.frames_fullframe: int = 0
         self.frames_relay_1p: int = 0
         self._relay_rgb_ring: List[Optional[np.ndarray]] = [None, None]
@@ -284,8 +285,24 @@ class SkalitzTracker:
     def last_norm_landmarks(self, val):
         self.slots[0].last_norm_landmarks = val
 
+    def _effective_segmentation_mode(self) -> str:
+        """
+        Resolves the active segmentation mode. In 3P/4P with `auto_geometric_3p4p=True`
+        (default), automatically upgrades non-accurate modes to `'geometric'`
+        (`output_segmentation_masks=False`, < 0.15 ms/player) to keep CPU usage low.
+        """
+        seg_m = getattr(self, "segmentation_mode", "accurate")
+        if (
+            self.max_players >= 3
+            and bool(self.cfg.get("auto_geometric_3p4p", True))
+            and seg_m != "accurate"
+        ):
+            return "geometric"
+        return seg_m
+
     def _init_detector(self):
-        use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "geometric")
+        eff_seg = self._effective_segmentation_mode()
+        use_neural_seg = (eff_seg != "geometric")
         if self.backend is not None:
             if not self._injected_backend:
                 self.backend.reconfigure(
@@ -335,7 +352,7 @@ class SkalitzTracker:
                 max_players = cfg["max_players"]
 
         if max_players is not None:
-            new_mp = max(1, min(2, int(max_players)))
+            new_mp = max(1, min(4, int(max_players)))
             if new_mp != self.max_players:
                 self.max_players = new_mp
                 self.associator.max_players = new_mp
@@ -358,14 +375,15 @@ class SkalitzTracker:
             reinit_needed = True
 
         if reinit_needed:
-            use_neural_seg = (getattr(self, "segmentation_mode", "accurate") != "geometric")
+            eff_seg = self._effective_segmentation_mode()
+            use_neural_seg = (eff_seg != "geometric")
             if self.backend is not None:
                 self.backend.reconfigure(
                     max_players=self.max_players,
                     detection_confidence=self.detection_confidence,
                     use_segmentation=use_neural_seg,
                     infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
-                    segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
+                    segmentation_mode=eff_seg,
                     gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
                 )
                 self.detector = getattr(self.backend, "detector", self.backend)
@@ -789,6 +807,93 @@ class SkalitzTracker:
 
         return boxes
 
+    def _compute_checkerboard_crops(
+        self,
+    ) -> Optional[Tuple[List[int], List[Tuple[float, float, float, float]], List[int]]]:
+        """
+        Checkerboard 2+2 staggered crop scheduler for 3P/4P:
+        Selects 2 active slots per frame (round-robin across pairs) so all 3–4 players receive
+        30 Hz real neural updates at 60 FPS using only 2 concurrent MediaPipe workers, while
+        the remaining 1–2 slots hold smoothly for 1 tick (16 ms) via inertial projection.
+        Returns `(infer_slot_indices, infer_boxes, hold_slot_indices)` or `None` for full-frame.
+        """
+        if self.max_players < 3 or not bool(self.cfg.get("checkerboard_4p_enabled", True)):
+            return None
+        if not hasattr(self.backend, "detect_video_crops"):
+            return None
+        if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
+            self._parallel_2p_miss_cooldown -= 1
+            return None
+
+        active_slots = self.slots[: self.max_players]
+        tracked_indices = [
+            idx
+            for idx, sl in enumerate(active_slots)
+            if (
+                sl.is_currently_tracked
+                and sl.last_norm_landmarks is not None
+                and len(sl.last_norm_landmarks) >= 25
+            )
+        ]
+        # Require at least 3 tracked dancers to enter checkerboard steady-state;
+        # periodically run full-frame discovery every 30 frames if room isn't full yet.
+        if len(tracked_indices) < 3:
+            self._slot_stage_rois = [None] * 4
+            self._slot_roi_oversize = [0] * 4
+            return None
+        if len(tracked_indices) < self.max_players and (self.frame_index % 30 == 0):
+            return None
+
+        # Pick 2 maximally separated slots for this frame (true spatial checkerboard):
+        # 4P alternates [0, 2] and [1, 3] so the two crops inferred simultaneously are half a screen
+        # apart (IoU ~ 0.0!) instead of adjacent neighbors.
+        n_tr = len(tracked_indices)
+        if n_tr == 4:
+            infer_indices = (
+                [tracked_indices[0], tracked_indices[2]]
+                if (self.frame_index % 2 == 0)
+                else [tracked_indices[1], tracked_indices[3]]
+            )
+        else:
+            # 3 tracked players: sliding pair (0,2), (0,1), (1,2)
+            p_start = self.frame_index % 3
+            infer_indices = [tracked_indices[p_start], tracked_indices[(p_start + 1) % 3]]
+        hold_indices = [idx for idx in range(self.max_players) if idx not in infer_indices]
+
+        infer_boxes: List[Tuple[float, float, float, float]] = []
+        for idx in infer_indices:
+            slot = active_slots[idx]
+            box, ov = self._compute_hysteresis_stage_box(
+                slot.last_norm_landmarks,
+                self._slot_stage_rois[idx],
+                self._slot_roi_oversize[idx],
+                min_w=0.26,
+                min_h=0.52,
+                pad_x_min=0.09,
+                pad_y_min=0.12,
+                safe_margin_frac=0.07,
+                max_area_skip=0.95,
+            )
+            self._slot_stage_rois[idx] = box
+            self._slot_roi_oversize[idx] = ov
+            if box is None:
+                return None
+            infer_boxes.append(box)
+
+        # Reject if the two selected crops overlap heavily (crossover imminent -> full-frame)
+        if len(infer_boxes) == 2:
+            a, b = infer_boxes[0], infer_boxes[1]
+            ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+            ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+            if ix1 > ix0 and iy1 > iy0:
+                inter = (ix1 - ix0) * (iy1 - iy0)
+                area_a = max(1e-4, (a[2] - a[0]) * (a[3] - a[1]))
+                area_b = max(1e-4, (b[2] - b[0]) * (b[3] - b[1]))
+                if inter / max(1e-4, area_a + area_b - inter) > 0.28:
+                    return None
+
+        return infer_indices, infer_boxes, hold_indices
+
     def _remap_crop_detection(self, norm_lm, seg_obj, roi_box: Tuple[float, float, float, float]):
         """Remaps cropped MediaPipe 2D landmarks & neural segmentation mask back to full-frame coords."""
         rx0, ry0, rx1, ry1 = roi_box
@@ -1083,9 +1188,78 @@ class SkalitzTracker:
         primary_eye: str,
         rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
         defer_mask: bool = False,
+        direct_slot_dets: Optional[Dict[int, Tuple[Any, Any, Any]]] = None,
+        staggered_hold_slots: Optional[set] = None,
     ) -> List[Optional[PlayerFrame]]:
-        """Associates detections to persistent P1/P2 slots with Long-Term Identity Memory."""
+        """Associates detections to persistent 2..4P slots with Long-Term Identity Memory."""
         players_out: List[Optional[PlayerFrame]] = [None] * self.max_players
+        eff_seg_mode = self._effective_segmentation_mode()
+        shared_luma_cache: dict[str, Optional[np.ndarray]] = {"snap": None, "gray": None}
+
+        # Fast path for Checkerboard 2+2 ticks: each inferred crop maps directly to its own slot,
+        # while the alternating 1–2 slots hold smoothly for 1 tick without losing tracking.
+        if direct_slot_dets is not None:
+            hold_set = staggered_hold_slots or set()
+            prev_crowded = getattr(self.associator, "last_crowded_slots", [False] * self.max_players)
+            for s_idx, slot in enumerate(active_slots):
+                s_crowded = bool(prev_crowded[s_idx]) if s_idx < len(prev_crowded) else False
+                if s_idx in direct_slot_dets:
+                    w_lm, n_lm, seg_obj = direct_slot_dets[s_idx]
+                    # Keep identity profile position/velocity warm during checkerboard ticks
+                    feats = extract_detection_features(sample_bgr, n_lm)
+                    if feats is not None:
+                        slot.identity_profile.update(*feats, is_crowded=s_crowded, dt=dt_infer, now=now_perf)
+                    other_nlms = [
+                        (direct_slot_dets[oi][1] if oi in direct_slot_dets else active_slots[oi].last_norm_landmarks)
+                        for oi in range(len(active_slots))
+                        if oi != s_idx
+                    ]
+                    other_nlms = [lm for lm in other_nlms if lm is not None]
+                    players_out[s_idx] = slot.process_detection(
+                        world_lm=w_lm,
+                        norm_lm=n_lm,
+                        seg_mask_obj=seg_obj,
+                        frame_bgr=frame_bgr,
+                        frame_left=frame_left,
+                        stereo_engine=self.stereo_engine,
+                        stereo_mode=self.stereo_mode,
+                        extract_joints_2d_fn=self._extract_joints_2d,
+                        build_body_mask_fn=self.build_body_mask,
+                        dt_infer=dt_infer,
+                        w=w,
+                        h=h,
+                        enforce_single_person_gate=False,
+                        sample_bgr=sample_bgr,
+                        primary_eye=primary_eye,
+                        other_norm_lms=other_nlms,
+                        is_crowded=s_crowded,
+                        infer_ms_ema=self._infer_ms_ema,
+                        pipeline_latency_ms=self._pipeline_latency_ms_ema,
+                        rectified_stereo=rectified_stereo,
+                        defer_mask=defer_mask,
+                        segmentation_mode=eff_seg_mode,
+                        shared_luma_cache=shared_luma_cache,
+                        multi_player_mode=True,
+                    )
+                elif s_idx in hold_set:
+                    players_out[s_idx] = slot.handle_missing(
+                        dt=dt_infer,
+                        frame_w=w,
+                        frame_h=h,
+                        is_crowded=s_crowded,
+                        is_two_player=True,
+                        is_staggered_hold=True,
+                    )
+                else:
+                    players_out[s_idx] = slot.handle_missing(
+                        dt=dt_infer,
+                        frame_w=w,
+                        frame_h=h,
+                        is_crowded=s_crowded,
+                        is_two_player=True,
+                    )
+            return players_out
+
         assignments, is_crowded = self.associator.match(
             slots=active_slots,
             detections_norm_lm=[d[1] for d in valid_dets],
@@ -1093,26 +1267,31 @@ class SkalitzTracker:
             dt=dt_infer,
             now=now_perf,
         )
+        crowded_slots = getattr(self.associator, "last_crowded_slots", [is_crowded] * len(active_slots))
         if self.associator.last_swap_audit_triggered:
             log_throttled(
                 "2p_swap_audit",
                 "INFO",
                 "TRACKING_2P",
-                "Post-Separation Re-ID Audit corrected a P1/P2 identity swap.",
+                "Post-Separation Re-ID Audit corrected a player identity swap.",
                 interval_s=2.0,
             )
 
-        shared_luma_cache: dict[str, Optional[np.ndarray]] = {"snap": None, "gray": None}
         for s_idx, slot in enumerate(active_slots):
+            s_crowded = bool(crowded_slots[s_idx]) if s_idx < len(crowded_slots) else is_crowded
             if s_idx in assignments:
                 d_idx = assignments[s_idx]
                 w_lm, n_lm, seg_obj = valid_dets[d_idx]
-                other_idx = 1 - s_idx
-                other_nlm = (
-                    valid_dets[assignments[other_idx]][1]
-                    if other_idx in assignments
-                    else active_slots[other_idx].last_norm_landmarks
-                )
+                other_nlms = [
+                    (
+                        valid_dets[assignments[oi]][1]
+                        if oi in assignments
+                        else active_slots[oi].last_norm_landmarks
+                    )
+                    for oi in range(len(active_slots))
+                    if oi != s_idx
+                ]
+                other_nlms = [lm for lm in other_nlms if lm is not None]
                 players_out[s_idx] = slot.process_detection(
                     world_lm=w_lm,
                     norm_lm=n_lm,
@@ -1129,13 +1308,13 @@ class SkalitzTracker:
                     enforce_single_person_gate=False,
                     sample_bgr=sample_bgr,
                     primary_eye=primary_eye,
-                    other_norm_lm=other_nlm,
-                    is_crowded=is_crowded,
+                    other_norm_lms=other_nlms,
+                    is_crowded=s_crowded,
                     infer_ms_ema=self._infer_ms_ema,
                     pipeline_latency_ms=self._pipeline_latency_ms_ema,
                     rectified_stereo=rectified_stereo,
                     defer_mask=defer_mask,
-                    segmentation_mode=self.segmentation_mode,
+                    segmentation_mode=eff_seg_mode,
                     shared_luma_cache=shared_luma_cache,
                     multi_player_mode=(self.max_players >= 2),
                 )
@@ -1145,16 +1324,16 @@ class SkalitzTracker:
                     dt=dt_infer,
                     frame_w=w,
                     frame_h=h,
-                    is_crowded=is_crowded,
+                    is_crowded=s_crowded,
                     is_two_player=True,
                 )
                 players_out[s_idx] = pf_miss
-                if pf_miss is not None and pf_miss.coasting and is_crowded:
+                if pf_miss is not None and pf_miss.coasting and s_crowded:
                     log_throttled(
                         f"2p_crowd_coast_p{s_idx + 1}",
                         "INFO",
                         "TRACKING_2P",
-                        f"Player {s_idx + 1} entered overlap coasting (raw_poses={raw_pose_count}, kept={len(valid_dets)}, crowded={is_crowded}).",
+                        f"Player {s_idx + 1} entered overlap coasting (raw_poses={raw_pose_count}, kept={len(valid_dets)}, crowded={s_crowded}).",
                         interval_s=2.5,
                     )
                 elif was_active and pf_miss is None:
@@ -1162,7 +1341,7 @@ class SkalitzTracker:
                         f"2p_drop_p{s_idx + 1}",
                         "WARN",
                         "TRACKING_2P",
-                        f"Player {s_idx + 1} tracking dropped after coasting (raw_poses={raw_pose_count}, kept={len(valid_dets)}, crowded={is_crowded}).",
+                        f"Player {s_idx + 1} tracking dropped after coasting (raw_poses={raw_pose_count}, kept={len(valid_dets)}, crowded={s_crowded}).",
                         interval_s=2.5,
                     )
         return players_out
@@ -1198,11 +1377,56 @@ class SkalitzTracker:
 
         t_det_start = time.perf_counter()
         used_parallel_2p = False
+        used_checkerboard_4p = False
+        direct_slot_dets: Optional[dict[int, Tuple[Any, Any, Any]]] = None
+        staggered_hold_slots: Optional[set] = None
         prepared_full_buf = False
         sample_bgr = frame_bgr
         result: Any = []
         if self.backend is not None:
-            p2_crops = self._compute_parallel_2p_crops()
+            cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
+            if cb_plan is not None:
+                infer_indices, infer_boxes, hold_indices = cb_plan
+                if getattr(self.backend, "supports_bgr_crops", False) is True:
+                    self._active_roi_box = None
+                    crop_out = self.backend.detect_video_crops(
+                        frame_bgr,
+                        timestamp_ms,
+                        infer_boxes,
+                        max_crop_w=256,
+                        src_is_bgr=True,
+                        slot_indices=infer_indices,
+                    )
+                else:
+                    sample_bgr = self._prepare_inference_buffer(frame_bgr)
+                    prepared_full_buf = True
+                    crop_out = self.backend.detect_video_crops(
+                        self._infer_rgb,
+                        timestamp_ms,
+                        infer_boxes,
+                        slot_indices=infer_indices,
+                    )
+
+                direct_map: dict[int, Tuple[Any, Any, Any]] = {}
+                for s_idx, (det_slot, snapped_box) in zip(infer_indices, crop_out, strict=False):
+                    if det_slot is not None:
+                        r_nlm, r_seg = self._remap_crop_detection(
+                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
+                        )
+                        direct_map[s_idx] = (det_slot.world_landmarks, r_nlm, r_seg)
+
+                if direct_map:
+                    if len(direct_map) < len(infer_indices):
+                        self._parallel_2p_miss_cooldown = 4
+                    direct_slot_dets = direct_map
+                    staggered_hold_slots = set(hold_indices)
+                    used_checkerboard_4p = True
+                else:
+                    self._parallel_2p_miss_cooldown = 4
+                    self._slot_stage_rois = [None] * 4
+                    self._slot_roi_oversize = [0] * 4
+
+            p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players == 2) else None
             if p2_crops is not None:
                 if getattr(self.backend, "supports_bgr_crops", False) is True:
                     # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
@@ -1243,8 +1467,8 @@ class SkalitzTracker:
                     # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
                     self._parallel_2p_partial_streak += 1
                     self._parallel_2p_miss_cooldown = 4
-                    self._slot_stage_rois = [None, None]
-                    self._slot_roi_oversize = [0, 0]
+                    self._slot_stage_rois = [None] * 4
+                    self._slot_roi_oversize = [0] * 4
                     remapped_partial: List[RawPoseDetection] = []
                     for det_slot, snapped_box in valid_crop_pairs:
                         r_nlm, r_seg = self._remap_crop_detection(
@@ -1263,9 +1487,9 @@ class SkalitzTracker:
                     # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
                     self._parallel_2p_partial_streak = 0
                     self._parallel_2p_miss_cooldown = 4
-                    self._slot_stage_rois = [None, None]
-                    self._slot_roi_oversize = [0, 0]
-            if not used_parallel_2p:
+                    self._slot_stage_rois = [None] * 4
+                    self._slot_roi_oversize = [0] * 4
+            if not used_parallel_2p and not used_checkerboard_4p:
                 if not prepared_full_buf:
                     sample_bgr = self._prepare_inference_buffer(frame_bgr)
                     prepared_full_buf = True
@@ -1274,7 +1498,9 @@ class SkalitzTracker:
             sample_bgr = self._prepare_inference_buffer(frame_bgr)
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
 
-        if used_parallel_2p:
+        if used_checkerboard_4p:
+            self.frames_checkerboard_4p += 1
+        elif used_parallel_2p:
             self.frames_parallel_2p += 1
         elif self._active_roi_box is not None:
             self.frames_stage_roi += 1
@@ -1289,7 +1515,7 @@ class SkalitzTracker:
             primary_eye=primary_eye,
             w=w,
             h=h,
-            roi_box=(None if used_parallel_2p else self._active_roi_box),
+            roi_box=(None if (used_parallel_2p or used_checkerboard_4p) else self._active_roi_box),
             dt_infer=dt_infer,
             now_perf=now_perf,
             capture_ts=capture_ts,
@@ -1297,6 +1523,8 @@ class SkalitzTracker:
             is_acquiring_empty_room=is_acquiring_empty_room,
             on_pose_ready=on_pose_ready,
             offload_mask=offload_mask,
+            direct_slot_dets=direct_slot_dets,
+            staggered_hold_slots=staggered_hold_slots,
         )
 
     def prepare_relay_job(
@@ -1415,6 +1643,8 @@ class SkalitzTracker:
         is_acquiring_empty_room: bool,
         on_pose_ready: Optional[Any] = None,
         offload_mask: bool = False,
+        direct_slot_dets: Optional[Dict[int, Tuple[Any, Any, Any]]] = None,
+        staggered_hold_slots: Optional[set] = None,
     ) -> MultiPoseFrame:
         active_slots = self.slots[: self.max_players]
         if capture_ts is not None:
@@ -1423,15 +1653,22 @@ class SkalitzTracker:
                 self._pipeline_latency_ms_ema = raw_lat_ms
             else:
                 self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
-        valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
-            result,
-            w,
-            h,
-            roi_box=roi_box,
-            acquiring=is_acquiring_empty_room,
-        )
 
-        # Rectify stereo pair ONCE per frame (shared across 1P/2P slots instead of rectifying per slot)
+        if direct_slot_dets is not None:
+            valid_dets = list(direct_slot_dets.values())
+            raw_pose_count = len(valid_dets)
+            norm_list = [d[1] for d in valid_dets]
+            seg_list = [d[2] for d in valid_dets]
+        else:
+            valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
+                result,
+                w,
+                h,
+                roi_box=roi_box,
+                acquiring=is_acquiring_empty_room,
+            )
+
+        # Rectify stereo pair ONCE per frame (shared across 1P/2P/4P slots instead of rectifying per slot)
         rectified_stereo = None
         if (
             valid_dets
@@ -1451,7 +1688,7 @@ class SkalitzTracker:
 
         defer_mask = (on_pose_ready is not None) or bool(offload_mask)
 
-        if not valid_dets:
+        if not valid_dets and direct_slot_dets is None:
             self._roi_miss_streak += 1
             self._roi_box = None
             self._roi_oversize_streak = 0
@@ -1488,7 +1725,7 @@ class SkalitzTracker:
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 rectified_stereo=rectified_stereo,
                 defer_mask=defer_mask,
-                segmentation_mode=self.segmentation_mode,
+                segmentation_mode=self._effective_segmentation_mode(),
             )
             players_out = [pf0]
             if pf0 is None or pf0.coasting:
@@ -1505,6 +1742,8 @@ class SkalitzTracker:
                 sample_bgr, dt_infer, now_perf, w, h, primary_eye,
                 rectified_stereo=rectified_stereo,
                 defer_mask=defer_mask,
+                direct_slot_dets=direct_slot_dets,
+                staggered_hold_slots=staggered_hold_slots,
             )
 
         tracked_mask = sum(

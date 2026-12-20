@@ -818,7 +818,8 @@ class AsyncPoseWorker:
                         head_uv=h_uv,
                     )
                 else:
-                    self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                    empty_slots = [None] * self._max_players
+                    self._bridge.write_pose_only(empty_slots, tracked_mask=0, players_body25=empty_slots)
                 published_flag[0] = True
 
             return _on_pose_ready
@@ -1005,9 +1006,10 @@ class AsyncPoseWorker:
                         head_uv=head_uv,
                     )
             else:
+                empty_slots = [None] * self._max_players
                 if use_split_ipc and self._image_worker is not None:
                     if not pose_published_early:
-                        self._bridge.write_pose_only([None, None], tracked_mask=0, players_body25=[None, None])
+                        self._bridge.write_pose_only(empty_slots, tracked_mask=0, players_body25=empty_slots)
                     self._image_worker.submit(
                         display_frame,
                         None,
@@ -1019,12 +1021,12 @@ class AsyncPoseWorker:
                     )
                 else:
                     self._bridge.write_multi(
-                        [None, None],
+                        empty_slots,
                         display_frame,
                         None,
                         tracked_mask=0,
                         skip_bgra=skip_bgra_tick,
-                        players_body25=[None, None],
+                        players_body25=empty_slots,
                     )
 
             # 4. Non-blocking dance & GPU telemetry recording

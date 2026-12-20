@@ -271,6 +271,7 @@ class PlayerSlotState:
         frame_h: int,
         is_crowded: bool = False,
         is_two_player: bool = False,
+        is_staggered_hold: bool = False,
     ) -> Optional[PlayerFrame]:
         """
         Attempts inertial coasting during transient dropouts.
@@ -278,9 +279,23 @@ class PlayerSlotState:
         650 ms with stronger velocity damping (0.65) so a brief arm crossover never blinks a dancer out.
         In 2-player non-crowded misses (`is_two_player=True`), bridges up to 450 ms (damping 0.70)
         to cover MediaPipe multi-pose re-detection latency without alternating player dropouts.
+        When `is_staggered_hold=True` (3P/4P Checkerboard 2+2 alternating tick), projects the
+        skeleton smoothly by 1 frame (~16 ms) without consuming coasting budget or marking the
+        player as lost.
         """
         with self._mask_lock:
-            if is_crowded:
+            if is_staggered_hold:
+                saved_lost_since = getattr(self.person_lock.coasting, "_lost_since", None)
+                is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
+                    dt=dt,
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                    max_ms_override=650.0,
+                    damping_override=0.82,
+                )
+                if hasattr(self.person_lock.coasting, "_lost_since"):
+                    self.person_lock.coasting._lost_since = saved_lost_since
+            elif is_crowded:
                 is_coasting, c_3d, c_2d, c_mask = self.person_lock.coast(
                     dt=dt,
                     frame_w=frame_w,
@@ -314,7 +329,7 @@ class PlayerSlotState:
             return PlayerFrame(
                 slot_index=self.slot_index,
                 tracked=True,
-                coasting=True,
+                coasting=(not is_staggered_hold),
                 kinect_joints=c_3d,
                 body25=coasting_body25,
                 pixel_joints=c_2d,
@@ -324,6 +339,8 @@ class PlayerSlotState:
                 is_calibrated=self.calibrator.is_calibrated,
                 center_z=cz,
             )
+        if is_staggered_hold:
+            return None
         self.reset_transient()
         return None
 
@@ -345,6 +362,7 @@ class PlayerSlotState:
         sample_bgr: Optional[np.ndarray] = None,
         primary_eye: str = "right",
         other_norm_lm: Any = None,
+        other_norm_lms: Optional[List[Any]] = None,
         is_crowded: bool = False,
         infer_ms_ema: Optional[float] = None,
         pipeline_latency_ms: Optional[float] = None,
@@ -355,6 +373,8 @@ class PlayerSlotState:
         multi_player_mode: bool = False,
     ) -> Optional[PlayerFrame]:
         """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
+        if other_norm_lms is not None:
+            other_norm_lm = other_norm_lms
         if enforce_single_person_gate:
             # Empty-room temporal entry confirmation: require `entry_confirm_frames` (default 4, ~120ms)
             # of spatially coherent human detections before acquiring from untracked state.
@@ -1071,6 +1091,7 @@ class PlayerSlotState:
         mh: int,
         build_body_mask_fn: Callable,
         other_norm_lm: Any = None,
+        other_norm_lms: Optional[List[Any]] = None,
         is_crowded: bool = False,
         stereo_bg_mask: Optional[np.ndarray] = None,
         segmentation_mode: str = "accurate",
@@ -1100,6 +1121,17 @@ class PlayerSlotState:
             stereo_bg_mask=stereo_bg_mask,
         )
 
+    @staticmethod
+    def _unpack_other_lms(other_norm_lm: Any) -> List[Any]:
+        """Normalizes either a single neighbor pose or a list of neighbor poses into a flat list."""
+        if other_norm_lm is None:
+            return []
+        if isinstance(other_norm_lm, (list, tuple)) and len(other_norm_lm) > 0:
+            first = other_norm_lm[0]
+            if first is not None and not hasattr(first, "x"):
+                return [lm for lm in other_norm_lm if lm is not None]
+        return [other_norm_lm]
+
     def _build_fast_pixelated_mask(
         self,
         seg_mask_obj: Any,
@@ -1108,6 +1140,7 @@ class PlayerSlotState:
         mh: int,
         build_body_mask_fn: Callable,
         other_norm_lm: Any = None,
+        other_norm_lms: Optional[List[Any]] = None,
         is_crowded: bool = False,
     ) -> np.ndarray:
         """
@@ -1135,15 +1168,17 @@ class PlayerSlotState:
 
                 low_bin = np.where(self._seg_prob_ema >= 0.38, np.uint8(255), np.uint8(0))
 
-                # Lightweight 2P anti-swallow split at 80x60 when dancers overlap
-                if is_crowded and other_norm_lm is not None and norm_lm is not None:
+                # Lightweight multi-player anti-swallow split at 80x60 when dancers overlap
+                other_list = self._unpack_other_lms(other_norm_lm)
+                if is_crowded and other_list and norm_lm is not None:
                     my_cx = 0.5 * (float(norm_lm[LEFT_SHOULDER].x) + float(norm_lm[RIGHT_SHOULDER].x))
-                    ot_cx = 0.5 * (float(other_norm_lm[LEFT_SHOULDER].x) + float(other_norm_lm[RIGHT_SHOULDER].x))
-                    split_x = int(round(0.5 * (my_cx + ot_cx) * fw))
-                    if my_cx < ot_cx and 0 <= split_x < fw:
-                        low_bin[:, split_x:] = 0
-                    elif my_cx > ot_cx and 0 < split_x <= fw:
-                        low_bin[:, :split_x] = 0
+                    for ot_lm in other_list:
+                        ot_cx = 0.5 * (float(ot_lm[LEFT_SHOULDER].x) + float(ot_lm[RIGHT_SHOULDER].x))
+                        split_x = int(round(0.5 * (my_cx + ot_cx) * fw))
+                        if my_cx < ot_cx and 0 <= split_x < fw:
+                            low_bin[:, split_x:] = 0
+                        elif my_cx > ot_cx and 0 < split_x <= fw:
+                            low_bin[:, :split_x] = 0
 
                 if int(np.count_nonzero(low_bin)) >= 12:
                     return cv2.resize(low_bin, (mw, mh), interpolation=cv2.INTER_NEAREST)
@@ -1162,6 +1197,7 @@ class PlayerSlotState:
         mh: int,
         build_body_mask_fn: Callable,
         other_norm_lm: Any = None,
+        other_norm_lms: Optional[List[Any]] = None,
         is_crowded: bool = False,
         stereo_bg_mask: Optional[np.ndarray] = None,
     ) -> np.ndarray:
@@ -1359,17 +1395,20 @@ class PlayerSlotState:
                         if int(np.count_nonzero(candidate)) >= max(60, int(np.count_nonzero(neural_mask) * 0.45)):
                             neural_mask = candidate
 
-                # 2P Anti-Swallow Isolation: when two dancers touch/overlap (is_crowded=True), MediaPipe's
-                # neural segmentation can merge both bodies into one connected component. Carve out pixels
-                # that belong exclusively to the other player's anatomical envelope and lie outside ours.
-                if is_crowded and neural_mask is not None and other_norm_lm is not None and norm_lm is not None:
+                # Multi-player Anti-Swallow Isolation: when dancers touch/overlap (is_crowded=True), MediaPipe's
+                # neural segmentation can merge bodies into one connected component. Carve out pixels
+                # belonging exclusively to any neighbor player's anatomical envelope outside ours.
+                other_list = self._unpack_other_lms(other_norm_lm)
+                if is_crowded and neural_mask is not None and other_list and norm_lm is not None:
                     my_anat = my_anat_cache if my_anat_cache is not None else build_body_mask_fn(norm_lm, mw, mh)
-                    other_anat = build_body_mask_fn(other_norm_lm, mw, mh)
-                    if my_anat is not None and other_anat is not None:
+                    if my_anat is not None:
                         my_keep = cv2.dilate(my_anat, self._ELLIPSE_15X15, iterations=1)
-                        stolen = (other_anat >= 64) & (my_keep < 64)
-                        if np.any(stolen):
-                            neural_mask[stolen] = 0
+                        for ot_lm in other_list:
+                            other_anat = build_body_mask_fn(ot_lm, mw, mh)
+                            if other_anat is not None:
+                                stolen = (other_anat >= 64) & (my_keep < 64)
+                                if np.any(stolen):
+                                    neural_mask[stolen] = 0
             except Exception as exc:
                 if not self._warned_seg_err:
                     print(f"[WARN] Neural segmentation mask fallback to anatomical mask: {exc}")

@@ -45,6 +45,20 @@ MODEL_SPECS: Dict[str, Dict[str, object]] = {
     },
 }
 
+# Exclusive 3P/4P per-player ROI crop model (~5.5 MB, ~2.3x faster than Full on CPU).
+# Kept separate from MODEL_SPECS so 1P/2P legacy configs (`normalize_variant("lite") -> "full"`)
+# always remain on Full AI while 3P/4P crop workers automatically gain Lite speed when bundled.
+LITE_CROP_MODEL_SPEC: Dict[str, object] = {
+    "filename": "pose_landmarker_lite.task",
+    "size_bytes": 5_777_746,
+    "min_size_bytes": 2_000_000,
+    "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+    "urls": (
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+    ),
+}
+
 MODEL_FILENAMES: Dict[str, str] = {k: str(v["filename"]) for k, v in MODEL_SPECS.items()}
 
 
@@ -348,3 +362,62 @@ class ModelManager:
                 return downloaded
 
         return cls.get_cached_model_path(variant, cache_dir=cache_dir)
+
+    @classmethod
+    def resolve_optional_lite_crop_model(
+        cls,
+        *,
+        base_dir: Optional[Path] = None,
+        cache_dir: Optional[Path] = None,
+    ) -> Optional[Path]:
+        """
+        Offline-first resolver for the exclusive 3P/4P crop-worker Lite model
+        (`pose_landmarker_lite.task`). Checks `_MEIPASS/models`, local `models/`, and
+        `%APPDATA%/LegacyPSCam_Sensor/models/`, validates ZIP structure + minimum size + SHA-256,
+        and returns `None` cleanly if absent so callers fall back transparently to Full AI.
+        """
+        filename = str(LITE_CROP_MODEL_SPEC["filename"])
+        min_size = int(LITE_CROP_MODEL_SPEC["min_size_bytes"])  # type: ignore[arg-type]
+        expected_sha = str(LITE_CROP_MODEL_SPEC["sha256"]).lower()
+        candidates: List[Path] = []
+
+        if base_dir is not None:
+            candidates.append(Path(base_dir) / "models" / filename)
+            candidates.append(Path(base_dir) / filename)
+        else:
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(Path(meipass) / "models" / filename)
+            pkg_root = Path(__file__).resolve().parents[2]
+            candidates.append(pkg_root / "models" / filename)
+            target_cache = Path(cache_dir) if cache_dir is not None else cls.get_cache_dir()
+            candidates.append(target_cache / filename)
+
+        for cand in candidates:
+            if not cand or not cand.is_file():
+                continue
+            try:
+                st = cand.stat()
+                if st.st_size < min_size:
+                    continue
+                cache_key = (str(cand.resolve()).lower(), int(st.st_mtime_ns), int(st.st_size), "lite_crop", True)
+                with cls._VALIDATION_CACHE_LOCK:
+                    cached = cls._VALIDATION_CACHE.get(cache_key)
+                if cached is True:
+                    return cand
+                if cached is False:
+                    continue
+                with open(cand, "rb") as f:
+                    header = f.read(64)
+                valid = (
+                    b"PK\x03\x04" in header
+                    and zipfile.is_zipfile(cand)
+                    and cls.compute_sha256(cand) == expected_sha
+                )
+                with cls._VALIDATION_CACHE_LOCK:
+                    cls._VALIDATION_CACHE[cache_key] = valid
+                if valid:
+                    return cand
+            except Exception:
+                continue
+        return None
