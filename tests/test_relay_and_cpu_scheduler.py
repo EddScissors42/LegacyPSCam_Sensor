@@ -206,6 +206,31 @@ class TestCpuSchedulerAndRelay(unittest.TestCase):
             img_worker.stop(timeout=1.5)
             tracker.close()
 
+    def test_kinect_v2_aspect_projection_prevents_horizontal_squeeze(self):
+        import cv2
+        from skalitz.vision.body_mask import project_mask_to_kinect_v2_aspect
+
+        # Simulate a centered dancer in a 16:10 PS4 Camera (1280x800):
+        # True aspect ratio of dancer: 120px tall x 30px wide in 320x240 -> in 1280x800 that's
+        # 400px tall x 120px wide (true H/W = 3.333)
+        mask = np.zeros((240, 320), dtype=np.uint8)
+        mask[60:180, 145:175] = 1  # 120px tall x 30px wide in 320x240
+
+        projected = project_mask_to_kinect_v2_aspect(mask, src_aspect=1280.0 / 800.0)
+        # Simulate Legacy20.dll expanding 320x240 -> 512x424
+        k2_frame = cv2.resize(projected, (512, 424), interpolation=cv2.INTER_NEAREST)
+        ys, xs = np.nonzero(k2_frame)
+        k2_h = int(ys.max() - ys.min() + 1)
+        k2_w = int(xs.max() - xs.min() + 1)
+        # True H/W in 1280x800 was (120/240 * 800) / (30/320 * 1280) = 400 / 120 = 3.333
+        self.assertAlmostEqual(k2_h / float(k2_w), 400.0 / 120.0, delta=0.15)
+
+        # Edge-safe test: off-center dancer near left edge must never be clipped
+        edge_mask = np.zeros((240, 320), dtype=np.uint8)
+        edge_mask[60:180, 8:38] = 1
+        proj_edge = project_mask_to_kinect_v2_aspect(edge_mask, src_aspect=16.0 / 9.0)
+        self.assertGreater(int(np.count_nonzero(proj_edge)), int(np.count_nonzero(edge_mask)))
+
 
 if __name__ == "__main__":
     unittest.main()

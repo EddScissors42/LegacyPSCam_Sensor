@@ -276,9 +276,79 @@ def build_body_mask(norm_landmarks, width: int, height: int) -> np.ndarray:
     return mask
 
 
+# Native Kinect v2 / Durango IBodyIndexFrame aspect ratio (512 x 424)
+KINECT_V2_BODY_INDEX_ASPECT = 512.0 / 424.0  # ~1.207547
+
+
+def project_mask_to_kinect_v2_aspect(
+    mask: np.ndarray,
+    src_aspect: float,
+    dst_buf: np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    Corrects horizontal aspect-ratio squeezing when a wide camera (e.g. PS4 Camera 16:10 = 1.60,
+    or 16:9 webcam = 1.78) is mapped through a 320x240 IPC mask into Kinect v2's 512x424
+    (`1.2075:1`) IBodyIndexFrame.
+
+    Without this projection, a 16:10 camera is horizontally compressed by ~24.5% (and 16:9 by
+    ~32%), making dancers appear unnaturally thin in Just Dance's silhouette HUD.
+
+    Uses an edge-safe adaptive horizontal crop:
+      - Keeps exact `512:424` true-to-life proportions whenever the dancer fits inside the crop.
+      - Shifts the crop window if a dancer stands off-center so outstretched arms are never clipped.
+      - Automatically widens the crop in 2P Duo if both players span wider than the target window.
+    """
+    if mask is None or mask.ndim != 2:
+        return mask
+    mh, mw = mask.shape[:2]
+    if mw < 16 or mh < 16 or not math.isfinite(src_aspect) or src_aspect <= (KINECT_V2_BODY_INDEX_ASPECT + 0.02):
+        return mask
+
+    keep_ratio = KINECT_V2_BODY_INDEX_ASPECT / float(src_aspect)
+    target_w = max(32, min(mw, int(round(mw * keep_ratio))))
+    if target_w >= mw - 2:
+        return mask
+
+    # Default centered crop window
+    x0 = (mw - target_w) // 2
+    x1 = x0 + target_w
+
+    # Edge-safe guard: inspect occupied horizontal columns so no player/arm is ever clipped
+    col_any = np.any(mask > 0, axis=0)
+    nz_cols = np.flatnonzero(col_any)
+    if nz_cols.size > 0:
+        margin = 4
+        p_min = max(0, int(nz_cols[0]) - margin)
+        p_max = min(mw, int(nz_cols[-1]) + 1 + margin)
+        span = p_max - p_min
+        if span >= mw - 2:
+            return mask
+        if span > target_w:
+            # Wide 2P span: widen crop just enough to include both dancers cleanly
+            x0, x1 = p_min, p_max
+        else:
+            # Shift window only if dancer approaches left or right edge
+            if p_min < x0:
+                x0 = p_min
+                x1 = x0 + target_w
+            elif p_max > x1:
+                x1 = p_max
+                x0 = x1 - target_w
+            x0 = max(0, min(mw - target_w, x0))
+            x1 = x0 + target_w
+
+    cropped = mask[:, x0:x1]
+    if dst_buf is not None and dst_buf.shape == (mh, mw) and dst_buf.dtype == mask.dtype:
+        cv2.resize(cropped, (mw, mh), dst=dst_buf, interpolation=cv2.INTER_NEAREST)
+        return dst_buf
+    return cv2.resize(cropped, (mw, mh), interpolation=cv2.INTER_NEAREST)
+
+
 __all__ = [
     "MORPH_KERNEL_SMALL",
     "MORPH_KERNEL_LARGE",
+    "KINECT_V2_BODY_INDEX_ASPECT",
     "extract_joints_2d",
     "build_body_mask",
+    "project_mask_to_kinect_v2_aspect",
 ]

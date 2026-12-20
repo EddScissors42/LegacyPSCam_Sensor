@@ -379,6 +379,7 @@ class AsyncBridgeImageWorker:
         self._ext_frame_pool = FrameBufferPool(max_slots=3)
         self._mask_flip_ring: List[Optional[np.ndarray]] = [None, None]
         self._mask_flip_idx: int = 0
+        self._ipc_mask_aspect_buf: Optional[np.ndarray] = None
 
         # Telemetry metrics
         self.writes_completed: int = 0
@@ -416,6 +417,7 @@ class AsyncBridgeImageWorker:
         skip_bgra: bool = False,
         mask_jobs: Optional[List[Any]] = None,
         managed_frame: Optional[ManagedFrameBuffer] = None,
+        src_aspect: float = 0.0,
     ) -> None:
         """Publishes the latest frame/mask pair (or deferred mask_jobs) for async IPC writing."""
         # Atomically claim GPU-precomputed BGRA at submit time (eliminates 85ms TOCTOU black-frame race);
@@ -454,6 +456,7 @@ class AsyncBridgeImageWorker:
                 bool(skip_bgra),
                 mask_jobs,
                 held_managed,
+                float(src_aspect),
             )
             self._cond.notify()
         if stale_managed is not None:
@@ -479,7 +482,7 @@ class AsyncBridgeImageWorker:
             if job is None:
                 continue
 
-            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed = job
+            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed, src_aspect = job
             t0 = time.perf_counter()
             try:
                 if mask is None and mask_jobs is not None:
@@ -504,6 +507,22 @@ class AsyncBridgeImageWorker:
                     with self._mask_out_lock:
                         self._latest_display_mask = None
 
+                # Project IPC mask to native Kinect v2 512:424 aspect ratio so wide cameras
+                # (16:10 PS4 Camera, 16:9 webcams) never squeeze the dancer's silhouette in-game,
+                # while keeping `_latest_display_mask` full-width for the desktop preview window.
+                ipc_mask = mask
+                if ipc_mask is not None and src_aspect > 0.0:
+                    from skalitz.vision.body_mask import project_mask_to_kinect_v2_aspect
+                    if (
+                        self._ipc_mask_aspect_buf is None
+                        or self._ipc_mask_aspect_buf.shape != ipc_mask.shape
+                        or self._ipc_mask_aspect_buf.dtype != ipc_mask.dtype
+                    ):
+                        self._ipc_mask_aspect_buf = np.empty_like(ipc_mask)
+                    ipc_mask = project_mask_to_kinect_v2_aspect(
+                        ipc_mask, src_aspect, dst_buf=self._ipc_mask_aspect_buf
+                    )
+
                 if precomp_bgra is None and not skip_bgra and self._gpu_aux_worker is not None:
                     precomp_bgra = self._gpu_aux_worker.consume_ready_bgra()
 
@@ -511,7 +530,7 @@ class AsyncBridgeImageWorker:
                     if precomp_bgra is not None:
                         self._bridge.write_image_only(
                             frame_bgr,
-                            mask,
+                            ipc_mask,
                             tracked=tracked,
                             tracked_mask=tracked_mask,
                             is_player_index_mask=True,
@@ -521,7 +540,7 @@ class AsyncBridgeImageWorker:
                     else:
                         self._bridge.write_image_only(
                             frame_bgr,
-                            mask,
+                            ipc_mask,
                             tracked=tracked,
                             tracked_mask=tracked_mask,
                             is_player_index_mask=True,
@@ -530,7 +549,7 @@ class AsyncBridgeImageWorker:
                 elif hasattr(self._bridge, "image"):
                     self._bridge.image.write_image_and_mask(
                         frame_bgr,
-                        mask,
+                        ipc_mask,
                         tracked=tracked,
                         tracked_mask=tracked_mask,
                         is_player_index_mask=True,
@@ -912,6 +931,7 @@ class AsyncPoseWorker:
                         skip_bgra=skip_bgra_tick,
                         mask_jobs=pending_mask_jobs,
                         managed_frame=display_slot,
+                        src_aspect=float(fw) / float(max(1, fh)),
                     )
                 else:
                     self._bridge.write_multi(
