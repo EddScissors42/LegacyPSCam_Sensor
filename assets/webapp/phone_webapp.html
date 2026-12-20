@@ -495,6 +495,17 @@
     border: 2px solid rgb(var(--player-r), var(--player-g), var(--player-b));
   }
   .camera-view.active { display: flex; flex-direction: column; }
+  .camera-view.bg-running {
+    display: block;
+    position: fixed;
+    width: 2px;
+    height: 2px;
+    opacity: 0.01;
+    pointer-events: none;
+    z-index: -1;
+    border: none;
+    overflow: hidden;
+  }
   .camera-view video {
     width: 100%;
     height: 100%;
@@ -637,7 +648,7 @@
         </svg>
       </div>
       <div class="pad-lock-title">Touchpad Locked</div>
-      <div class="pad-lock-sub">Hold your phone firmly in your right hand to dance</div>
+      <div class="pad-lock-sub" id="padLockSub">Hold your phone firmly in your right hand to dance</div>
     </div>
   </div>
 
@@ -700,6 +711,7 @@
   const hzLabel = document.getElementById("hzLabel");
   const touchpadEl = document.getElementById("touchpad");
   const padHintEl = document.getElementById("padHint");
+  const padLockSubEl = document.getElementById("padLockSub");
   const cameraViewEl = document.getElementById("cameraView");
   const camVideoEl = document.getElementById("camVideo");
   const camOverlayEl = document.getElementById("camOverlay");
@@ -724,13 +736,14 @@
   let kickedByPc = false;
   let sensorsUnlocked = false;
   let cameraActive = false;
+  let cameraInSong = false;
   let camStream = null;
   let poseLandmarker = null;
   let poseLoadingPromise = null;
   let camRafId = null;
   let camSeq = 0;
   let camLastTs = 0;
-  let camLastInferWall = 0;
+  let camLastVideoTime = -1;
   let camFpsCount = 0;
   let camFpsLastT = performance.now();
   let camCalibSteadySince = 0;
@@ -835,8 +848,28 @@
   sensorBanner.addEventListener("click", enableTracking);
 
   function setDanceLock(active) {
-    if (cameraActive) return;
+    if (cameraActive && !cameraInSong) return;
+    if (padLockSubEl) {
+      padLockSubEl.textContent = cameraInSong
+        ? "Camera tracking active — dance in front of your phone"
+        : "Hold your phone firmly in your right hand to dance";
+    }
     document.body.classList.toggle("dance-locked", !!active);
+  }
+
+  function switchCameraToSongLockUI() {
+    cameraInSong = true;
+    // Keep <video> alive in a 2x2px 0.01-opacity container so iOS Safari never pauses camera decoding,
+    // while hiding the preview & canvas to maximize WebGL GPU FPS and showing Pause Music + Locked Pad.
+    cameraViewEl.classList.remove("active");
+    cameraViewEl.classList.add("bg-running");
+    if (camOverlayEl) {
+      const ctx = camOverlayEl.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, camOverlayEl.width, camOverlayEl.height);
+    }
+    touchpadEl.style.display = "";
+    bottomDockEl.style.display = "";
+    setDanceLock(true);
   }
 
   const POSE_EDGES = [
@@ -922,11 +955,13 @@
   function runCameraPoseLoop() {
     if (!cameraActive) return;
     camRafId = requestAnimationFrame(runCameraPoseLoop);
-    const now = performance.now();
-    if (now - camLastInferWall < 31) return; // Target ~30 FPS on-device
     if (!poseLandmarker || !camVideoEl || camVideoEl.readyState < 2 || !camVideoEl.videoWidth) return;
-    camLastInferWall = now;
+    // Process every new decoded camera frame immediately without skipping vsyncs
+    const vTime = camVideoEl.currentTime;
+    if (vTime === camLastVideoTime) return;
+    camLastVideoTime = vTime;
 
+    const now = performance.now();
     const ts = Math.max(Math.round(now), camLastTs + 1);
     camLastTs = ts;
     const t0 = performance.now();
@@ -940,9 +975,9 @@
 
     const hasPose = !!(res && res.worldLandmarks && res.worldLandmarks.length > 0 && res.landmarks && res.landmarks.length > 0);
     if (!hasPose) {
-      drawPoseOverlay(null);
+      if (!cameraInSong) drawPoseOverlay(null);
       camCalibSteadySince = 0;
-      if (!camCalibDoneSent && camStatusBar) {
+      if (camCalibActive && !camCalibDoneSent && camStatusBar) {
         camStatusBar.className = "cam-status-bar";
         camStatusBar.textContent = "Step back so your full body is visible";
       }
@@ -959,26 +994,22 @@
     for (let i = 0; i < 33; i++) {
       const wp = wLm[i];
       const np = nLm[i];
-      w[i * 3] = +Number(wp.x || 0).toFixed(4);
-      w[i * 3 + 1] = +Number(wp.y || 0).toFixed(4);
-      w[i * 3 + 2] = +Number(wp.z || 0).toFixed(4);
-      v[i] = +Number(wp.visibility ?? np.visibility ?? 0).toFixed(3);
-      n[i * 2] = +Number(np.x || 0).toFixed(4);
-      n[i * 2 + 1] = +Number(np.y || 0).toFixed(4);
+      w[i * 3] = Math.round((wp.x || 0) * 1000) * 0.001;
+      w[i * 3 + 1] = Math.round((wp.y || 0) * 1000) * 0.001;
+      w[i * 3 + 2] = Math.round((wp.z || 0) * 1000) * 0.001;
+      v[i] = Math.round((wp.visibility ?? np.visibility ?? 0) * 100) * 0.01;
+      n[i * 2] = Math.round((np.x || 0) * 1000) * 0.001;
+      n[i * 2 + 1] = Math.round((np.y || 0) * 1000) * 0.001;
     }
 
     camSeq = (camSeq + 1) >>> 0;
-    wsSend({ t: "cam_pose", seq: camSeq, procMs: +procMs.toFixed(2), w, v, n }, 32768);
-    drawPoseOverlay(nLm);
+    wsSend({ t: "cam_pose", seq: camSeq, procMs: Math.round(procMs * 10) * 0.1, w, v, n }, 32768);
+    if (!cameraInSong) drawPoseOverlay(nLm);
 
     camFpsCount++;
     if (now - camFpsLastT >= 500) {
       const fps = Math.round((camFpsCount * 1000) / (now - camFpsLastT));
       hzLabel.textContent = fps + " FPS";
-      if (camCalibDoneSent && camStatusBar) {
-        camStatusBar.className = "cam-status-bar ok";
-        camStatusBar.textContent = `Camera Tracking Active • ${fps} FPS (${procMs.toFixed(0)} ms)`;
-      }
       camFpsCount = 0;
       camFpsLastT = now;
     }
@@ -1000,6 +1031,7 @@
           camCalibDoneSent = true;
           camCalibActive = false;
           wsSend({ t: "cam_calib", stage: "done" });
+          switchCameraToSongLockUI();
         }
       } else {
         camCalibSteadySince = 0;
@@ -1028,10 +1060,13 @@
       return;
     }
     cameraActive = true;
+    cameraInSong = false;
+    camLastVideoTime = -1;
     modeModalEl.classList.remove("open");
     document.body.classList.remove("dance-locked");
     touchpadEl.style.display = "none";
     bottomDockEl.style.display = "none";
+    cameraViewEl.classList.remove("bg-running");
     cameraViewEl.classList.add("active");
     requestWakeLock();
     try {
@@ -1039,8 +1074,9 @@
         camStatusBar.className = "cam-status-bar";
         camStatusBar.textContent = "Opening front camera...";
       }
+      // Capture at 320x240 @ 30fps: BlazePose internally resizes to 256x256, so 320x240 cuts GPU texture upload 4x!
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+        video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30, max: 60 } },
         audio: false,
       });
       camVideoEl.srcObject = camStream;
@@ -1069,14 +1105,18 @@
 
   function exitCameraView() {
     cameraActive = false;
+    cameraInSong = false;
     camCalibActive = false;
     camCalibSteadySince = 0;
     camCalibDoneSent = false;
+    camLastVideoTime = -1;
     if (camRafId !== null) {
       cancelAnimationFrame(camRafId);
       camRafId = null;
     }
     cameraViewEl.classList.remove("active");
+    cameraViewEl.classList.remove("bg-running");
+    setDanceLock(false);
     touchpadEl.style.display = "";
     bottomDockEl.style.display = "";
     if (camOverlayEl) {
