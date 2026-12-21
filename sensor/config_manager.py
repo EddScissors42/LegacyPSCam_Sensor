@@ -348,29 +348,40 @@ class ConfigManager:
             if isinstance(default_val, bool) and key in clean and not isinstance(clean[key], bool):
                 clean[key] = bool(clean[key]) if isinstance(clean[key], (int, float)) else default_val
 
-        # Sanitize fixed-room calibration cache (camera_pitch_deg & floor_y_norm per mode:camera_index)
+        # Sanitize fixed-room calibration cache (camera geometry & wizard measurements per mode:camera_index)
         if "room_calibration_cache" in clean:
             raw_cache = clean["room_calibration_cache"]
-            valid_cache: Dict[str, Dict[str, float]] = {}
+            valid_cache: Dict[str, Dict[str, Any]] = {}
             if isinstance(raw_cache, dict):
                 for rk, entry in list(raw_cache.items())[:16]:
                     if not isinstance(rk, str) or not rk.strip() or not isinstance(entry, dict):
                         continue
-                    clean_entry: Dict[str, float] = {}
-                    if "pitch_deg" in entry and not isinstance(entry["pitch_deg"], bool):
-                        try:
-                            p_val = float(entry["pitch_deg"])
-                            if p_val == p_val and -25.0 <= p_val <= 25.0:
-                                clean_entry["pitch_deg"] = round(p_val, 3)
-                        except (TypeError, ValueError):
-                            pass
-                    if "floor_y_norm" in entry and not isinstance(entry["floor_y_norm"], bool):
-                        try:
-                            f_val = float(entry["floor_y_norm"])
-                            if f_val == f_val and 0.55 <= f_val <= 0.99:
-                                clean_entry["floor_y_norm"] = round(f_val, 4)
-                        except (TypeError, ValueError):
-                            pass
+                    clean_entry: Dict[str, Any] = {}
+                    for field, lo, hi, ndigits in (
+                        ("pitch_deg", -25.0, 25.0, 3),
+                        ("floor_y_norm", 0.55, 0.99, 4),
+                        ("baseline_z_m", 0.90, 4.50, 3),
+                        ("center_x_offset_norm", -0.20, 0.20, 4),
+                        ("span_x_m", 1.40, 3.60, 3),
+                        ("lighting_luma", 0.0, 255.0, 1),
+                    ):
+                        if field in entry and not isinstance(entry[field], bool):
+                            try:
+                                val = float(entry[field])
+                                if val == val and lo <= val <= hi:
+                                    clean_entry[field] = round(val, ndigits)
+                            except (TypeError, ValueError):
+                                pass
+
+                    if "feet_visible" in entry and isinstance(entry["feet_visible"], bool):
+                        clean_entry["feet_visible"] = entry["feet_visible"]
+                    if "calibrated_via_wizard" in entry and isinstance(entry["calibrated_via_wizard"], bool):
+                        clean_entry["calibrated_via_wizard"] = entry["calibrated_via_wizard"]
+                    if "play_space_tier" in entry and isinstance(entry["play_space_tier"], str):
+                        tier_v = entry["play_space_tier"].strip().lower()
+                        if tier_v in ("compact", "standard", "wide"):
+                            clean_entry["play_space_tier"] = tier_v
+
                     if clean_entry:
                         try:
                             ts_val = float(entry.get("updated_ts", 0.0))
@@ -511,10 +522,18 @@ class ConfigManager:
         room_key: str,
         pitch_deg: Optional[float] = None,
         floor_y_norm: Optional[float] = None,
+        *,
+        baseline_z_m: Optional[float] = None,
+        center_x_offset_norm: Optional[float] = None,
+        span_x_m: Optional[float] = None,
+        lighting_luma: Optional[float] = None,
+        feet_visible: Optional[bool] = None,
+        play_space_tier: Optional[str] = None,
+        calibrated_via_wizard: Optional[bool] = None,
     ) -> bool:
         """
-        Persists fixed-room camera geometry (`camera_pitch_deg` and/or `floor_y_norm`)
-        for `room_key` (e.g., 'pscam:0' or 'webcam:0') so subsequent sessions start calibrated.
+        Persists fixed-room camera geometry and Play Space Wizard measurements
+        for `room_key` (e.g., 'pscam:1' or 'webcam:0') in `room_calibration_cache`.
         """
         if not room_key or not isinstance(room_key, str):
             return False
@@ -527,22 +546,38 @@ class ConfigManager:
                 cache = {}
             entry = dict(cache.get(rk, {}))
             changed = False
-            if pitch_deg is not None:
+
+            def _apply_float(field: str, raw_val: Optional[float], lo: float, hi: float, ndigits: int) -> None:
+                nonlocal changed
+                if raw_val is None or isinstance(raw_val, bool):
+                    return
                 try:
-                    p_val = float(pitch_deg)
-                    if p_val == p_val and -25.0 <= p_val <= 25.0:
-                        entry["pitch_deg"] = round(p_val, 3)
+                    val = float(raw_val)
+                    if val == val and lo <= val <= hi:
+                        entry[field] = round(val, ndigits)
                         changed = True
                 except (TypeError, ValueError):
                     pass
-            if floor_y_norm is not None:
-                try:
-                    f_val = float(floor_y_norm)
-                    if f_val == f_val and 0.55 <= f_val <= 0.99:
-                        entry["floor_y_norm"] = round(f_val, 4)
-                        changed = True
-                except (TypeError, ValueError):
-                    pass
+
+            _apply_float("pitch_deg", pitch_deg, -25.0, 25.0, 3)
+            _apply_float("floor_y_norm", floor_y_norm, 0.55, 0.99, 4)
+            _apply_float("baseline_z_m", baseline_z_m, 0.90, 4.50, 3)
+            _apply_float("center_x_offset_norm", center_x_offset_norm, -0.20, 0.20, 4)
+            _apply_float("span_x_m", span_x_m, 1.40, 3.60, 3)
+            _apply_float("lighting_luma", lighting_luma, 0.0, 255.0, 1)
+
+            if feet_visible is not None:
+                entry["feet_visible"] = bool(feet_visible)
+                changed = True
+            if calibrated_via_wizard is not None:
+                entry["calibrated_via_wizard"] = bool(calibrated_via_wizard)
+                changed = True
+            if play_space_tier is not None and isinstance(play_space_tier, str):
+                tier_v = play_space_tier.strip().lower()
+                if tier_v in ("compact", "standard", "wide"):
+                    entry["play_space_tier"] = tier_v
+                    changed = True
+
             if not changed:
                 return False
             import time as _time
@@ -552,6 +587,21 @@ class ConfigManager:
             if len(cache) > 16:
                 oldest_key = min(cache.keys(), key=lambda k: float(cache[k].get("updated_ts", 0.0)))
                 cache.pop(oldest_key, None)
+            self.config["room_calibration_cache"] = cache
+        return bool(self.save())
+
+    def clear_room_calibration(self, room_key: str) -> bool:
+        """Removes the cached play-space/room calibration profile for `room_key`."""
+        if not room_key or not isinstance(room_key, str):
+            return False
+        rk = room_key.strip()[:48]
+        if not rk:
+            return False
+        with self._io_lock:
+            cache = self.config.get("room_calibration_cache")
+            if not isinstance(cache, dict) or rk not in cache:
+                return False
+            cache.pop(rk, None)
             self.config["room_calibration_cache"] = cache
         return bool(self.save())
 

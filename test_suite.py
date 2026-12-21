@@ -911,7 +911,7 @@ def test_project_structure():
             assert hasattr(win, "btn_settings"), "Unified sidebar Settings button must exist"
             assert "Settings" in win.btn_settings.text(), "Sidebar Settings button must be labeled Settings"
             assert hasattr(win, "settings_page"), "Full-window SettingsPage must exist in root_stack"
-            assert win.root_stack.count() == 2, "root_stack must hold main_shell and settings_page"
+            assert win.root_stack.count() == 3, "root_stack must hold main_shell, settings_page, and play_space_wizard"
             assert win.settings_page.btn_back.text() == "<", "SettingsPage must have '<' back button"
             assert win.settings_page.tab_stack.count() == 3, "SettingsPage must contain 3 tabs (General, Experimental, About)"
             assert hasattr(win.settings_page, "chk_hud"), "Settings -> General must expose Display Stats Overlay toggle"

@@ -470,6 +470,8 @@ class UICameraHandlersMixin:
 
         self._update_tab_availability()
         self._update_start_button_state()
+        if hasattr(self, "_refresh_play_space_calib_ui"):
+            self._refresh_play_space_calib_ui()
 
     def _refresh_presets(self):
         mode = self.cfg.get("camera_mode", "pscam")

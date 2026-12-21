@@ -357,6 +357,7 @@ class UITrackingHandlersMixin:
         self._tracking_session_mode = None
         self.is_tracking_active = False
         self._update_start_button_state()
+        self._refresh_play_space_calib_ui()
         # Clear only the minimized flag so a maximized window comes back maximized
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
@@ -403,6 +404,121 @@ class UITrackingHandlersMixin:
                 "Tracking Initialization Failed",
                 f"Could not start tracking with the selected device.{detail}\n\n{tips}",
             )
+
+    # =========================================================================
+    # PLAY SPACE CALIBRATION WIZARD HANDLERS
+    # =========================================================================
+    def _active_play_space_room_info(self):
+        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+        cams = getattr(self, "camera_list", [])
+        if mode == "pscam":
+            ps_cams = [c for c in cams if c.is_pscam]
+            idx = ps_cams[0].index if ps_cams else int(self.cfg.get("camera_index", 0) or 0)
+            preset = str(self.cfg.get("pscam_preset", "1280x800 @ 60 FPS"))
+            label = "PlayStation 4 Camera"
+            ready = getattr(self, "_current_pscam_state", "DISCONNECTED") == "READY"
+            return "pscam", int(idx), f"pscam:{int(idx)}", preset, label, ready
+        if mode == "webcam":
+            idx = int(self.cfg.get("webcam_index", self.cfg.get("camera_index", 0)) or 0)
+            preset = str(self.cfg.get("webcam_preset", "640x480 @ 30 FPS"))
+            webcams = [c for c in cams if not c.is_pscam]
+            match = next((c for c in webcams if c.index == idx), None)
+            label = match.name if match is not None else f"Webcam {idx}"
+            ready = bool(webcams)
+            return "webcam", int(idx), f"webcam:{int(idx)}", preset, label, ready
+        return mode, 0, "", "", "", False
+
+    def _refresh_play_space_calib_ui(self) -> None:
+        if not hasattr(self, "btn_calibrate_room"):
+            return
+        mode, _idx, room_key, _preset, _label, ready = self._active_play_space_room_info()
+        tracking_busy = bool(getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False))
+        supported = mode in ("pscam", "webcam")
+        can_open = supported and ready and not tracking_busy
+        self.btn_calibrate_room.setEnabled(can_open)
+        if not supported:
+            self.btn_calibrate_room.setToolTip("Play Space Calibration is available for PlayStation Camera and Webcams")
+        elif tracking_busy:
+            self.btn_calibrate_room.setToolTip("Stop the active tracking session before calibrating")
+        elif not ready:
+            self.btn_calibrate_room.setToolTip("Connect the selected camera to run Play Space Calibration")
+        else:
+            self.btn_calibrate_room.setToolTip("Open the interactive Play Space Calibration wizard")
+
+        cache = self.cfg.get("room_calibration_cache")
+        entry = cache.get(room_key) if (isinstance(cache, dict) and room_key) else None
+        has_wizard = isinstance(entry, dict) and bool(entry.get("calibrated_via_wizard"))
+        if hasattr(self, "btn_reset_room_calib"):
+            self.btn_reset_room_calib.setVisible(bool(entry) and supported and not tracking_busy)
+        if hasattr(self, "lbl_play_space_sub") and self.lbl_play_space_sub is not None:
+            if not supported:
+                self.lbl_play_space_sub.setText("Available for PlayStation Camera and Standard Webcam modes")
+            elif has_wizard:
+                dist = entry.get("baseline_z_m")
+                tier = str(entry.get("play_space_tier", "")).capitalize()
+                parts = ["Saved in cache"]
+                if isinstance(dist, (int, float)):
+                    parts.append(f"{float(dist):.2f} m")
+                if tier:
+                    parts.append(tier)
+                self.lbl_play_space_sub.setText("  •  ".join(parts))
+            elif isinstance(entry, dict) and entry:
+                self.lbl_play_space_sub.setText("Auto-learned room floor/tilt cached — run wizard for full 3-point setup")
+            else:
+                self.lbl_play_space_sub.setText("Guided room setup to measure your floor, distance, and play area")
+
+    def _open_play_space_wizard(self) -> None:
+        if not hasattr(self, "play_space_wizard") or not hasattr(self, "root_stack"):
+            return
+        mode, idx, _rk, preset, label, ready = self._active_play_space_room_info()
+        if mode not in ("pscam", "webcam") or not ready:
+            return
+        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+            return
+
+        prewarmed = None
+        try:
+            prewarmed = self.controller.camera.take_prewarmed_camera(wait_s=0.25)
+        except Exception:
+            prewarmed = None
+
+        self.play_space_wizard.start_wizard(
+            cfg=self.cfg,
+            camera_mode=mode,
+            camera_index=idx,
+            preset_str=preset,
+            camera_label=label,
+            prewarmed_camera=prewarmed,
+        )
+        self.root_stack.slide_to_index(2)
+
+    def _close_play_space_wizard(self) -> None:
+        if hasattr(self, "play_space_wizard"):
+            self.play_space_wizard.stop_wizard()
+        if hasattr(self, "root_stack"):
+            self.root_stack.slide_to_index(0)
+        self._refresh_play_space_calib_ui()
+        try:
+            self.controller.camera.schedule_warmup()
+        except Exception:
+            pass
+
+    def _on_play_space_saved(self, room_key: str, result) -> None:
+        try:
+            self.controller.cfg_mgr.update_room_calibration(room_key, **result.to_cache_kwargs())
+        except Exception as exc:
+            print(f"[WARN] Failed to save play space cache for {room_key}: {exc}")
+        self._close_play_space_wizard()
+
+    def _reset_play_space_calibration(self) -> None:
+        _mode, _idx, room_key, _preset, _label, _ready = self._active_play_space_room_info()
+        if not room_key:
+            return
+        try:
+            self.controller.cfg_mgr.clear_room_calibration(room_key)
+        except Exception as exc:
+            print(f"[WARN] Failed to clear play space cache for {room_key}: {exc}")
+        self._refresh_play_space_calib_ui()
 
 
 __all__ = ["UITrackingHandlersMixin"]

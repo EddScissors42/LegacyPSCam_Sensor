@@ -168,7 +168,7 @@ class UITrackingPageMixin:
             "For dancing close to the camera (1.1–1.6 m): keeps arms and legs steady when they leave the picture",
             font_heading=self.font_heading,
             font_body=self.font_body,
-            show_divider=False,
+            show_divider=True,
             parent=main_card,
         )
         self.chk_small_space = ToggleSwitch("", row_small_space)
@@ -177,6 +177,36 @@ class UITrackingPageMixin:
         row_small_space.control_layout.addWidget(self.chk_small_space)
         self._tracking_theme_widgets.extend([row_small_space, self.chk_small_space])
         card_layout.addWidget(row_small_space)
+
+        # Play Space Calibration Wizard Row (interactive 3-step room setup saved to room_calibration_cache)
+        row_play_space = SettingRow(
+            "Play Space Calibration",
+            "Guided room setup to measure your floor, distance, and play area",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=main_card,
+        )
+        self.lbl_play_space_sub = row_play_space.lbl_subtitle
+        self.btn_reset_room_calib = QPushButton("Reset", row_play_space)
+        self.btn_reset_room_calib.setProperty("class", "btn_secondary")
+        self.btn_reset_room_calib.setFixedHeight(32)
+        self.btn_reset_room_calib.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_room_calib.setToolTip("Clear saved play space measurements for this camera")
+        self.btn_reset_room_calib.clicked.connect(self._reset_play_space_calibration)
+        self.btn_reset_room_calib.setVisible(False)
+        row_play_space.control_layout.addWidget(self.btn_reset_room_calib)
+
+        self.btn_calibrate_room = QPushButton("Calibrate", row_play_space)
+        self.btn_calibrate_room.setProperty("class", "btn_secondary")
+        self.btn_calibrate_room.setFixedHeight(32)
+        self.btn_calibrate_room.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_calibrate_room.setToolTip("Open the interactive Play Space Calibration wizard")
+        self.btn_calibrate_room.clicked.connect(self._open_play_space_wizard)
+        row_play_space.control_layout.addWidget(self.btn_calibrate_room)
+
+        self._tracking_theme_widgets.append(row_play_space)
+        card_layout.addWidget(row_play_space)
 
         # Advanced settings controls (hidden legacy drawer)
         self.btn_toggle_adv = QPushButton("Show Advanced Filter Settings ▼", main_card)

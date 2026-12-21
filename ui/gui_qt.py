@@ -55,6 +55,7 @@ from ui.widgets import (
     SettingBlock,
 )
 from ui.pages import UIPagesMixin, SettingsPage
+from ui.play_space_wizard import PlaySpaceWizardPage
 from ui.styles import build_main_stylesheet
 from ui.mixins import (
     UIDeviceReadoutMixin,
@@ -669,6 +670,17 @@ class LegacySensorQtGUI(
         )
         self.root_stack.addWidget(self.settings_page)
 
+        # Root View 2: Full-Window Play Space Calibration Wizard
+        self.play_space_wizard = PlaySpaceWizardPage(
+            self.root_stack,
+            font_title=self.font_title,
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            on_saved=self._on_play_space_saved,
+            on_back=self._close_play_space_wizard,
+        )
+        self.root_stack.addWidget(self.play_space_wizard)
+
         # Clean references to embedded Settings tabs & controls
         self.experimental_page = self.settings_page.experimental_tab
         self.credits_page = self.settings_page.about_tab
@@ -1147,6 +1159,8 @@ class LegacySensorQtGUI(
             )
             self.settings_page.set_dark_mode_checked(bool(dark_mode))
             self.settings_page.refresh_theme()
+        if hasattr(self, "play_space_wizard"):
+            self.play_space_wizard.refresh_theme()
         if hasattr(self, "_refresh_page_themes"):
             self._refresh_page_themes()
 
@@ -1408,6 +1422,8 @@ class LegacySensorQtGUI(
 
     def closeEvent(self, event):
         self._is_closing = True
+        if hasattr(self, "play_space_wizard") and self.play_space_wizard is not None:
+            self.play_space_wizard.stop_wizard()
         if hasattr(self, "timer_periodic") and self.timer_periodic is not None:
             self.timer_periodic.stop()
         if hasattr(self, "timer_device_readout") and self.timer_device_readout is not None:
