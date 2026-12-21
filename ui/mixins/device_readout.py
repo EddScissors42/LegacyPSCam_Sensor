@@ -51,10 +51,9 @@ class UIDeviceReadoutMixin:
                         rgb = sst.get("rgb") or [0, 112, 209]
                         r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
                         name = sst.get("profile_name") or sst.get("device_name") or "Phone"
-                        mode_s = "Camera" if sst.get("scoring_mode") == "camera" else "Hand"
                         hz = float(sst.get("hz", 0.0) or 0.0)
                         hz_s = f" • {hz:.0f} Hz" if hz > 1.0 else ""
-                        sub_txt = (f"{mode_s}{hz_s}" if connected else "Reconnecting...")
+                        sub_txt = (f"Connected{hz_s}" if connected else "Reconnecting...")
                         self._set_text_if_changed(lbl_t, f"P{idx + 1} • {name}")
                         self._set_text_if_changed(lbl_s, sub_txt)
                         bdr = f"rgb({r},{g},{b})" if connected else PALETTE["status_warn"]
