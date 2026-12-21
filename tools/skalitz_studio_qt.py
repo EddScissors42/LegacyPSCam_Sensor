@@ -266,7 +266,8 @@ def _tool(text: str, tip: str, checkable: bool = False) -> QPushButton:
 # ============================================================== main window
 class StudioWindow(QMainWindow):
     STREAMS = (("Body (skeleton)", "show_skeleton"), ("Silhouette overlay", "show_mask"),
-               ("Stereo depth", "depth_enabled"), ("Room memory", "cloud_memory"))
+               ("Stereo depth", "depth_enabled"), ("Room memory", "cloud_memory"),
+               ("Flat surfaces (walls)", "flatten_planes"))
 
     def __init__(self, log: LogBuffer, source: Tuple[str, int, str, int], app_factory=None, autoconnect=True):
         super().__init__()
@@ -373,7 +374,7 @@ class StudioWindow(QMainWindow):
         self.streams_label = QLabel("", objectName="Section")
         sl.addWidget(self.streams_label)
         self.stream_list = QListWidget()
-        self.stream_list.setFixedHeight(4 * 30 + 6)
+        self.stream_list.setFixedHeight(len(self.STREAMS) * 30 + 6)
         for label, attr in self.STREAMS:
             it = QListWidgetItem(label)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -489,7 +490,8 @@ class StudioWindow(QMainWindow):
         self.shade_combo.currentIndexChanged.connect(lambda i: self._set_attr("gray_by_depth", i == 1))
         h.addWidget(self.shade_combo)
         h.addSpacing(8)
-        self.hq_check = QCheckBox("HQ depth (320×200)")
+        self.hq_check = QCheckBox(f"HQ depth ({core.SGBM_HQ[0]}×{core.SGBM_HQ[1]})")
+        self.hq_check.setChecked(True)
         self.hq_check.toggled.connect(self.set_hq)
         h.addWidget(self.hq_check)
         h.addStretch(1)
@@ -519,6 +521,7 @@ class StudioWindow(QMainWindow):
             "Space": lambda: self.freeze_btn.toggle(), "S": self.snapshot, "C": self.recalibrate, "O": self.rotate,
             "R": lambda: self.hq_check.toggle(), "M": lambda: self._toggle_stream("show_mask"),
             "A": lambda: self._toggle_stream("cloud_memory"), "B": lambda: self._toggle_stream("show_skeleton"),
+            "W": lambda: self._toggle_stream("flatten_planes"),
             "T": lambda: self.shade_combo.setCurrentIndex(1 - self.shade_combo.currentIndex()),
             "1": lambda: self.set_mode("2d"), "2": lambda: self.set_mode("3d"), "3": lambda: self.set_mode("radar"),
             "F11": self.toggle_fullscreen, "Escape": self._escape,

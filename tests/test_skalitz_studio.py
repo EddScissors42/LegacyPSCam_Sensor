@@ -41,7 +41,6 @@ def _textured_scene(seed: int = 3) -> np.ndarray:
 
 class TestSkalitzStudioDepth(unittest.TestCase):
     def setUp(self):
-        self.engine = studio.StereoDepthEngine()
         scene = _textured_scene()
         # The left camera of a pair sees the scene further right: x_left = x_right + 16 px (640 px frames)
         self.left_cam = scene[:, 0:640].copy()
@@ -52,7 +51,7 @@ class TestSkalitzStudioDepth(unittest.TestCase):
             for primary, secondary, place in ((self.left_cam, self.right_cam, "left"),
                                               (self.right_cam, self.left_cam, "right")):
                 with self.subTest(hq=hq, primary=place):
-                    disp, _ms = studio.compute_disparity(primary, secondary, place, hq, self.engine)
+                    disp, _ms = studio.compute_disparity(primary, secondary, place, hq)
                     valid = disp[disp > 0]
                     self.assertGreater(valid.size / disp.size, 0.9)
                     self.assertAlmostEqual(float(np.median(valid)), 32.0, delta=1.0)   # 16 px at 640 -> 32 at 1280
@@ -68,7 +67,7 @@ class TestSkalitzStudioDepth(unittest.TestCase):
             return img
 
         left, right = view(0, 0), view(16, 40)          # background 16 px, near box 40 px of disparity
-        disp, _ms = studio.compute_disparity(right, left, "right", True, self.engine)   # primary = right camera
+        disp, _ms = studio.compute_disparity(right, left, "right", True)   # primary = right camera
         box_center = ((380 - 40 + 70) / 640.0, 210 / 400.0)   # where the box is in the PRIMARY image
         self.assertAlmostEqual(studio.probe_patch(disp, *box_center)[0], 80.0, delta=2.0)
         self.assertAlmostEqual(studio.probe_patch(disp, 0.15, 0.5)[0], 32.0, delta=2.0)
@@ -170,7 +169,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         for tab_key in "123456":                               # every tab renders full size
             app.on_key(ord(tab_key))
             self.assertEqual(app.render().shape, (studio.TAB_H + 800, 1280, 3))
-        for key in "mrpotaT":
+        for key in "mrpotaTw":
             self.assertTrue(app.on_key(ord(key)))
             app.render()
         self.assertFalse(app.on_key(ord("q")))
@@ -242,7 +241,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         for _ in range(studio.DepthStabilizer.MIN_HITS):
             app.step()
         pts, cols, is_person = app.point_cloud()
-        self.assertGreater(pts.shape[0], 0.85 * app.disp.size)
+        self.assertGreater(pts.shape[0], 0.85 * app.z_live.size)
         self.assertLessEqual(int(cols.max()), studio.ROOM_MAX_GRAY)   # the room stays mid-grey
         self.assertEqual(cols.shape, (pts.shape[0], 3))
         self.assertFalse(is_person.any())                      # nobody tracked: no highlighted points
@@ -283,7 +282,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         app.tracker.process_frame_multi = lambda frame, **_kw: types.SimpleNamespace(primary_player=player)
         app.camera.read_synced = lambda only_new=False: (True, cv2.cvtColor(primary, cv2.COLOR_GRAY2BGR), secondary,
                                                          60.0)
-        app.on_key(ord("r"))                                   # HQ grid for a cleaner box
+        self.assertTrue(app.hq)                                # HQ depth by default
         for _ in range(studio.DepthStabilizer.MIN_HITS + 1):
             app.step()
         pts, cols, is_person = app.point_cloud()
@@ -308,11 +307,12 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         pj = [(320, 120 + 10 * i, 0.9) for i in range(20)]
         app.player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 2.0, 0.9)] * 20,
                                            pixel_joints=pj, body_mask=None, calibration_tier="none")
-        z = studio.disparity_to_z(app.disp)
+        z = app.z_live
+        self.assertEqual(z.shape[1], studio.CLOUD_GRID_W)
         m = app.person_mask(z, z > 0)
-        self.assertGreater(int(m.sum()), 50)
+        self.assertGreater(int(m.sum()), 100)
         cols = np.nonzero(m.any(axis=0))[0]
-        self.assertTrue(70 <= cols.min() and cols.max() <= 90)   # around x = 320 / 640 * 160 = 80
+        self.assertTrue(140 <= cols.min() and cols.max() <= 180)   # around x = 320 / 640 * 320 = 160
         app.close()
 
     def test_stabilizer_hides_flicker_and_follows_real_changes(self):
@@ -371,6 +371,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         app.run_actions()
         self.assertEqual(app.hq, not hq0)
         labels = [k for k, _v in app.telemetry_items()]
+        self.assertIn("Flat surfaces", labels)
         self.assertIn("Stereo depth", labels)
         self.assertIn("Stable room", labels)
         app.close()
@@ -417,6 +418,87 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         win.close()
         self.assertFalse(worker.thread.is_alive())
         self.assertEqual(worker.state, "stopped")
+
+    def test_depth_is_averaged_down_for_the_scene(self):
+        disp = np.zeros((4, 8), np.float32)
+        disp[:2, :2] = [[10.0, 12.0], [0.0, 14.0]]            # 3 of 4 valid -> mean of the valid ones
+        disp[:2, 2:4] = [[10.0, 0.0], [0.0, 0.0]]             # 1 of 4 valid -> no depth
+        out = studio.reduce_disparity(disp, max_w=4)
+        self.assertEqual(out.shape, (2, 4))
+        self.assertAlmostEqual(float(out[0, 0]), 12.0)
+        self.assertEqual(float(out[0, 1]), 0.0)
+        self.assertIs(studio.reduce_disparity(out, max_w=4), out)
+
+    @staticmethod
+    def _plane_points(n, d, count, rng, noise=0.03, z_range=(1.5, 3.5)):
+        n = np.asarray(n, float) / np.linalg.norm(n)
+        z = rng.uniform(*z_range, count)
+        x = rng.uniform(-1.2, 1.2, count) * z / 2.5
+        y = (-d - n[0] * x - n[2] * z) / n[1] if abs(n[1]) > 0.5 else rng.uniform(-1.0, 1.0, count) * z / 2.5
+        if abs(n[1]) <= 0.5:
+            z = (-d - n[0] * x - n[1] * y) / n[2]
+        pts = np.stack([x, y, z], axis=1)
+        return pts + rng.normal(0.0, noise, pts.shape) * np.array([0.3, 0.3, 1.0])   # stereo error is mostly depth
+
+    def test_room_planes_find_walls_and_floor_and_hold_still(self):
+        rng = np.random.default_rng(5)
+        wall = self._plane_points([0.0, 0.0, -1.0], 3.0, 4000, rng)          # wall 3 m ahead
+        floor = self._plane_points([0.0, 1.0, 0.0], 0.8, 3000, rng)          # floor 0.8 m below the camera
+        clutter = rng.uniform([-1, -0.7, 1.0], [1, 0.7, 2.8], (800, 3))
+        planes = studio.RoomPlanes()
+        planes.update(np.concatenate([wall, floor, clutter]))
+        found = sorted(((round(abs(p.n[2]), 1), round(abs(p.n[1]), 1), round(p.d, 1)) for p in planes.planes))
+        self.assertIn((1.0, 0.0, 3.0), found)
+        self.assertIn((0.0, 1.0, 0.8), found)
+        # Refits on fresh noise: a settled wall moves millimetres, not centimetres
+        wall_pl = next(p for p in planes.planes if abs(p.n[2]) > 0.9)
+        ds = []
+        for _ in range(6 * studio.RoomPlanes.REFIT_EVERY):
+            pts = np.concatenate([self._plane_points([0.0, 0.0, -1.0], 3.0, 4000, rng),
+                                  self._plane_points([0.0, 1.0, 0.0], 0.8, 3000, rng), clutter])
+            planes.update(pts)
+            ds.append(wall_pl.d)
+        self.assertIn(wall_pl, planes.planes)
+        self.assertLess(max(ds) - min(ds), 0.01)
+        # A "plane" through the camera is never a wall
+        self.assertTrue(all(p.d >= studio.RoomPlanes.MIN_DISTANCE for p in planes.planes))
+
+    def test_flat_wall_points_sit_exactly_on_the_plane(self):
+        planes = studio.RoomPlanes()
+        planes.planes = [studio._Plane(np.array([0.0, 0.0, -1.0]), 3.0, 1000)]
+        hh, ww = 50, 80
+        nx = (np.arange(ww) + 0.5) / ww
+        ny = (np.arange(hh) + 0.5) / hh
+        rays = np.stack(np.broadcast_arrays((0.5 - nx)[None, :] * 1.57, (0.5 - ny)[:, None] * 0.98,
+                                            np.ones((hh, ww))), axis=2).astype(np.float32)
+        rng = np.random.default_rng(1)
+        z = (3.0 + rng.normal(0, 0.03, (hh, ww))).astype(np.float32)
+        z[:, 60:] = 1.4                                               # a box in front of the wall: stays as it is
+        known = np.ones((hh, ww), bool)
+        known[20:24, 20:24] = False                                   # a small hole in the paint
+        z[~known] = 0.0
+        out, plane_id, filled = planes.snap(rays, z, known, ~known)
+        self.assertTrue(np.allclose(out[:, :60], 3.0))                # the wall is exactly flat, hole filled
+        self.assertTrue(filled[21, 21] and (plane_id[:, :60] == 0).all())
+        self.assertTrue(np.all(out[:, 60:] == 1.4) and (plane_id[:, 60:] == -1).all())
+        # Hysteresis: a point that drifts a little past the tolerance stays on its plane
+        z2 = z.copy()
+        z2[5, 5] = 3.0 + 1.5 * float(studio.RoomPlanes.tolerance(np.array([3.0]))[0])
+        self.assertEqual(planes.snap(rays, z2, known, ~known)[1][5, 5], -1)
+        self.assertEqual(planes.snap(rays, z2, known, ~known, prev=plane_id)[1][5, 5], 0)
+
+    def test_studio_shows_a_steady_flat_wall(self):
+        app = self._app_with_pair()                                   # textured wall at a fixed depth
+        for _ in range(studio.DepthStabilizer.MIN_HITS + 2):
+            app.step()
+        self.assertGreaterEqual(len(app.planes.planes), 1)
+        pts, _cols, _person = app.point_cloud()
+        pl = app.planes.planes[0]
+        self.assertLess(float(np.median(np.abs(pts @ pl.n + pl.d))), 1e-4)   # on the plane
+        app.on_key(ord("w"))                                          # flat surfaces off: the raw stable depth
+        self.assertFalse(app.flatten_planes)
+        self.assertEqual(app.point_cloud()[0].shape[1], 3)
+        app.close()
 
     def test_view_from_above_shows_far_floor_higher_and_ply_export(self):
         view = studio.OrbitView()

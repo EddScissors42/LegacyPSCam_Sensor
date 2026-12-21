@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -59,8 +60,14 @@ PERSON_DEPTH_BAND_M = 0.6   # silhouette pixels farther than this from the body'
 ROOM_MAX_GRAY = 165         # the room stays mid-grey so the person, drawn near pure white, stands out
 SKELETON_GRAY = (150, 150, 150)
 JOINT_GRAY = (205, 205, 205)
-SGBM_FAST = (160, 100, 32)   # width, height, numDisparities (same as StereoDepthEngine fast matcher)
-SGBM_HQ = (320, 200, 48)
+# Dense stereo of the studio: width, height, numDisparities, block size. Measured on the PS4 Camera (1280x800 capture,
+# static room, 90 frames): the wall behind the dancer moved 11.6 cm (median) / 55 cm (worst 10%) frame to frame with
+# the old 160x100 matcher, 4.3 cm / 9.8 cm with HQ below. A high uniqueness ratio drops the ambiguous matches of
+# plain walls instead of letting them flip between wrong depths.
+SGBM_FAST = (320, 200, 48, 5)
+SGBM_HQ = (640, 400, 64, 9)
+SGBM_UNIQUENESS = 18
+CLOUD_GRID_W = 320           # depth is averaged down to this width for the 3D scene, the room memory and the planes
 SNAPSHOT_DIR = Path(tempfile.gettempdir()) / "lpscam_studio_snapshots"
 
 TABS = (("overview", "1 Overview"), ("rgb", "2 RGB"), ("depth", "3 Depth"), ("3d", "4 3D"),
@@ -77,16 +84,34 @@ def _to_gray(img: np.ndarray) -> np.ndarray:
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
 
+_MATCHERS: Dict[Tuple[bool, int], Any] = {}
+
+
+def _studio_matcher(hq: bool):
+    """One SGBM matcher per quality and per thread (OpenCV matchers are not safe to share between threads)."""
+    key = (bool(hq), threading.get_ident())
+    m = _MATCHERS.get(key)
+    if m is None:
+        _w, _h, nd, bs = SGBM_HQ if hq else SGBM_FAST
+        m = cv2.StereoSGBM_create(
+            minDisparity=0, numDisparities=nd, blockSize=bs, P1=8 * bs * bs, P2=64 * bs * bs if hq else 48 * bs * bs,
+            disp12MaxDiff=1, uniquenessRatio=SGBM_UNIQUENESS, speckleWindowSize=150 if hq else 60, speckleRange=2,
+            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
+        )
+        _MATCHERS[key] = m
+    return m
+
+
 def compute_disparity(
-    primary: np.ndarray, secondary: np.ndarray, stereo_eye: str, hq: bool, engine: StereoDepthEngine
+    primary: np.ndarray, secondary: np.ndarray, stereo_eye: str, hq: bool
 ) -> Tuple[np.ndarray, float]:
     """
     Dense SGBM disparity aligned to the PRIMARY image, in pixels at 1280 px width (<= 0 = no match).
     When the primary eye is the right camera of the pair, both images are flipped so the matcher still sees a
     left/right pair, and the result is flipped back onto the primary image.
     """
-    w_s, h_s, ndisp = SGBM_HQ if hq else SGBM_FAST
-    matcher = engine._get_sgbm() if hq else engine._get_sgbm_fast()
+    w_s, h_s, ndisp, _bs = SGBM_HQ if hq else SGBM_FAST
+    matcher = _studio_matcher(hq)
     pm = cv2.resize(_to_gray(primary), (w_s, h_s), interpolation=cv2.INTER_AREA)
     sm = cv2.resize(_to_gray(secondary), (w_s, h_s), interpolation=cv2.INTER_AREA)
     t0 = time.perf_counter()
@@ -98,6 +123,23 @@ def compute_disparity(
     disp = disp16.astype(np.float32) / 16.0
     disp[disp <= 0.0] = 0.0
     return disp * (NOMINAL_REF_W / float(w_s)), ms
+
+
+def reduce_disparity(disp: np.ndarray, max_w: int = CLOUD_GRID_W) -> np.ndarray:
+    """Averages the valid disparities of each f x f block (needs half of them valid): less noise, fewer points."""
+    h, w = disp.shape
+    f = w // max_w
+    if f <= 1:
+        return disp
+    hh, ww = h // f, w // f
+    blocks = disp[:hh * f, :ww * f].reshape(hh, f, ww, f)
+    valid = blocks > 0.0
+    count = valid.sum(axis=(1, 3))
+    total = np.where(valid, blocks, 0.0).sum(axis=(1, 3))
+    out = np.zeros((hh, ww), np.float32)
+    ok = count >= (f * f) // 2
+    out[ok] = total[ok] / count[ok]
+    return out
 
 
 def disparity_to_z(disp_1280: np.ndarray, fb: float = STEREO_FB, d0: float = STEREO_D0_PX) -> np.ndarray:
@@ -234,6 +276,11 @@ class DepthStabilizer:
         self.lum: Optional[np.ndarray] = None
         self.hits: Optional[np.ndarray] = None
 
+    @staticmethod
+    def tolerance(z: np.ndarray) -> np.ndarray:
+        """Stereo depth error grows with the square of the distance: 6 cm at 1.5 m, 10 cm at 2 m, 20 cm at 3 m."""
+        return 0.02 + 0.02 * z * z
+
     def update(self, z: np.ndarray, valid: np.ndarray, lum: np.ndarray, exclude: np.ndarray) -> None:
         if self.z is None or self.z.shape != z.shape:
             self.z = np.zeros(z.shape, np.float32)
@@ -241,10 +288,12 @@ class DepthStabilizer:
             self.hits = np.zeros(z.shape, np.int16)
         learn = valid & ~exclude
         known = self.hits > 0
-        agree = learn & known & (np.abs(z - self.z) <= 0.035 * z + 0.03)
+        agree = learn & known & (np.abs(z - self.z) <= self.tolerance(z))
         fresh = learn & ~known
         clash = learn & known & ~agree
-        self.z[agree] = 0.8 * self.z[agree] + 0.2 * z[agree]
+        # Running mean while the pixel agrees (the longer it is seen, the steadier), never slower than 8% a frame
+        rate = np.maximum(0.08, 1.0 / (self.hits[agree].astype(np.float32) + 1.0))
+        self.z[agree] += rate * (z[agree] - self.z[agree])
         self.lum[agree] = ((self.lum[agree].astype(np.uint16) * 3 + lum[agree]) // 4).astype(np.uint8)
         self.hits[agree] = np.minimum(self.hits[agree] + 1, self.MAX_HITS)
         self.hits[clash] -= 2
@@ -255,6 +304,171 @@ class DepthStabilizer:
 
     def stable(self) -> Optional[np.ndarray]:
         return None if self.hits is None else self.hits >= self.MIN_HITS
+
+
+class _Plane:
+    __slots__ = ("n", "d", "count", "miss")
+
+    def __init__(self, n: np.ndarray, d: float, count: int):
+        self.n, self.d, self.count, self.miss = n, float(d), int(count), 0
+
+
+class RoomPlanes:
+    """
+    The big flat surfaces of the room (walls, floor, ceiling, a table top), found by RANSAC in the stable room
+    depth. Points within the stereo error of a plane are put exactly on it, and small holes inside a plane (plain
+    paint gives the matcher nothing to hold on to) are filled, so a still wall shows as a still, smooth surface.
+    The planes are refitted every few frames and blended with the previous fit, so they do not wobble either.
+    """
+
+    MAX_PLANES = 6
+    REFIT_EVERY = 8
+    MIN_SHARE = 0.05          # a plane must hold at least 5% of the room points
+    MIN_POINTS = 300
+    MIN_DISTANCE = 0.35       # metres from the camera to the plane
+    MIN_VIEW_COS = 0.12       # no snapping where a plane is seen nearly edge-on (its depth is ill-defined there)
+
+    def __init__(self, seed: int = 0) -> None:
+        self.rng = np.random.default_rng(seed)
+        self.reset()
+
+    def reset(self) -> None:
+        self.planes: List[_Plane] = []
+        self._tick = 0
+
+    @staticmethod
+    def tolerance(z: np.ndarray) -> np.ndarray:
+        return 0.015 + 0.012 * z * z     # 4 cm at 1.5 m, 6 cm at 2 m, 12 cm at 3 m
+
+    @staticmethod
+    def residual(pts: np.ndarray, n: np.ndarray, d: float) -> np.ndarray:
+        """
+        Distance from each point to the plane ALONG ITS VIEWING RAY (metres of depth), which is how stereo error
+        behaves. The plain perpendicular distance would make a floor seen at a grazing angle a thick slab that
+        swallows the foot of every wall.
+        """
+        cos_z = np.abs(pts @ n) / np.maximum(pts[:, 2], 1e-6)        # |n . ray| with ray = p / z
+        return np.abs(pts @ n + d) / np.maximum(cos_z, 0.05)
+
+    @staticmethod
+    def _least_squares(sel: np.ndarray) -> Tuple[np.ndarray, float]:
+        """Plane through the points (SVD), its normal turned towards the camera (one sign per plane)."""
+        c = sel.mean(axis=0)
+        _u, _s, vt = np.linalg.svd(sel - c, full_matrices=False)
+        n = vt[2]
+        d = -float(n @ c)
+        return (-n, -d) if d < 0 else (n, d)
+
+    def _refine(self, pts: np.ndarray, tol: np.ndarray, n: np.ndarray, d: float,
+                free: np.ndarray) -> Optional[Tuple[np.ndarray, float, np.ndarray]]:
+        """Least-squares refit of a known plane on its own inliers (deterministic: steady input, steady plane)."""
+        for _ in range(2):
+            inl = free & (self.residual(pts, n, d) < tol)
+            if int(inl.sum()) < self.MIN_POINTS:
+                return None
+            n, d = self._least_squares(pts[inl])
+        return n, d, free & (self.residual(pts, n, d) < tol)
+
+    def fit(self, pts: np.ndarray, total: Optional[int] = None,
+            known: Optional[List[Tuple[np.ndarray, float]]] = None) -> List[Tuple[np.ndarray, float, int]]:
+        """New planes by RANSAC, biggest first; `known` planes (and near copies of them) are not reported again."""
+        found: List[Tuple[np.ndarray, float, int]] = []
+        seen = list(known or [])
+        remaining = pts
+        min_in = max(self.MIN_POINTS, int(self.MIN_SHARE * (total or len(pts))))
+        for _ in range(self.MAX_PLANES):
+            if len(remaining) < min_in:
+                break
+            sample = remaining
+            if len(sample) > 6000:
+                sample = remaining[self.rng.choice(len(remaining), 6000, replace=False)]
+            tol_s = self.tolerance(sample[:, 2])
+            best: Optional[Tuple[int, np.ndarray, float]] = None
+            for _it in range(120):
+                p0, p1, p2 = sample[self.rng.choice(len(sample), 3, replace=False)]
+                n = np.cross(p1 - p0, p2 - p0)
+                nn = float(np.linalg.norm(n))
+                if nn < 1e-9:
+                    continue
+                n = n / nn
+                d = -float(n @ p0)
+                cnt = int(np.count_nonzero(self.residual(sample, n, d) < tol_s))
+                if best is None or cnt > best[0]:
+                    best = (cnt, n, d)
+            if best is None:
+                break
+            tol_r = self.tolerance(remaining[:, 2])
+            ref = self._refine(remaining, tol_r, best[1], best[2], np.ones(len(remaining), bool))
+            if ref is None or int(ref[2].sum()) < min_in:
+                break
+            n, d, inl = ref
+            # The rest of a wall already found (just outside the tolerance) is the same wall, not a new plane;
+            # a "plane" passing within 35 cm of the camera is an artefact, not a wall, floor or ceiling
+            if d >= self.MIN_DISTANCE and not any(float(n @ fn) > 0.97 and abs(d - fd) < 0.10 for fn, fd in seen):
+                found.append((n, d, int(inl.sum())))
+                seen.append((n, d))
+            remaining = remaining[~inl]
+        return found
+
+    def update(self, pts: np.ndarray) -> None:
+        self._tick += 1
+        if self.planes and (self._tick % self.REFIT_EVERY) != 1:
+            return
+        tol = self.tolerance(pts[:, 2])
+        free = np.ones(len(pts), bool)
+        kept: List[_Plane] = []
+        for pl in sorted(self.planes, key=lambda p: -p.count):
+            ref = self._refine(pts, tol, pl.n, pl.d, free)
+            if ref is None:
+                pl.miss += 1          # hidden for a refit (someone walked past): kept a little longer
+                if pl.miss <= 2:
+                    kept.append(pl)
+                continue
+            n, d, inl = ref
+            free &= ~inl
+            blended = 0.7 * pl.n + 0.3 * n
+            pl.n = blended / float(np.linalg.norm(blended))
+            pl.d = 0.7 * pl.d + 0.3 * d
+            pl.count, pl.miss = int(inl.sum()), 0
+            kept.append(pl)
+        for n, d, cnt in self.fit(pts[free], total=len(pts), known=[(p.n, p.d) for p in kept]):
+            kept.append(_Plane(n, d, cnt))
+        self.planes = sorted(kept, key=lambda p: -p.count)[: self.MAX_PLANES]
+
+    def snap(self, rays: np.ndarray, z: np.ndarray, known: np.ndarray, fill_ok: np.ndarray,
+             prev: Optional[np.ndarray] = None, fill_px: int = 7) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        rays: H x W x 3 viewing rays (z = 1). Returns (z on the planes, plane index per pixel or -1, filled mask).
+        Known pixels within the stereo error of a plane move onto it; unknown pixels inside a plane's patch
+        (closing of fill_px) where fill_ok is true get the plane's depth. `prev` is last frame's plane index map:
+        a pixel stays on its plane with 2.5x the tolerance and a filled pixel stays filled, so the edges of a wall
+        do not blink.
+        """
+        z_out = z.copy()
+        plane_id = np.full(z.shape, -1, np.int8)
+        filled = np.zeros(z.shape, bool)
+        best_err = np.full(z.shape, np.inf, np.float32)
+        tol = self.tolerance(z)
+        has_prev = prev is not None and prev.shape == z.shape
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (fill_px, fill_px))
+        ray_len = np.linalg.norm(rays, axis=2)
+        for k, pl in enumerate(self.planes):
+            denom = rays @ pl.n
+            with np.errstate(divide="ignore", invalid="ignore"):
+                zp = np.where(np.abs(denom) > 1e-6, -pl.d / denom, 0.0).astype(np.float32)
+            hit = (zp > CLOUD_MIN_Z) & (zp < CLOUD_MAX_Z) & (np.abs(denom) > self.MIN_VIEW_COS * ray_len)
+            mine = (prev == k) if has_prev else np.zeros(z.shape, bool)
+            err = np.abs(z - zp)
+            take = known & hit & (err < np.where(mine, 2.5 * tol, tol)) & (err < best_err)
+            z_out[take] = zp[take]
+            best_err[take] = err[take]
+            plane_id[take] = k
+            patch = cv2.morphologyEx(take.astype(np.uint8), cv2.MORPH_CLOSE, kernel) > 0
+            add = (patch | mine) & ~known & ~filled & hit & fill_ok
+            z_out[add] = zp[add]
+            plane_id[add] = k
+            filled |= add
+        return z_out, plane_id, filled
 
 
 def render_cloud(img: np.ndarray, view: OrbitView, pts: np.ndarray, colors: np.ndarray, size: int) -> None:
@@ -341,7 +555,8 @@ class StudioApp:
         self.eye = eye
         self.orientation = int(orientation) % 360
         self.frozen = False
-        self.hq = False
+        self.hq = True
+        self.flatten_planes = True
         self.show_mask = False
         self.tab = "overview"
         self.probe: Optional[Tuple[float, float]] = None   # normalized point in the RAW primary frame
@@ -354,6 +569,12 @@ class StudioApp:
         self.show_skeleton = True
         self.depth_enabled = True
         self.room = DepthStabilizer()
+        self.planes = RoomPlanes()
+        self._plane_prev: Optional[np.ndarray] = None   # plane index per pixel, last frame
+        self._room_flat: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None   # (mask, z, lum) on planes
+        self._depth_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="SkalitzStudioDepth")
+        self._rays_key: Optional[Tuple] = None
+        self._rays: Optional[np.ndarray] = None
         self.lock = threading.RLock()          # the Qt UI renders while a worker thread commits new frames
         self._actions: deque = deque()         # camera/tracker changes requested by the UI, run by the worker
         self.z_live: Optional[np.ndarray] = None
@@ -361,14 +582,14 @@ class StudioApp:
         self._floor_y: Optional[float] = None
         self.cfg = self._load_cfg()
         self.cfg["camera_orientation"] = self.orientation
-        self.depth_engine = StereoDepthEngine()
         self.f1280 = focal_at_1280(self.is_pscam)
 
         if camera is None:
             from sensor.camera_capture import LatestFrameCamera
 
-            w = width or 640
-            h = height or (400 if self.is_pscam else 480)
+            # PS4 Camera at its native 1280x800 a eye: sharper images give the stereo matcher steadier depth
+            w = width or (1280 if self.is_pscam else 640)
+            h = height or (800 if self.is_pscam else 480)
             f = fps or (60 if self.is_pscam else 30)
             camera = LatestFrameCamera(
                 camera_index=camera_index, target_w=w, target_h=h, target_fps=f, is_pscam=self.is_pscam,
@@ -418,16 +639,20 @@ class StudioApp:
 
     def compute(self, frame: np.ndarray, secondary: Optional[np.ndarray]) -> Dict[str, Any]:
         """Tracker + stereo depth for one frame (worker thread; nothing shown changes until commit())."""
+        # Stereo depth runs next to the tracker (both release the GIL), so a frame costs the slower of the two
+        depth_job = None
+        st_eye = self.stereo_eye()
+        if self.depth_enabled and self.is_pscam and secondary is not None and st_eye is not None:
+            depth_job = self._depth_pool.submit(compute_disparity, frame, secondary, st_eye, self.hq)
         t0 = time.perf_counter()
         kwargs = {}
         if self.is_pscam and secondary is not None:
             kwargs = {"frame_left": secondary, "primary_eye": self.eye}
-        multi = self.tracker.process_frame_multi(frame, **kwargs)
-        track_ms = (time.perf_counter() - t0) * 1000.0
-        disp, sgbm_ms = None, 0.0
-        st_eye = self.stereo_eye()
-        if self.depth_enabled and self.is_pscam and secondary is not None and st_eye is not None:
-            disp, sgbm_ms = compute_disparity(frame, secondary, st_eye, self.hq, self.depth_engine)
+        try:
+            multi = self.tracker.process_frame_multi(frame, **kwargs)
+        finally:
+            track_ms = (time.perf_counter() - t0) * 1000.0
+            disp, sgbm_ms = depth_job.result() if depth_job is not None else (None, 0.0)
         return {"player": multi.primary_player, "disp": disp, "sgbm_ms": sgbm_ms, "track_ms": track_ms}
 
     def commit(self, frame: np.ndarray, secondary: Optional[np.ndarray], res: Dict[str, Any]) -> None:
@@ -447,11 +672,44 @@ class StudioApp:
         if self.disp is None:
             self.z_live = self.valid_live = None
             return
-        z = disparity_to_z(self.disp)
+        z = disparity_to_z(reduce_disparity(self.disp))
         valid = clean_depth(z, (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z))
         self.z_live, self.valid_live = z, valid
         lum = cv2.resize(_to_gray(self.frame), (z.shape[1], z.shape[0]), interpolation=cv2.INTER_AREA)
-        self.room.update(z, valid, lum, self.person_mask(z, valid))
+        person = self.person_mask(z, valid)
+        self.room.update(z, valid, lum, person)
+        stable = self.room.stable()
+        self._room_flat = None
+        if stable is None or not np.any(stable):
+            self._plane_prev = None
+            return
+        rays = self.rays(z.shape)
+        gy, gx = np.nonzero(stable)
+        if gy.size > 20000:
+            keep = np.linspace(0, gy.size - 1, 20000).astype(np.intp)
+            gy, gx = gy[keep], gx[keep]
+        self.planes.update(rays[gy, gx] * self.room.z[gy, gx, None])
+        if self.planes.planes:
+            room = stable & ~person
+            rz, plane_id, filled = self.planes.snap(rays, self.room.z, room, ~person & ~stable, prev=self._plane_prev)
+            self._plane_prev = plane_id
+            self._room_flat = (room | filled, rz, np.where(filled, lum, self.room.lum))
+        else:
+            self._plane_prev = None
+
+    def rays(self, shape: Tuple[int, int]) -> np.ndarray:
+        """H x W x 3 viewing rays (z = 1) of the depth grid, the same geometry as unproject()."""
+        key = (shape, self.aspect_hw(), self.f1280)
+        if self._rays_key != key or self._rays is None:
+            hh, ww = shape
+            nx = (np.arange(ww, dtype=np.float32) + 0.5) / ww
+            ny = (np.arange(hh, dtype=np.float32) + 0.5) / hh
+            k = NOMINAL_REF_W / self.f1280
+            rx = np.broadcast_to((0.5 - nx)[None, :] * k, shape)
+            ry = np.broadcast_to((0.5 - ny)[:, None] * k * self.aspect_hw(), shape)
+            self._rays = np.stack([rx, ry, np.ones(shape, np.float32)], axis=2).astype(np.float32)
+            self._rays_key = key
+        return self._rays
 
     def queue(self, fn) -> None:
         """Runs `fn` on the worker thread between frames (camera and tracker are not thread-safe)."""
@@ -468,6 +726,9 @@ class StudioApp:
     def reset_memory(self) -> None:
         with self.lock:
             self.room.reset()
+            self.planes.reset()
+            self._plane_prev = None
+            self._room_flat = None
             self._floor_y = None
 
     # --------------------------------------------------------------- helpers
@@ -576,11 +837,16 @@ class StudioApp:
         # The room: only what the stabilizer has seen consistently, mid-grey; parts hidden right now dimmer
         stable = self.room.stable()
         if stable is not None and stable.shape == z.shape:
+            room_z, room_lum = self.room.z, self.room.lum
             room = stable & ~person
+            if self.flatten_planes and self._room_flat is not None and self._room_flat[0].shape == z.shape:
+                # Walls, floor and ceiling: points on a plane sit exactly on it, small holes in it are filled
+                room, room_z, room_lum = self._room_flat
+                room = room & ~person
             if not self.cloud_memory:
                 room &= valid
-            zz[room] = self.room.z[room]
-            shade = gray_shade(self.room.lum, self.room.z, self.gray_by_depth).astype(np.float32)
+            zz[room] = room_z[room]
+            shade = gray_shade(room_lum, room_z, self.gray_by_depth).astype(np.float32)
             shade *= ROOM_MAX_GRAY / 255.0
             shade[~valid] *= 0.55
             cc[room] = shade[room].astype(np.uint8)
@@ -672,7 +938,8 @@ class StudioApp:
         self._draw_legend(full)
         self._draw_probe_mark(full, "depth")
         cov = self.stereo_coverage() or 0.0
-        _text(full, f"Stereo depth SGBM {'hq 320x200' if self.hq else 'fast 160x100'} | valid {cov * 100:.0f}%",
+        sw, sh = (SGBM_HQ if self.hq else SGBM_FAST)[:2]
+        _text(full, f"Stereo depth SGBM {'hq' if self.hq else 'fast'} {sw}x{sh} | valid {cov * 100:.0f}%",
               (10, 20))
         return full
 
@@ -725,7 +992,7 @@ class StudioApp:
         frustum = [(o, c) for c in corners] + [(corners[i], corners[(i + 1) % 4]) for i in range(4)]
         _draw_segments(img, view, frustum, (200, 200, 200))
         pts, cols, is_person = self.point_cloud()
-        size = 2 if self.hq else 3
+        size = 2
         render_cloud(img, view, pts[~is_person], cols[~is_person], size=size)
         render_cloud(img, view, pts[is_person], cols[is_person], size=size + 1)   # person on top, a bit bigger
         # Skeleton on top
@@ -891,6 +1158,7 @@ class StudioApp:
                 ("Tracking", f"{self.track_fps:.1f} FPS  ({self.track_ms:.1f} ms)"),
                 ("Stereo depth", f"{self.sgbm_ms:.1f} ms  |  {cov * 100:.0f}% valid" if cov is not None else "--"),
                 ("Stable room", f"{int(np.count_nonzero(stable))} px" if stable is not None else "--"),
+                ("Flat surfaces", f"{len(self.planes.planes)}" + ("" if self.flatten_planes else "  (off)")),
                 ("Dancer", "tracked" if self.player is not None else "not tracked"),
                 ("Tier", str(getattr(self.player, "calibration_tier", "none"))),
                 ("Baseline Z", m(cal.stereo_baseline_z)),
@@ -1035,6 +1303,8 @@ class StudioApp:
             self.gray_by_depth = not self.gray_by_depth
         elif k in (ord("a"), ord("A")):
             self.cloud_memory = not self.cloud_memory
+        elif k in (ord("w"), ord("W")):
+            self.flatten_planes = not self.flatten_planes
         elif k in (ord("c"), ord("C")):
             self.recalibrate()
         elif k in (ord("o"), ord("O")):
@@ -1055,7 +1325,7 @@ class StudioApp:
         st_eye = self.stereo_eye()
         if self.frame is None or self.secondary is None or st_eye is None or not self.depth_enabled:
             return
-        disp, ms = compute_disparity(self.frame, self.secondary, st_eye, self.hq, self.depth_engine)
+        disp, ms = compute_disparity(self.frame, self.secondary, st_eye, self.hq)
         with self.lock:
             self.disp, self.sgbm_ms = disp, ms
             self._update_depth_state()
@@ -1089,7 +1359,7 @@ class StudioApp:
         p = self.player
         meta = {
             "mode": self.mode, "eye": self.eye, "stereo_eye": self.stereo_eye(), "orientation": self.orientation,
-            "sgbm": "hq" if self.hq else "fast", "stereo_fb": STEREO_FB, "stereo_d0_px": STEREO_D0_PX,
+            "sgbm": "hq" if self.hq else "fast", "flat_surfaces": len(self.planes.planes), "stereo_fb": STEREO_FB, "stereo_d0_px": STEREO_D0_PX,
             "stereo_coverage": self.stereo_coverage(),
             "vertical_offset_px": float(getattr(self.tracker.stereo_engine, "vertical_offset_px", 0.0)),
             "stereo_baseline_z": cal.stereo_baseline_z, "camera_pitch_deg": cal.camera_pitch_deg,
@@ -1103,8 +1373,8 @@ class StudioApp:
         return stem
 
     def close(self) -> None:
-        for fn in (getattr(self.camera, "release", None), getattr(self.tracker, "close", None),
-                   getattr(self.depth_engine, "close", None)):
+        self._depth_pool.shutdown(wait=True)
+        for fn in (getattr(self.camera, "release", None), getattr(self.tracker, "close", None)):
             if fn is not None:
                 try:
                     fn()
