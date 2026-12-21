@@ -808,11 +808,14 @@ class TrackingOverlay:
         mask: np.ndarray,
         color: Tuple[int, int, int] = COLOR_P1_SILHOUETTE,
         alpha: float = 0.28,
+        pixelated: bool = False,
     ) -> np.ndarray:
         """
-        Renders a smooth, true-to-life player silhouette shadow ("sombrinha") and crisp
-        anti-aliased contour directly from the segmentation mask, preserving interior gaps
-        (e.g., between arms and waist or between legs) without stair-stepping artifacts.
+        Renders the player silhouette shadow ("sombrinha") and contour from the segmentation mask,
+        preserving interior gaps (e.g., between arms and waist or between legs).
+        Smooth anti-aliased edge by default (Accurate cutout); with `pixelated=True` (Fast silhouette)
+        the mask blocks are kept as square pixels with a stepped outline, like the PS Camera
+        silhouette in the original console games.
         frame: BGR image (mirrored if preview is mirrored).
         mask: binary uint8 mask (native 320x240 or full frame).
         """
@@ -846,7 +849,12 @@ class TrackingOverlay:
                 return frame
 
             mask_roi = mask[my0:my1, mx0:mx1]
-            if mask_roi.shape[0] != rh or mask_roi.shape[1] != rw:
+            if pixelated:
+                # Nearest-neighbour keeps the Fast mask's 4x4 blocks as visible square pixels
+                if mask_roi.shape[0] != rh or mask_roi.shape[1] != rw:
+                    mask_roi = cv2.resize(mask_roi, (rw, rh), interpolation=cv2.INTER_NEAREST)
+                _, bin_roi = cv2.threshold(mask_roi, 127, 255, cv2.THRESH_BINARY)
+            elif mask_roi.shape[0] != rh or mask_roi.shape[1] != rw:
                 # Blur on small native ROI (<= 320x240) BEFORE linear upscaling: same smooth
                 # anti-aliased edge as full-res GaussianBlur at ~5x lower CPU cost!
                 smooth_small = cv2.GaussianBlur(mask_roi, (3, 3), 0)
@@ -869,7 +877,7 @@ class TrackingOverlay:
             # 2. Smooth anti-aliased contour (CHAIN_APPROX_SIMPLE cuts contour vertex overhead by ~6x)
             contours, _ = cv2.findContours(bin_roi, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
             if contours:
-                cv2.drawContours(roi, contours, -1, color, 2, cv2.LINE_AA)
+                cv2.drawContours(roi, contours, -1, color, 2, cv2.LINE_8 if pixelated else cv2.LINE_AA)
         except Exception as exc:
             if not self._warned_silhouette_err:
                 print(f"[WARN] Silhouette overlay rendering error: {exc}")
@@ -881,6 +889,7 @@ class TrackingOverlay:
         frame: np.ndarray,
         player_index_mask: np.ndarray,
         alpha: float = 0.28,
+        pixelated: bool = False,
     ) -> np.ndarray:
         """
         Renders silhouettes for Player 1 (Blue, index 1) and Player 2 (Light Orange, index 2).
@@ -891,7 +900,9 @@ class TrackingOverlay:
         max_val = int(np.max(player_index_mask))
         if max_val > 6:
             # Legacy binary mask (255) -> draw as Player 1 (Blue)
-            return self.draw_player_silhouette(frame, player_index_mask, color=COLOR_P1_SILHOUETTE, alpha=alpha)
+            return self.draw_player_silhouette(
+                frame, player_index_mask, color=COLOR_P1_SILHOUETTE, alpha=alpha, pixelated=pixelated
+            )
 
         if self._p_mask_buf is None or self._p_mask_buf.shape != player_index_mask.shape:
             self._p_mask_buf = np.empty(player_index_mask.shape, dtype=np.uint8)
@@ -902,7 +913,9 @@ class TrackingOverlay:
             cv2.compare(player_index_mask, p_idx, cv2.CMP_EQ, dst=self._p_mask_buf)
             if cv2.countNonZero(self._p_mask_buf) > 0:
                 pal = PLAYER_PALETTES[slot_idx]
-                frame = self.draw_player_silhouette(frame, self._p_mask_buf, color=pal["silhouette"], alpha=alpha)
+                frame = self.draw_player_silhouette(
+                    frame, self._p_mask_buf, color=pal["silhouette"], alpha=alpha, pixelated=pixelated
+                )
         return frame
 
     @staticmethod

@@ -819,7 +819,14 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
                     # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
                     if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
-                        overlay.draw_multi_player_silhouettes(ui_frame[vy : vy + vh, vx : vx + vw], display_mask)
+                        # Fast silhouette keeps its square pixels on screen (mode can change mid-session)
+                        try:
+                            pixel_sil = tracker._effective_segmentation_mode() == "fast"
+                        except Exception:
+                            pixel_sil = False
+                        overlay.draw_multi_player_silhouettes(
+                            ui_frame[vy : vy + vh, vx : vx + vw], display_mask, pixelated=pixel_sil
+                        )
                     rendered_frame = ui_frame
 
                     # Render Skeletons on top for each active player

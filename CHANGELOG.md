@@ -5,7 +5,13 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
-## Unreleased
+## v0.15.0 (Alpha)
+
+### Release Highlights
+- **PlayStation 4 Camera Stereo Calibration & Stabilization:** fixed stereo eye geometric order (`geometric_stereo_eye`), left-edge SGBM coverage (`_sgbm_full_width`), CUH-ZEY2 optical calibration (`f = 815 px`, `B = 80.4 mm`), horizontal texture gate (`Sobel_x` + `boxFilter`) with motion-aware temporal depth EMA to suppress floating wall/mirror points, and stabilized room-depth tracking.
+- **Webcam Startup & Auto-Exposure Fixes:** fixed backend name ordering before auto-exposure negotiation (`MSMF = 1.0`, `DSHOW = 0.75`) so `MSMF -> DSHOW` fallback never stalls UVC drivers at ~1 FPS, reset pre-warm startup timers on `activate_live()`, added mid-session dynamic auto-shutter monitoring (`_monitor_exposure`) and Auto-FOV lateral scaling.
+- **Low-End PC / Eco Mode & Retro Fast Silhouette:** added Eco Mode (Lite AI 256p, 12 Hz BGRA IPC, 10 FPS preview, automatic Low-Core Guard on `<= 4T` CPUs) and crisp pixelated retro rendering for Fast silhouette in the preview window.
+- **UI Polish & Support:** aligned `SettingRow` hover highlight cleanly inside card borders, kept UI player selector focused on `1P / 2P`, hid the Anti-Motion-Blur toggle on PlayStation Camera (always running native Fast-Shutter 60 FPS ISP), simplified WebApp slot status to `Connected • Hz`, added PS4 Camera Driver Manager in Settings → General, and added **Buy me a coffee!** Ko-fi links in the footer, Settings → About, and `.github/FUNDING.yml`.
 
 ### Skalitz Studio (development tool)
 - **New local viewer `tools/skalitz_studio.py`**, opened by `SkalitzStudio.exe` in the project root: RGB with the tracker skeleton and joint depth, the stereo depth heatmap with click-to-measure, a top-down room radar and stereo/kinematics telemetry. It uses the app's stereo calibration (f·B 65.53, d0 0), reads the app settings without saving them, never writes to the game's shared memory and is not part of the app build.

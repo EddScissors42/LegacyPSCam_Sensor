@@ -324,8 +324,8 @@ class CreditsInfoPage(QWidget):
         c_sup, l_sup = self._make_card()
         self._add_kicker(l_sup, "Support the Project")
         self.lbl_support_desc = QLabel(
-            "Legacy PSCam Sensor is free and open-source. If it helped you dance on PC, "
-            "you can support ongoing development:"
+            "LPSCam will always be free. I'd really appreciate it if, "
+            "you could support its ongoing development:"
         )
         self.lbl_support_desc.setWordWrap(True)
         l_sup.addWidget(self.lbl_support_desc)
