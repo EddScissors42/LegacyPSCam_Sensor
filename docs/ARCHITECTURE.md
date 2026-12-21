@@ -127,7 +127,10 @@ LegacyPSCam_Sensor/
 └── tools/
     ├── build_dlls.py              # Script unificado de compilação C++ (ziglang) e verificação PE/exports (x86 + x64)
     ├── replay_kinematics.py       # CLI offline de regressão cinemática (30/60 FPS) e análise de session_telemetry.csv
-    ├── skalitz_studio.py          # Skalitz Studio: visualizador local de desenvolvimento em abas (RGB+esqueleto, profundidade, ambiente 3D girável, radar, telemetria); fora do build, aberto por "Skalitz Studio.cmd" na raiz
+    ├── skalitz_studio.py          # Skalitz Studio: núcleo do visualizador local de desenvolvimento (RGB+esqueleto, profundidade, ambiente 3D girável, radar, telemetria, estabilizador do ambiente); fora do build
+    ├── skalitz_studio_qt.py       # Interface PySide6 do Skalitz Studio no layout do Kinect Studio 2.0 (câmera e tracker numa thread de trabalho)
+    ├── skalitz_studio_launcher.cs # Lançador C#/.NET 4 compilado em "SkalitzStudio.exe" na raiz (abre o Studio sem console)
+    ├── build_studio_launcher.py   # Recompila SkalitzStudio.exe com o csc.exe do Windows
     ├── Legacy20.dll               # DLL proxy Kinect v2 / Durango de 32 bits injetada em memória (Legacy.exe / Legacy 2018)
     ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango de 64 bits injetada em memória (Legacy Lab / Offline)
     ├── legacy20_src/              # Código-fonte C++ unificado, kinect20_abi.h e legacy20.def (Kinect SDK v2.0 x86 + x64)

@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
+import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -99,9 +103,22 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         for pkg in ("skalitz", "sensor", "ui", "pose_backends"):
             for py in (ROOT / pkg).rglob("*.py"):
                 self.assertNotIn("skalitz_studio", py.read_text(encoding="utf-8", errors="ignore"), str(py))
-        launcher = (ROOT / "Skalitz Studio.cmd").read_bytes()
-        self.assertIn(b"tools\\skalitz_studio.py", launcher)
-        self.assertIn(b"\r\n", launcher)   # cmd.exe needs CRLF
+        self.assertNotIn("SkalitzStudio", spec_text)
+
+    def test_launcher_exe_opens_the_studio_without_a_console(self):
+        exe = (ROOT / "SkalitzStudio.exe").read_bytes()
+        self.assertEqual(exe[:2], b"MZ")                       # a Windows executable
+        pe = int.from_bytes(exe[0x3C:0x40], "little")
+        self.assertEqual(exe[pe:pe + 4], b"PE\0\0")
+        optional = pe + 24
+        self.assertEqual(int.from_bytes(exe[optional + 68:optional + 70], "little"), 2)   # GUI subsystem
+        source = (ROOT / "tools" / "skalitz_studio_launcher.cs").read_text(encoding="utf-8")
+        self.assertIn('Path.Combine(baseDir, "tools", "skalitz_studio.py")', source)
+        self.assertIn("WindowsApps", source)                   # skips the Microsoft Store python alias
+        self.assertTrue((ROOT / "tools" / "build_studio_launcher.py").exists())
+        self.assertFalse((ROOT / "Skalitz Studio.cmd").exists())
+        from sensor.kinect_emulator import KinectEmulatorDaemon
+        self.assertFalse(KinectEmulatorDaemon.is_target_process_name("SkalitzStudio.exe"))
 
     def test_all_panels_render_with_a_stereo_pair(self):
         scene = _textured_scene()
@@ -221,8 +238,12 @@ class TestSkalitzStudioSetup(unittest.TestCase):
     def test_point_cloud_sits_where_the_depth_says_and_memory_fills_holes(self):
         app = self._app_with_pair()
         app.step()
+        self.assertEqual(app.point_cloud()[0].shape[0], 0)     # one frame is not enough to trust the room
+        for _ in range(studio.DepthStabilizer.MIN_HITS):
+            app.step()
         pts, cols, is_person = app.point_cloud()
-        self.assertGreater(pts.shape[0], 0.9 * app.disp.size)
+        self.assertGreater(pts.shape[0], 0.85 * app.disp.size)
+        self.assertLessEqual(int(cols.max()), studio.ROOM_MAX_GRAY)   # the room stays mid-grey
         self.assertEqual(cols.shape, (pts.shape[0], 3))
         self.assertFalse(is_person.any())                      # nobody tracked: no highlighted points
         self.assertTrue(np.all(cols[:, 0] == cols[:, 1]) and np.all(cols[:, 1] == cols[:, 2]))   # black and white
@@ -233,7 +254,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         x, _y, _z = studio.unproject(0.0, 0.5, 2.0, 0.625, studio.NOMINAL_FOCAL_AT_1280)
         self.assertGreater(x, 0.0)                             # left of the raw image = +X (Kinect)
         # A frame with no depth keeps showing what was seen before (memory), dimmed
-        app.disp[:] = 0.0
+        app.valid_live = np.zeros_like(app.valid_live)
         mem_pts, mem_cols, _ = app.point_cloud()
         self.assertEqual(mem_pts.shape[0], pts.shape[0])
         self.assertLess(int(mem_cols.max()), int(cols.max()))
@@ -241,7 +262,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         self.assertEqual(app.point_cloud()[0].shape[0], 0)
         app.close()
 
-    def test_person_is_the_only_coloured_part_and_never_left_in_memory(self):
+    def test_person_is_bright_white_and_never_learned_into_the_room(self):
         scene = _textured_scene()
         rng = np.random.default_rng(11)
         body_tex = cv2.resize((rng.random((45, 20)) * 255).astype(np.uint8), (120, 260), interpolation=cv2.INTER_CUBIC)
@@ -263,17 +284,22 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         app.camera.read_synced = lambda only_new=False: (True, cv2.cvtColor(primary, cv2.COLOR_GRAY2BGR), secondary,
                                                          60.0)
         app.on_key(ord("r"))                                   # HQ grid for a cleaner box
-        app.step()
+        for _ in range(studio.DepthStabilizer.MIN_HITS + 1):
+            app.step()
         pts, cols, is_person = app.point_cloud()
         self.assertGreater(int(is_person.sum()), 300)
         person_z = np.median(pts[is_person, 2])
         self.assertAlmostEqual(person_z, studio.STEREO_FB / 80.0, delta=0.05)            # 40 px at 640 = 80 at 1280
         self.assertTrue(np.all(np.abs(pts[is_person, 2] - person_z) < studio.PERSON_DEPTH_BAND_M))  # no wall in it
-        self.assertTrue(np.all(cols[is_person, 0] > cols[is_person, 2]))                    # blue (BGR)
+        person_cols = cols[is_person]
+        self.assertTrue(np.all(person_cols >= 215))                                         # near pure white
+        self.assertTrue(np.all(person_cols[:, 0] == person_cols[:, 2]))                     # and no colour
         room = ~is_person
+        self.assertGreater(int(room.sum()), 1000)
         self.assertTrue(np.all(cols[room, 0] == cols[room, 2]))                             # room stays grey
-        # Memory keeps the room only: where the person stood stays empty in memory
-        self.assertTrue(np.all(app._mem_z[app.person_mask(studio.disparity_to_z(app.disp), app.disp > 0)] == 0.0))
+        self.assertLessEqual(int(cols[room].max()), studio.ROOM_MAX_GRAY)                   # darker than the person
+        # The room learns the room only: where the person stood stays unknown
+        self.assertTrue(np.all(app.room.hits[app.person_mask(app.z_live, app.valid_live)] == 0))
         app.close()
 
     def test_person_mask_from_the_skeleton_when_there_is_no_silhouette(self):
@@ -288,6 +314,109 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         cols = np.nonzero(m.any(axis=0))[0]
         self.assertTrue(70 <= cols.min() and cols.max() <= 90)   # around x = 320 / 640 * 160 = 80
         app.close()
+
+    def test_stabilizer_hides_flicker_and_follows_real_changes(self):
+        stab = studio.DepthStabilizer()
+        z = np.full((10, 10), 2.0, np.float32)
+        lum = np.full((10, 10), 100, np.uint8)
+        valid = np.ones((10, 10), bool)
+        none = np.zeros((10, 10), bool)
+        rng = np.random.default_rng(0)
+        for _ in range(stab.MIN_HITS):
+            stab.update(z, valid, lum, none)
+        self.assertTrue(stab.stable().all())
+        # A pixel that jumps around every frame (SGBM noise) never becomes stable
+        for _ in range(12):
+            noisy = z.copy()
+            noisy[0, 0] = rng.uniform(0.5, 5.0)
+            stab.update(noisy, valid, lum, none)
+        self.assertFalse(stab.stable()[0, 0])
+        self.assertTrue(stab.stable()[5, 5])
+        np.testing.assert_allclose(stab.z[5, 5], 2.0, atol=1e-5)
+        # The room really changes (a chair moved closer): after a few frames the new depth wins
+        moved = z.copy()
+        moved[5, 5] = 1.2
+        for _ in range(30):
+            stab.update(moved, valid, lum, none)
+        self.assertTrue(stab.stable()[5, 5])
+        np.testing.assert_allclose(stab.z[5, 5], 1.2, atol=1e-5)
+        # Excluded pixels (the person) are never learned
+        stab.reset()
+        stab.update(z, valid, lum, valid)
+        self.assertFalse((stab.hits > 0).any())
+
+    def test_flying_pixels_between_body_and_wall_are_dropped(self):
+        z = np.full((40, 40), 3.0, np.float32)
+        z[:, :20] = 1.5                                         # a body edge in front of the wall
+        z[10, 20] = 2.2                                         # an edge pixel blending the two depths
+        valid = np.ones_like(z, bool)
+        kept = studio.clean_depth(z, valid)
+        self.assertFalse(kept[10, 20])
+        self.assertTrue(kept[10, 5] and kept[10, 35])           # flat parts stay
+        self.assertGreater(kept.mean(), 0.85)
+
+    def test_threaded_flow_and_queued_actions(self):
+        app = self._app_with_pair()
+        got = app.read_camera()
+        self.assertIsNotNone(got)
+        res = app.compute(*got)
+        self.assertIsNone(app.frame)                            # nothing shown changes until commit
+        app.commit(got[0], got[1], res)
+        self.assertIsNotNone(app.disp)
+        img = app.render_panel("3d", 800, 500)
+        self.assertEqual(img.shape, (500, 800, 3))
+        hq0 = app.hq
+        app.queue(lambda: app.set_hq(not hq0))
+        self.assertEqual(app.hq, hq0)                           # queued, runs on the worker between frames
+        app.run_actions()
+        self.assertEqual(app.hq, not hq0)
+        labels = [k for k, _v in app.telemetry_items()]
+        self.assertIn("Stereo depth", labels)
+        self.assertIn("Stable room", labels)
+        app.close()
+
+    def test_qt_window_runs_the_studio_on_a_worker_thread(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import skalitz_studio_qt as sq
+        finally:
+            sys.path.remove(str(ROOT / "tools"))
+        from PySide6.QtWidgets import QApplication
+
+        qapp = QApplication.instance() or QApplication([])
+        built = []
+
+        def factory():
+            app = self._app_with_pair()
+            built.append(threading.current_thread().name)
+            return app
+
+        win = sq.StudioWindow(sq.LogBuffer(), ("pscam", 1, "right", 0), app_factory=factory)
+        win.resize(1200, 760)
+        win.show()
+        deadline = time.time() + 10
+        while time.time() < deadline and (win.app is None or win.app.frame is None):
+            qapp.processEvents()
+            time.sleep(0.01)
+        self.assertIsNotNone(win.app)
+        self.assertEqual(built, ["SkalitzStudioWorker"])        # camera and tracker never on the Qt thread
+        for mode in ("2d", "3d", "radar"):
+            win.set_mode(mode)
+            win._render_tick()
+            w, h = win.view.image_size()
+            self.assertGreater(w * h, 0, mode)
+        win.set_mode("2d")
+        win.stream_combo.setCurrentIndex(1)
+        win.zoom_combo.setCurrentIndex(1 + sq.ZOOM_STEPS.index(2.0))
+        win._render_tick()
+        self.assertGreaterEqual(win.view.image_size()[0], 1280)
+        win._info_tick()
+        self.assertIn("Connected", win.status_label.text())
+        worker = win.worker
+        win.close()
+        self.assertFalse(worker.thread.is_alive())
+        self.assertEqual(worker.state, "stopped")
 
     def test_view_from_above_shows_far_floor_higher_and_ply_export(self):
         view = studio.OrbitView()

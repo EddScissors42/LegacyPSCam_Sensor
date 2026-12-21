@@ -23,7 +23,9 @@ import json
 import math
 import sys
 import tempfile
+import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -53,8 +55,10 @@ STEREO_FB = NOMINAL_FOCAL_AT_1280 * PS4_STEREO_BASELINE_M   # px*m at 1280 px wi
 STEREO_D0_PX = 0.0   # fixed disparity offset between the two eye crops at 1280 px (measured ~0 on 2026-12-20)
 PS4_HFOV_DEG = math.degrees(2.0 * math.atan(NOMINAL_REF_W * 0.5 / NOMINAL_FOCAL_AT_1280))   # ~76.3 deg
 WEBCAM_HFOV_DEG = 62.0
-PERSON_COLOR = np.array([255, 170, 40], np.float32)   # BGR: the app's P1 blue, the only colour in the 3D scene
 PERSON_DEPTH_BAND_M = 0.6   # silhouette pixels farther than this from the body's median depth are the wall behind
+ROOM_MAX_GRAY = 165         # the room stays mid-grey so the person, drawn near pure white, stands out
+SKELETON_GRAY = (150, 150, 150)
+JOINT_GRAY = (205, 205, 205)
 SGBM_FAST = (160, 100, 32)   # width, height, numDisparities (same as StereoDepthEngine fast matcher)
 SGBM_HQ = (320, 200, 48)
 SNAPSHOT_DIR = Path(tempfile.gettempdir()) / "lpscam_studio_snapshots"
@@ -199,6 +203,60 @@ def gray_shade(lum: np.ndarray, z: np.ndarray, by_depth: bool) -> np.ndarray:
     return np.repeat(g[:, :, None], 3, axis=2)
 
 
+def clean_depth(z: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """
+    Drops "flying pixels": SGBM blends the depth of a near edge (an arm, the body outline) with the wall behind,
+    which shows as streaks between them. A pixel whose 3x3 neighbourhood spans more than ~8% of its distance
+    is on such an edge and is left out.
+    """
+    k = np.ones((3, 3), np.uint8)
+    zmax = cv2.dilate(np.where(valid, z, 0.0).astype(np.float32), k)
+    zmin = cv2.erode(np.where(valid, z, 99.0).astype(np.float32), k)
+    return valid & ((zmax - zmin) <= 0.08 * z + 0.05)
+
+
+class DepthStabilizer:
+    """
+    Per-pixel room depth that only shows what was seen consistently. A pixel needs MIN_HITS agreeing frames to
+    appear (this removes the frame-to-frame SGBM flicker), is averaged while it keeps agreeing, and is replaced
+    when the room really changes. Pixels stay known when they are hidden (the room memory). The tracked person
+    is never learned, so they leave no trail.
+    """
+
+    MIN_HITS = 4
+    MAX_HITS = 30
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.z: Optional[np.ndarray] = None
+        self.lum: Optional[np.ndarray] = None
+        self.hits: Optional[np.ndarray] = None
+
+    def update(self, z: np.ndarray, valid: np.ndarray, lum: np.ndarray, exclude: np.ndarray) -> None:
+        if self.z is None or self.z.shape != z.shape:
+            self.z = np.zeros(z.shape, np.float32)
+            self.lum = np.zeros(z.shape, np.uint8)
+            self.hits = np.zeros(z.shape, np.int16)
+        learn = valid & ~exclude
+        known = self.hits > 0
+        agree = learn & known & (np.abs(z - self.z) <= 0.035 * z + 0.03)
+        fresh = learn & ~known
+        clash = learn & known & ~agree
+        self.z[agree] = 0.8 * self.z[agree] + 0.2 * z[agree]
+        self.lum[agree] = ((self.lum[agree].astype(np.uint16) * 3 + lum[agree]) // 4).astype(np.uint8)
+        self.hits[agree] = np.minimum(self.hits[agree] + 1, self.MAX_HITS)
+        self.hits[clash] -= 2
+        replace = fresh | (clash & (self.hits <= 0))
+        self.z[replace] = z[replace]
+        self.lum[replace] = lum[replace]
+        self.hits[replace] = 1
+
+    def stable(self) -> Optional[np.ndarray]:
+        return None if self.hits is None else self.hits >= self.MIN_HITS
+
+
 def render_cloud(img: np.ndarray, view: OrbitView, pts: np.ndarray, colors: np.ndarray, size: int) -> None:
     """Draws colored points far-to-near (near points win) as size x size squares."""
     if pts.shape[0] == 0:
@@ -264,11 +322,12 @@ def _text(img, s, org, color=(235, 235, 235), scale=0.45, thick=1):
 
 
 def _conf_color(conf: float) -> Tuple[int, int, int]:
+    """Grey skeleton: brighter the more confident the joint."""
     if conf >= 0.7:
-        return (80, 220, 80)
+        return (215, 215, 215)
     if conf >= 0.4:
-        return (40, 200, 230)
-    return (60, 60, 230)
+        return (150, 150, 150)
+    return (90, 90, 90)
 
 
 # ============================================================== app
@@ -292,8 +351,13 @@ class StudioApp:
         self.gray_by_depth = False   # 3D shade: camera brightness (default) or distance only
         self.cloud_memory = True     # keep what was seen of the room where the current frame has no depth
         self._drag: Optional[Tuple[str, int, int]] = None
-        self._mem_z: Optional[np.ndarray] = None
-        self._mem_lum: Optional[np.ndarray] = None
+        self.show_skeleton = True
+        self.depth_enabled = True
+        self.room = DepthStabilizer()
+        self.lock = threading.RLock()          # the Qt UI renders while a worker thread commits new frames
+        self._actions: deque = deque()         # camera/tracker changes requested by the UI, run by the worker
+        self.z_live: Optional[np.ndarray] = None
+        self.valid_live: Optional[np.ndarray] = None
         self._floor_y: Optional[float] = None
         self.cfg = self._load_cfg()
         self.cfg["camera_orientation"] = self.orientation
@@ -341,60 +405,70 @@ class StudioApp:
     def stereo_eye(self) -> Optional[str]:
         return geometric_stereo_eye(self.eye, self.orientation) if self.is_pscam else None
 
-    def grab(self) -> bool:
-        if self.frozen:
-            return self.frame is not None
+    def read_camera(self) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+        """The next new frame (and the other eye on the PS4 Camera), without touching the shown state."""
         if self.is_pscam and hasattr(self.camera, "read_synced"):
             ret, frame, secondary, _fps = self.camera.read_synced(only_new=True)
         else:
             ret, frame, _fps = self.camera.read(only_new=True)
             secondary = None
         if not ret or frame is None:
-            return False
-        self.frame, self.secondary = frame, secondary
-        return True
+            return None
+        return frame, secondary
 
-    def process(self) -> None:
-        if self.frozen or self.frame is None:
-            return
+    def compute(self, frame: np.ndarray, secondary: Optional[np.ndarray]) -> Dict[str, Any]:
+        """Tracker + stereo depth for one frame (worker thread; nothing shown changes until commit())."""
         t0 = time.perf_counter()
         kwargs = {}
-        if self.is_pscam and self.secondary is not None:
-            kwargs = {"frame_left": self.secondary, "primary_eye": self.eye}
-        multi = self.tracker.process_frame_multi(self.frame, **kwargs)
-        self.player = multi.primary_player
-        now = time.perf_counter()
-        self.track_ms = (now - t0) * 1000.0
-        if self._last_track_ts is not None:
-            inst = 1.0 / max(1e-4, now - self._last_track_ts)
-            self.track_fps = inst if self.track_fps <= 0 else 0.9 * self.track_fps + 0.1 * inst
-        self._last_track_ts = now
-        self._recompute_depth()
-
-    def _recompute_depth(self) -> None:
+        if self.is_pscam and secondary is not None:
+            kwargs = {"frame_left": secondary, "primary_eye": self.eye}
+        multi = self.tracker.process_frame_multi(frame, **kwargs)
+        track_ms = (time.perf_counter() - t0) * 1000.0
+        disp, sgbm_ms = None, 0.0
         st_eye = self.stereo_eye()
-        if self.is_pscam and self.secondary is not None and st_eye is not None:
-            self.disp, self.sgbm_ms = compute_disparity(self.frame, self.secondary, st_eye, self.hq, self.depth_engine)
-            self._update_memory()
-        else:
-            self.disp = None
+        if self.depth_enabled and self.is_pscam and secondary is not None and st_eye is not None:
+            disp, sgbm_ms = compute_disparity(frame, secondary, st_eye, self.hq, self.depth_engine)
+        return {"player": multi.primary_player, "disp": disp, "sgbm_ms": sgbm_ms, "track_ms": track_ms}
 
-    def _update_memory(self) -> None:
-        """Remembers the room only: the person's points are left out, so they leave no ghost where they were."""
+    def commit(self, frame: np.ndarray, secondary: Optional[np.ndarray], res: Dict[str, Any]) -> None:
+        with self.lock:
+            self.frame, self.secondary = frame, secondary
+            self.player = res["player"]
+            self.track_ms = res["track_ms"]
+            now = time.perf_counter()
+            if self._last_track_ts is not None:
+                inst = 1.0 / max(1e-4, now - self._last_track_ts)
+                self.track_fps = inst if self.track_fps <= 0 else 0.9 * self.track_fps + 0.1 * inst
+            self._last_track_ts = now
+            self.disp, self.sgbm_ms = res["disp"], res["sgbm_ms"]
+            self._update_depth_state()
+
+    def _update_depth_state(self) -> None:
+        if self.disp is None:
+            self.z_live = self.valid_live = None
+            return
         z = disparity_to_z(self.disp)
-        valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
+        valid = clean_depth(z, (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z))
+        self.z_live, self.valid_live = z, valid
         lum = cv2.resize(_to_gray(self.frame), (z.shape[1], z.shape[0]), interpolation=cv2.INTER_AREA)
-        if self._mem_z is None or self._mem_z.shape != z.shape:
-            self._mem_z = np.zeros_like(z)
-            self._mem_lum = np.zeros_like(lum)
-        room = valid & ~self.person_mask(z, valid)
-        self._mem_z[room] = z[room]
-        self._mem_lum[room] = lum[room]
+        self.room.update(z, valid, lum, self.person_mask(z, valid))
+
+    def queue(self, fn) -> None:
+        """Runs `fn` on the worker thread between frames (camera and tracker are not thread-safe)."""
+        self._actions.append(fn)
+
+    def run_actions(self) -> None:
+        while self._actions:
+            fn = self._actions.popleft()
+            try:
+                fn()
+            except Exception as e:
+                print(f"[STUDIO] action failed: {e}")
 
     def reset_memory(self) -> None:
-        self._mem_z = None
-        self._mem_lum = None
-        self._floor_y = None
+        with self.lock:
+            self.room.reset()
+            self._floor_y = None
 
     # --------------------------------------------------------------- helpers
     def slot(self):
@@ -484,26 +558,33 @@ class StudioApp:
 
     def point_cloud(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        N x 3 points, N x 3 BGR colours and an N-long person flag. The room is black and white (remembered
-        parts dimmed); the tracked person is the only coloured part.
+        N x 3 points, N x 3 BGR colours and an N-long person flag. Black and white: the room in mid-grey from the
+        depth stabilizer (parts hidden right now dimmer), the tracked person near pure white from the live depth.
         """
-        if self.disp is None:
+        if self.disp is None or self.z_live is None:
             return np.zeros((0, 3)), np.zeros((0, 3), np.uint8), np.zeros(0, bool)
-        z = disparity_to_z(self.disp)
+        z, valid = self.z_live, self.valid_live
         hh, ww = z.shape
-        valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
         lum = cv2.resize(_to_gray(self.frame), (ww, hh), interpolation=cv2.INTER_AREA)
         person = self.person_mask(z, valid)
         zz = z.copy()
-        cc = gray_shade(lum, z, self.gray_by_depth)
-        tint = 0.55 + 0.45 * lum[person].astype(np.float32)[:, None] / 255.0
-        cc[person] = np.clip(PERSON_COLOR[None, :] * tint, 0, 255).astype(np.uint8)
-        use = valid.copy()
-        if self.cloud_memory and self._mem_z is not None and self._mem_z.shape == z.shape:
-            mem = (~valid) & (self._mem_z > 0.0)
-            zz[mem] = self._mem_z[mem]
-            cc[mem] = (gray_shade(self._mem_lum, self._mem_z, self.gray_by_depth)[mem] * 0.45).astype(np.uint8)
-            use |= mem
+        cc = np.zeros((hh, ww, 3), np.uint8)
+        # The person: live depth, near pure white
+        white = np.clip(215.0 + 40.0 * lum[person].astype(np.float32) / 255.0, 0, 255).astype(np.uint8)
+        cc[person] = white[:, None]
+        use = person.copy()
+        # The room: only what the stabilizer has seen consistently, mid-grey; parts hidden right now dimmer
+        stable = self.room.stable()
+        if stable is not None and stable.shape == z.shape:
+            room = stable & ~person
+            if not self.cloud_memory:
+                room &= valid
+            zz[room] = self.room.z[room]
+            shade = gray_shade(self.room.lum, self.room.z, self.gray_by_depth).astype(np.float32)
+            shade *= ROOM_MAX_GRAY / 255.0
+            shade[~valid] *= 0.55
+            cc[room] = shade[room].astype(np.uint8)
+            use |= room
         gy, gx = np.nonzero(use)
         nx = (gx + 0.5) / float(ww)
         ny = (gy + 0.5) / float(hh)
@@ -537,7 +618,7 @@ class StudioApp:
         def to_panel(px: float, py: float) -> Tuple[int, int]:
             return int(x0 + (w - 1 - px) * sx), int(y0 + py * sy)
 
-        if p is not None and p.pixel_joints:
+        if p is not None and p.pixel_joints and self.show_skeleton:
             pj = p.pixel_joints
             for a, b in KINECT_CONNECTIONS:
                 if a < len(pj) and b < len(pj) and pj[a][2] > 0.05 and pj[b][2] > 0.05:
@@ -561,9 +642,9 @@ class StudioApp:
                         dz = zw - zs
                         s += f" dZ {dz:+.2f}"
                         if dz < -0.25:
-                            color = (80, 255, 80)   # hand clearly in front of the shoulder (punch)
+                            color = (255, 255, 255)   # hand clearly in front of the shoulder (punch)
                     _text(panel, s, (px + 6, py + 14), color=color, scale=0.4)
-        else:
+        elif p is None:
             _text(panel, "no dancer tracked", (12, ph - 14), color=(60, 180, 255))
         self._draw_probe_mark(panel, "rgb")
         _text(panel, "RGB + skeleton (mirrored view)" + ("  [mask]" if self.show_mask else ""), (10, 20))
@@ -648,16 +729,16 @@ class StudioApp:
         render_cloud(img, view, pts[~is_person], cols[~is_person], size=size)
         render_cloud(img, view, pts[is_person], cols[is_person], size=size + 1)   # person on top, a bit bigger
         # Skeleton on top
-        if skel:
+        if skel and self.show_skeleton:
             bones = [(skel[a], skel[b]) for a, b in KINECT_CONNECTIONS
                      if a < len(skel) and b < len(skel) and skel[a] is not None and skel[b] is not None]
-            _draw_segments(img, view, bones, (80, 255, 80), 2)
+            _draw_segments(img, view, bones, SKELETON_GRAY, 2)
             joints = np.array([j for j in skel if j is not None])
             if joints.size:
                 jx, jy, jz = view.project(joints, pw, ph)
                 for i in range(len(joints)):
                     if jz[i] > 0.05:
-                        cv2.circle(img, (int(jx[i]), int(jy[i])), 4, (255, 255, 255), -1, cv2.LINE_AA)
+                        cv2.circle(img, (int(jx[i]), int(jy[i])), 4, JOINT_GRAY, -1, cv2.LINE_AA)
         r = self.probe_reading()
         if r.get("z_m") is not None:
             px, py, pz = view.project(np.array([[r["x_m"], r["y_m"], r["z_m"]]]), pw, ph)
@@ -783,6 +864,47 @@ class StudioApp:
             y += 21 if pw <= PANEL_W else 30
         return panel
 
+    def telemetry_items(self) -> List[Tuple[str, str]]:
+        """(label, value) pairs for the Qt side panel."""
+        with self.lock:
+            slot = self.slot()
+            cal = slot.calibrator
+            bones = getattr(slot.body_cache, "_bones", {})
+            cov = self.stereo_coverage()
+            stable = self.room.stable()
+            r = self.probe_reading()
+
+            def m(v) -> str:
+                return f"{v:.2f} m" if isinstance(v, (int, float)) and v else "--"
+
+            def bone(n: str) -> str:
+                v = getattr(bones.get(n), "value", None)
+                return f"{v:.2f} m" if v else "--"
+
+            probe = "--"
+            if r.get("disp_1280") is not None:
+                probe = f"{r['disp_1280']:.1f} px  ->  {m(r['z_m'])}"
+            elif r:
+                probe = "no stereo match"
+            return [
+                ("Capture", f"{getattr(self.camera, 'measured_fps', 0.0):.1f} FPS"),
+                ("Tracking", f"{self.track_fps:.1f} FPS  ({self.track_ms:.1f} ms)"),
+                ("Stereo depth", f"{self.sgbm_ms:.1f} ms  |  {cov * 100:.0f}% valid" if cov is not None else "--"),
+                ("Stable room", f"{int(np.count_nonzero(stable))} px" if stable is not None else "--"),
+                ("Dancer", "tracked" if self.player is not None else "not tracked"),
+                ("Tier", str(getattr(self.player, "calibration_tier", "none"))),
+                ("Baseline Z", m(cal.stereo_baseline_z)),
+                ("Torso Z", m(self.joint_z(J_SPINE))),
+                ("Head Z", m(self.joint_z(J_HEAD))),
+                ("Optics", f"f*B {STEREO_FB:.2f}  d0 {STEREO_D0_PX:+.1f}"),
+                ("Eye", f"{self.eye} -> {self.stereo_eye() or 'none'}  |  rot {self.orientation}"),
+                ("Vertical offset", f"{getattr(self.tracker.stereo_engine, 'vertical_offset_px', 0.0):+.2f} px"),
+                ("Camera pitch", f"{cal.camera_pitch_deg:+.1f} deg"),
+                ("Upper arm / forearm", f"{bone('upper_arm')} / {bone('forearm')}"),
+                ("Shoulders", bone("shoulder_width")),
+                ("Probe", probe),
+            ]
+
     # ---------------------------------------------------------------- layout
     def _panel(self, name: str, pw: int, ph: int) -> np.ndarray:
         return {
@@ -821,10 +943,22 @@ class StudioApp:
             _text(canvas, "FROZEN", (CANVAS_W - 80, 23), color=(60, 200, 255), scale=0.5)
 
     def step(self) -> Optional[np.ndarray]:
-        if not self.grab():
+        """Single-thread loop (classic window and tests): read, compute, commit, render."""
+        self.run_actions()
+        if self.frozen:
+            return self.render() if self.frame is not None else None
+        got = self.read_camera()
+        if got is None:
             return None
-        self.process()
+        self.commit(got[0], got[1], self.compute(*got))
         return self.render()
+
+    def render_panel(self, name: str, w: int, h: int) -> Optional[np.ndarray]:
+        """One view at w x h for the Qt window (None until the first frame)."""
+        with self.lock:
+            if self.frame is None:
+                return None
+            return self._panel(name, w, h)
 
     # ---------------------------------------------------------------- events
     def _hit(self, x: int, y: int) -> Optional[Tuple[str, int, int, int, int]]:
@@ -894,10 +1028,7 @@ class StudioApp:
         elif k in (ord(" "), ord("p"), ord("P")):
             self.frozen = not self.frozen
         elif k in (ord("r"), ord("R")):
-            self.hq = not self.hq
-            self.reset_memory()
-            if self.frozen and self.frame is not None:
-                self._recompute_depth()
+            self.set_hq(not self.hq)
         elif k in (ord("m"), ord("M")):
             self.show_mask = not self.show_mask
         elif k in (ord("t"), ord("T")):
@@ -905,17 +1036,40 @@ class StudioApp:
         elif k in (ord("a"), ord("A")):
             self.cloud_memory = not self.cloud_memory
         elif k in (ord("c"), ord("C")):
-            self.tracker.recalibrate()
-            self.reset_memory()
+            self.recalibrate()
         elif k in (ord("o"), ord("O")):
-            self.orientation = (self.orientation + 90) % 360
-            self.camera.set_orientation(self.orientation)
-            self.tracker.cfg["camera_orientation"] = self.orientation
-            self.probe = None
-            self.reset_memory()
+            self.rotate()
         elif k in (ord("s"), ord("S")):
             print(f"[STUDIO] snapshot saved: {self.save_snapshot()}")
         return True
+
+    # Actions shared by the classic window (called directly) and the Qt window (queued to the worker thread)
+    def set_hq(self, hq: bool) -> None:
+        self.hq = bool(hq)
+        self.reset_memory()
+        if self.frozen:
+            self.refresh_depth()
+
+    def refresh_depth(self) -> None:
+        """Recomputes the depth of the frame on screen (used while frozen)."""
+        st_eye = self.stereo_eye()
+        if self.frame is None or self.secondary is None or st_eye is None or not self.depth_enabled:
+            return
+        disp, ms = compute_disparity(self.frame, self.secondary, st_eye, self.hq, self.depth_engine)
+        with self.lock:
+            self.disp, self.sgbm_ms = disp, ms
+            self._update_depth_state()
+
+    def recalibrate(self) -> None:
+        self.tracker.recalibrate()
+        self.reset_memory()
+
+    def rotate(self) -> None:
+        self.orientation = (self.orientation + 90) % 360
+        self.camera.set_orientation(self.orientation)
+        self.tracker.cfg["camera_orientation"] = self.orientation
+        self.probe = None
+        self.reset_memory()
 
     def save_snapshot(self) -> Path:
         SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -975,6 +1129,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--eye", choices=("right", "left"), default=None, help="PS4 Camera primary eye")
     ap.add_argument("--orientation", type=int, choices=(0, 90, 180, 270), default=None)
     ap.add_argument("--tab", choices=[k for k, _ in TABS], default="overview", help="view to open on")
+    ap.add_argument("--classic", action="store_true", help="plain OpenCV window instead of the Qt interface")
     ap.add_argument("--width", type=int, default=0)
     ap.add_argument("--height", type=int, default=0)
     ap.add_argument("--fps", type=int, default=0)
@@ -998,6 +1153,10 @@ def resolve_source(args: argparse.Namespace, settings: Dict[str, Any]) -> Tuple[
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    if not args.classic:
+        from skalitz_studio_qt import run_qt   # tools/ is on sys.path when this file runs as a script
+
+        return run_qt(args)
     mode, index, eye, orientation = resolve_source(args, load_app_settings())
     print(f"[STUDIO] Skalitz Studio: {mode} camera {index}, eye {eye}, rotation {orientation}")
     app = StudioApp(mode, index, eye=eye, width=args.width, height=args.height, fps=args.fps,
@@ -1027,4 +1186,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except BaseException:
+        # Opened by SkalitzStudio.exe there is no console: leave the error where the launcher points to
+        import traceback
+
+        (Path(tempfile.gettempdir()) / "skalitz_studio_error.log").write_text(traceback.format_exc(), encoding="utf-8")
+        raise
