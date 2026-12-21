@@ -301,12 +301,12 @@ class SkalitzTracker:
 
     def _effective_segmentation_mode(self) -> str:
         """
-        Resolves the active segmentation mode. In Low-End PC / Eco Mode or 3P/4P with
-        `auto_geometric_3p4p=True`, uses `'geometric'` (`output_segmentation_masks=False`,
-        < 0.15 ms/player) to minimize CPU load while preserving a crisp HUD silhouette.
+        Resolves the active segmentation mode.
+        - In 3P/4P with `auto_geometric_3p4p=True`, uses `'geometric'` (`output_segmentation_masks=False`)
+          to keep multi-player CPU load low.
+        - In Low-End PC / Eco Mode (1P/2P), uses `'fast'` (lightweight neural silhouette at
+          160x120) so the player keeps a real body contour instead of a stick-figure mask.
         """
-        if getattr(self, "low_end_mode", False):
-            return "geometric"
         seg_m = getattr(self, "segmentation_mode", "accurate")
         if (
             self.max_players >= 3
@@ -314,6 +314,8 @@ class SkalitzTracker:
             and seg_m != "accurate"
         ):
             return "geometric"
+        if getattr(self, "low_end_mode", False):
+            return "fast"
         return seg_m
 
     def _init_detector(self):
