@@ -249,6 +249,7 @@ class StereoDepthEngine:
         self._bg_worker_thread: Optional[threading.Thread] = None
         self._bg_worker_completed: int = 0
         self._sgbm_lock = threading.Lock()
+        self._depth_ema: Optional[np.ndarray] = None
         self._supports_slot_index = True
         self._supports_skip_non_arm_lk = True
         # Clean un-occluded arm patch memory keyed by (slot_index, joint_id) for 2P-safe arm rescue
@@ -304,6 +305,8 @@ class StereoDepthEngine:
         self.vertical_offset_px = 0.0
         self._arm_patch_cache.clear()
         self._disp_prior_cache.clear()
+        with self._sgbm_lock:
+            self._depth_ema = None
         with self._bg_lock:
             self._bg_mask_cache = None
             self._bg_depth_cache = None
@@ -722,6 +725,9 @@ class StereoDepthEngine:
             disp_eff = disp
             valid_eff = valid_disp
 
+        tex_mask = self._horizontal_texture_mask(mono_r if align_to_right else mono_l)
+        valid_eff = valid_eff & tex_mask
+
         depth_m = np.zeros_like(disp_eff)
         depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
 
@@ -778,6 +784,9 @@ class StereoDepthEngine:
             disp_eff = disp
             valid_eff = valid_disp
 
+        tex_mask = self._horizontal_texture_mask(mono_r if align_to_right else mono_l)
+        valid_eff = valid_eff & tex_mask
+
         depth_m = np.zeros_like(disp_eff)
         depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
 
@@ -794,6 +803,43 @@ class StereoDepthEngine:
 
         return bg_mask
 
+    @staticmethod
+    def _horizontal_texture_mask(mono_ref: np.ndarray, tex_thr: float = 16.0) -> np.ndarray:
+        """
+        Horizontal gradient texture confidence gate for SGBM dense depth maps.
+        Rejects untextured flat walls/mirrors where stereo matching locks onto thermal sensor noise.
+        """
+        gx = np.abs(cv2.Sobel(mono_ref, cv2.CV_32F, 1, 0, ksize=3))
+        k = 5 if mono_ref.shape[1] <= 200 else 9
+        tex = cv2.boxFilter(gx, -1, (k, k))
+        return tex >= float(tex_thr)
+
+    def _stabilize_depth_map(
+        self,
+        depth_m: np.ndarray,
+        alpha: float = 0.28,
+        jump_thr_m: float = 0.18,
+    ) -> np.ndarray:
+        """
+        Motion-aware temporal EMA filter for dense stereo depth maps.
+        Smooths static frame-to-frame jitter (<= jump_thr_m) while snapping immediately on real depth changes
+        (> jump_thr_m) and clearing invalid pixels with zero ghosting trails.
+        Caller must hold self._sgbm_lock.
+        """
+        if self._depth_ema is None or self._depth_ema.shape != depth_m.shape:
+            self._depth_ema = depth_m.copy()
+            return depth_m.copy()
+        ema = self._depth_ema
+        valid_now = depth_m > 0.0
+        valid_prev = ema > 0.0
+        smooth_mask = valid_now & valid_prev & (np.abs(depth_m - ema) <= jump_thr_m)
+        snap_mask = valid_now & ~smooth_mask
+        out = np.zeros_like(depth_m)
+        out[smooth_mask] = (1.0 - alpha) * ema[smooth_mask] + alpha * depth_m[smooth_mask]
+        out[snap_mask] = depth_m[snap_mask]
+        self._depth_ema = out
+        return out.copy()
+
     def _compute_depth_map_from_small(
         self,
         mono_l: np.ndarray,
@@ -801,20 +847,22 @@ class StereoDepthEngine:
         fx_small: float,
         align_to_right: bool,
     ) -> np.ndarray:
-        """Computes a shared 160x100 metric depth map (meters, 0.0 = invalid) with Z-buffered alignment."""
+        """Computes a shared 160x100 metric depth map (meters, 0.0 = invalid) with texture gate and temporal EMA."""
         with self._sgbm_lock:
             disp16 = self._sgbm_full_width(self._get_sgbm_fast(), 32, mono_l, mono_r)
-        disp = disp16.astype(np.float32) / 16.0
-        valid_disp = disp > 1.0
-        if align_to_right:
-            disp_eff = self._warp_disp_left_to_right(disp, valid_disp)
-            valid_eff = disp_eff > 1.0
-        else:
-            disp_eff = disp
-            valid_eff = valid_disp
-        depth_m = np.zeros_like(disp_eff)
-        depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
-        return depth_m
+            disp = disp16.astype(np.float32) / 16.0
+            valid_disp = disp > 1.0
+            if align_to_right:
+                disp_eff = self._warp_disp_left_to_right(disp, valid_disp)
+                valid_eff = disp_eff > 1.0
+            else:
+                disp_eff = disp
+                valid_eff = valid_disp
+            tex_mask = self._horizontal_texture_mask(mono_r if align_to_right else mono_l)
+            valid_eff = valid_eff & tex_mask
+            depth_m = np.zeros_like(disp_eff)
+            depth_m[valid_eff] = (fx_small * self.baseline_m) / disp_eff[valid_eff]
+            return self._stabilize_depth_map(depth_m)
 
     def _threshold_depth_map_to_bg_mask(
         self,

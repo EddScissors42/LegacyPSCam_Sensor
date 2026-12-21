@@ -106,6 +106,38 @@ class TestStereoEyeOrder(unittest.TestCase):
             cal._track_room_depth(depths, dt)
         self.assertAlmostEqual(cal.stereo_baseline_z, 1.55, delta=0.12)
 
+    def test_texture_gate_rejects_flat_untextured_wall(self):
+        rng = np.random.default_rng(11)
+        # Blank gray wall with mild camera sensor noise (+/-2 levels)
+        wall_l = np.clip(180 + rng.integers(-2, 3, (100, 160)), 0, 255).astype(np.uint8)
+        wall_r = np.clip(180 + rng.integers(-2, 3, (100, 160)), 0, 255).astype(np.uint8)
+        engine = StereoDepthEngine()
+        engine.calibrator.update_resolution(W, H)
+        fx_small = engine.calibrator.fx * 160 / W
+        depth = engine._compute_depth_map_from_small(wall_l, wall_r, fx_small=fx_small, align_to_right=False)
+        self.assertEqual(float((depth > 0).mean()), 0.0)
+
+    def test_temporal_depth_ema_smooths_jitter_and_snaps_on_jump(self):
+        engine = StereoDepthEngine()
+        d0 = np.full((10, 10), 2.20, dtype=np.float32)
+        d1 = np.full((10, 10), 2.30, dtype=np.float32)  # +10 cm jitter (<= 18 cm) -> smoothed
+        d2 = np.full((10, 10), 1.50, dtype=np.float32)  # -70 cm real jump (> 18 cm) -> instant snap
+        d3 = np.zeros((10, 10), dtype=np.float32)       # invalid pixel -> zero ghosting
+
+        with engine._sgbm_lock:
+            out0 = engine._stabilize_depth_map(d0)
+            out1 = engine._stabilize_depth_map(d1)
+            out2 = engine._stabilize_depth_map(d2)
+            out3 = engine._stabilize_depth_map(d3)
+
+        self.assertAlmostEqual(float(out0[5, 5]), 2.20, places=4)
+        self.assertAlmostEqual(float(out1[5, 5]), 0.72 * 2.20 + 0.28 * 2.30, places=4)
+        self.assertAlmostEqual(float(out2[5, 5]), 1.50, places=4)
+        self.assertEqual(float(out3[5, 5]), 0.0)
+
+        engine.reset_calibration()
+        self.assertIsNone(engine._depth_ema)
+
 
 if __name__ == "__main__":
     unittest.main()
