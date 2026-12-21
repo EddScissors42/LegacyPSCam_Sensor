@@ -363,6 +363,9 @@ class ConfigManager:
                         ("baseline_z_m", 0.90, 4.50, 3),
                         ("center_x_offset_norm", -0.20, 0.20, 4),
                         ("span_x_m", 1.40, 3.60, 3),
+                        ("front_z_m", 0.60, 4.50, 3),
+                        ("back_z_m", 0.60, 5.00, 3),
+                        ("empty_room_z_m", 0.60, 6.00, 3),
                         ("lighting_luma", 0.0, 255.0, 1),
                     ):
                         if field in entry and not isinstance(entry[field], bool):
@@ -526,6 +529,9 @@ class ConfigManager:
         baseline_z_m: Optional[float] = None,
         center_x_offset_norm: Optional[float] = None,
         span_x_m: Optional[float] = None,
+        front_z_m: Optional[float] = None,
+        back_z_m: Optional[float] = None,
+        empty_room_z_m: Optional[float] = None,
         lighting_luma: Optional[float] = None,
         feet_visible: Optional[bool] = None,
         play_space_tier: Optional[str] = None,
@@ -564,6 +570,9 @@ class ConfigManager:
             _apply_float("baseline_z_m", baseline_z_m, 0.90, 4.50, 3)
             _apply_float("center_x_offset_norm", center_x_offset_norm, -0.20, 0.20, 4)
             _apply_float("span_x_m", span_x_m, 1.40, 3.60, 3)
+            _apply_float("front_z_m", front_z_m, 0.60, 4.50, 3)
+            _apply_float("back_z_m", back_z_m, 0.60, 5.00, 3)
+            _apply_float("empty_room_z_m", empty_room_z_m, 0.60, 6.00, 3)
             _apply_float("lighting_luma", lighting_luma, 0.0, 255.0, 1)
 
             if feet_visible is not None:

@@ -1,17 +1,23 @@
 """
-Interactive Play Space Calibration Wizard — Legacy PSCam Sensor (Qt 6).
+Interactive 4-Step Play Space Calibration Wizard — Legacy PSCam Sensor (Qt 6).
 
-Full-window 3-step room setup view embedded in `root_stack` (index 2), matching
-the Legacy PSCam Sensor PlayStation visual language (dark-blue to light-blue depth,
-pulsing white target square + white vertical light beam on a 3D perspective floor grid,
-and clean Light/Dark Mode cards).
+Full-window room setup view embedded in `root_stack` (index 2), matching the Legacy PSCam
+Sensor PlayStation visual language (dark-blue to light-blue depth, pulsing white target
+square + white vertical light beam on a 3D perspective floor grid, and Light/Dark cards):
 
-Strictly saves measured room data into `room_calibration_cache` without modifying
-live game shared memory (`KinectBridge`) or running `KinectEmulator`.
+  - Step 1 (Camera):     Live camera & angle check (PS-blue depth / RGB silhouette + checklist)
+  - Step 2 (Clear Room): 'Step out of the room' with a 5-second countdown + subtle audio cue,
+                         automatically advancing once the empty room is scanned
+  - Step 3 (Floor Grid): 3-second dancer presence gate before lighting up the white beam, then
+                         Left -> Right -> Front -> Back pulsing white squares on the 3D floor grid
+  - Step 4 (Summary):    Review all measured room metrics and save to `room_calibration_cache`
+
+Never writes to live game shared memory (`KinectBridge`) and never launches `KinectEmulator`.
 """
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from typing import Callable, Dict, Optional, Tuple
@@ -50,6 +56,39 @@ from skalitz.kinematics.play_space_calibrator import (
 )
 from ui.theme import PALETTE, is_dark_mode
 from ui.widgets import CardSectionHeader, SegmentedControl, SlidingStackedWidget
+
+
+# =============================================================================
+# LIGHTWEIGHT AUDIO CUES (WINDOWS STDLIB WINSOUND — ZERO BLOATWARE ASSETS)
+# =============================================================================
+def play_wizard_audio_cue(kind: str) -> None:
+    """
+    Plays a subtle, non-blocking tone cue for countdown ticks and step transitions.
+    Uses Windows built-in `winsound.Beep` on a daemon thread (zero bundled audio files).
+    Silently skipped on non-Windows or in headless/offscreen test runs.
+    """
+    if os.name != "nt" or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+        return
+
+    patterns = {
+        "tick": ((660, 65),),
+        "ready": ((784, 85), (1046, 130)),
+        "square_ok": ((932, 85),),
+        "done": ((784, 80), (988, 80), (1175, 150)),
+    }
+    seq = patterns.get(kind)
+    if not seq:
+        return
+
+    def _worker():
+        try:
+            import winsound
+            for freq, dur_ms in seq:
+                winsound.Beep(int(freq), int(dur_ms))
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True, name="WizardAudioCue").start()
 
 
 # =============================================================================
@@ -95,7 +134,7 @@ def colorize_depth_ps_blue(
     norm = np.clip(1.0 - (depth_m - z_near) / max(0.1, (z_far - z_near)), 0.0, 1.0)
     idx = (norm * 255.0).astype(np.uint8)
     bgr = _PS_BLUE_DEPTH_LUT[idx]
-    bgr[~valid] = (24, 12, 5)  # subtle dark navy background for invalid/untextured areas
+    bgr[~valid] = (24, 12, 5)
     return bgr
 
 
@@ -118,13 +157,12 @@ def render_wizard_preview_bgr(
     if use_depth_view and depth_m is not None and depth_m.size > 0:
         heat = cv2.flip(colorize_depth_ps_blue(depth_m), 1)
         canvas = cv2.resize(heat, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-        # Subtle silhouette highlight over the depth map when a person is tracked
         if player is not None and getattr(player, "body_mask", None) is not None:
             m = cv2.flip(player.body_mask, 1)
             m_res = cv2.resize(m, (out_w, out_h), interpolation=cv2.INTER_NEAREST)
             person_px = m_res >= 64
             if np.any(person_px):
-                tint = np.array([252, 224, 155], dtype=np.float32)  # bright ice-blue glow
+                tint = np.array([252, 224, 155], dtype=np.float32)
                 canvas[person_px] = np.clip(
                     canvas[person_px].astype(np.float32) * 0.68 + tint * 0.32, 0, 255
                 ).astype(np.uint8)
@@ -141,7 +179,7 @@ def render_wizard_preview_bgr(
             m_res = cv2.resize(m, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
             person_px = m_res >= 96
             if np.any(person_px):
-                sil_col = np.array([235, 165, 52], dtype=np.float32)  # luminous PlayStation blue tint
+                sil_col = np.array([235, 165, 52], dtype=np.float32)
                 canvas[person_px] = np.clip(
                     canvas[person_px].astype(np.float32) * 0.72 + sil_col * 0.28, 0, 255
                 ).astype(np.uint8)
@@ -151,13 +189,11 @@ def render_wizard_preview_bgr(
                 if contours:
                     cv2.drawContours(canvas, contours, -1, (255, 200, 96), 2, cv2.LINE_AA)
 
-    # Dashed floor reference line when detected
     if floor_y_norm is not None and 0.55 <= floor_y_norm <= 0.99:
         fy = int(round(floor_y_norm * (out_h - 1)))
         for x0 in range(14, out_w - 14, 18):
             cv2.line(canvas, (x0, fy), (min(out_w - 14, x0 + 10), fy), (252, 224, 165), 1, cv2.LINE_AA)
 
-    # Crisp white / ice-blue skeleton matching the tracking window aesthetic
     if player is not None and getattr(player, "pixel_joints", None):
         pj = player.pixel_joints
         sx = out_w / float(max(1, fw))
@@ -192,15 +228,162 @@ def _bgr_to_qpixmap(bgr: np.ndarray) -> QPixmap:
 
 
 # =============================================================================
-# STEP 2 STAGE: 3D PERSPECTIVE FLOOR GRID + PULSING WHITE SQUARE + WHITE BEAM
+# STEP 2 STAGE: "STEP OUT OF THE ROOM" 5-SECOND COUNTDOWN STAGE
+# =============================================================================
+class ClearRoomStage(QWidget):
+    """
+    Console-style empty-room countdown stage painted with QPainter:
+    - PlayStation deep-navy -> royal-blue backdrop
+    - Prominent 'STEP OUT OF THE ROOM' heading and live status hint
+    - Luminous circular 5-second countdown ring (white/sky-blue)
+    - Mirrored mini-PiP in the bottom-right corner so the user can confirm they stepped out
+    """
+
+    def __init__(self, font_heading: str = "Segoe UI", font_body: str = "Segoe UI", parent=None):
+        super().__init__(parent)
+        self.font_heading = font_heading
+        self.font_body = font_body
+        self.setMinimumSize(520, 360)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        self._room_clear: bool = False
+        self._countdown_int: int = 5
+        self._progress: float = 0.0
+        self._hint: str = "Step completely out of the camera's view to start the 5-second scan."
+        self._pip_pixmap: Optional[QPixmap] = None
+        self._t0: float = time.perf_counter()
+
+    def set_state(
+        self,
+        *,
+        room_clear: bool,
+        countdown_int: int,
+        progress: float,
+        hint: str,
+        pip_pixmap: Optional[QPixmap],
+    ) -> None:
+        self._room_clear = bool(room_clear)
+        self._countdown_int = max(0, int(countdown_int))
+        self._progress = max(0.0, min(1.0, float(progress)))
+        self._hint = hint
+        if pip_pixmap is not None and not pip_pixmap.isNull():
+            self._pip_pixmap = pip_pixmap
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        w, h = float(self.width()), float(self.height())
+        stage_rect = QRectF(0.0, 0.0, w, h)
+        clip = QPainterPath()
+        clip.addRoundedRect(stage_rect.adjusted(0.5, 0.5, -0.5, -0.5), 14.0, 14.0)
+        painter.setClipPath(clip)
+
+        bg_grad = QRadialGradient(QPointF(w * 0.5, h * 0.52), max(w, h) * 0.72)
+        bg_grad.setColorAt(0.0, QColor("#123468"))
+        bg_grad.setColorAt(0.55, QColor("#091B3A"))
+        bg_grad.setColorAt(1.0, QColor("#040B18"))
+        painter.fillRect(stage_rect, bg_grad)
+
+        now = time.perf_counter() - self._t0
+        pulse = 0.5 + 0.5 * math.sin(now * 3.8)
+
+        # Header & instruction
+        painter.setPen(QColor(186, 230, 253, 215))
+        painter.setFont(QFont(self.font_heading, 10, QFont.Weight.DemiBold))
+        painter.drawText(
+            QRectF(24.0, 22.0, w - 48.0, 22.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            "STEP 2 OF 4  •  EMPTY ROOM SCAN",
+        )
+
+        painter.setPen(QColor("#FFFFFF"))
+        painter.setFont(QFont(self.font_heading, 24, QFont.Weight.Bold))
+        painter.drawText(
+            QRectF(24.0, 48.0, w - 48.0, 40.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            "Step out of the room.",
+        )
+
+        painter.setPen(QColor(219, 234, 254, 225))
+        painter.setFont(QFont(self.font_body, 11.5))
+        painter.drawText(
+            QRectF(40.0, 92.0, w - 80.0, 28.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            self._hint,
+        )
+
+        # Central luminous countdown ring
+        cx, cy = w * 0.5, h * 0.58
+        radius = min(w, h) * 0.21
+        ring_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+
+        # Soft halo behind countdown ring
+        halo = QRadialGradient(QPointF(cx, cy), radius * 1.65)
+        halo_a = int(85 + 45 * pulse) if self._room_clear else int(35 + 20 * pulse)
+        halo.setColorAt(0.0, QColor(186, 230, 253, halo_a))
+        halo.setColorAt(1.0, QColor(186, 230, 253, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(cx, cy), radius * 1.65, radius * 1.65)
+
+        # Track ring
+        painter.setPen(QPen(QColor(96, 165, 250, 90), 8.0))
+        painter.setBrush(QColor(7, 22, 48, 195))
+        painter.drawEllipse(ring_rect)
+
+        # Progress arc (clockwise from 12 o'clock)
+        if self._progress > 0.005:
+            arc_pen = QPen(QColor("#FFFFFF") if self._room_clear else QColor("#38BDF8"), 8.0)
+            arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(arc_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(ring_rect, 90 * 16, -int(round(self._progress * 360.0 * 16.0)))
+
+        # Big countdown number (or 'WAIT' if someone is still in the room)
+        painter.setPen(QColor("#FFFFFF") if self._room_clear else QColor(186, 230, 253, 210))
+        if self._room_clear:
+            painter.setFont(QFont(self.font_heading, 44, QFont.Weight.Bold))
+            center_txt = str(max(1, self._countdown_int)) if self._progress < 0.999 else "✓"
+        else:
+            painter.setFont(QFont(self.font_heading, 17, QFont.Weight.Bold))
+            center_txt = "CLEAR VIEW"
+        painter.drawText(ring_rect, Qt.AlignmentFlag.AlignCenter, center_txt)
+
+        # Mini-PiP in bottom-right corner
+        if self._pip_pixmap is not None and not self._pip_pixmap.isNull():
+            pip_w, pip_h = 188.0, 116.0
+            pip_rect = QRectF(w - pip_w - 18.0, h - pip_h - 18.0, pip_w, pip_h)
+            pip_clip = QPainterPath()
+            pip_clip.addRoundedRect(pip_rect, 10.0, 10.0)
+            painter.save()
+            painter.setClipPath(pip_clip)
+            painter.drawPixmap(pip_rect.toRect(), self._pip_pixmap)
+            painter.restore()
+            painter.setPen(QPen(QColor(255, 255, 255, 165), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(pip_rect, 10.0, 10.0)
+
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(96, 165, 250, 70), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(stage_rect.adjusted(0.5, 0.5, -0.5, -0.5), 14.0, 14.0)
+        painter.end()
+
+
+# =============================================================================
+# STEP 3 STAGE: 3D PERSPECTIVE FLOOR GRID + 3S ENTRY GATE + WHITE BEAM & SQUARE
 # =============================================================================
 class PlaySpaceGridStage(QWidget):
     """
     Console-inspired 3D perspective floor grid painted at 60 FPS with QPainter:
     - Deep PlayStation navy -> soft royal-blue backdrop
     - 5x3 perspective floor grid (dark blue tiles with light-blue grid lines)
-    - Pulsing pure-white target square
-    - Vertical white light beam + soft floor glow tracking the dancer live
+    - 3-second entry presence gate before activating the white beam & pulsing white target
+    - Pulsing pure-white target square (Left -> Right -> Front -> Back)
+    - Vertical white light beam + soft floor glow tracking the dancer live in (X, Z)
     - Smooth progress bar underneath + mirrored mini-PiP in the bottom-right corner
     """
 
@@ -214,14 +397,16 @@ class PlaySpaceGridStage(QWidget):
         self.setMinimumSize(520, 360)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        self._title_text: str = "Move to the white square."
-        self._hint_text: str = "Stand naturally in the middle of your play space."
-        self._step_badge: str = "Position 1 of 3 • Center"
-        self._target_col: int = 2
+        self._title_text: str = "Step back into the play space."
+        self._hint_text: str = "Hold steady for 3 seconds to start."
+        self._step_badge: str = "STEP 3 OF 4  •  WAITING FOR PLAYER"
+        self._beam_active: bool = False
+        self._target_col: int = 1
         self._target_row: int = 1
         self._player_nx: float = 0.5
         self._player_nx_smooth: float = 0.5
         self._player_z_norm: float = 0.5
+        self._player_z_smooth: float = 0.5
         self._tracked: bool = False
         self._in_target: bool = False
         self._progress: float = 0.0
@@ -234,10 +419,11 @@ class PlaySpaceGridStage(QWidget):
         title: str,
         hint: str,
         step_badge: str,
+        beam_active: bool,
         target_col: int,
         target_row: int,
         player_nx: float,
-        player_z_m: Optional[float],
+        player_z_norm: float,
         tracked: bool,
         in_target: bool,
         progress: float,
@@ -246,35 +432,26 @@ class PlaySpaceGridStage(QWidget):
         self._title_text = title
         self._hint_text = hint
         self._step_badge = step_badge
+        self._beam_active = bool(beam_active)
         self._target_col = max(0, min(self.GRID_COLS - 1, int(target_col)))
         self._target_row = max(0, min(self.GRID_ROWS - 1, int(target_row)))
         self._player_nx = max(0.05, min(0.95, float(player_nx)))
-        if player_z_m is not None and 0.8 <= player_z_m <= 4.0:
-            # 0.0 = far back (row 0), 1.0 = near front (row 2)
-            z_n = 1.0 - (float(player_z_m) - 1.1) / 2.2
-            self._player_z_norm = max(0.15, min(0.85, z_n))
-        else:
-            self._player_z_norm = 0.5
+        self._player_z_norm = max(0.10, min(0.90, float(player_z_norm)))
         self._tracked = bool(tracked)
         self._in_target = bool(in_target)
         self._progress = max(0.0, min(1.0, float(progress)))
         if pip_pixmap is not None and not pip_pixmap.isNull():
             self._pip_pixmap = pip_pixmap
-        # Smooth visual interpolation for the white light beam
         self._player_nx_smooth += 0.24 * (self._player_nx - self._player_nx_smooth)
+        self._player_z_smooth += 0.20 * (self._player_z_norm - self._player_z_smooth)
         self.update()
 
     def _project_floor_point(self, u: float, v: float, rect: QRectF) -> QPointF:
-        """
-        Projects normalized floor coordinates u in [0..1] (left..right), v in [0..1] (far..near)
-        into a crisp 3D perspective trapezoid centered inside `rect`.
-        """
         cx = rect.center().x()
         top_y = rect.top() + rect.height() * 0.54
         bot_y = rect.top() + rect.height() * 0.80
         top_w = min(rect.width() * 0.44, 420.0)
         bot_w = min(rect.width() * 0.68, 650.0)
-        # Mild perspective foreshortening along depth v
         vp = v ** 1.18
         y = top_y + (bot_y - top_y) * vp
         half_w = 0.5 * (top_w + (bot_w - top_w) * vp)
@@ -299,7 +476,6 @@ class PlaySpaceGridStage(QWidget):
         bg_grad.setColorAt(1.0, QColor("#040B18"))
         painter.fillRect(stage_rect, bg_grad)
 
-        # Subtle horizon glow behind the floor grid
         hor_grad = QLinearGradient(0.0, h * 0.38, 0.0, h * 0.62)
         hor_grad.setColorAt(0.0, QColor(56, 189, 248, 0))
         hor_grad.setColorAt(0.55, QColor(56, 189, 248, 28))
@@ -311,7 +487,7 @@ class PlaySpaceGridStage(QWidget):
 
         # 2. Perspective 5x3 Floor Grid
         active_col = int(max(0, min(self.GRID_COLS - 1, math.floor(self._player_nx_smooth * self.GRID_COLS))))
-        active_row = int(max(0, min(self.GRID_ROWS - 1, math.floor(self._player_z_norm * self.GRID_ROWS))))
+        active_row = int(max(0, min(self.GRID_ROWS - 1, math.floor(self._player_z_smooth * self.GRID_ROWS))))
 
         for r in range(self.GRID_ROWS):
             v0 = r / float(self.GRID_ROWS)
@@ -319,7 +495,6 @@ class PlaySpaceGridStage(QWidget):
             for c in range(self.GRID_COLS):
                 u0 = c / float(self.GRID_COLS)
                 u1 = (c + 1) / float(self.GRID_COLS)
-                # Slight inner cell gap for crisp tile separation
                 gap_u = 0.008
                 gap_v = 0.025
                 poly = QPolygonF(
@@ -331,11 +506,11 @@ class PlaySpaceGridStage(QWidget):
                     ]
                 )
 
-                is_target = (c == self._target_col and r == self._target_row)
-                is_player_tile = (self._tracked and c == active_col and r == active_row)
+                is_target = (self._beam_active and c == self._target_col and r == self._target_row)
+                is_entry_center = ((not self._beam_active) and c == 2 and r == 1)
+                is_player_tile = (self._beam_active and self._tracked and c == active_col and r == active_row)
 
                 if is_target:
-                    # Pulsing pure-white target tile with soft ice-blue outer glow
                     glow_alpha = int(75 + 55 * pulse)
                     painter.setPen(QPen(QColor(186, 230, 253, glow_alpha), 5.0))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -344,6 +519,11 @@ class PlaySpaceGridStage(QWidget):
                     fill_alpha = int(205 + 50 * pulse) if not self._in_target else 255
                     painter.setPen(QPen(QColor(255, 255, 255, 255), 2.0))
                     painter.setBrush(QColor(255, 255, 255, fill_alpha))
+                    painter.drawPolygon(poly)
+                elif is_entry_center:
+                    # Subtle center indicator while waiting 3s for player entry (no white beam yet)
+                    painter.setPen(QPen(QColor(186, 230, 253, int(130 + 70 * pulse)), 1.6))
+                    painter.setBrush(QColor(56, 189, 248, int(45 + 30 * pulse)))
                     painter.drawPolygon(poly)
                 elif is_player_tile:
                     painter.setPen(QPen(QColor(147, 197, 253, 210), 1.6))
@@ -354,44 +534,42 @@ class PlaySpaceGridStage(QWidget):
                     painter.setBrush(QColor(11, 34, 72, 165))
                     painter.drawPolygon(poly)
 
-        # 3. Vertical White Light Beam Tracking the Dancer
-        beam_u = self._player_nx_smooth if self._tracked else 0.5
-        beam_v = self._player_z_norm if self._tracked else 0.5
-        foot_pt = self._project_floor_point(beam_u, beam_v, stage_rect)
-        beam_opacity = 1.0 if self._tracked else 0.35
+        # 3. Vertical White Light Beam (activates ONLY after the 3-second presence gate!)
+        if self._beam_active:
+            beam_u = self._player_nx_smooth if self._tracked else 0.5
+            beam_v = self._player_z_smooth if self._tracked else 0.5
+            foot_pt = self._project_floor_point(beam_u, beam_v, stage_rect)
+            beam_opacity = 1.0 if self._tracked else 0.35
 
-        # Soft white radial halo on the floor where the beam lands
-        halo_rx = 54.0 + (10.0 * pulse if self._in_target else 0.0)
-        halo_ry = 18.0
-        halo_grad = QRadialGradient(foot_pt, halo_rx)
-        halo_grad.setColorAt(0.0, QColor(255, 255, 255, int(190 * beam_opacity)))
-        halo_grad.setColorAt(0.45, QColor(219, 234, 254, int(95 * beam_opacity)))
-        halo_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(halo_grad)
-        painter.drawEllipse(foot_pt, halo_rx, halo_ry)
+            halo_rx = 54.0 + (10.0 * pulse if self._in_target else 0.0)
+            halo_ry = 18.0
+            halo_grad = QRadialGradient(foot_pt, halo_rx)
+            halo_grad.setColorAt(0.0, QColor(255, 255, 255, int(190 * beam_opacity)))
+            halo_grad.setColorAt(0.45, QColor(219, 234, 254, int(95 * beam_opacity)))
+            halo_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo_grad)
+            painter.drawEllipse(foot_pt, halo_rx, halo_ry)
 
-        # Wide diffused white light column from top of stage down to the dancer's floor point
-        outer_half = 38.0
-        beam_rect = QRectF(foot_pt.x() - outer_half, 0.0, outer_half * 2.0, foot_pt.y() + 6.0)
-        h_grad = QLinearGradient(beam_rect.left(), 0.0, beam_rect.right(), 0.0)
-        h_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-        h_grad.setColorAt(0.32, QColor(224, 242, 254, int(55 * beam_opacity)))
-        h_grad.setColorAt(0.50, QColor(255, 255, 255, int(185 * beam_opacity)))
-        h_grad.setColorAt(0.68, QColor(224, 242, 254, int(55 * beam_opacity)))
-        h_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setBrush(h_grad)
-        painter.drawRect(beam_rect)
+            outer_half = 38.0
+            beam_rect = QRectF(foot_pt.x() - outer_half, 0.0, outer_half * 2.0, foot_pt.y() + 6.0)
+            h_grad = QLinearGradient(beam_rect.left(), 0.0, beam_rect.right(), 0.0)
+            h_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+            h_grad.setColorAt(0.32, QColor(224, 242, 254, int(55 * beam_opacity)))
+            h_grad.setColorAt(0.50, QColor(255, 255, 255, int(185 * beam_opacity)))
+            h_grad.setColorAt(0.68, QColor(224, 242, 254, int(55 * beam_opacity)))
+            h_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(h_grad)
+            painter.drawRect(beam_rect)
 
-        # Crisp white core shaft inside the beam
-        core_half = 11.0
-        core_rect = QRectF(foot_pt.x() - core_half, 0.0, core_half * 2.0, foot_pt.y())
-        core_grad = QLinearGradient(core_rect.left(), 0.0, core_rect.right(), 0.0)
-        core_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-        core_grad.setColorAt(0.5, QColor(255, 255, 255, int(230 * beam_opacity)))
-        core_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setBrush(core_grad)
-        painter.drawRect(core_rect)
+            core_half = 11.0
+            core_rect = QRectF(foot_pt.x() - core_half, 0.0, core_half * 2.0, foot_pt.y())
+            core_grad = QLinearGradient(core_rect.left(), 0.0, core_rect.right(), 0.0)
+            core_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+            core_grad.setColorAt(0.5, QColor(255, 255, 255, int(230 * beam_opacity)))
+            core_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(core_grad)
+            painter.drawRect(core_rect)
 
         # 4. Top Heading, Step Badge & Dynamic Guidance
         painter.setPen(QColor(186, 230, 253, 215))
@@ -453,7 +631,6 @@ class PlaySpaceGridStage(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(pip_rect, 10.0, 10.0)
 
-        # Outer crisp border
         painter.setClipping(False)
         painter.setPen(QPen(QColor(96, 165, 250, 70), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -490,10 +667,9 @@ class _WizardCameraWorker:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
-        self.state: str = "connecting"  # connecting | running | error | stopped
+        self.state: str = "connecting"
         self.error_msg: str = ""
         self.latest_snapshot: Optional[Dict[str, object]] = None
-        self.depth_enabled_view: bool = self.is_pscam
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, daemon=True, name="PlaySpaceWizardWorker")
@@ -584,6 +760,7 @@ class _WizardCameraWorker:
                 self.state = "running"
 
             last_depth_m = None
+            last_depth_med = None
             depth_tick = 0
             last_ts = time.perf_counter()
 
@@ -613,7 +790,6 @@ class _WizardCameraWorker:
                 multi = tracker.process_frame_multi(frame, **kwargs)
                 player = multi.primary_player
 
-                # Cadenced 10 Hz dense stereo depth map for PlayStation-blue Depth View
                 if self.is_pscam and secondary is not None and (depth_tick % 4 == 0):
                     st_eye = geometric_stereo_eye(ps4_eye, orient)
                     se = getattr(tracker, "stereo_engine", None)
@@ -632,6 +808,9 @@ class _WizardCameraWorker:
                                 last_depth_m = se._compute_depth_map_from_small(
                                     small_sec, small_pri, fx_small=fx_s, align_to_right=True
                                 )
+                            if last_depth_m is not None:
+                                valid_d = last_depth_m[(last_depth_m >= 0.7) & (last_depth_m <= 5.5)]
+                                last_depth_med = float(np.median(valid_d)) if valid_d.size >= 80 else None
                         except Exception:
                             pass
                 depth_tick += 1
@@ -645,6 +824,7 @@ class _WizardCameraWorker:
                 snap = {
                     "frame": frame,
                     "depth_m": last_depth_m,
+                    "empty_depth_med": last_depth_med,
                     "player": player,
                     "tracked": bool(player is not None and getattr(player, "tracked", False)),
                     "luma": luma,
@@ -678,17 +858,18 @@ class _WizardCameraWorker:
 
 
 # =============================================================================
-# FULL-WINDOW PLAY SPACE CALIBRATION WIZARD PAGE (root_stack index 2)
+# FULL-WINDOW 4-STEP PLAY SPACE CALIBRATION WIZARD PAGE (root_stack index 2)
 # =============================================================================
 class PlaySpaceWizardPage(QWidget):
     """
-    3-step full-window Play Space Calibration view embedded inside LegacySensorQtGUI's root_stack:
-      - Step 0: Check Your Play Space (PS-blue depth / RGB silhouette + live checklist)
-      - Step 1: Move to the White Square (3D perspective floor grid + pulsing white square + white beam)
-      - Step 2: Summary & Save to `room_calibration_cache`
+    4-step full-window Play Space Calibration view embedded inside LegacySensorQtGUI's root_stack:
+      - Step 0: Camera & Angle Check (PS-blue depth / RGB silhouette + live checklist)
+      - Step 1: Clear Room ('Step out of the room' 5-second countdown + audio cue -> auto-advance)
+      - Step 2: Floor Grid (3s presence gate -> white beam + Left -> Right -> Front -> Back white squares)
+      - Step 3: Summary & Save to `room_calibration_cache`
     """
 
-    STEP_TITLES = ("1  Play Space", "2  Floor Grid", "3  Summary")
+    STEP_TITLES = ("1  Camera", "2  Clear Room", "3  Floor Grid", "4  Summary")
 
     def __init__(
         self,
@@ -731,18 +912,17 @@ class PlaySpaceWizardPage(QWidget):
         outer.setContentsMargins(28, 20, 28, 18)
         outer.setSpacing(12)
 
-        # Top centered 3-step indicator strip (matching SettingsPage / Main top nav bar)
         top_nav = QHBoxLayout()
         top_nav.setContentsMargins(0, 0, 0, 2)
-        top_nav.setSpacing(10)
+        top_nav.setSpacing(8)
         top_nav.addStretch()
 
         self._step_pills: list[QLabel] = []
         for title in self.STEP_TITLES:
             pill = QLabel(title, self)
             pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pill.setFixedHeight(36)
-            pill.setMinimumWidth(134)
+            pill.setFixedHeight(34)
+            pill.setMinimumWidth(116)
             top_nav.addWidget(pill)
             self._step_pills.append(pill)
 
@@ -755,11 +935,11 @@ class PlaySpaceWizardPage(QWidget):
 
         self.step_stack = SlidingStackedWidget(self)
         self.step_stack.addWidget(self._build_step0_check())
-        self.step_stack.addWidget(self._build_step1_grid())
-        self.step_stack.addWidget(self._build_step2_summary())
+        self.step_stack.addWidget(self._build_step1_clear_room())
+        self.step_stack.addWidget(self._build_step2_grid())
+        self.step_stack.addWidget(self._build_step3_summary())
         outer.addWidget(self.step_stack, 1)
 
-        # Shared bottom footer with '<' Back button + camera pill
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 4, 0, 0)
         footer.setSpacing(10)
@@ -783,7 +963,6 @@ class PlaySpaceWizardPage(QWidget):
         lay.setContentsMargins(0, 6, 0, 4)
         lay.setSpacing(14)
 
-        # Left: Live Camera / Depth Preview Card
         self.check_preview_card = QFrame(page)
         self.check_preview_card.setProperty("class", "card")
         pv_lay = QVBoxLayout(self.check_preview_card)
@@ -791,8 +970,8 @@ class PlaySpaceWizardPage(QWidget):
         pv_lay.setSpacing(10)
 
         self.hdr_check_pv = CardSectionHeader(
-            "Check Your Play Space",
-            "Make sure you are clearly visible and centered in front of the camera",
+            "Adjust Camera & Angle",
+            "Position your camera so your play space is centered and clearly visible",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.check_preview_card,
@@ -818,7 +997,6 @@ class PlaySpaceWizardPage(QWidget):
 
         lay.addWidget(self.check_preview_card, 3)
 
-        # Right: Live Environment Checklist Card
         self.check_side_card = QFrame(page)
         self.check_side_card.setProperty("class", "card")
         self.check_side_card.setFixedWidth(290)
@@ -827,8 +1005,8 @@ class PlaySpaceWizardPage(QWidget):
         sc_lay.setSpacing(10)
 
         self.hdr_check_list = CardSectionHeader(
-            "Room Check",
-            "Live camera readiness",
+            "Camera Check",
+            "Live room readiness",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.check_side_card,
@@ -847,25 +1025,58 @@ class PlaySpaceWizardPage(QWidget):
         items_wrap.addWidget(self.chip_distance)
 
         self.lbl_check_tip = QLabel(
-            "Stand where you usually dance so the floor and lighting check matches your room.",
+            "Adjust the camera tilt until you can see yourself clearly, then continue to scan the empty room.",
             self.check_side_card,
         )
         self.lbl_check_tip.setWordWrap(True)
         items_wrap.addWidget(self.lbl_check_tip)
         items_wrap.addStretch()
 
-        self.btn_next_grid = QPushButton("NEXT: FLOOR GRID", self.check_side_card)
-        self.btn_next_grid.setProperty("class", "btn_cta")
-        self.btn_next_grid.setFixedHeight(44)
-        self.btn_next_grid.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_next_grid.clicked.connect(self._go_to_grid_step)
-        items_wrap.addWidget(self.btn_next_grid)
+        self.btn_next_clear = QPushButton("NEXT: CLEAR ROOM", self.check_side_card)
+        self.btn_next_clear.setProperty("class", "btn_cta")
+        self.btn_next_clear.setFixedHeight(44)
+        self.btn_next_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_next_clear.clicked.connect(self._go_to_clear_room_step)
+        items_wrap.addWidget(self.btn_next_clear)
 
         sc_lay.addLayout(items_wrap, 1)
         lay.addWidget(self.check_side_card)
         return page
 
-    def _build_step1_grid(self) -> QWidget:
+    def _build_step1_clear_room(self) -> QWidget:
+        page = QWidget(self.step_stack)
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 6, 0, 4)
+        lay.setSpacing(10)
+
+        self.clear_room_stage = ClearRoomStage(
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=page,
+        )
+        lay.addWidget(self.clear_room_stage, 1)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setContentsMargins(0, 0, 0, 0)
+        ctrl_row.setSpacing(10)
+
+        self.lbl_clear_help = QLabel(
+            "When the room is clear for 5 seconds, a sound cue will play and calibration advances automatically.",
+            page,
+        )
+        ctrl_row.addWidget(self.lbl_clear_help, 1)
+
+        self.btn_skip_clear = QPushButton("Skip", page)
+        self.btn_skip_clear.setProperty("class", "btn_secondary")
+        self.btn_skip_clear.setFixedHeight(34)
+        self.btn_skip_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_skip_clear.clicked.connect(self._go_to_grid_step)
+        ctrl_row.addWidget(self.btn_skip_clear)
+
+        lay.addLayout(ctrl_row)
+        return page
+
+    def _build_step2_grid(self) -> QWidget:
         page = QWidget(self.step_stack)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 6, 0, 4)
@@ -883,7 +1094,7 @@ class PlaySpaceWizardPage(QWidget):
         ctrl_row.setSpacing(10)
 
         self.lbl_grid_help = QLabel(
-            "Step onto the pulsing white square and hold still until the bar fills.",
+            "Stand in the room for 3 seconds to start the white beam, then step Left, Right, Front, and Back.",
             page,
         )
         ctrl_row.addWidget(self.lbl_grid_help, 1)
@@ -906,7 +1117,7 @@ class PlaySpaceWizardPage(QWidget):
         lay.addLayout(ctrl_row)
         return page
 
-    def _build_step2_summary(self) -> QWidget:
+    def _build_step3_summary(self) -> QWidget:
         page = QWidget(self.step_stack)
         outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 8, 0, 4)
@@ -939,10 +1150,10 @@ class PlaySpaceWizardPage(QWidget):
 
         metrics_grid = QGridLayout()
         metrics_grid.setSpacing(10)
-        self.sum_dist_chip, self.lbl_sum_dist = self._make_status_chip("Standing Distance", "--")
+        self.sum_dist_chip, self.lbl_sum_dist = self._make_status_chip("Distance & Depth Range", "--")
         self.sum_width_chip, self.lbl_sum_width = self._make_status_chip("Play Space Width", "--")
         self.sum_floor_chip, self.lbl_sum_floor = self._make_status_chip("Floor & Camera Tilt", "--")
-        self.sum_light_chip, self.lbl_sum_light = self._make_status_chip("Lighting & Framing", "--")
+        self.sum_light_chip, self.lbl_sum_light = self._make_status_chip("Lighting & Empty Room", "--")
         metrics_grid.addWidget(self.sum_dist_chip, 0, 0)
         metrics_grid.addWidget(self.sum_width_chip, 0, 1)
         metrics_grid.addWidget(self.sum_floor_chip, 1, 0)
@@ -959,7 +1170,7 @@ class PlaySpaceWizardPage(QWidget):
         self.btn_recalibrate_again.setProperty("class", "btn_secondary")
         self.btn_recalibrate_again.setFixedHeight(42)
         self.btn_recalibrate_again.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_recalibrate_again.clicked.connect(self._go_to_grid_step)
+        self.btn_recalibrate_again.clicked.connect(self._go_to_clear_room_step)
         btn_row.addWidget(self.btn_recalibrate_again)
 
         self.btn_save_finish = QPushButton("SAVE TO CACHE & FINISH", self.summary_card)
@@ -1004,7 +1215,6 @@ class PlaySpaceWizardPage(QWidget):
         camera_label: str,
         prewarmed_camera=None,
     ) -> None:
-        """Starts the camera/tracker worker and resets the wizard to Step 0."""
         self.stop_wizard()
         self._is_pscam = str(camera_mode or "webcam").strip().lower() == "pscam"
         self._room_key = f"{'pscam' if self._is_pscam else 'webcam'}:{int(camera_index)}"
@@ -1040,7 +1250,7 @@ class PlaySpaceWizardPage(QWidget):
             worker.stop()
 
     def _set_step(self, idx: int, animate: bool = True) -> None:
-        self.active_step = max(0, min(2, int(idx)))
+        self.active_step = max(0, min(3, int(idx)))
         if animate:
             self.step_stack.slide_to_index(self.active_step)
         else:
@@ -1050,38 +1260,54 @@ class PlaySpaceWizardPage(QWidget):
     def _on_preview_mode_changed(self, idx: int) -> None:
         self._use_depth_view = (idx == 0 and self._is_pscam)
 
-    def _go_to_grid_step(self) -> None:
-        self._calibrator.reset()
+    def _go_to_clear_room_step(self) -> None:
+        self._calibrator.reset_clear_room()
         self._result = None
         self._set_step(1, animate=True)
 
+    def _go_to_grid_step(self) -> None:
+        self._calibrator.reset_grid()
+        self._result = None
+        self._set_step(2, animate=True)
+
     def _restart_grid_step(self) -> None:
-        self._calibrator.reset()
+        self._calibrator.reset_grid()
         self._result = None
 
     def _accept_current_square(self) -> None:
-        if self.active_step != 1:
+        if self.active_step != 2:
             return
         done = self._calibrator.accept_current_position()
         if done:
+            play_wizard_audio_cue("done")
             self._finish_grid_step()
+        else:
+            play_wizard_audio_cue("square_ok")
 
     def _finish_grid_step(self) -> None:
         self._result = self._calibrator.finalize()
         self._populate_summary(self._result)
-        self._set_step(2, animate=True)
+        self._set_step(3, animate=True)
 
     def _populate_summary(self, res: PlaySpaceResult) -> None:
-        self.lbl_sum_dist.setText(f"{res.baseline_z_m:.2f} m")
+        if res.front_z_m is not None and res.back_z_m is not None:
+            self.lbl_sum_dist.setText(
+                f"Center {res.baseline_z_m:.2f} m  (Front {res.front_z_m:.2f} m – Back {res.back_z_m:.2f} m)"
+            )
+        else:
+            self.lbl_sum_dist.setText(f"{res.baseline_z_m:.2f} m")
+
         tier_lbl = {"compact": "Compact", "standard": "Standard", "wide": "Wide"}.get(res.play_space_tier, "Standard")
         self.lbl_sum_width.setText(f"{res.span_x_m:.2f} m  ({tier_lbl})")
+
         if res.floor_y_norm is not None:
             self.lbl_sum_floor.setText(f"Floor {res.floor_y_norm:.2f}  •  Tilt {res.pitch_deg:+.1f}°")
         else:
             self.lbl_sum_floor.setText(f"Upper-body framing  •  Tilt {res.pitch_deg:+.1f}°")
+
         light_s = "Good" if res.lighting_ok else "Dim room"
-        feet_s = "Full body" if res.feet_visible else "Feet cropped"
-        self.lbl_sum_light.setText(f"{light_s} (luma {res.lighting_luma:.0f})  •  {feet_s}")
+        empty_s = f"Empty room {res.empty_room_z_m:.2f} m" if res.empty_room_z_m is not None else "Empty scan saved"
+        self.lbl_sum_light.setText(f"{light_s} (luma {res.lighting_luma:.0f})  •  {empty_s}")
 
         note = (
             f"Measurements will be saved to Legacy PSCam's room cache under '{self._room_key}' "
@@ -1105,6 +1331,9 @@ class PlaySpaceWizardPage(QWidget):
             self._set_step(0, animate=True)
             return
         if self.active_step == 2:
+            self._go_to_clear_room_step()
+            return
+        if self.active_step == 3:
             self._go_to_grid_step()
             return
         self.stop_wizard()
@@ -1120,7 +1349,7 @@ class PlaySpaceWizardPage(QWidget):
         if state == "error":
             self.lbl_check_preview.setPixmap(QPixmap())
             self.lbl_check_preview.setText(f"Could not open {self._camera_label}:\n{err_msg}")
-            self.btn_next_grid.setEnabled(False)
+            self.btn_next_clear.setEnabled(False)
             return
         if snap is None:
             return
@@ -1137,11 +1366,12 @@ class PlaySpaceWizardPage(QWidget):
         floor_y = snap["floor_y"]
         pitch_deg = float(snap["pitch_deg"])
         depth_m = snap["depth_m"]
+        empty_depth_med = snap.get("empty_depth_med")
         pj = getattr(player, "pixel_joints", None) if player is not None else None
         kj = getattr(player, "kinect_joints", None) if player is not None else None
 
         if self.active_step == 0:
-            self.btn_next_grid.setEnabled(True)
+            self.btn_next_clear.setEnabled(True)
             if is_new_frame:
                 status: PlaySpaceLiveStatus = self._calibrator.observe_check_frame(
                     tracked=tracked,
@@ -1157,7 +1387,6 @@ class PlaySpaceWizardPage(QWidget):
                 self._update_check_chips(status)
                 pv_w = max(360, self.lbl_check_preview.width())
                 pv_h = max(240, self.lbl_check_preview.height())
-                # Keep camera aspect ratio cleanly inside preview label
                 s = min(pv_w / float(fw), pv_h / float(fh))
                 out_w = max(160, int(round(fw * s)))
                 out_h = max(120, int(round(fh * s)))
@@ -1173,6 +1402,39 @@ class PlaySpaceWizardPage(QWidget):
                 self.lbl_check_preview.setPixmap(_bgr_to_qpixmap(bgr))
 
         elif self.active_step == 1:
+            dt = float(snap["dt"]) if is_new_frame else 0.033
+            cinfo = self._calibrator.observe_clear_room_frame(
+                dt=dt,
+                tracked=tracked,
+                empty_depth_median_m=empty_depth_med,
+            )
+            pip_pm = None
+            if is_new_frame:
+                pip_bgr = render_wizard_preview_bgr(
+                    frame,
+                    depth_m=depth_m,
+                    use_depth_view=(self._is_pscam and depth_m is not None),
+                    player=player,
+                    floor_y_norm=floor_y,
+                    out_w=192,
+                    out_h=120,
+                )
+                pip_pm = _bgr_to_qpixmap(pip_bgr)
+
+            self.clear_room_stage.set_state(
+                room_clear=bool(cinfo["room_clear"]),
+                countdown_int=int(cinfo["countdown_int"]),
+                progress=float(cinfo["progress"]),
+                hint=str(cinfo["hint"]),
+                pip_pixmap=pip_pm,
+            )
+            if bool(cinfo["just_ticked"]) and int(cinfo["countdown_int"]) <= 3:
+                play_wizard_audio_cue("tick")
+            if bool(cinfo["just_completed"]):
+                play_wizard_audio_cue("ready")
+                self._go_to_grid_step()
+
+        elif self.active_step == 2:
             dt = float(snap["dt"]) if is_new_frame else 0.033
             info = self._calibrator.observe_square_frame(
                 dt=dt,
@@ -1199,23 +1461,39 @@ class PlaySpaceWizardPage(QWidget):
                 )
                 pip_pm = _bgr_to_qpixmap(pip_bgr)
 
+            beam_active = bool(info["beam_active"])
             tgt = info["target"]
-            step_badge = f"Position {int(info['target_index']) + 1} of {int(info['total_targets'])}  •  {tgt.title}"
+            if not beam_active:
+                title = "Step back into the play space."
+                step_badge = "STEP 3 OF 4  •  WAITING 3 SECONDS"
+            else:
+                title = "Move to the white square."
+                step_badge = (
+                    f"Position {int(info['target_index']) + 1} of {int(info['total_targets'])}  •  {tgt.title}"
+                )
+
             self.grid_stage.set_state(
-                title="Move to the white square.",
+                title=title,
                 hint=str(info["hint"]),
                 step_badge=step_badge,
+                beam_active=beam_active,
                 target_col=tgt.grid_col,
                 target_row=tgt.grid_row,
                 player_nx=float(info["player_nx_mirror"]),
-                player_z_m=info["player_z_m"],
+                player_z_norm=float(info["player_z_norm"]),
                 tracked=bool(info["tracked"]),
                 in_target=bool(info["in_target"]),
                 progress=float(info["progress"]),
                 pip_pixmap=pip_pm,
             )
+
+            if bool(info["just_ticked"]):
+                play_wizard_audio_cue("tick")
             if bool(info["completed"]):
+                play_wizard_audio_cue("done")
                 self._finish_grid_step()
+            elif bool(info["just_advanced"]):
+                play_wizard_audio_cue("ready" if info["phase"] == "squares" and int(info["target_index"]) == 0 else "square_ok")
 
     def _update_check_chips(self, status: PlaySpaceLiveStatus) -> None:
         if status.lighting_ok:
@@ -1242,7 +1520,7 @@ class PlaySpaceWizardPage(QWidget):
             )
         else:
             self.lbl_check_tip.setText(
-                "Stand where you usually dance so the floor and lighting check matches your room."
+                "Adjust the camera tilt until you can see yourself clearly, then continue to scan the empty room."
             )
 
     # ------------------------------------------------------------------ theme
@@ -1250,21 +1528,21 @@ class PlaySpaceWizardPage(QWidget):
         for i, pill in enumerate(self._step_pills):
             if i == self.active_step:
                 pill.setStyleSheet(
-                    f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 700; "
+                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 700; "
                     f"color: #FFFFFF; background-color: {PALETTE['ps_blue']}; "
-                    "border: none; border-radius: 18px; padding: 0px 14px;"
+                    "border: none; border-radius: 17px; padding: 0px 12px;"
                 )
             elif i < self.active_step:
                 pill.setStyleSheet(
-                    f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; "
+                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; "
                     f"color: {PALETTE['ps_blue']}; background-color: {PALETTE['ps_blue_tint']}; "
-                    f"border: 1px solid {PALETTE['ps_blue_border']}; border-radius: 18px; padding: 0px 14px;"
+                    f"border: 1px solid {PALETTE['ps_blue_border']}; border-radius: 17px; padding: 0px 12px;"
                 )
             else:
                 pill.setStyleSheet(
-                    f"font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; "
+                    f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; "
                     f"color: {PALETTE['text_muted']}; background-color: transparent; "
-                    f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 18px; padding: 0px 14px;"
+                    f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 17px; padding: 0px 12px;"
                 )
 
     def refresh_theme(self) -> None:
@@ -1312,6 +1590,7 @@ class PlaySpaceWizardPage(QWidget):
             "background: transparent; border: none;"
         )
         self.lbl_check_tip.setStyleSheet(muted_css)
+        self.lbl_clear_help.setStyleSheet(muted_css)
         self.lbl_grid_help.setStyleSheet(muted_css)
         self.lbl_summary_note.setStyleSheet(muted_css)
         self.lbl_footer_device.setStyleSheet(
@@ -1327,7 +1606,9 @@ class PlaySpaceWizardPage(QWidget):
 
 __all__ = [
     "PlaySpaceWizardPage",
+    "ClearRoomStage",
     "PlaySpaceGridStage",
+    "play_wizard_audio_cue",
     "colorize_depth_ps_blue",
     "render_wizard_preview_bgr",
 ]

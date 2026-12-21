@@ -1,8 +1,12 @@
 """
-Tests for the Play Space Calibration Wizard:
-  - Pure math & 3-square state machine in skalitz/kinematics/play_space_calibrator.py
+Tests for the 4-Step Play Space Calibration Wizard:
+  - Stage 1 (Camera check), Stage 2 (5s Clear Room empty scan), Stage 3 (3s entry gate
+    before activating the white beam + Left -> Right -> Front -> Back white squares),
+    and Stage 4 (finalize metrics) in skalitz/kinematics/play_space_calibrator.py
   - Extended room_calibration_cache sanitization, persistence & reset in ConfigManager
-  - PlayStation dark-blue -> light-blue depth rendering & Qt 6 offscreen wizard/grid smoke tests
+    (including front_z_m, back_z_m, empty_room_z_m)
+  - PlayStation dark-blue -> light-blue depth rendering, ClearRoomStage & PlaySpaceGridStage
+    offscreen rendering, and 4-step PlaySpaceWizardPage smoke tests
 """
 from __future__ import annotations
 
@@ -14,10 +18,20 @@ import unittest
 import numpy as np
 
 from sensor.config_manager import ConfigManager
-from skalitz.kinematics.play_space_calibrator import PlaySpaceCalibrator
+from skalitz.kinematics.play_space_calibrator import (
+    DEFAULT_SQUARE_TARGETS,
+    PlaySpaceCalibrator,
+)
 
 
-def _make_joints(raw_x: float = 0.50, z_m: float = 2.10, feet_y: float = 0.90, sh_w: float = 0.18, w: int = 640, h: int = 480):
+def _make_joints(
+    raw_x: float = 0.50,
+    z_m: float = 2.10,
+    feet_y: float = 0.90,
+    sh_w: float = 0.18,
+    w: int = 640,
+    h: int = 480,
+):
     """Builds synthetic Kinect-20 pixel_joints and kinect_joints for unit testing."""
     pj = [(raw_x * w, 0.50 * h, 0.92) for _ in range(20)]
     pj[0] = (raw_x * w, 0.55 * h, 0.95)                  # HIP_CENTER
@@ -35,26 +49,77 @@ def _make_joints(raw_x: float = 0.50, z_m: float = 2.10, feet_y: float = 0.90, s
 
 
 class TestPlaySpaceCalibrator(unittest.TestCase):
-    def test_three_square_sequence_and_finalize_metrics(self):
+    def test_clear_room_5s_countdown_resets_when_person_visible(self):
+        cal = PlaySpaceCalibrator(is_pscam=True)
+        # Empty room progresses for 2.0s
+        for _ in range(10):
+            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.15)
+        self.assertFalse(info["completed"])
+        self.assertTrue(info["room_clear"])
+        self.assertAlmostEqual(cal.clear_elapsed, 2.0, places=2)
+
+        # Person steps back in -> timer resets cleanly
+        info = cal.observe_clear_room_frame(dt=0.1, tracked=True, empty_depth_median_m=1.90)
+        self.assertFalse(info["room_clear"])
+        self.assertEqual(cal.clear_elapsed, 0.0)
+        self.assertEqual(info["countdown_int"], 5)
+
+        # Full 5s empty room countdown -> completes automatically with tick events
+        ticks = []
+        completed_flag = False
+        for _ in range(30):
+            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.20)
+            if info["just_ticked"]:
+                ticks.append(info["countdown_int"])
+            if info["just_completed"]:
+                completed_flag = True
+                break
+        self.assertTrue(completed_flag)
+        self.assertTrue(cal.clear_completed)
+        self.assertIn(5, ticks)
+        self.assertIn(1, ticks)
+
+    def test_four_step_entry_gate_and_left_right_front_back_sequence(self):
+        self.assertEqual([t.key for t in DEFAULT_SQUARE_TARGETS], ["left", "right", "front", "back"])
+
         cal = PlaySpaceCalibrator(is_pscam=False)
-        # Step 1: Center (mirror_x=0.50 -> raw_x=0.50, slight offset raw_x=0.52 -> mirror_x=0.48 within tol)
+        # Stage 2: complete 5s clear room
+        for _ in range(26):
+            cinfo = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.40)
+            if cinfo["completed"]:
+                break
+        self.assertTrue(cal.clear_completed)
+
+        # Stage 3 Phase A: 3-second dancer presence gate (beam must remain OFF until 3.0s)
         pj_c, kj_c = _make_joints(raw_x=0.52, z_m=2.15, feet_y=0.91, sh_w=0.16)
-        for _ in range(20):
+        activated = False
+        for i in range(18):
             info = cal.observe_square_frame(
-                dt=0.1, tracked=True, lighting_luma=115.0,
+                dt=0.2, tracked=True, lighting_luma=115.0,
                 pixel_joints=pj_c, kinect_joints=kj_c, frame_w=640, frame_h=480, pitch_deg=-2.2,
             )
-            if info["just_advanced"]:
+            if i < 14:
+                self.assertFalse(info["beam_active"])
+                self.assertEqual(info["phase"], "entry_wait")
+            if info["beam_active"]:
+                activated = True
+                self.assertTrue(info["just_advanced"])
+                self.assertEqual(info["phase"], "squares")
+                self.assertEqual(info["target_index"], 0)
                 break
+        self.assertTrue(activated)
+        self.assertAlmostEqual(cal.entry_ref_z_m, 2.15, places=2)
+        self.assertAlmostEqual(cal.entry_ref_sh_w, 0.16, places=3)
         self.assertEqual(cal.current_target.key, "left")
 
-        # Step 2: Left (mirror_x=0.31 -> raw_x=0.69); briefly wander out to verify gentle decay
-        pj_out, kj_out = _make_joints(raw_x=0.50, z_m=2.15, feet_y=0.91)
-        pj_l, kj_l = _make_joints(raw_x=0.69, z_m=2.15, feet_y=0.91)
-        cal.observe_square_frame(
-            dt=0.5, tracked=True, lighting_luma=115.0,
-            pixel_joints=pj_l, kinect_joints=kj_l, frame_w=640, frame_h=480, pitch_deg=-2.2,
-        )
+        # Stage 3 Phase B - 1: Left (mirror_x=0.31 -> raw_x=0.69), with brief wander-out decay check
+        pj_out, kj_out = _make_joints(raw_x=0.50, z_m=2.15, feet_y=0.91, sh_w=0.16)
+        pj_l, kj_l = _make_joints(raw_x=0.69, z_m=2.15, feet_y=0.91, sh_w=0.16)
+        for _ in range(3):
+            cal.observe_square_frame(
+                dt=0.2, tracked=True, lighting_luma=115.0,
+                pixel_joints=pj_l, kinect_joints=kj_l, frame_w=640, frame_h=480, pitch_deg=-2.2,
+            )
         prog_before = cal.progress
         self.assertGreater(prog_before, 0.0)
         cal.observe_square_frame(
@@ -62,7 +127,7 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
             pixel_joints=pj_out, kinect_joints=kj_out, frame_w=640, frame_h=480, pitch_deg=-2.2,
         )
         self.assertLess(cal.progress, prog_before)
-        self.assertGreater(cal.progress, 0.0)  # gentle decay, not instant wipe
+        self.assertGreater(cal.progress, 0.0)
 
         for _ in range(25):
             info = cal.observe_square_frame(
@@ -73,12 +138,34 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
                 break
         self.assertEqual(cal.current_target.key, "right")
 
-        # Step 3: Right (mirror_x=0.69 -> raw_x=0.31)
-        pj_r, kj_r = _make_joints(raw_x=0.31, z_m=2.15, feet_y=0.91)
+        # Stage 3 Phase B - 2: Right (mirror_x=0.69 -> raw_x=0.31)
+        pj_r, kj_r = _make_joints(raw_x=0.31, z_m=2.15, feet_y=0.91, sh_w=0.16)
         for _ in range(20):
             info = cal.observe_square_frame(
                 dt=0.1, tracked=True, lighting_luma=115.0,
                 pixel_joints=pj_r, kinect_joints=kj_r, frame_w=640, frame_h=480, pitch_deg=-2.2,
+            )
+            if info["just_advanced"]:
+                break
+        self.assertEqual(cal.current_target.key, "front")
+
+        # Stage 3 Phase B - 3: Front (centered, closer z=1.75 m <= 2.15 - 0.20)
+        pj_f, kj_f = _make_joints(raw_x=0.52, z_m=1.75, feet_y=0.93, sh_w=0.19)
+        for _ in range(20):
+            info = cal.observe_square_frame(
+                dt=0.1, tracked=True, lighting_luma=115.0,
+                pixel_joints=pj_f, kinect_joints=kj_f, frame_w=640, frame_h=480, pitch_deg=-2.2,
+            )
+            if info["just_advanced"]:
+                break
+        self.assertEqual(cal.current_target.key, "back")
+
+        # Stage 3 Phase B - 4: Back (centered, farther z=2.55 m >= 2.15 + 0.20)
+        pj_b, kj_b = _make_joints(raw_x=0.52, z_m=2.55, feet_y=0.88, sh_w=0.14)
+        for _ in range(20):
+            info = cal.observe_square_frame(
+                dt=0.1, tracked=True, lighting_luma=115.0,
+                pixel_joints=pj_b, kinect_joints=kj_b, frame_w=640, frame_h=480, pitch_deg=-2.2,
             )
             if info["completed"]:
                 break
@@ -86,15 +173,20 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
 
         res = cal.finalize()
         self.assertAlmostEqual(res.baseline_z_m, 2.15, places=2)
+        self.assertAlmostEqual(res.front_z_m, 1.75, places=2)
+        self.assertAlmostEqual(res.back_z_m, 2.55, places=2)
+        self.assertAlmostEqual(res.empty_room_z_m, 3.40, places=2)
+        self.assertLess(res.front_z_m, res.baseline_z_m)
+        self.assertLess(res.baseline_z_m, res.back_z_m)
         self.assertAlmostEqual(res.center_x_offset_norm, 0.02, places=3)
         self.assertAlmostEqual(res.span_x_m, 0.39 / 0.16, delta=0.05)
-        self.assertAlmostEqual(res.floor_y_norm, 0.91, places=2)
+        self.assertAlmostEqual(res.floor_y_norm, 0.91, delta=0.03)
         self.assertAlmostEqual(res.pitch_deg, -2.2, places=1)
         self.assertTrue(res.feet_visible)
         self.assertTrue(res.lighting_ok)
         self.assertEqual(res.play_space_tier, "wide")
         self.assertFalse(res.recommend_small_space)
-        self.assertGreater(res.samples_count, 20)
+        self.assertGreater(res.samples_count, 40)
 
     def test_compact_room_and_manual_accept_fallback(self):
         cal = PlaySpaceCalibrator(is_pscam=True)
@@ -108,8 +200,8 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertFalse(status.lighting_ok)
         self.assertFalse(status.feet_visible)
 
-        # Feed one sample and use manual accept across all 3 targets (narrow room)
-        for _ in range(3):
+        # First accept bypasses the 3s entry gate; next 4 accept Left, Right, Front, Back
+        for _ in range(5):
             cal.observe_square_frame(
                 dt=0.05, tracked=True, lighting_luma=38.0, pixel_joints=pj, kinect_joints=kj,
                 frame_w=640, frame_h=480, stereo_z_m=1.35, pitch_deg=1.5,
@@ -134,6 +226,9 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
                 baseline_z_m=2.05,
                 center_x_offset_norm=0.015,
                 span_x_m=2.55,
+                front_z_m=1.65,
+                back_z_m=2.50,
+                empty_room_z_m=3.35,
                 lighting_luma=108.4,
                 feet_visible=True,
                 play_space_tier="wide",
@@ -144,6 +239,9 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
             cm2 = ConfigManager(config_path=str(cfg_path))
             entry = cm2.config["room_calibration_cache"]["pscam:1"]
             self.assertAlmostEqual(entry["baseline_z_m"], 2.05, places=3)
+            self.assertAlmostEqual(entry["front_z_m"], 1.65, places=3)
+            self.assertAlmostEqual(entry["back_z_m"], 2.50, places=3)
+            self.assertAlmostEqual(entry["empty_room_z_m"], 3.35, places=3)
             self.assertAlmostEqual(entry["center_x_offset_norm"], 0.015, places=4)
             self.assertAlmostEqual(entry["span_x_m"], 2.55, places=3)
             self.assertEqual(entry["play_space_tier"], "wide")
@@ -152,11 +250,15 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
 
             # Out-of-bounds values must be ignored by sanitizer
             cm2.config["room_calibration_cache"]["pscam:1"]["baseline_z_m"] = 999.0
+            cm2.config["room_calibration_cache"]["pscam:1"]["front_z_m"] = 0.05
+            cm2.config["room_calibration_cache"]["pscam:1"]["empty_room_z_m"] = 99.0
             cm2.config["room_calibration_cache"]["pscam:1"]["play_space_tier"] = "invalid_tier"
             cm2.save()
             cm3 = ConfigManager(config_path=str(cfg_path))
             ent3 = cm3.config["room_calibration_cache"]["pscam:1"]
             self.assertNotIn("baseline_z_m", ent3)
+            self.assertNotIn("front_z_m", ent3)
+            self.assertNotIn("empty_room_z_m", ent3)
             self.assertNotIn("play_space_tier", ent3)
 
             self.assertTrue(cm3.clear_room_calibration("pscam:1"))
@@ -170,8 +272,14 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         from ui.play_space_wizard import (
             PlaySpaceWizardPage,
             colorize_depth_ps_blue,
+            play_wizard_audio_cue,
             render_wizard_preview_bgr,
         )
+
+        # Offscreen audio cue must be a safe no-op
+        play_wizard_audio_cue("tick")
+        play_wizard_audio_cue("ready")
+        play_wizard_audio_cue("done")
 
         # PlayStation dark-blue -> light-blue depth LUT check (BGR: B > R on valid depth)
         depth = np.zeros((40, 60), dtype=np.float32)
@@ -192,21 +300,53 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         wiz = PlaySpaceWizardPage()
         try:
             wiz.resize(960, 620)
+            self.assertEqual(wiz.step_stack.count(), 4)
+
+            # Render Step 2 Clear Room stage
+            wiz.clear_room_stage.set_state(
+                room_clear=True,
+                countdown_int=3,
+                progress=0.4,
+                hint="Room clear — scanning empty space (3s)...",
+                pip_pixmap=None,
+            )
+            pm_clear = wiz.clear_room_stage.grab()
+            self.assertFalse(pm_clear.isNull())
+
+            # Render Step 3 Floor Grid stage before beam activation (3s gate) and after activation
             wiz.grid_stage.set_state(
-                title="Move to the white square.",
-                hint="Stand naturally in the middle of your play space.",
-                step_badge="Position 1 of 3 • Center",
-                target_col=2,
+                title="Step back into the play space.",
+                hint="Player detected — hold steady (2s)...",
+                step_badge="STEP 3 OF 4  •  WAITING 3 SECONDS",
+                beam_active=False,
+                target_col=1,
                 target_row=1,
                 player_nx=0.5,
-                player_z_m=2.0,
+                player_z_norm=0.5,
+                tracked=True,
+                in_target=False,
+                progress=0.35,
+                pip_pixmap=None,
+            )
+            pm_wait = wiz.grid_stage.grab()
+            self.assertFalse(pm_wait.isNull())
+
+            wiz.grid_stage.set_state(
+                title="Move to the white square.",
+                hint="Take a comfortable step left onto the white square.",
+                step_badge="Position 1 of 4  •  Left",
+                beam_active=True,
+                target_col=1,
+                target_row=1,
+                player_nx=0.31,
+                player_z_norm=0.5,
                 tracked=True,
                 in_target=True,
                 progress=0.65,
                 pip_pixmap=None,
             )
-            pm = wiz.grid_stage.grab()
-            self.assertFalse(pm.isNull())
+            pm_grid = wiz.grid_stage.grab()
+            self.assertFalse(pm_grid.isNull())
             wiz.refresh_theme()
         finally:
             wiz.stop_wizard()

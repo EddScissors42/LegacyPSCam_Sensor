@@ -2,9 +2,14 @@
 Play Space Calibration state machine and room-geometry math for Legacy PSCam Sensor.
 
 Pure Python/NumPy module inside `skalitz/kinematics/` (strictly isolated: zero PySide6,
-zero UI, zero sensor/hardware, zero MediaPipe, zero Win32). Guides a 3-point room setup
-(Center -> Left -> Right) inspired by classic console floor calibration and produces
-validated room metrics for persistence in `room_calibration_cache`.
+zero UI, zero sensor/hardware, zero MediaPipe, zero Win32).
+
+Implements the 4-stage interactive room calibration flow:
+  1. Camera & Angle Check (`observe_check_frame`)
+  2. Clear Room 5s Empty-Space Scan (`observe_clear_room_frame`)
+  3. 3s Dancer Entry Gate (`observe_entry_presence_frame`) followed by the
+     4-Square Floor Grid sequence: Left -> Right -> Front -> Back (`observe_square_frame`)
+  4. Summary & Persistence (`finalize` -> `room_calibration_cache`)
 """
 from __future__ import annotations
 
@@ -13,31 +18,20 @@ import math
 from typing import Dict, List, Optional, Tuple
 
 
-# Default 3-square calibration sequence on a 5x3 perspective floor grid (mirrored display coordinates:
-# nx=0.0 is viewer's left, nx=1.0 is viewer's right).
 @dataclass(frozen=True)
 class SquareTarget:
     key: str
     title: str
     instruction: str
     grid_col: int        # 0..4 (left to right on the 5x3 grid)
-    grid_row: int        # 0..2 (far to near)
+    grid_row: int        # 0..2 (0 = far/back, 1 = middle, 2 = near/front)
     nx_target: float     # target horizontal position in mirrored view (0..1)
+    axis: str = "x"      # "x" (left/right) | "z_front" | "z_back"
     nx_tol: float = 0.11
     hold_seconds: float = 1.4
 
 
 DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
-    SquareTarget(
-        key="center",
-        title="Center",
-        instruction="Stand naturally in the middle of your play space.",
-        grid_col=2,
-        grid_row=1,
-        nx_target=0.50,
-        nx_tol=0.11,
-        hold_seconds=1.4,
-    ),
     SquareTarget(
         key="left",
         title="Left",
@@ -45,6 +39,7 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         grid_col=1,
         grid_row=1,
         nx_target=0.31,
+        axis="x",
         nx_tol=0.11,
         hold_seconds=1.4,
     ),
@@ -55,7 +50,30 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         grid_col=3,
         grid_row=1,
         nx_target=0.69,
+        axis="x",
         nx_tol=0.11,
+        hold_seconds=1.4,
+    ),
+    SquareTarget(
+        key="front",
+        title="Front",
+        instruction="Move to the center and take a step forward onto the white square.",
+        grid_col=2,
+        grid_row=2,
+        nx_target=0.50,
+        axis="z_front",
+        nx_tol=0.14,
+        hold_seconds=1.4,
+    ),
+    SquareTarget(
+        key="back",
+        title="Back",
+        instruction="Stay centered and take a step back onto the white square.",
+        grid_col=2,
+        grid_row=0,
+        nx_target=0.50,
+        axis="z_back",
+        nx_tol=0.14,
         hold_seconds=1.4,
     ),
 )
@@ -89,6 +107,9 @@ class PlaySpaceResult:
     play_space_tier: str          # "compact" | "standard" | "wide"
     recommend_small_space: bool
     samples_count: int
+    front_z_m: Optional[float] = None
+    back_z_m: Optional[float] = None
+    empty_room_z_m: Optional[float] = None
     calibrated_via_wizard: bool = True
 
     def to_cache_kwargs(self) -> Dict[str, object]:
@@ -98,6 +119,9 @@ class PlaySpaceResult:
             "baseline_z_m": self.baseline_z_m,
             "center_x_offset_norm": self.center_x_offset_norm,
             "span_x_m": self.span_x_m,
+            "front_z_m": self.front_z_m,
+            "back_z_m": self.back_z_m,
+            "empty_room_z_m": self.empty_room_z_m,
             "lighting_luma": self.lighting_luma,
             "feet_visible": self.feet_visible,
             "play_space_tier": self.play_space_tier,
@@ -118,25 +142,56 @@ def _median(values: List[float]) -> Optional[float]:
 
 class PlaySpaceCalibrator:
     """
-    Pure state machine and robust metric estimator for the 3-step Play Space Calibration Wizard.
+    Pure state machine and robust metric estimator for the 4-stage Play Space Calibration Wizard.
     """
 
     MIN_LUMA_OK = 48.0
     NOMINAL_SHOULDER_WIDTH_M = 0.39
     PS4_HFOV_DEG = 76.3
     WEBCAM_DEFAULT_SPAN_M = 2.20
+    CLEAR_ROOM_SECONDS = 5.0
+    ENTRY_PRESENCE_SECONDS = 3.0
+    Z_STEP_DELTA_M = 0.20          # min forward/back step delta in meters when stereo Z is available
+    SH_W_FRONT_RATIO = 1.09        # min shoulder width growth for monocular forward step
+    SH_W_BACK_RATIO = 0.91         # max shoulder width ratio for monocular backward step
 
     def __init__(
         self,
         *,
         is_pscam: bool = False,
         targets: Tuple[SquareTarget, ...] = DEFAULT_SQUARE_TARGETS,
+        clear_room_seconds: float = CLEAR_ROOM_SECONDS,
+        entry_presence_seconds: float = ENTRY_PRESENCE_SECONDS,
     ) -> None:
         self.is_pscam = bool(is_pscam)
         self.targets = targets
+        self.clear_room_seconds = max(0.5, float(clear_room_seconds))
+        self.entry_presence_seconds = max(0.5, float(entry_presence_seconds))
         self.reset()
 
     def reset(self) -> None:
+        self.reset_clear_room()
+        self.reset_grid()
+
+    def reset_clear_room(self) -> None:
+        self.clear_elapsed: float = 0.0
+        self.clear_completed: bool = False
+        self._last_clear_countdown: Optional[int] = None
+        self._empty_room_z_samples: List[float] = []
+
+    def reset_grid(self) -> None:
+        self.entry_elapsed: float = 0.0
+        self.entry_ready: bool = False
+        self._last_entry_countdown: Optional[int] = None
+        self._entry_raw_x: List[float] = []
+        self._entry_z: List[float] = []
+        self._entry_sh_w: List[float] = []
+        self._entry_floor_y: List[float] = []
+        self._entry_pitch_deg: List[float] = []
+        self._entry_feet_vis: List[float] = []
+        self.entry_ref_z_m: Optional[float] = None
+        self.entry_ref_sh_w: Optional[float] = None
+
         self.target_index: int = 0
         self.hold_elapsed: float = 0.0
         self.completed: bool = False
@@ -200,8 +255,6 @@ class PlaySpaceCalibrator:
                     return (float(px) / float(frame_w), float(py) / float(frame_h), float(conf))
             return None
 
-        # Kinect-20 indices: 0=HIP_CENTER, 2=SHOULDER_CENTER, 3=HEAD, 4=SH_L, 8=SH_R,
-        # 14=ANKLE_L, 15=FOOT_L, 18=ANKLE_R, 19=FOOT_R
         hip = _pj(0)
         sh_c = _pj(2)
         head = _pj(3)
@@ -235,7 +288,6 @@ class PlaySpaceCalibrator:
             out["head_y"] = head[1]
             out["head_visible"] = 1.0 if (0.02 <= head[1] <= 0.70) else 0.0
 
-        # Feet visibility requires at least one ankle/foot clearly inside the frame bottom
         foot_ys = []
         for cand in (foot_l, foot_r, ank_l, ank_r):
             if cand is not None and cand[2] >= 0.35 and 0.45 <= cand[1] <= 0.985:
@@ -264,6 +316,7 @@ class PlaySpaceCalibrator:
 
         return out
 
+    # -------------------------------------------------------------- Stage 1
     def observe_check_frame(
         self,
         *,
@@ -305,12 +358,91 @@ class PlaySpaceCalibrator:
             compact_hint=compact_hint,
         )
 
+    # -------------------------------------------------------------- Stage 2
+    def observe_clear_room_frame(
+        self,
+        *,
+        dt: float,
+        tracked: bool,
+        empty_depth_median_m: Optional[float] = None,
+    ) -> Dict[str, object]:
+        """
+        Stage 2: 'Step out of the room' 5-second countdown.
+        Counts down while the room is empty (no dancer tracked) and collects empty-room
+        background depth samples. Resets smoothly if a person walks back into view.
+        """
+        dt_s = max(0.004, min(0.20, float(dt)))
+        just_ticked = False
+        just_completed = False
+
+        if self.clear_completed:
+            return {
+                "completed": True,
+                "just_completed": False,
+                "room_clear": True,
+                "remaining_s": 0.0,
+                "countdown_int": 0,
+                "progress": 1.0,
+                "just_ticked": False,
+                "hint": "Empty room scanned!",
+            }
+
+        room_clear = not bool(tracked)
+        if room_clear:
+            self.clear_elapsed = min(self.clear_room_seconds, self.clear_elapsed + dt_s)
+            if empty_depth_median_m is not None and 0.6 <= float(empty_depth_median_m) <= 6.0:
+                self._empty_room_z_samples.append(float(empty_depth_median_m))
+            remaining = max(0.0, self.clear_room_seconds - self.clear_elapsed)
+            cd_int = int(math.ceil(remaining)) if remaining > 0.0 else 0
+            if self._last_clear_countdown is None or cd_int < self._last_clear_countdown:
+                if cd_int > 0:
+                    just_ticked = True
+                self._last_clear_countdown = cd_int
+            if self.clear_elapsed >= self.clear_room_seconds:
+                self.clear_completed = True
+                just_completed = True
+            hint = f"Room clear — scanning empty space ({cd_int}s)..." if cd_int > 0 else "Empty room scanned!"
+        else:
+            # Person still in frame: reset timer so the 5s scan is genuinely empty
+            self.clear_elapsed = 0.0
+            self._last_clear_countdown = None
+            remaining = self.clear_room_seconds
+            cd_int = int(math.ceil(self.clear_room_seconds))
+            hint = "Step completely out of the camera's view to start the 5-second scan."
+
+        progress = max(0.0, min(1.0, self.clear_elapsed / self.clear_room_seconds))
+        return {
+            "completed": self.clear_completed,
+            "just_completed": just_completed,
+            "room_clear": room_clear,
+            "remaining_s": remaining,
+            "countdown_int": cd_int,
+            "progress": progress,
+            "just_ticked": just_ticked,
+            "hint": hint,
+        }
+
+    # -------------------------------------------------------------- Stage 3
     def _record_bucket(self, key: str, sample: Dict[str, Optional[float]]) -> None:
         bucket = self._captured[key]
         for field in ("raw_x", "mirror_x", "z_m", "floor_y", "pitch_deg", "sh_w", "world_x", "feet_vis"):
             val = sample.get(field)
             if val is not None and math.isfinite(float(val)):
                 bucket[field].append(float(val))
+
+    def _compute_grid_z_norm(self, dist_m: Optional[float], sh_w: Optional[float]) -> float:
+        """Maps live depth (or monocular shoulder scale relative to neutral entry) to floor row [0.1..0.9]."""
+        if dist_m is not None and self.entry_ref_z_m is not None:
+            # Negative delta (closer than neutral) -> larger v (towards row 2 = front)
+            delta = float(self.entry_ref_z_m) - float(dist_m)
+            return max(0.12, min(0.88, 0.50 + delta / 0.70))
+        if sh_w is not None and self.entry_ref_sh_w is not None and self.entry_ref_sh_w > 0.05:
+            ratio = float(sh_w) / float(self.entry_ref_sh_w)
+            return max(0.12, min(0.88, 0.50 + (ratio - 1.0) * 2.2))
+        if dist_m is not None and 0.8 <= dist_m <= 4.0:
+            z_n = 1.0 - (float(dist_m) - 1.1) / 2.2
+            return max(0.15, min(0.85, z_n))
+        return 0.50
 
     def observe_square_frame(
         self,
@@ -327,7 +459,11 @@ class PlaySpaceCalibrator:
         pitch_deg: float = 0.0,
     ) -> Dict[str, object]:
         """
-        Advances the active 'Move to the white square' step and returns live UI state.
+        Stage 3 controller:
+          - Phase A (`entry_ready=False`): waits for the dancer to stand in the room for
+            `entry_presence_seconds` (3.0 s) BEFORE lighting up the white beam & white target square.
+            Learns neutral standing reference (`entry_ref_z_m`, `entry_ref_sh_w`, center X).
+          - Phase B (`entry_ready=True`): guides Left -> Right -> Front -> Back white squares.
         """
         dt_s = max(0.004, min(0.20, float(dt)))
         luma = max(0.0, min(255.0, float(lighting_luma)))
@@ -352,13 +488,71 @@ class PlaySpaceCalibrator:
         if has_body:
             self._last_sample = sample
 
-        target = self.current_target
         mirror_x = float(m["mirror_x"]) if has_body else 0.5
-        in_target = False
-        direction_hint = target.instruction
+        grid_z_norm = self._compute_grid_z_norm(dist_m, m["sh_w"])
+        target = self.current_target
 
+        # ---- Phase A: 3-second presence gate before activating the white beam ----
+        if not self.entry_ready:
+            just_activated = False
+            just_ticked = False
+            if has_body:
+                self.entry_elapsed = min(self.entry_presence_seconds, self.entry_elapsed + dt_s)
+                if m["raw_x"] is not None:
+                    self._entry_raw_x.append(float(m["raw_x"]))
+                if dist_m is not None:
+                    self._entry_z.append(float(dist_m))
+                if m["sh_w"] is not None:
+                    self._entry_sh_w.append(float(m["sh_w"]))
+                if eff_floor is not None:
+                    self._entry_floor_y.append(float(eff_floor))
+                self._entry_pitch_deg.append(float(pitch_deg or 0.0))
+                if m["feet_visible"] is not None:
+                    self._entry_feet_vis.append(float(m["feet_visible"]))
+
+                rem = max(0.0, self.entry_presence_seconds - self.entry_elapsed)
+                cd = int(math.ceil(rem)) if rem > 0.0 else 0
+                if self._last_entry_countdown is None or cd < self._last_entry_countdown:
+                    if cd > 0:
+                        just_ticked = True
+                    self._last_entry_countdown = cd
+
+                if self.entry_elapsed >= self.entry_presence_seconds:
+                    self.entry_ready = True
+                    just_activated = True
+                    self.entry_ref_z_m = _median(self._entry_z)
+                    self.entry_ref_sh_w = _median(self._entry_sh_w)
+                hint = f"Player detected — hold steady ({cd}s)..." if cd > 0 else "Ready! Move to the white square."
+            else:
+                self.entry_elapsed = max(0.0, self.entry_elapsed - dt_s * 1.2)
+                self._last_entry_countdown = None
+                rem = max(0.0, self.entry_presence_seconds - self.entry_elapsed)
+                hint = "Step back into the center of the play space."
+
+            entry_prog = max(0.0, min(1.0, self.entry_elapsed / self.entry_presence_seconds))
+            return {
+                "phase": "entry_wait" if not self.entry_ready else "squares",
+                "beam_active": self.entry_ready,
+                "completed": False,
+                "target": target,
+                "target_index": 0,
+                "total_targets": len(self.targets),
+                "progress": entry_prog if not self.entry_ready else 0.0,
+                "in_target": False,
+                "tracked": has_body,
+                "player_nx_mirror": mirror_x,
+                "player_z_m": dist_m,
+                "player_z_norm": 0.50,
+                "hint": hint,
+                "just_advanced": just_activated,
+                "just_ticked": just_ticked,
+            }
+
+        # ---- Phase B: 4-square sequence (Left -> Right -> Front -> Back) ----
         if self.completed:
             return {
+                "phase": "done",
+                "beam_active": True,
                 "completed": True,
                 "target": target,
                 "target_index": len(self.targets) - 1,
@@ -368,14 +562,47 @@ class PlaySpaceCalibrator:
                 "tracked": has_body,
                 "player_nx_mirror": mirror_x,
                 "player_z_m": dist_m,
+                "player_z_norm": grid_z_norm,
                 "hint": "Play space calibration complete!",
                 "just_advanced": False,
+                "just_ticked": False,
             }
 
+        in_target = False
         just_advanced = False
+        direction_hint = target.instruction
+
         if has_body:
             err_x = mirror_x - target.nx_target
-            in_target = abs(err_x) <= target.nx_tol
+            x_ok = abs(err_x) <= target.nx_tol
+
+            if target.axis == "x":
+                in_target = x_ok
+                if not x_ok:
+                    direction_hint = "Move slightly to your right." if err_x < -target.nx_tol else "Move slightly to your left."
+            elif target.axis == "z_front":
+                z_ok = False
+                if dist_m is not None and self.entry_ref_z_m is not None:
+                    z_ok = float(dist_m) <= (float(self.entry_ref_z_m) - self.Z_STEP_DELTA_M)
+                elif m["sh_w"] is not None and self.entry_ref_sh_w is not None:
+                    z_ok = float(m["sh_w"]) >= (float(self.entry_ref_sh_w) * self.SH_W_FRONT_RATIO)
+                in_target = x_ok and z_ok
+                if not x_ok:
+                    direction_hint = "Move toward the center."
+                elif not z_ok:
+                    direction_hint = "Take a step closer to the camera."
+            elif target.axis == "z_back":
+                z_ok = False
+                if dist_m is not None and self.entry_ref_z_m is not None:
+                    z_ok = float(dist_m) >= (float(self.entry_ref_z_m) + self.Z_STEP_DELTA_M)
+                elif m["sh_w"] is not None and self.entry_ref_sh_w is not None:
+                    z_ok = float(m["sh_w"]) <= (float(self.entry_ref_sh_w) * self.SH_W_BACK_RATIO)
+                in_target = x_ok and z_ok
+                if not x_ok:
+                    direction_hint = "Move toward the center."
+                elif not z_ok:
+                    direction_hint = "Take a step back away from the camera."
+
             if in_target:
                 self.hold_elapsed = min(target.hold_seconds, self.hold_elapsed + dt_s)
                 self._record_bucket(target.key, sample)
@@ -388,17 +615,14 @@ class PlaySpaceCalibrator:
                         self.completed = True
                         direction_hint = "Play space calibration complete!"
             else:
-                # Gentle decay so brief wobbles never abruptly wipe progress
                 self.hold_elapsed = max(0.0, self.hold_elapsed - dt_s * 0.65)
-                if err_x < -target.nx_tol:
-                    direction_hint = "Move slightly to your right."
-                else:
-                    direction_hint = "Move slightly to your left."
         else:
             self.hold_elapsed = max(0.0, self.hold_elapsed - dt_s * 0.8)
             direction_hint = "Step into view of the camera."
 
         return {
+            "phase": "squares",
+            "beam_active": True,
             "completed": self.completed,
             "target": self.current_target,
             "target_index": min(self.target_index, len(self.targets) - 1),
@@ -408,15 +632,26 @@ class PlaySpaceCalibrator:
             "tracked": has_body,
             "player_nx_mirror": mirror_x,
             "player_z_m": dist_m,
+            "player_z_norm": grid_z_norm,
             "hint": direction_hint,
             "just_advanced": just_advanced,
+            "just_ticked": False,
         }
 
     def accept_current_position(self) -> bool:
         """
-        Manual fallback for narrow rooms where a wall/furniture prevents stepping all the way
-        to the target column. Records the latest tracked sample for the active target and advances.
+        Manual fallback for narrow rooms where a wall/furniture limits how far the user can step.
+        If still in the 3s entry gate, immediately activates the beam; otherwise locks the active target.
         """
+        if not self.entry_ready:
+            self.entry_ready = True
+            self.entry_ref_z_m = _median(self._entry_z) or (
+                self._last_sample.get("z_m") if self._last_sample else None
+            )
+            self.entry_ref_sh_w = _median(self._entry_sh_w) or (
+                self._last_sample.get("sh_w") if self._last_sample else None
+            )
+            return False
         if self.completed:
             return True
         target = self.current_target
@@ -428,31 +663,51 @@ class PlaySpaceCalibrator:
             self.completed = True
         return self.completed
 
+    # -------------------------------------------------------------- Stage 4
     def finalize(self) -> PlaySpaceResult:
-        """Computes final robust room geometry metrics from all collected square samples."""
-        c_b = self._captured.get("center", {})
+        """Computes final robust room geometry metrics from all collected samples."""
         l_b = self._captured.get("left", {})
         r_b = self._captured.get("right", {})
+        f_b = self._captured.get("front", {})
+        b_b = self._captured.get("back", {})
 
-        # 1. Center optical offset in raw image coordinates (raw_x - 0.50)
-        raw_x_center = _median(c_b.get("raw_x", []))
+        # 1. Center optical offset in raw image coordinates (entry center + front/back center)
+        center_raw_samples = self._entry_raw_x + f_b.get("raw_x", []) + b_b.get("raw_x", [])
+        raw_x_center = _median(center_raw_samples)
+        if raw_x_center is None:
+            lx = _median(l_b.get("raw_x", []))
+            rx = _median(r_b.get("raw_x", []))
+            if lx is not None and rx is not None:
+                raw_x_center = 0.5 * (lx + rx)
         center_offset = 0.0 if raw_x_center is None else max(-0.20, min(0.20, raw_x_center - 0.50))
 
-        # 2. Baseline distance (m)
-        z_all = c_b.get("z_m", []) or (l_b.get("z_m", []) + r_b.get("z_m", []))
-        baseline_z = _median(z_all)
+        # 2. Front / Back / Neutral standing distance (m)
+        front_z = _median(f_b.get("z_m", []))
+        back_z = _median(b_b.get("z_m", []))
+        empty_z = _median(self._empty_room_z_samples)
+
+        z_neutral = self._entry_z or (l_b.get("z_m", []) + r_b.get("z_m", []))
+        baseline_z = _median(z_neutral)
+        if baseline_z is None and front_z is not None and back_z is not None:
+            baseline_z = 0.5 * (front_z + back_z)
         if baseline_z is None:
-            baseline_z = 2.10
+            baseline_z = front_z or back_z or 2.10
         baseline_z = max(0.90, min(4.50, float(baseline_z)))
 
+        if front_z is not None:
+            front_z = max(0.60, min(4.50, float(front_z)))
+        if back_z is not None:
+            back_z = max(0.60, min(5.00, float(back_z)))
+        if empty_z is not None:
+            empty_z = max(0.60, min(6.00, float(empty_z)))
+
         # 3. Horizontal visible span (m)
-        sh_w_med = _median(c_b.get("sh_w", []))
+        sh_w_med = _median(self._entry_sh_w) or _median(l_b.get("sh_w", []) + r_b.get("sh_w", []))
         if self.is_pscam:
             span_x = 2.0 * baseline_z * math.tan(math.radians(self.PS4_HFOV_DEG * 0.5))
         elif sh_w_med is not None and 0.07 <= sh_w_med <= 0.45:
             span_x = self.NOMINAL_SHOULDER_WIDTH_M / sh_w_med
         else:
-            # Estimate from left/right world_x spread if available
             wx_l = _median(l_b.get("world_x", []))
             wx_r = _median(r_b.get("world_x", []))
             mx_l = _median(l_b.get("mirror_x", []))
@@ -469,19 +724,35 @@ class PlaySpaceCalibrator:
                 span_x = self.WEBCAM_DEFAULT_SPAN_M
         span_x = max(1.40, min(3.60, float(span_x)))
 
-        # 4. Floor line & camera pitch
-        feet_flags = c_b.get("feet_vis", []) + l_b.get("feet_vis", []) + r_b.get("feet_vis", [])
+        # 4. Floor line & camera pitch across all collected samples
+        feet_flags = (
+            self._entry_feet_vis
+            + l_b.get("feet_vis", [])
+            + r_b.get("feet_vis", [])
+            + f_b.get("feet_vis", [])
+            + b_b.get("feet_vis", [])
+        )
         feet_vis_ratio = (sum(feet_flags) / len(feet_flags)) if feet_flags else 0.0
         feet_visible = feet_vis_ratio >= 0.5
 
         floor_candidates = (
-            c_b.get("floor_y", []) + l_b.get("floor_y", []) + r_b.get("floor_y", [])
+            self._entry_floor_y
+            + l_b.get("floor_y", [])
+            + r_b.get("floor_y", [])
+            + f_b.get("floor_y", [])
+            + b_b.get("floor_y", [])
         )
         floor_y = _median(floor_candidates) if feet_visible else None
         if floor_y is not None:
             floor_y = max(0.55, min(0.99, float(floor_y)))
 
-        pitch_all = c_b.get("pitch_deg", []) + l_b.get("pitch_deg", []) + r_b.get("pitch_deg", [])
+        pitch_all = (
+            self._entry_pitch_deg
+            + l_b.get("pitch_deg", [])
+            + r_b.get("pitch_deg", [])
+            + f_b.get("pitch_deg", [])
+            + b_b.get("pitch_deg", [])
+        )
         pitch_deg = _median(pitch_all)
         pitch_deg = max(-25.0, min(25.0, float(pitch_deg if pitch_deg is not None else 0.0)))
 
@@ -500,7 +771,7 @@ class PlaySpaceCalibrator:
             tier = "standard"
             recommend_small = False
 
-        total_samples = sum(len(b.get("raw_x", [])) for b in self._captured.values())
+        total_samples = len(self._entry_raw_x) + sum(len(b.get("raw_x", [])) for b in self._captured.values())
 
         return PlaySpaceResult(
             baseline_z_m=round(baseline_z, 3),
@@ -514,6 +785,9 @@ class PlaySpaceCalibrator:
             play_space_tier=tier,
             recommend_small_space=recommend_small,
             samples_count=int(total_samples),
+            front_z_m=(round(front_z, 3) if front_z is not None else None),
+            back_z_m=(round(back_z, 3) if back_z is not None else None),
+            empty_room_z_m=(round(empty_z, 3) if empty_z is not None else None),
             calibrated_via_wizard=True,
         )
 
