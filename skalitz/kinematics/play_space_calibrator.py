@@ -110,6 +110,7 @@ class PlaySpaceResult:
     front_z_m: Optional[float] = None
     back_z_m: Optional[float] = None
     empty_room_z_m: Optional[float] = None
+    body_framing: str = "full"    # "full" | "knees" | "upper" | "bust"
     calibrated_via_wizard: bool = True
 
     def to_cache_kwargs(self) -> Dict[str, object]:
@@ -124,6 +125,7 @@ class PlaySpaceResult:
             "empty_room_z_m": self.empty_room_z_m,
             "lighting_luma": self.lighting_luma,
             "feet_visible": self.feet_visible,
+            "body_framing": self.body_framing,
             "play_space_tier": self.play_space_tier,
             "calibrated_via_wizard": True,
         }
@@ -148,6 +150,7 @@ class PlaySpaceCalibrator:
     MIN_LUMA_OK = 48.0
     NOMINAL_SHOULDER_WIDTH_M = 0.39
     PS4_HFOV_DEG = 76.3
+    WEBCAM_NOMINAL_HFOV_DEG = 62.0
     WEBCAM_DEFAULT_SPAN_M = 2.20
     CLEAR_ROOM_SECONDS = 5.0
     ENTRY_PRESENCE_SECONDS = 3.0
@@ -189,6 +192,8 @@ class PlaySpaceCalibrator:
         self._entry_floor_y: List[float] = []
         self._entry_pitch_deg: List[float] = []
         self._entry_feet_vis: List[float] = []
+        self._entry_knees_vis: List[float] = []
+        self._entry_hips_vis: List[float] = []
         self.entry_ref_z_m: Optional[float] = None
         self.entry_ref_sh_w: Optional[float] = None
 
@@ -206,6 +211,8 @@ class PlaySpaceCalibrator:
                 "sh_w": [],
                 "world_x": [],
                 "feet_vis": [],
+                "knees_vis": [],
+                "hips_vis": [],
             }
             for t in self.targets
         }
@@ -240,8 +247,11 @@ class PlaySpaceCalibrator:
             "head_y": None,
             "feet_y": None,
             "head_visible": 0.0,
+            "hips_visible": 0.0,
+            "knees_visible": 0.0,
             "feet_visible": 0.0,
             "sh_w": None,
+            "z_mono_m": None,
             "z_m": None,
             "world_x": None,
         }
@@ -260,12 +270,14 @@ class PlaySpaceCalibrator:
         head = _pj(3)
         sh_l = _pj(4)
         sh_r = _pj(8)
+        knee_l = _pj(13)
         ank_l = _pj(14)
         foot_l = _pj(15)
+        knee_r = _pj(17)
         ank_r = _pj(18)
         foot_r = _pj(19)
 
-        if hip is not None:
+        if hip is not None and 0.0 <= hip[1] <= 0.96:
             raw_x = hip[0]
         elif sh_c is not None:
             raw_x = sh_c[0]
@@ -281,22 +293,36 @@ class PlaySpaceCalibrator:
 
         if sh_l is not None and sh_r is not None and min(sh_l[2], sh_r[2]) >= 0.45:
             sh_w = abs(sh_r[0] - sh_l[0])
-            if 0.05 <= sh_w <= 0.65:
+            if 0.04 <= sh_w <= 0.95:
                 out["sh_w"] = sh_w
+                # True monocular physical distance from apparent angular shoulder width
+                span_est = PlaySpaceCalibrator.NOMINAL_SHOULDER_WIDTH_M / sh_w
+                tan_half = math.tan(math.radians(PlaySpaceCalibrator.WEBCAM_NOMINAL_HFOV_DEG * 0.5))
+                out["z_mono_m"] = span_est / (2.0 * tan_half)
 
         if head is not None:
             out["head_y"] = head[1]
-            out["head_visible"] = 1.0 if (0.02 <= head[1] <= 0.70) else 0.0
+            out["head_visible"] = 1.0 if (0.02 <= head[1] <= 0.72) else 0.0
+
+        hips_ok = bool(hip is not None and hip[2] >= 0.45 and 0.22 <= hip[1] <= 0.94)
+        out["hips_visible"] = 1.0 if hips_ok else 0.0
+
+        knee_ys = [
+            k[1] for k in (knee_l, knee_r)
+            if k is not None and k[2] >= 0.40 and 0.35 <= k[1] <= 0.965
+        ]
+        knees_ok = bool(hips_ok and len(knee_ys) >= 1)
+        out["knees_visible"] = 1.0 if knees_ok else 0.0
 
         foot_ys = []
         for cand in (foot_l, foot_r, ank_l, ank_r):
             if cand is not None and cand[2] >= 0.35 and 0.45 <= cand[1] <= 0.985:
                 foot_ys.append(cand[1])
-        if len(foot_ys) >= 2:
+        if hips_ok and len(foot_ys) >= 2:
             fy = max(foot_ys)
             out["feet_y"] = fy
             out["feet_visible"] = 1.0 if fy <= 0.965 else 0.0
-        elif len(foot_ys) == 1:
+        elif hips_ok and len(foot_ys) == 1:
             fy = foot_ys[0]
             out["feet_y"] = fy
             out["feet_visible"] = 1.0 if fy <= 0.955 else 0.0
@@ -305,7 +331,7 @@ class PlaySpaceCalibrator:
             zs = []
             for j_idx in (0, 1, 2, 3):
                 jx, _jy, jz, jc = kinect_joints[j_idx]
-                if math.isfinite(jz) and 0.6 <= jz <= 5.0 and jc > 0.25:
+                if math.isfinite(jz) and 0.35 <= jz <= 5.0 and jc > 0.25:
                     zs.append(float(jz))
             z_med = _median(zs)
             if z_med is not None:
@@ -315,6 +341,26 @@ class PlaySpaceCalibrator:
                 out["world_x"] = float(hx)
 
         return out
+
+    def _resolve_physical_distance_m(
+        self,
+        m: Dict[str, Optional[float]],
+        stereo_z_m: Optional[float],
+    ) -> Optional[float]:
+        """
+        Resolves true physical camera-to-player distance (m):
+        - When real depth is available (`stereo_z_m`), always use it.
+        - On monocular webcams (`not is_pscam`), NEVER use `kinect_joints.z` because
+          SkeletonCalibrator normalizes it to ~2.10 m for Just Dance; estimate real Z
+          from apparent shoulder width (`z_mono_m`) instead!
+        """
+        if stereo_z_m is not None and 0.35 <= float(stereo_z_m) <= 5.0:
+            return float(stereo_z_m)
+        if not self.is_pscam and m.get("z_mono_m") is not None:
+            return float(m["z_mono_m"])
+        if m.get("z_m") is not None:
+            return float(m["z_m"])
+        return m.get("z_mono_m")
 
     # -------------------------------------------------------------- Stage 1
     def observe_check_frame(
@@ -336,7 +382,7 @@ class PlaySpaceCalibrator:
             self._luma_samples.pop(0)
 
         m = self._extract_body_metrics(pixel_joints, kinect_joints, frame_w, frame_h)
-        dist_m = stereo_z_m if (stereo_z_m is not None and 0.6 <= stereo_z_m <= 5.0) else m["z_m"]
+        dist_m = self._resolve_physical_distance_m(m, stereo_z_m)
         eff_floor = floor_y_norm if (floor_y_norm is not None and 0.55 <= floor_y_norm <= 0.99) else m["feet_y"]
         head_vis = bool(tracked and m["head_visible"] and m["head_visible"] > 0.5)
         feet_vis = bool(tracked and m["feet_visible"] and m["feet_visible"] > 0.5)
@@ -425,7 +471,10 @@ class PlaySpaceCalibrator:
     # -------------------------------------------------------------- Stage 3
     def _record_bucket(self, key: str, sample: Dict[str, Optional[float]]) -> None:
         bucket = self._captured[key]
-        for field in ("raw_x", "mirror_x", "z_m", "floor_y", "pitch_deg", "sh_w", "world_x", "feet_vis"):
+        for field in (
+            "raw_x", "mirror_x", "z_m", "floor_y", "pitch_deg",
+            "sh_w", "world_x", "feet_vis", "knees_vis", "hips_vis",
+        ):
             val = sample.get(field)
             if val is not None and math.isfinite(float(val)):
                 bucket[field].append(float(val))
@@ -472,7 +521,7 @@ class PlaySpaceCalibrator:
             self._luma_samples.pop(0)
 
         m = self._extract_body_metrics(pixel_joints, kinect_joints, frame_w, frame_h)
-        dist_m = stereo_z_m if (stereo_z_m is not None and 0.6 <= stereo_z_m <= 5.0) else m["z_m"]
+        dist_m = self._resolve_physical_distance_m(m, stereo_z_m)
         eff_floor = floor_y_norm if (floor_y_norm is not None and 0.55 <= floor_y_norm <= 0.99) else m["feet_y"]
         sample: Dict[str, Optional[float]] = {
             "raw_x": m["raw_x"],
@@ -483,6 +532,8 @@ class PlaySpaceCalibrator:
             "sh_w": m["sh_w"],
             "world_x": m["world_x"],
             "feet_vis": m["feet_visible"],
+            "knees_vis": m["knees_visible"],
+            "hips_vis": m["hips_visible"],
         }
         has_body = bool(tracked and m["mirror_x"] is not None)
         if has_body:
@@ -509,6 +560,10 @@ class PlaySpaceCalibrator:
                 self._entry_pitch_deg.append(float(pitch_deg or 0.0))
                 if m["feet_visible"] is not None:
                     self._entry_feet_vis.append(float(m["feet_visible"]))
+                if m["knees_visible"] is not None:
+                    self._entry_knees_vis.append(float(m["knees_visible"]))
+                if m["hips_visible"] is not None:
+                    self._entry_hips_vis.append(float(m["hips_visible"]))
 
                 rem = max(0.0, self.entry_presence_seconds - self.entry_elapsed)
                 cd = int(math.ceil(rem)) if rem > 0.0 else 0
@@ -692,20 +747,20 @@ class PlaySpaceCalibrator:
             baseline_z = 0.5 * (front_z + back_z)
         if baseline_z is None:
             baseline_z = front_z or back_z or 2.10
-        baseline_z = max(0.90, min(4.50, float(baseline_z)))
+        baseline_z = max(0.35, min(4.50, float(baseline_z)))
 
         if front_z is not None:
-            front_z = max(0.60, min(4.50, float(front_z)))
+            front_z = max(0.30, min(4.50, float(front_z)))
         if back_z is not None:
-            back_z = max(0.60, min(5.00, float(back_z)))
+            back_z = max(0.35, min(5.00, float(back_z)))
         if empty_z is not None:
-            empty_z = max(0.60, min(6.00, float(empty_z)))
+            empty_z = max(0.50, min(6.00, float(empty_z)))
 
         # 3. Horizontal visible span (m)
         sh_w_med = _median(self._entry_sh_w) or _median(l_b.get("sh_w", []) + r_b.get("sh_w", []))
         if self.is_pscam:
             span_x = 2.0 * baseline_z * math.tan(math.radians(self.PS4_HFOV_DEG * 0.5))
-        elif sh_w_med is not None and 0.07 <= sh_w_med <= 0.45:
+        elif sh_w_med is not None and 0.04 <= sh_w_med <= 0.95:
             span_x = self.NOMINAL_SHOULDER_WIDTH_M / sh_w_med
         else:
             wx_l = _median(l_b.get("world_x", []))
@@ -722,9 +777,9 @@ class PlaySpaceCalibrator:
                 span_x = abs(wx_r - wx_l) / abs(mx_r - mx_l)
             else:
                 span_x = self.WEBCAM_DEFAULT_SPAN_M
-        span_x = max(1.40, min(3.60, float(span_x)))
+        span_x = max(0.35, min(4.20, float(span_x)))
 
-        # 4. Floor line & camera pitch across all collected samples
+        # 4. Body framing, floor line & camera pitch across all collected samples
         feet_flags = (
             self._entry_feet_vis
             + l_b.get("feet_vis", [])
@@ -732,8 +787,32 @@ class PlaySpaceCalibrator:
             + f_b.get("feet_vis", [])
             + b_b.get("feet_vis", [])
         )
-        feet_vis_ratio = (sum(feet_flags) / len(feet_flags)) if feet_flags else 0.0
-        feet_visible = feet_vis_ratio >= 0.5
+        knees_flags = (
+            self._entry_knees_vis
+            + l_b.get("knees_vis", [])
+            + r_b.get("knees_vis", [])
+            + f_b.get("knees_vis", [])
+            + b_b.get("knees_vis", [])
+        )
+        hips_flags = (
+            self._entry_hips_vis
+            + l_b.get("hips_vis", [])
+            + r_b.get("hips_vis", [])
+            + f_b.get("hips_vis", [])
+            + b_b.get("hips_vis", [])
+        )
+        feet_visible = ((sum(feet_flags) / len(feet_flags)) >= 0.5) if feet_flags else False
+        knees_visible = ((sum(knees_flags) / len(knees_flags)) >= 0.5) if knees_flags else False
+        hips_visible = ((sum(hips_flags) / len(hips_flags)) >= 0.5) if hips_flags else False
+
+        if feet_visible:
+            body_framing = "full"
+        elif knees_visible:
+            body_framing = "knees"
+        elif hips_visible:
+            body_framing = "upper"
+        else:
+            body_framing = "bust"
 
         floor_candidates = (
             self._entry_floor_y
@@ -788,6 +867,7 @@ class PlaySpaceCalibrator:
             front_z_m=(round(front_z, 3) if front_z is not None else None),
             back_z_m=(round(back_z, 3) if back_z is not None else None),
             empty_room_z_m=(round(empty_z, 3) if empty_z is not None else None),
+            body_framing=body_framing,
             calibrated_via_wizard=True,
         )
 
@@ -832,10 +912,15 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
     luma = _f("lighting_luma")
     feet_vis = bool(d.get("feet_visible", d.get("floor_y_norm") is not None))
     tier = str(d.get("play_space_tier", "") or "").strip().lower()
+    raw_framing = str(d.get("body_framing", "") or "").strip().lower()
+    if raw_framing in ("full", "knees", "upper", "bust"):
+        body_framing = raw_framing
+    else:
+        body_framing = "full" if feet_vis else ("bust" if (dist_m is not None and dist_m < 1.15) else "upper")
 
     # 1. Distance & Depth (0-35 pts)
     if dist_m is None:
-        dist_pts = 20.0
+        dist_pts = 18.0
         dist_label = "Not measured yet"
     else:
         if 1.75 <= dist_m <= 2.60:
@@ -844,14 +929,17 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
         elif 1.45 <= dist_m < 1.75:
             dist_pts = 22.0 + 13.0 * ((dist_m - 1.45) / 0.30)
             dist_tag = "Slightly close"
+        elif 1.10 <= dist_m < 1.45:
+            dist_pts = 10.0 + 12.0 * ((dist_m - 1.10) / 0.35)
+            dist_tag = "Close"
+        elif dist_m < 1.10:
+            dist_pts = max(0.0, 10.0 * ((dist_m - 0.35) / 0.75))
+            dist_tag = "Way too close"
         elif 2.60 < dist_m <= 3.30:
             dist_pts = 25.0 + 10.0 * (1.0 - (dist_m - 2.60) / 0.70)
             dist_tag = "A bit far"
-        elif dist_m < 1.45:
-            dist_pts = max(8.0, 22.0 * (dist_m / 1.45))
-            dist_tag = "Very close"
         else:
-            dist_pts = 16.0
+            dist_pts = 15.0
             dist_tag = "Too far"
 
         dist_label = f"{dist_tag} ({dist_m:.1f} m)"
@@ -864,8 +952,10 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
             space_pts = 25.0
         elif span_m >= 1.75:
             space_pts = 17.0 + 8.0 * ((span_m - 1.75) / 0.60)
+        elif span_m >= 1.20:
+            space_pts = 8.0 + 9.0 * ((span_m - 1.20) / 0.55)
         else:
-            space_pts = max(8.0, 17.0 * (span_m / 1.75))
+            space_pts = max(0.0, 8.0 * ((span_m - 0.35) / 0.85))
     elif tier == "wide":
         space_pts = 25.0
     elif tier == "standard":
@@ -873,9 +963,11 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
     elif tier == "compact":
         space_pts = 12.0
     else:
-        space_pts = 18.0
+        space_pts = 16.0
 
-    if tier == "wide" or (not tier and span_m is not None and span_m >= 2.35):
+    if span_m is not None and span_m < 1.20:
+        space_label = "Too narrow — step back from camera"
+    elif tier == "wide" or (not tier and span_m is not None and span_m >= 2.35):
         space_label = "Wide room — plenty of room to move"
     elif tier == "compact" or (not tier and ((span_m is not None and span_m < 1.75) or (dist_m is not None and dist_m < 1.65))):
         space_label = "Compact room — cozy play area"
@@ -885,13 +977,21 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
         space_label += f" (~{span_m:.1f} m wide)"
 
     # 3. Framing & Camera Angle (0-20 pts)
-    cam_pts = 20.0 if feet_vis else 11.0
-    if abs(pitch_deg) > 12.0:
-        cam_pts = max(6.0, cam_pts - min(6.0, (abs(pitch_deg) - 12.0) * 0.6))
-    if feet_vis:
+    if body_framing == "full":
+        cam_pts = 20.0
         body_str = "Full body visible"
+    elif body_framing == "knees":
+        cam_pts = 13.0
+        body_str = "Most of body visible (feet cut off)"
+    elif body_framing == "upper":
+        cam_pts = 7.0
+        body_str = "Upper body only (legs cut off)"
     else:
-        body_str = "Upper body only (feet near edge)"
+        cam_pts = 2.0
+        body_str = "Too close — only shoulders/head visible"
+
+    if abs(pitch_deg) > 10.0:
+        cam_pts = max(1.0, cam_pts - min(6.0, (abs(pitch_deg) - 10.0) * 0.5))
     if abs(pitch_deg) <= 5.0:
         tilt_str = "camera level"
     elif pitch_deg < -5.0:
@@ -917,7 +1017,21 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
         light_pts = max(4.0, 9.0 * (luma / 40.0))
         lighting_label = "Too dark — turn on a light"
 
-    score = int(max(0, min(100, round(dist_pts + space_pts + cam_pts + light_pts))))
+    raw_score = dist_pts + space_pts + cam_pts + light_pts
+    # Realism caps: bright monitor light must never turn a sitting/close-up view into 'Good'/'Excellent'
+    too_close_or_bust = (
+        body_framing == "bust"
+        or (dist_m is not None and dist_m < 1.10)
+        or (span_m is not None and span_m < 1.20)
+    )
+    if too_close_or_bust:
+        raw_score = min(raw_score, 42.0)
+    elif dist_m is not None and dist_m < 1.40:
+        raw_score = min(raw_score, 64.0)
+    elif not feet_vis:
+        raw_score = min(raw_score, 74.0)
+
+    score = int(max(0, min(100, round(raw_score))))
 
     if score >= 85:
         rating = "Excellent"
@@ -930,9 +1044,14 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
         headline = "Playable space — a small tweak or two will make it even better."
     else:
         rating = "Needs Adjustment"
-        headline = "Your camera has a tough view — try adjusting light or distance."
+        if too_close_or_bust:
+            headline = "You're too close to the camera (or sitting down) — step back so it sees your whole body."
+        else:
+            headline = "Your camera has a tough view — try adjusting light or distance."
 
     tips: List[str] = []
+    if too_close_or_bust:
+        tips.append("Stand up and step back at least 1.5 m from the camera.")
     if luma is not None and luma < 48.0:
         tips.append("Turn on a room light so the camera sees your arms clearly.")
     if tier == "compact" or (dist_m is not None and dist_m < 1.65) or not feet_vis:

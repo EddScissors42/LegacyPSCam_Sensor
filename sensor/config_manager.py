@@ -360,12 +360,12 @@ class ConfigManager:
                     for field, lo, hi, ndigits in (
                         ("pitch_deg", -25.0, 25.0, 3),
                         ("floor_y_norm", 0.55, 0.99, 4),
-                        ("baseline_z_m", 0.90, 4.50, 3),
+                        ("baseline_z_m", 0.35, 4.50, 3),
                         ("center_x_offset_norm", -0.20, 0.20, 4),
-                        ("span_x_m", 1.40, 3.60, 3),
-                        ("front_z_m", 0.60, 4.50, 3),
-                        ("back_z_m", 0.60, 5.00, 3),
-                        ("empty_room_z_m", 0.60, 6.00, 3),
+                        ("span_x_m", 0.35, 4.20, 3),
+                        ("front_z_m", 0.30, 4.50, 3),
+                        ("back_z_m", 0.35, 5.00, 3),
+                        ("empty_room_z_m", 0.50, 6.00, 3),
                         ("lighting_luma", 0.0, 255.0, 1),
                     ):
                         if field in entry and not isinstance(entry[field], bool):
@@ -380,6 +380,10 @@ class ConfigManager:
                         clean_entry["feet_visible"] = entry["feet_visible"]
                     if "calibrated_via_wizard" in entry and isinstance(entry["calibrated_via_wizard"], bool):
                         clean_entry["calibrated_via_wizard"] = entry["calibrated_via_wizard"]
+                    if "body_framing" in entry and isinstance(entry["body_framing"], str):
+                        bf_v = entry["body_framing"].strip().lower()
+                        if bf_v in ("full", "knees", "upper", "bust"):
+                            clean_entry["body_framing"] = bf_v
                     if "play_space_tier" in entry and isinstance(entry["play_space_tier"], str):
                         tier_v = entry["play_space_tier"].strip().lower()
                         if tier_v in ("compact", "standard", "wide"):
@@ -534,6 +538,7 @@ class ConfigManager:
         empty_room_z_m: Optional[float] = None,
         lighting_luma: Optional[float] = None,
         feet_visible: Optional[bool] = None,
+        body_framing: Optional[str] = None,
         play_space_tier: Optional[str] = None,
         calibrated_via_wizard: Optional[bool] = None,
     ) -> bool:
@@ -565,19 +570,39 @@ class ConfigManager:
                 except (TypeError, ValueError):
                     pass
 
+            # Fresh wizard runs clear stale optional metrics if the new pass didn't observe them
+            if calibrated_via_wizard:
+                if floor_y_norm is None and "floor_y_norm" in entry:
+                    entry.pop("floor_y_norm", None)
+                    changed = True
+                if front_z_m is None and "front_z_m" in entry:
+                    entry.pop("front_z_m", None)
+                    changed = True
+                if back_z_m is None and "back_z_m" in entry:
+                    entry.pop("back_z_m", None)
+                    changed = True
+                if empty_room_z_m is None and "empty_room_z_m" in entry:
+                    entry.pop("empty_room_z_m", None)
+                    changed = True
+
             _apply_float("pitch_deg", pitch_deg, -25.0, 25.0, 3)
             _apply_float("floor_y_norm", floor_y_norm, 0.55, 0.99, 4)
-            _apply_float("baseline_z_m", baseline_z_m, 0.90, 4.50, 3)
+            _apply_float("baseline_z_m", baseline_z_m, 0.35, 4.50, 3)
             _apply_float("center_x_offset_norm", center_x_offset_norm, -0.20, 0.20, 4)
-            _apply_float("span_x_m", span_x_m, 1.40, 3.60, 3)
-            _apply_float("front_z_m", front_z_m, 0.60, 4.50, 3)
-            _apply_float("back_z_m", back_z_m, 0.60, 5.00, 3)
-            _apply_float("empty_room_z_m", empty_room_z_m, 0.60, 6.00, 3)
+            _apply_float("span_x_m", span_x_m, 0.35, 4.20, 3)
+            _apply_float("front_z_m", front_z_m, 0.30, 4.50, 3)
+            _apply_float("back_z_m", back_z_m, 0.35, 5.00, 3)
+            _apply_float("empty_room_z_m", empty_room_z_m, 0.50, 6.00, 3)
             _apply_float("lighting_luma", lighting_luma, 0.0, 255.0, 1)
 
             if feet_visible is not None:
                 entry["feet_visible"] = bool(feet_visible)
                 changed = True
+            if body_framing is not None and isinstance(body_framing, str):
+                bf_v = body_framing.strip().lower()
+                if bf_v in ("full", "knees", "upper", "bust"):
+                    entry["body_framing"] = bf_v
+                    changed = True
             if calibrated_via_wizard is not None:
                 entry["calibrated_via_wizard"] = bool(calibrated_via_wizard)
                 changed = True

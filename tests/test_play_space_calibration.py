@@ -109,7 +109,7 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
                 self.assertEqual(info["target_index"], 0)
                 break
         self.assertTrue(activated)
-        self.assertAlmostEqual(cal.entry_ref_z_m, 2.15, places=2)
+        self.assertAlmostEqual(cal.entry_ref_z_m, 2.03, delta=0.05)
         self.assertAlmostEqual(cal.entry_ref_sh_w, 0.16, places=3)
         self.assertEqual(cal.current_target.key, "left")
 
@@ -173,12 +173,13 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertTrue(cal.completed)
 
         res = cal.finalize()
-        self.assertAlmostEqual(res.baseline_z_m, 2.15, places=2)
-        self.assertAlmostEqual(res.front_z_m, 1.75, places=2)
-        self.assertAlmostEqual(res.back_z_m, 2.55, places=2)
+        self.assertAlmostEqual(res.baseline_z_m, 2.03, delta=0.05)
+        self.assertAlmostEqual(res.front_z_m, 1.71, delta=0.05)
+        self.assertAlmostEqual(res.back_z_m, 2.32, delta=0.05)
         self.assertAlmostEqual(res.empty_room_z_m, 3.40, places=2)
         self.assertLess(res.front_z_m, res.baseline_z_m)
         self.assertLess(res.baseline_z_m, res.back_z_m)
+        self.assertEqual(res.body_framing, "full")
         self.assertAlmostEqual(res.center_x_offset_norm, 0.02, places=3)
         self.assertAlmostEqual(res.span_x_m, 0.39 / 0.16, delta=0.05)
         self.assertAlmostEqual(res.floor_y_norm, 0.91, delta=0.03)
@@ -229,6 +230,39 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertLess(rep_bad.score, 68)
         self.assertIn(rep_bad.rating, ("Fair", "Needs Adjustment"))
         self.assertIn("Small Space Assist", rep_bad.tip)
+
+    def test_sitting_at_desk_webcam_scores_low_not_excellent(self):
+        """Sitting face-close to a bright webcam with normalized kinect_joints.z=2.13 must score low."""
+        cal = PlaySpaceCalibrator(is_pscam=False)
+        w, h = 640, 480
+        # Shoulders span 68% of frame, hips/knees/feet off-screen below bottom edge
+        pj = [(0.50 * w, 1.35 * h, 0.20) for _ in range(20)]
+        pj[0] = (0.50 * w, 1.15 * h, 0.30)       # HIP off-screen
+        pj[2] = (0.50 * w, 0.72 * h, 0.95)       # SH_C
+        pj[3] = (0.50 * w, 0.32 * h, 0.95)       # HEAD
+        pj[4] = (0.16 * w, 0.72 * h, 0.95)       # SH_L (sh_w = 0.68)
+        pj[8] = (0.84 * w, 0.72 * h, 0.95)       # SH_R
+        # Synthetic Just Dance normalized Z (~2.13 m) that previously fooled the wizard!
+        kj = [(0.0, 0.0, 2.13, 0.95) for _ in range(20)]
+
+        for _ in range(5):
+            cal.observe_square_frame(
+                dt=0.1, tracked=True, lighting_luma=155.0,
+                pixel_joints=pj, kinect_joints=kj, frame_w=w, frame_h=h, pitch_deg=0.0,
+            )
+            cal.accept_current_position()
+
+        res = cal.finalize()
+        self.assertLess(res.baseline_z_m, 0.80)
+        self.assertLess(res.span_x_m, 0.80)
+        self.assertFalse(res.feet_visible)
+        self.assertEqual(res.body_framing, "bust")
+
+        rep = compute_play_space_score(res)
+        self.assertLessEqual(rep.score, 42)
+        self.assertEqual(rep.rating, "Needs Adjustment")
+        self.assertIn("Way too close", rep.distance_label)
+        self.assertIn("shoulders/head", rep.camera_label)
 
     def test_config_manager_persists_sanitizes_and_clears_wizard_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
