@@ -749,6 +749,7 @@ class UIVideoPageMixin:
             font_body=self.font_body,
             parent=self.display_card,
         )
+        self.hdr_disp = hdr_disp
         self.lbl_disp_title = hdr_disp.lbl_title
         self.lbl_disp_sub = hdr_disp.lbl_subtitle
         self._video_modern_controls.append(hdr_disp)
@@ -763,6 +764,7 @@ class UIVideoPageMixin:
             show_divider=True,
             parent=self.display_card,
         )
+        self.row_orient = row_orient
         self.seg_orient = SegmentedControl(
             ["0°", "90°", "180°", "270°"],
             tooltips=[
@@ -786,7 +788,7 @@ class UIVideoPageMixin:
         self._video_modern_controls.append(self.seg_orient)
         disp_layout.addWidget(row_orient)
 
-        # Row 2: Anti-Motion-Blur Shutter Lock (Enabled by default; toggleable for dim rooms)
+        # Row 2: Anti-Motion-Blur Shutter Lock (Webcam / Phone Camera only; hidden for PlayStation Camera)
         row_shutter = SettingRow(
             "Anti-Motion-Blur",
             "Locks fast shutter speed to keep rapid hand swings sharp (disable if video looks too dark)",
@@ -795,6 +797,7 @@ class UIVideoPageMixin:
             show_divider=False,
             parent=self.display_card,
         )
+        self.row_shutter = row_shutter
         self.chk_anti_motion_blur = ToggleSwitch(parent=row_shutter)
         self.chk_anti_motion_blur.setChecked(bool(self.cfg.get("anti_motion_blur_enabled", True)))
         self.chk_anti_motion_blur.toggled.connect(self._on_anti_motion_blur_toggled)

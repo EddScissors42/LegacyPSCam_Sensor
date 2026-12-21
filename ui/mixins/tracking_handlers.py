@@ -227,23 +227,19 @@ class UITrackingHandlersMixin:
         self._ensure_pose_model_async("full")
 
     def _on_players_mode_changed(self, idx: int):
-        max_p = max(1, min(4, int(idx) + 1))
+        max_p = max(1, min(2, int(idx) + 1))
         self.cfg["max_players"] = max_p
         self._update_2p_warning_ui()
         self._save_settings()
 
     def _update_2p_warning_ui(self):
-        max_p = max(1, min(4, int(self.cfg.get("max_players", 1))))
+        max_p = max(1, min(2, int(self.cfg.get("max_players", 1))))
         is_multi = (max_p >= 2)
         if hasattr(self, "two_player_warn_box"):
             self.two_player_warn_box.setVisible(is_multi)
         if hasattr(self, "lbl_2p_model_warning"):
             cur_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
-            if max_p >= 3:
-                self.lbl_2p_model_warning.setText(
-                    f"{max_p}-Player Mode Active: Checkerboard 2+2, Lite ROI crops, and lightweight geometric silhouettes are enabled automatically to keep CPU usage low."
-                )
-            elif cur_preset == "performance":
+            if cur_preset == "performance":
                 self.lbl_2p_model_warning.setText(
                     "2-Player Mode Active: Performance preset is active to keep both dancers smooth and responsive."
                 )

@@ -456,6 +456,18 @@ class UICameraHandlersMixin:
                 self.webcam_card.setVisible(True)
                 self.display_card.setVisible(True)
 
+        show_shutter = (mode != "pscam")
+        if hasattr(self, "row_shutter"):
+            self.row_shutter.setVisible(show_shutter)
+        if hasattr(self, "row_orient") and getattr(self.row_orient, "_divider", None) is not None:
+            self.row_orient._divider.setVisible(show_shutter)
+        if hasattr(self, "lbl_disp_sub") and self.lbl_disp_sub is not None:
+            self.lbl_disp_sub.setText(
+                "Preview orientation and fast-shutter exposure"
+                if show_shutter
+                else "Preview orientation"
+            )
+
         self._update_tab_availability()
         self._update_start_button_state()
 

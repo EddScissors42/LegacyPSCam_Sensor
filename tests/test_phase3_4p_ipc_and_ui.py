@@ -125,7 +125,7 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
             cm3 = ConfigManager(config_path=str(cfg_path))
             self.assertEqual(cm3.config["max_players"], 4)
 
-        # Qt 6 offscreen verification of 1P/2P/3P/4P segmented control
+        # Qt 6 offscreen verification of 1P/2P segmented control in UI (engine/IPC retain 4P support)
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
@@ -134,8 +134,8 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
         _ = app
         win = LegacySensorGUI()
         try:
-            self.assertEqual(win.cb_players_mode.count(), 4)
-            for idx, expected_mp in enumerate((1, 2, 3, 4)):
+            self.assertEqual(win.cb_players_mode.count(), 2)
+            for idx, expected_mp in enumerate((1, 2)):
                 win.cb_players_mode.setCurrentIndex(idx)
                 self.assertEqual(win.cfg["max_players"], expected_mp)
             win.cb_players_mode.setCurrentIndex(0)

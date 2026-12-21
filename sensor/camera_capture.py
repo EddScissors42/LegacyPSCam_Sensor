@@ -212,7 +212,7 @@ class LatestFrameCamera:
             target_fps=self.target_fps,
             eye=self.ps4_eye,
             auto_reconnect=True,
-            anti_motion_blur=self.anti_motion_blur,
+            anti_motion_blur=True,
         )
         if backend.start():
             self.ps4_backend = backend
@@ -1079,13 +1079,12 @@ class LatestFrameCamera:
             return False
         if int(self.orientation) != int(orientation):
             return False
-        if not self.is_phone_cam:
+        if not self.is_phone_cam and not self.is_pscam:
             if anti_motion_blur is not None and self.anti_motion_blur != bool(anti_motion_blur):
                 return False
             if (
                 shutter_exposure_ev is not None
                 and self.anti_motion_blur
-                and not self.is_pscam
                 and self.shutter_exposure_ev != max(-11, min(-2, int(shutter_exposure_ev)))
             ):
                 return False

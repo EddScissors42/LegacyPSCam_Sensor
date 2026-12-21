@@ -208,6 +208,14 @@ class TestKinectKillerSurgeries(unittest.TestCase):
             self.assertFalse(win.cfg["anti_motion_blur_enabled"])
             win.chk_anti_motion_blur.setChecked(True)
             self.assertTrue(win.cfg["anti_motion_blur_enabled"])
+
+            # Hidden on PlayStation Camera mode, visible on Webcam mode
+            win.cfg["camera_mode"] = "pscam"
+            win._update_video_view_visibility()
+            self.assertTrue(win.row_shutter.isHidden())
+            win.cfg["camera_mode"] = "webcam"
+            win._update_video_view_visibility()
+            self.assertFalse(win.row_shutter.isHidden())
         finally:
             win.close()
 
