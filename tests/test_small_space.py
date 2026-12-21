@@ -195,12 +195,9 @@ class ModeOptions(unittest.TestCase):
 
     def test_full_frame_and_the_chosen_silhouette(self):
         with patch.object(PoseTracker, "_init_detector", lambda self: None):
-            on = PoseTracker(cfg={"small_space_assist_enabled": True, "stage_zone_roi_enabled": True})
-            off = PoseTracker(cfg={"stage_zone_roi_enabled": True})
+            on = PoseTracker(cfg={"small_space_assist_enabled": True})
         _, norm = _seen(_truth(), (0.40, 0.50))
-        for tracker in (on, off):
-            tracker.slots[0].last_norm_landmarks = norm
-        self.assertIsNotNone(off._compute_dynamic_body_roi())
+        on.slots[0].last_norm_landmarks = norm
         self.assertIsNone(on._compute_dynamic_body_roi())
         self.assertEqual(on._effective_segmentation_mode(), "accurate")   # the player's own silhouette choice
 

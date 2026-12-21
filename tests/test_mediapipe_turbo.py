@@ -78,25 +78,18 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
         self.assertIsNotNone(box_low)
         self.assertAlmostEqual(box_low[3], 1.0, places=3)
 
-    def test_stage_zone_roi_resets_on_miss_and_respects_toggle(self):
+    def test_stage_zone_roi_disabled_always_full_frame_in_1p(self):
         from skalitz.engine.tracker import SkalitzTracker
 
         dummy_backend = mock.MagicMock()
         dummy_backend.detect_video.return_value = []
         tr = SkalitzTracker(
             max_players=1,
-            cfg={"stage_zone_roi_enabled": False, "stereo_mode": "disabled"},
+            cfg={"stereo_mode": "disabled"},
             backend=dummy_backend,
         )
         tr.slots[0].last_norm_landmarks = _make_norm_lm()
-        self.assertIsNone(tr._compute_dynamic_body_roi())
-
-        tr.cfg["stage_zone_roi_enabled"] = True
-        roi = tr._compute_dynamic_body_roi()
-        self.assertIsNotNone(roi)
-
-        # Any tracking miss immediately disables ROI back to full-frame
-        tr._roi_miss_streak = 1
+        # 1P Stage Focus crop was removed; _compute_dynamic_body_roi always returns None (full frame)
         self.assertIsNone(tr._compute_dynamic_body_roi())
 
     def test_parallel_2p_backend_uses_num_poses_2_and_dispatches_crops_when_separated(self):
@@ -225,7 +218,7 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
             finally:
                 logger.close()
 
-    def test_tracking_page_has_stage_focus_toggle(self):
+    def test_tracking_page_has_no_stage_focus_toggle(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
@@ -233,13 +226,7 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
         _app = QApplication.instance() or QApplication([])
         win = LegacySensorGUI(auto_discover=False)
         try:
-            self.assertTrue(hasattr(win, "sw_stage_roi"))
-            initial = bool(win.cfg.get("stage_zone_roi_enabled", True))
-            self.assertEqual(win.sw_stage_roi.isChecked(), initial)
-            win.sw_stage_roi.setChecked(not initial)
-            self.assertEqual(bool(win.cfg.get("stage_zone_roi_enabled")), not initial)
-            # Restore original config value so local user config is not dirtied
-            win.sw_stage_roi.setChecked(initial)
+            self.assertFalse(hasattr(win, "sw_stage_roi"))
         finally:
             win.close()
 

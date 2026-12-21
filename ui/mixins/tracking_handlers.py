@@ -158,11 +158,6 @@ class UITrackingHandlersMixin:
             self.cb_player_lock.setCurrentIndex(0 if locked else 1)
             self.cb_player_lock.blockSignals(False)
 
-        if hasattr(self, "sw_stage_roi"):
-            prev = self.sw_stage_roi.blockSignals(True)
-            self.sw_stage_roi.setChecked(bool(self.cfg.get("stage_zone_roi_enabled", True)))
-            self.sw_stage_roi.blockSignals(prev)
-
     def _select_calib_preset(self, preset_id: str):
         # Backwards-compatible alias for legacy callers/tests
         if preset_id == "competitive":
@@ -230,11 +225,6 @@ class UITrackingHandlersMixin:
         self._update_2p_warning_ui()
         self._save_settings()
         self._ensure_pose_model_async("full")
-
-    def _on_stage_roi_toggled(self, enabled: bool):
-        """Persists Stage Focus ROI (1P HD stabilized dance-zone crop) toggle."""
-        self.cfg["stage_zone_roi_enabled"] = bool(enabled)
-        self._save_settings()
 
     def _on_players_mode_changed(self, idx: int):
         max_p = max(1, min(4, int(idx) + 1))

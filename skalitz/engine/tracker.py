@@ -774,34 +774,10 @@ class SkalitzTracker:
         return (qx0, qy0, qx1, qy1), 0
 
     def _compute_dynamic_body_roi(self) -> Optional[Tuple[float, float, float, float]]:
-        """
-        Computes a hysteresis-stabilized StageZoneROI crop `(rx0, ry0, rx1, ry1)` in full-frame
-        normalized `[0..1]` coordinates around the tracked 1P dancer so MediaPipe spends ~1.7-2.0x
-        more neural pixels on wrists/elbows/hands WITHOUT resetting RunningMode.VIDEO's internal
-        ROI tracker. Returns None (full frame) in 2P mode, when disabled, or on any tracking miss.
-        """
-        if "stage_zone_roi_enabled" in self.cfg:
-            stage_enabled = bool(self.cfg.get("stage_zone_roi_enabled"))
-        else:
-            stage_enabled = bool(self.cfg.get("dynamic_body_roi_enabled", False))
-        if self.max_players != 1 or not stage_enabled or bool(self.cfg.get("small_space_assist_enabled", False)):
-            self._roi_box = None
-            self._roi_oversize_streak = 0
-            return None
-        if getattr(self, "_roi_miss_streak", 0) > 0:
-            self._roi_box = None
-            self._roi_oversize_streak = 0
-            return None
-        slot0 = self.slots[0] if getattr(self, "slots", None) else None
-        norm_lm = getattr(slot0, "last_norm_landmarks", None) if slot0 is not None else None
-        box, ov_streak = self._compute_hysteresis_stage_box(
-            norm_lm,
-            getattr(self, "_roi_box", None),
-            int(getattr(self, "_roi_oversize_streak", 0)),
-        )
-        self._roi_box = box
-        self._roi_oversize_streak = ov_streak
-        return box
+        """1P Stage Focus crop was removed; always runs full-frame to preserve full camera FOV."""
+        self._roi_box = None
+        self._roi_oversize_streak = 0
+        return None
 
     def _compute_parallel_2p_crops(self) -> Optional[List[Tuple[float, float, float, float]]]:
         """
@@ -1029,25 +1005,9 @@ class SkalitzTracker:
         else:
             max_infer_w = int(getattr(self, "_fixed_infer_max_w", self.cfg.get("infer_max_w", self.INFER_MAX_W)))
 
-        # StageZoneROI cropping benefits HD cameras (w >= 800, e.g. PS4 Camera 1280x800 & 720p/1080p webcams);
-        # on 640x480 webcams it adds little resolution gain and risks clipping outstretched arms near 4:3 edges.
-        if w >= 800:
-            roi_box = self._compute_dynamic_body_roi()
-        else:
-            self._roi_box = None
-            roi_box = None
-        self._active_roi_box = roi_box
-        if roi_box is not None:
-            rx0, ry0, rx1, ry1 = roi_box
-            px0 = max(0, min(w - 2, int(round(rx0 * w))))
-            py0 = max(0, min(h - 2, int(round(ry0 * h))))
-            px1 = max(px0 + 2, min(w, int(round(rx1 * w))))
-            py1 = max(py0 + 2, min(h, int(round(ry1 * h))))
-            # Snap roi_box to exact integer crop boundaries for pixel-exact landmark/mask remap
-            self._active_roi_box = (px0 / float(w), py0 / float(h), px1 / float(w), py1 / float(h))
-            src_bgr = frame_bgr[py0:py1, px0:px1]
-        else:
-            src_bgr = frame_bgr
+        self._roi_box = None
+        self._active_roi_box = None
+        src_bgr = frame_bgr
 
         sh, sw = src_bgr.shape[:2]
         gpu_acc = get_gpu_accelerator()
@@ -1058,7 +1018,7 @@ class SkalitzTracker:
         if sw > max_infer_w:
             infer_w = max_infer_w
             infer_h = max(180, (int(round(sh * (infer_w / float(sw)))) // 2) * 2)
-            need_bgr = (roi_box is None)
+            need_bgr = True
             # Mild downscale (< 1.5x) uses faster INTER_LINEAR (~2x faster than INTER_AREA with identical BlazePose accuracy)
             interp = cv2.INTER_LINEAR if (sw / float(infer_w)) < 1.5 else cv2.INTER_AREA
             out_bgr, out_rgb, _ = gpu_acc.preprocess_for_inference(
@@ -1074,7 +1034,7 @@ class SkalitzTracker:
             if not isolated_dst and dst_bgr is None:
                 self._infer_bgr = out_bgr
             self._infer_rgb = out_rgb
-            sample_bgr = frame_bgr if roi_box is not None else out_bgr
+            sample_bgr = out_bgr
         else:
             _, out_rgb, _ = gpu_acc.preprocess_for_inference(
                 src_bgr,
@@ -1090,8 +1050,8 @@ class SkalitzTracker:
 
         self._apply_low_light_gamma(self._infer_rgb, lut_already_applied=(fused_lut is not None))
 
-        # Peripheral ROI attenuation is ONLY applied in 1-Player full-frame mode (crop already removes walls)
-        if self.max_players == 1 and roi_box is None:
+        # Peripheral ROI attenuation in 1-Player full-frame mode
+        if self.max_players == 1:
             self.slots[0].person_lock.apply_pre_inference_roi(self._infer_rgb)
 
         return sample_bgr
