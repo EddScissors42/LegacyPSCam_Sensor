@@ -14,7 +14,7 @@ configuration.
 Depth uses the stereo calibration of skalitz/vision/stereo_matcher.py (CUH-ZEY2, 2026-12-20: f = 815 px,
 B = 80.4 mm at 1280 px width, fixed offset d0 ~ 0): Z = f*B / (disparity - d0).
 Keys: 1-6 / Tab views | Q/Esc quit | Space/P freeze | R SGBM fast/hq | M silhouette | C recalibrate | O rotate 90
-      S snapshot | 3D view: drag rotate, right-drag pan, wheel zoom, double-click reset, T colors, A memory
+      S snapshot | 3D view: drag rotate, right-drag pan, wheel zoom, double-click reset, T shade, A memory
 """
 from __future__ import annotations
 
@@ -53,6 +53,8 @@ STEREO_FB = NOMINAL_FOCAL_AT_1280 * PS4_STEREO_BASELINE_M   # px*m at 1280 px wi
 STEREO_D0_PX = 0.0   # fixed disparity offset between the two eye crops at 1280 px (measured ~0 on 2026-12-20)
 PS4_HFOV_DEG = math.degrees(2.0 * math.atan(NOMINAL_REF_W * 0.5 / NOMINAL_FOCAL_AT_1280))   # ~76.3 deg
 WEBCAM_HFOV_DEG = 62.0
+PERSON_COLOR = np.array([255, 170, 40], np.float32)   # BGR: the app's P1 blue, the only colour in the 3D scene
+PERSON_DEPTH_BAND_M = 0.6   # silhouette pixels farther than this from the body's median depth are the wall behind
 SGBM_FAST = (160, 100, 32)   # width, height, numDisparities (same as StereoDepthEngine fast matcher)
 SGBM_HQ = (320, 200, 48)
 SNAPSHOT_DIR = Path(tempfile.gettempdir()) / "lpscam_studio_snapshots"
@@ -183,6 +185,20 @@ class OrbitView:
         self.dist = float(np.clip(self.dist * (0.88 ** steps), 0.3, 12.0))
 
 
+def gray_shade(lum: np.ndarray, z: np.ndarray, by_depth: bool) -> np.ndarray:
+    """
+    Black-and-white point shade: the camera brightness dimmed with distance (default), or distance only
+    (near = white, far = dark). Returns an H x W x 3 uint8 image.
+    """
+    near = np.clip(1.0 - (z - Z_NEAR_M) / (CLOUD_MAX_Z - Z_NEAR_M), 0.0, 1.0)
+    if by_depth:
+        v = 40.0 + 215.0 * near
+    else:
+        v = (0.25 + 0.75 * lum.astype(np.float32) / 255.0) * (0.45 + 0.55 * near) * 255.0
+    g = np.clip(v, 0, 255).astype(np.uint8)
+    return np.repeat(g[:, :, None], 3, axis=2)
+
+
 def render_cloud(img: np.ndarray, view: OrbitView, pts: np.ndarray, colors: np.ndarray, size: int) -> None:
     """Draws colored points far-to-near (near points win) as size x size squares."""
     if pts.shape[0] == 0:
@@ -239,7 +255,11 @@ def fit_into(img: np.ndarray, w: int, h: int, interp=cv2.INTER_LINEAR) -> Tuple[
 
 
 def _text(img, s, org, color=(235, 235, 235), scale=0.45, thick=1):
-    cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
+    # Dark outline from shifted copies at the same thickness: a thicker stroke is also wider in some OpenCV
+    # builds, which left the end of the outline sticking out past the text.
+    x, y = org
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+        cv2.putText(img, s, (x + dx, y + dy), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thick, cv2.LINE_AA)
     cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
 
 
@@ -269,11 +289,11 @@ class StudioApp:
         self.panel_rects: Dict[str, Tuple[int, int, int, int]] = {}   # image rect inside each panel
         self.layout: List[Tuple[str, int, int, int, int]] = []         # (panel, x, y, w, h) in the window
         self.view3d = OrbitView()
-        self.cloud_rgb = True        # 3D point colors: camera image or depth
-        self.cloud_memory = True     # keep what was seen before where the current frame has no depth
+        self.gray_by_depth = False   # 3D shade: camera brightness (default) or distance only
+        self.cloud_memory = True     # keep what was seen of the room where the current frame has no depth
         self._drag: Optional[Tuple[str, int, int]] = None
         self._mem_z: Optional[np.ndarray] = None
-        self._mem_col: Optional[np.ndarray] = None
+        self._mem_lum: Optional[np.ndarray] = None
         self._floor_y: Optional[float] = None
         self.cfg = self._load_cfg()
         self.cfg["camera_orientation"] = self.orientation
@@ -360,18 +380,20 @@ class StudioApp:
             self.disp = None
 
     def _update_memory(self) -> None:
+        """Remembers the room only: the person's points are left out, so they leave no ghost where they were."""
         z = disparity_to_z(self.disp)
         valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
-        col = cv2.resize(self.frame, (z.shape[1], z.shape[0]), interpolation=cv2.INTER_AREA)
+        lum = cv2.resize(_to_gray(self.frame), (z.shape[1], z.shape[0]), interpolation=cv2.INTER_AREA)
         if self._mem_z is None or self._mem_z.shape != z.shape:
             self._mem_z = np.zeros_like(z)
-            self._mem_col = np.zeros_like(col)
-        self._mem_z[valid] = z[valid]
-        self._mem_col[valid] = col[valid]
+            self._mem_lum = np.zeros_like(lum)
+        room = valid & ~self.person_mask(z, valid)
+        self._mem_z[room] = z[room]
+        self._mem_lum[room] = lum[room]
 
     def reset_memory(self) -> None:
         self._mem_z = None
-        self._mem_col = None
+        self._mem_lum = None
         self._floor_y = None
 
     # --------------------------------------------------------------- helpers
@@ -428,29 +450,65 @@ class StudioApp:
             out.append(np.array([x, y, z], np.float64))
         return out
 
-    def point_cloud(self) -> Tuple[np.ndarray, np.ndarray]:
-        """N x 3 points and N x 3 BGR colors: the current depth plus, if on, remembered depth (dimmed)."""
+    def person_mask(self, z: np.ndarray, valid: np.ndarray) -> np.ndarray:
+        """
+        Depth-grid pixels that belong to the tracked person: the tracker silhouette (or one drawn from the
+        skeleton when there is none), kept only near the body's median depth so it never spills onto the wall.
+        """
+        hh, ww = z.shape
+        p = self.player
+        none = np.zeros((hh, ww), bool)
+        if p is None or self.frame is None:
+            return none
+        base = None
+        if getattr(p, "body_mask", None) is not None:
+            base = cv2.resize(p.body_mask, (ww, hh), interpolation=cv2.INTER_NEAREST) >= 64
+        if (base is None or np.count_nonzero(base) < 10) and p.pixel_joints:
+            h, w = self.frame.shape[:2]
+            sk = np.zeros((hh, ww), np.uint8)
+            pts = [(int(px * ww / w), int(py * hh / h), c) for px, py, c in p.pixel_joints]
+            thick = max(2, int(0.07 * ww))
+            for a, b in KINECT_CONNECTIONS:
+                if a < len(pts) and b < len(pts) and pts[a][2] > 0.05 and pts[b][2] > 0.05:
+                    cv2.line(sk, pts[a][:2], pts[b][:2], 1, thick)
+            if len(pts) > J_HEAD and pts[J_HEAD][2] > 0.05:
+                cv2.circle(sk, pts[J_HEAD][:2], int(thick * 0.9), 1, -1)
+            base = sk.astype(bool)
+        if base is None:
+            return none
+        cand = base & valid
+        if np.count_nonzero(cand) < 10:
+            return cand
+        z_body = float(np.median(z[cand]))
+        return cand & (np.abs(z - z_body) < PERSON_DEPTH_BAND_M)
+
+    def point_cloud(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        N x 3 points, N x 3 BGR colours and an N-long person flag. The room is black and white (remembered
+        parts dimmed); the tracked person is the only coloured part.
+        """
         if self.disp is None:
-            return np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
+            return np.zeros((0, 3)), np.zeros((0, 3), np.uint8), np.zeros(0, bool)
         z = disparity_to_z(self.disp)
         hh, ww = z.shape
         valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
-        col = cv2.resize(self.frame, (ww, hh), interpolation=cv2.INTER_AREA)
-        zz, cc = z.copy(), col.copy()
-        if not self.cloud_rgb:
-            cc = colorize_depth(z)
+        lum = cv2.resize(_to_gray(self.frame), (ww, hh), interpolation=cv2.INTER_AREA)
+        person = self.person_mask(z, valid)
+        zz = z.copy()
+        cc = gray_shade(lum, z, self.gray_by_depth)
+        tint = 0.55 + 0.45 * lum[person].astype(np.float32)[:, None] / 255.0
+        cc[person] = np.clip(PERSON_COLOR[None, :] * tint, 0, 255).astype(np.uint8)
         use = valid.copy()
         if self.cloud_memory and self._mem_z is not None and self._mem_z.shape == z.shape:
             mem = (~valid) & (self._mem_z > 0.0)
             zz[mem] = self._mem_z[mem]
-            mem_col = self._mem_col if self.cloud_rgb else colorize_depth(self._mem_z)
-            cc[mem] = (mem_col[mem] * 0.45).astype(np.uint8)
+            cc[mem] = (gray_shade(self._mem_lum, self._mem_z, self.gray_by_depth)[mem] * 0.45).astype(np.uint8)
             use |= mem
         gy, gx = np.nonzero(use)
         nx = (gx + 0.5) / float(ww)
         ny = (gy + 0.5) / float(hh)
         x, y, zv = unproject(nx, ny, zz[gy, gx], self.aspect_hw(), self.f1280)
-        return np.stack([x, y, zv], axis=1), cc[gy, gx]
+        return np.stack([x, y, zv], axis=1), cc[gy, gx], person[gy, gx]
 
     def floor_y(self, skel: Optional[List[Optional[np.ndarray]]]) -> float:
         feet = [skel[j][1] for j in (J_FOOT_L, J_FOOT_R) if skel and j < len(skel) and skel[j] is not None]
@@ -585,8 +643,10 @@ class StudioApp:
         corners = [np.array([sx * hx, sy * hy, 0.4]) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         frustum = [(o, c) for c in corners] + [(corners[i], corners[(i + 1) % 4]) for i in range(4)]
         _draw_segments(img, view, frustum, (200, 200, 200))
-        pts, cols = self.point_cloud()
-        render_cloud(img, view, pts, cols, size=2 if self.hq else 3)
+        pts, cols, is_person = self.point_cloud()
+        size = 2 if self.hq else 3
+        render_cloud(img, view, pts[~is_person], cols[~is_person], size=size)
+        render_cloud(img, view, pts[is_person], cols[is_person], size=size + 1)   # person on top, a bit bigger
         # Skeleton on top
         if skel:
             bones = [(skel[a], skel[b]) for a, b in KINECT_CONNECTIONS
@@ -603,10 +663,13 @@ class StudioApp:
             px, py, pz = view.project(np.array([[r["x_m"], r["y_m"], r["z_m"]]]), pw, ph)
             if pz[0] > 0.05:
                 cv2.drawMarker(img, (int(px[0]), int(py[0])), (255, 0, 255), cv2.MARKER_CROSS, 18, 2)
-        title = f"3D scene | {pts.shape[0]} points" if self.disp is not None else f"3D scene | {self._no_depth_reason()}"
-        _text(img, title + (" | memory on" if self.cloud_memory else "") + (" | depth colors" if not self.cloud_rgb
+        if self.disp is not None:
+            title = f"3D scene | {pts.shape[0]} points | person {int(np.count_nonzero(is_person))}"
+        else:
+            title = f"3D scene | {self._no_depth_reason()}"
+        _text(img, title + (" | memory on" if self.cloud_memory else "") + (" | shade: distance" if self.gray_by_depth
                                                                                else ""), (10, 20))
-        _text(img, "drag rotate | right-drag pan | wheel zoom | double-click reset | T colors | A memory",
+        _text(img, "drag rotate | right-drag pan | wheel zoom | double-click reset | T shade | A memory",
               (10, ph - 12), color=(170, 170, 170), scale=0.4)
         return img
 
@@ -838,7 +901,7 @@ class StudioApp:
         elif k in (ord("m"), ord("M")):
             self.show_mask = not self.show_mask
         elif k in (ord("t"), ord("T")):
-            self.cloud_rgb = not self.cloud_rgb
+            self.gray_by_depth = not self.gray_by_depth
         elif k in (ord("a"), ord("A")):
             self.cloud_memory = not self.cloud_memory
         elif k in (ord("c"), ord("C")):
@@ -866,7 +929,7 @@ class StudioApp:
             z = disparity_to_z(self.disp)
             cv2.imwrite(str(stem) + "_depth.png", colorize_depth(z))
             cv2.imwrite(str(stem) + "_depth_mm.png", np.clip(z * 1000.0, 0, 65535).astype(np.uint16))
-            pts, cols = self.point_cloud()
+            pts, cols, _is_person = self.point_cloud()
             write_ply(Path(str(stem) + "_cloud.ply"), pts, cols)
         cal = self.slot().calibrator
         p = self.player

@@ -221,9 +221,11 @@ class TestSkalitzStudioSetup(unittest.TestCase):
     def test_point_cloud_sits_where_the_depth_says_and_memory_fills_holes(self):
         app = self._app_with_pair()
         app.step()
-        pts, cols = app.point_cloud()
+        pts, cols, is_person = app.point_cloud()
         self.assertGreater(pts.shape[0], 0.9 * app.disp.size)
         self.assertEqual(cols.shape, (pts.shape[0], 3))
+        self.assertFalse(is_person.any())                      # nobody tracked: no highlighted points
+        self.assertTrue(np.all(cols[:, 0] == cols[:, 1]) and np.all(cols[:, 1] == cols[:, 2]))   # black and white
         np.testing.assert_allclose(np.median(pts[:, 2]), studio.STEREO_FB / 32.0, rtol=0.03)
         # Unprojection matches the probe: the frame centre is straight ahead
         x, y, z = studio.unproject(0.5, 0.5, 2.0, 0.625, studio.NOMINAL_FOCAL_AT_1280)
@@ -232,11 +234,59 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         self.assertGreater(x, 0.0)                             # left of the raw image = +X (Kinect)
         # A frame with no depth keeps showing what was seen before (memory), dimmed
         app.disp[:] = 0.0
-        mem_pts, mem_cols = app.point_cloud()
+        mem_pts, mem_cols, _ = app.point_cloud()
         self.assertEqual(mem_pts.shape[0], pts.shape[0])
         self.assertLess(int(mem_cols.max()), int(cols.max()))
         app.on_key(ord("a"))                                   # memory off -> nothing
         self.assertEqual(app.point_cloud()[0].shape[0], 0)
+        app.close()
+
+    def test_person_is_the_only_coloured_part_and_never_left_in_memory(self):
+        scene = _textured_scene()
+        rng = np.random.default_rng(11)
+        body_tex = cv2.resize((rng.random((45, 20)) * 255).astype(np.uint8), (120, 260), interpolation=cv2.INTER_CUBIC)
+
+        def eye(bg_shift: int, body_shift: int) -> np.ndarray:
+            img = np.roll(scene, -bg_shift, axis=1)[:, :640].copy()
+            img[80:340, 260 - body_shift:380 - body_shift] = body_tex
+            return img
+
+        # Primary ("right" eye) = left camera of the pair. Wall 16 px of disparity (640 scale), person 40 px.
+        primary, secondary = eye(0, 0), eye(16, 40)
+        # Tracker silhouette deliberately too wide: it also covers wall on both sides of the body
+        mask = np.zeros((240, 320), np.uint8)
+        mask[int(80 * 0.6):int(340 * 0.6), 100:220] = 255
+        player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 1.6, 0.9)] * 20,
+                                       pixel_joints=[(320, 200, 0.9)] * 20, body_mask=mask, calibration_tier="stereo")
+        app = self._app_with_pair()
+        app.tracker.process_frame_multi = lambda frame, **_kw: types.SimpleNamespace(primary_player=player)
+        app.camera.read_synced = lambda only_new=False: (True, cv2.cvtColor(primary, cv2.COLOR_GRAY2BGR), secondary,
+                                                         60.0)
+        app.on_key(ord("r"))                                   # HQ grid for a cleaner box
+        app.step()
+        pts, cols, is_person = app.point_cloud()
+        self.assertGreater(int(is_person.sum()), 300)
+        person_z = np.median(pts[is_person, 2])
+        self.assertAlmostEqual(person_z, studio.STEREO_FB / 80.0, delta=0.05)            # 40 px at 640 = 80 at 1280
+        self.assertTrue(np.all(np.abs(pts[is_person, 2] - person_z) < studio.PERSON_DEPTH_BAND_M))  # no wall in it
+        self.assertTrue(np.all(cols[is_person, 0] > cols[is_person, 2]))                    # blue (BGR)
+        room = ~is_person
+        self.assertTrue(np.all(cols[room, 0] == cols[room, 2]))                             # room stays grey
+        # Memory keeps the room only: where the person stood stays empty in memory
+        self.assertTrue(np.all(app._mem_z[app.person_mask(studio.disparity_to_z(app.disp), app.disp > 0)] == 0.0))
+        app.close()
+
+    def test_person_mask_from_the_skeleton_when_there_is_no_silhouette(self):
+        app = self._app_with_pair()
+        app.step()
+        pj = [(320, 120 + 10 * i, 0.9) for i in range(20)]
+        app.player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 2.0, 0.9)] * 20,
+                                           pixel_joints=pj, body_mask=None, calibration_tier="none")
+        z = studio.disparity_to_z(app.disp)
+        m = app.person_mask(z, z > 0)
+        self.assertGreater(int(m.sum()), 50)
+        cols = np.nonzero(m.any(axis=0))[0]
+        self.assertTrue(70 <= cols.min() and cols.max() <= 90)   # around x = 320 / 640 * 160 = 80
         app.close()
 
     def test_view_from_above_shows_far_floor_higher_and_ply_export(self):
