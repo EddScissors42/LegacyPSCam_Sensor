@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -53,6 +54,7 @@ from skalitz.kinematics.play_space_calibrator import (
     PlaySpaceCalibrator,
     PlaySpaceLiveStatus,
     PlaySpaceResult,
+    compute_play_space_score,
 )
 from ui.theme import PALETTE, is_dark_mode
 from ui.widgets import CardSectionHeader, SegmentedControl, SlidingStackedWidget
@@ -1136,8 +1138,8 @@ class PlaySpaceWizardPage(QWidget):
         sc_lay.setSpacing(12)
 
         self.hdr_summary = CardSectionHeader(
-            "Play Space Measured",
-            "Review the room measurements below before saving them to Legacy PSCam's cache",
+            "Play Space Ready!",
+            "Here's how your room scored — save these results to keep them in Legacy PSCam",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.summary_card,
@@ -1148,12 +1150,41 @@ class PlaySpaceWizardPage(QWidget):
         grid_wrap.setContentsMargins(16, 4, 16, 0)
         grid_wrap.setSpacing(12)
 
+        # Room Score Hero Banner (0-100)
+        self.sum_score_box = QFrame(self.summary_card)
+        self.sum_score_box.setObjectName("wizardMetricChip")
+        ss_lay = QVBoxLayout(self.sum_score_box)
+        ss_lay.setContentsMargins(14, 12, 14, 12)
+        ss_lay.setSpacing(7)
+
+        ss_top = QHBoxLayout()
+        self.lbl_sum_score_val = QLabel("-- / 100", self.sum_score_box)
+        self.lbl_sum_score_rating = QLabel("Ready", self.sum_score_box)
+        self.lbl_sum_score_rating.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sum_score_rating.setFixedHeight(26)
+        ss_top.addWidget(self.lbl_sum_score_val)
+        ss_top.addStretch()
+        ss_top.addWidget(self.lbl_sum_score_rating)
+        ss_lay.addLayout(ss_top)
+
+        self.bar_sum_score = QProgressBar(self.sum_score_box)
+        self.bar_sum_score.setRange(0, 100)
+        self.bar_sum_score.setValue(0)
+        self.bar_sum_score.setTextVisible(False)
+        self.bar_sum_score.setFixedHeight(8)
+        ss_lay.addWidget(self.bar_sum_score)
+
+        self.lbl_sum_headline = QLabel("", self.sum_score_box)
+        self.lbl_sum_headline.setWordWrap(True)
+        ss_lay.addWidget(self.lbl_sum_headline)
+        grid_wrap.addWidget(self.sum_score_box)
+
         metrics_grid = QGridLayout()
         metrics_grid.setSpacing(10)
-        self.sum_dist_chip, self.lbl_sum_dist = self._make_status_chip("Distance & Depth Range", "--")
-        self.sum_width_chip, self.lbl_sum_width = self._make_status_chip("Play Space Width", "--")
-        self.sum_floor_chip, self.lbl_sum_floor = self._make_status_chip("Floor & Camera Tilt", "--")
-        self.sum_light_chip, self.lbl_sum_light = self._make_status_chip("Lighting & Empty Room", "--")
+        self.sum_dist_chip, self.lbl_sum_dist = self._make_status_chip("Distance", "--")
+        self.sum_width_chip, self.lbl_sum_width = self._make_status_chip("Play Area", "--")
+        self.sum_floor_chip, self.lbl_sum_floor = self._make_status_chip("Camera Angle", "--")
+        self.sum_light_chip, self.lbl_sum_light = self._make_status_chip("Lighting", "--")
         metrics_grid.addWidget(self.sum_dist_chip, 0, 0)
         metrics_grid.addWidget(self.sum_width_chip, 0, 1)
         metrics_grid.addWidget(self.sum_floor_chip, 1, 0)
@@ -1290,32 +1321,16 @@ class PlaySpaceWizardPage(QWidget):
         self._set_step(3, animate=True)
 
     def _populate_summary(self, res: PlaySpaceResult) -> None:
-        if res.front_z_m is not None and res.back_z_m is not None:
-            self.lbl_sum_dist.setText(
-                f"Center {res.baseline_z_m:.2f} m  (Front {res.front_z_m:.2f} m – Back {res.back_z_m:.2f} m)"
-            )
-        else:
-            self.lbl_sum_dist.setText(f"{res.baseline_z_m:.2f} m")
-
-        tier_lbl = {"compact": "Compact", "standard": "Standard", "wide": "Wide"}.get(res.play_space_tier, "Standard")
-        self.lbl_sum_width.setText(f"{res.span_x_m:.2f} m  ({tier_lbl})")
-
-        if res.floor_y_norm is not None:
-            self.lbl_sum_floor.setText(f"Floor {res.floor_y_norm:.2f}  •  Tilt {res.pitch_deg:+.1f}°")
-        else:
-            self.lbl_sum_floor.setText(f"Upper-body framing  •  Tilt {res.pitch_deg:+.1f}°")
-
-        light_s = "Good" if res.lighting_ok else "Dim room"
-        empty_s = f"Empty room {res.empty_room_z_m:.2f} m" if res.empty_room_z_m is not None else "Empty scan saved"
-        self.lbl_sum_light.setText(f"{light_s} (luma {res.lighting_luma:.0f})  •  {empty_s}")
-
-        note = (
-            f"Measurements will be saved to Legacy PSCam's room cache under '{self._room_key}' "
-            f"(center offset {res.center_x_offset_norm:+.3f}, {res.samples_count} samples)."
-        )
-        if res.recommend_small_space:
-            note += "\nTip: Your play space looks compact — Small Space Assist in Tracking is recommended."
-        self.lbl_summary_note.setText(note)
+        rep = compute_play_space_score(res)
+        self.lbl_sum_score_val.setText(f"{rep.score} / 100")
+        self.lbl_sum_score_rating.setText(rep.rating)
+        self.bar_sum_score.setValue(rep.score)
+        self.lbl_sum_headline.setText(rep.headline)
+        self.lbl_sum_dist.setText(rep.distance_label)
+        self.lbl_sum_width.setText(rep.space_label)
+        self.lbl_sum_floor.setText(rep.camera_label)
+        self.lbl_sum_light.setText(rep.lighting_label)
+        self.lbl_summary_note.setText(f"Tip: {rep.tip}")
 
     def _handle_save_clicked(self) -> None:
         res = self._result
@@ -1593,6 +1608,29 @@ class PlaySpaceWizardPage(QWidget):
         self.lbl_clear_help.setStyleSheet(muted_css)
         self.lbl_grid_help.setStyleSheet(muted_css)
         self.lbl_summary_note.setStyleSheet(muted_css)
+        if hasattr(self, "lbl_sum_score_val"):
+            self.lbl_sum_score_val.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 24px; font-weight: 700; "
+                f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+            )
+            self.lbl_sum_score_rating.setStyleSheet(
+                f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; "
+                f"color: {PALETTE['ps_blue']}; background-color: {PALETTE['ps_blue_tint']}; "
+                f"border: 1px solid {PALETTE['ps_blue_border']}; border-radius: 13px; padding: 0px 12px;"
+            )
+            self.lbl_sum_headline.setStyleSheet(muted_css)
+            self.bar_sum_score.setStyleSheet(f"""
+                QProgressBar {{
+                    background-color: {'#1E293B' if dark else '#E2E8F0'};
+                    border: none;
+                    border-radius: 4px;
+                }}
+                QProgressBar::chunk {{
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                        stop:0 {PALETTE['ps_blue']}, stop:1 #38BDF8);
+                    border-radius: 4px;
+                }}
+            """)
         self.lbl_footer_device.setStyleSheet(
             f"font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; "
             f"color: {'#9BA3B4' if dark else PALETTE['text_muted']}; background: transparent;"

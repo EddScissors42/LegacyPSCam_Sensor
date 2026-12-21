@@ -431,7 +431,9 @@ class UITrackingHandlersMixin:
     def _refresh_play_space_calib_ui(self) -> None:
         if not hasattr(self, "btn_calibrate_room"):
             return
-        mode, _idx, room_key, _preset, _label, ready = self._active_play_space_room_info()
+        from skalitz.kinematics.play_space_calibrator import compute_play_space_score
+
+        mode, _idx, room_key, _preset, cam_label, ready = self._active_play_space_room_info()
         tracking_busy = bool(getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False))
         supported = mode in ("pscam", "webcam")
         can_open = supported and ready and not tracking_busy
@@ -443,29 +445,64 @@ class UITrackingHandlersMixin:
         elif not ready:
             self.btn_calibrate_room.setToolTip("Connect the selected camera to run Play Space Calibration")
         else:
-            self.btn_calibrate_room.setToolTip("Open the interactive Play Space Calibration wizard")
+            self.btn_calibrate_room.setToolTip("Open the interactive 4-step Play Space Calibration guide")
 
         cache = self.cfg.get("room_calibration_cache")
         entry = cache.get(room_key) if (isinstance(cache, dict) and room_key) else None
         has_wizard = isinstance(entry, dict) and bool(entry.get("calibrated_via_wizard"))
         if hasattr(self, "btn_reset_room_calib"):
             self.btn_reset_room_calib.setVisible(bool(entry) and supported and not tracking_busy)
+
+        self.btn_calibrate_room.setText("RECALIBRATE PLAY SPACE" if has_wizard else "CALIBRATE PLAY SPACE")
+
         if hasattr(self, "lbl_play_space_sub") and self.lbl_play_space_sub is not None:
             if not supported:
                 self.lbl_play_space_sub.setText("Available for PlayStation Camera and Standard Webcam modes")
+            elif not ready:
+                self.lbl_play_space_sub.setText(f"Connect {cam_label or 'your camera'} to run a new room calibration")
             elif has_wizard:
-                dist = entry.get("baseline_z_m")
-                tier = str(entry.get("play_space_tier", "")).capitalize()
-                parts = ["Saved in cache"]
-                if isinstance(dist, (int, float)):
-                    parts.append(f"{float(dist):.2f} m")
-                if tier:
-                    parts.append(tier)
-                self.lbl_play_space_sub.setText("  •  ".join(parts))
-            elif isinstance(entry, dict) and entry:
-                self.lbl_play_space_sub.setText("Auto-learned room floor/tilt cached — run wizard for full 3-point setup")
+                self.lbl_play_space_sub.setText(f"Saved room profile for {cam_label}")
             else:
-                self.lbl_play_space_sub.setText("Guided room setup to measure your floor, distance, and play area")
+                self.lbl_play_space_sub.setText(f"Quick 4-step room check for {cam_label}")
+
+        # Populate Room Score (0-100) + friendly metric cards on the Calibration tab
+        if not hasattr(self, "lbl_room_score_value"):
+            return
+
+        if has_wizard and isinstance(entry, dict):
+            rep = compute_play_space_score(entry)
+            self.lbl_room_score_value.setText(f"{rep.score} / 100")
+            self.bar_room_score.setValue(rep.score)
+            self.lbl_room_score_badge.setText(rep.rating)
+            self._style_room_score_badge(rep.rating)
+            self.lbl_room_score_headline.setText(rep.headline)
+            self.lbl_calib_dist_val.setText(rep.distance_label)
+            self.lbl_calib_space_val.setText(rep.space_label)
+            self.lbl_calib_cam_val.setText(rep.camera_label)
+            self.lbl_calib_light_val.setText(rep.lighting_label)
+            self.room_metrics_host.setVisible(True)
+            self.lbl_room_calib_tip.setText(f"Tip: {rep.tip}")
+            self.lbl_room_calib_tip.setVisible(True)
+        elif isinstance(entry, dict) and entry:
+            self.lbl_room_score_value.setText("-- / 100")
+            self.bar_room_score.setValue(0)
+            self.lbl_room_score_badge.setText("Partial")
+            self._style_room_score_badge("")
+            self.lbl_room_score_headline.setText(
+                "Basic camera tilt was learned automatically. Run the 4-step guide for your full Room Score."
+            )
+            self.room_metrics_host.setVisible(False)
+            self.lbl_room_calib_tip.setVisible(False)
+        else:
+            self.lbl_room_score_value.setText("-- / 100")
+            self.bar_room_score.setValue(0)
+            self.lbl_room_score_badge.setText("Not calibrated")
+            self._style_room_score_badge("")
+            self.lbl_room_score_headline.setText(
+                "Run the guided calibration to measure your room and get your Play Space Score."
+            )
+            self.room_metrics_host.setVisible(False)
+            self.lbl_room_calib_tip.setVisible(False)
 
     def _open_play_space_wizard(self) -> None:
         if not hasattr(self, "play_space_wizard") or not hasattr(self, "root_stack"):

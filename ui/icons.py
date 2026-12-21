@@ -243,6 +243,36 @@ def generate_phone_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: bool =
     return ph_act, ph_inact
 
 
+def generate_calibration_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: bool = False):
+    """
+    Renders supersampled PIL.Image RGBA icons for the 'Calibration' top navigation tab.
+    Draws a crisp minimalist 4-corner frame + center reticle matching the PlayStation tab style.
+    Returns (calib_tab_act, calib_tab_inact).
+    """
+    w, h = size[0] * scale, size[1] * scale
+    act_col = (242, 244, 248, 255) if dark_mode else (15, 23, 42, 255)
+    inact_col = (155, 163, 180, 255) if dark_mode else (100, 116, 139, 255)
+
+    def _draw_reticle(col):
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        lw = max(1, int(1.6 * scale))
+        m = int(w * 0.14)
+        arm = int(w * 0.22)
+        # 4 corner brackets
+        d.line([(m, m + arm), (m, m), (m + arm, m)], fill=col, width=lw, joint="curve")
+        d.line([(w - m - arm, m), (w - m, m), (w - m, m + arm)], fill=col, width=lw, joint="curve")
+        d.line([(m, h - m - arm), (m, h - m), (m + arm, h - m)], fill=col, width=lw, joint="curve")
+        d.line([(w - m - arm, h - m), (w - m, h - m), (w - m, h - m - arm)], fill=col, width=lw, joint="curve")
+        # Center dot
+        cx, cy = w // 2, h // 2
+        r = max(2, int(2.1 * scale))
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+        return img
+
+    return _draw_reticle(act_col), _draw_reticle(inact_col)
+
+
 def generate_icons_pil(target_box=(38, 26), scale: int = 4, dark_mode: bool = False):
     """
     Renders supersampled PIL.Image RGBA icons for the sidebar navigation:

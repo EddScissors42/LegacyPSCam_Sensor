@@ -73,6 +73,7 @@ from ui.icons import (
     generate_tab_icons_pil,
     generate_controller_tab_icon_pil,
     generate_phone_tab_icon_pil,
+    generate_calibration_tab_icon_pil,
     generate_mode_icons_pil,
     generate_status_icons_pil,
     generate_reload_icon_pil,
@@ -514,6 +515,14 @@ class LegacySensorQtGUI(
             self.pix_phone_tab_act = self.pix_phone_tab_inact = QPixmap()
 
         try:
+            p_rc_act, p_rc_inact = generate_calibration_tab_icon_pil(size=(18, 18), scale=4, dark_mode=dark)
+            self.pix_room_calib_act = pil_to_qpixmap(p_rc_act, dpr=4.0)
+            self.pix_room_calib_inact = pil_to_qpixmap(p_rc_inact, dpr=4.0)
+        except Exception as e:
+            print(f"[WARN] Failed to load calibration tab icons: {e}")
+            self.pix_room_calib_act = self.pix_room_calib_inact = QPixmap()
+
+        try:
             p_modes = generate_mode_icons_pil(size=(15, 15), scale=4, dark_mode=dark)
             self.mode_pixmaps = {
                 pid: (
@@ -625,11 +634,12 @@ class LegacySensorQtGUI(
         self.stacked_view = SlidingStackedWidget(self.content_widget)
         content_layout.addWidget(self.stacked_view, stretch=1)
 
-        # Build Page 0 (Video), Page 1 (Tracking), Page 2 (DualShock 4) & Page 3 (Phone Controller)
+        # Build Page 0 (Video), Page 1 (Tracking), Page 2 (DualShock 4), Page 3 (Phone Controller) & Page 4 (Calibration)
         self._build_video_view()
         self._build_calib_view()
         self._build_ds4_view()
         self._build_phone_ctrl_view()
+        self._build_room_calib_view()
 
         action_layout, footer_layout = self._build_bottom_action_bar(self.content_widget)
         content_layout.addLayout(action_layout)
@@ -1014,7 +1024,9 @@ class LegacySensorQtGUI(
         elif self.cfg.get("camera_mode") == "phone_cam":
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(not val)
-            target_tab = "video" if (val and getattr(self, "active_tab", "video") == "calib") else getattr(self, "active_tab", "video")
+            if hasattr(self, "btn_tab_room_calib"):
+                self.btn_tab_room_calib.setVisible(False)
+            target_tab = "video" if (val and getattr(self, "active_tab", "video") in ("calib", "room_calib")) else getattr(self, "active_tab", "video")
             self._switch_tab(target_tab, animate=False)
             self._update_video_view_visibility()
             self._update_start_button_state()
@@ -1196,6 +1208,13 @@ class LegacySensorQtGUI(
         self.btn_tab_video.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_video.clicked.connect(lambda: self._switch_tab("video"))
 
+        self.btn_tab_room_calib = QPushButton("  Calibration", parent)
+        self.btn_tab_room_calib.setFixedSize(134, 42)
+        self.btn_tab_room_calib.setIcon(QIcon(self.pix_room_calib_inact))
+        self.btn_tab_room_calib.setIconSize(QSize(18, 18))
+        self.btn_tab_room_calib.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tab_room_calib.clicked.connect(lambda: self._switch_tab("room_calib"))
+
         self.btn_tab_calib = QPushButton("  Tracking", parent)
         self.btn_tab_calib.setFixedSize(130, 42)
         self.btn_tab_calib.setIcon(QIcon(self.pix_slid_inact))
@@ -1214,6 +1233,7 @@ class LegacySensorQtGUI(
 
         top_nav_layout.addStretch()
         top_nav_layout.addWidget(self.btn_tab_video)
+        top_nav_layout.addWidget(self.btn_tab_room_calib)
         top_nav_layout.addWidget(self.btn_tab_calib)
         top_nav_layout.addWidget(self.btn_tab_controller)
         top_nav_layout.addStretch()

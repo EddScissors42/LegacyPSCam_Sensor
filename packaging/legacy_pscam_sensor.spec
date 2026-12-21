@@ -161,6 +161,7 @@ a = Analysis(
         'ui.pages',
         'ui.pages.video_page',
         'ui.pages.tracking_page',
+        'ui.pages.calibration_page',
         'ui.pages.experimental_page',
         'ui.pages.ds4_page',
         'ui.pages.phone_ctrl_page',

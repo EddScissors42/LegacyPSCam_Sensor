@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QWidget, QPushButton, QFrame, QScrollArea
 from ui.theme import PALETTE
 from ui.pages.video_page import UIVideoPageMixin
 from ui.pages.tracking_page import UITrackingPageMixin
+from ui.pages.calibration_page import UICalibrationPageMixin
 from ui.pages.experimental_page import ExperimentalPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.ds4_page import UIDS4PageMixin
@@ -24,6 +25,7 @@ from ui.pages.phone_ctrl_page import UIPhoneCtrlPageMixin
 class UIPagesMixin(
     UIVideoPageMixin,
     UITrackingPageMixin,
+    UICalibrationPageMixin,
     UIDS4PageMixin,
     UIPhoneCtrlPageMixin,
 ):
@@ -94,6 +96,8 @@ class UIPagesMixin(
             self._refresh_video_page_theme()
         if hasattr(self, "_refresh_tracking_page_theme"):
             self._refresh_tracking_page_theme()
+        if hasattr(self, "_refresh_calibration_page_theme"):
+            self._refresh_calibration_page_theme()
         if hasattr(self, "_refresh_ds4_page_theme"):
             self._refresh_ds4_page_theme()
         if hasattr(self, "_refresh_phone_ctrl_page_theme"):
@@ -104,6 +108,7 @@ __all__ = [
     "UIPagesMixin",
     "UIVideoPageMixin",
     "UITrackingPageMixin",
+    "UICalibrationPageMixin",
     "ExperimentalPage",
     "SettingsPage",
     "UIDS4PageMixin",

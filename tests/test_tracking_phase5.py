@@ -517,7 +517,7 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
         self.assertFalse(hasattr(win, "btn_experimental"))
         self.assertTrue(hasattr(win, "btn_settings"))
         self.assertEqual(win.root_stack.indexOf(win.settings_page), 1)
-        self.assertEqual(win.stacked_view.count(), 4)
+        self.assertEqual(win.stacked_view.count(), 5)
 
         win._open_settings_page("general")
         app.processEvents()

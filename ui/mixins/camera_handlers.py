@@ -271,6 +271,15 @@ class UICameraHandlersMixin:
                 self.btn_tab_calib.setStyleSheet(inact_css)
                 self.btn_tab_calib.setIcon(QIcon(self.pix_slid_inact))
 
+        # Room Calibration Tab (PlayStation Camera & Webcam modes)
+        if hasattr(self, "btn_tab_room_calib"):
+            if tab_id == "room_calib":
+                self.btn_tab_room_calib.setStyleSheet(act_css)
+                self.btn_tab_room_calib.setIcon(QIcon(getattr(self, "pix_room_calib_act", self.pix_slid_act)))
+            else:
+                self.btn_tab_room_calib.setStyleSheet(inact_css)
+                self.btn_tab_room_calib.setIcon(QIcon(getattr(self, "pix_room_calib_inact", self.pix_slid_inact)))
+
         # Controller Settings Tab (DualShock 4 Mode)
         if hasattr(self, "btn_tab_controller"):
             if tab_id == "controller":
@@ -289,11 +298,15 @@ class UICameraHandlersMixin:
             )
         ):
             return
+        if tab_id == "room_calib" and self.cfg.get("camera_mode") not in ("pscam", "webcam"):
+            return
         target_idx = 0
         if tab_id == "calib":
             target_idx = 1
         elif tab_id == "controller":
             target_idx = 3 if self.cfg.get("camera_mode") == "phone_ctrl" else 2
+        elif tab_id == "room_calib":
+            target_idx = 4
 
         if self.active_tab == tab_id and self.stacked_view.currentIndex() == target_idx:
             return
@@ -306,6 +319,8 @@ class UICameraHandlersMixin:
             self.stacked_view.setCurrentIndex(target_idx)
         if tab_id == "video":
             self._update_video_view_visibility()
+        elif tab_id == "room_calib":
+            self._refresh_play_space_calib_ui()
 
     def _set_mode(self, mode: str, animate: bool = True, persist: bool = True):
         self.cfg["camera_mode"] = mode
@@ -313,6 +328,8 @@ class UICameraHandlersMixin:
         if mode == "ds4":
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(False)
+            if hasattr(self, "btn_tab_room_calib"):
+                self.btn_tab_room_calib.setVisible(False)
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(False)
             if hasattr(self, "btn_tab_controller"):
@@ -331,6 +348,8 @@ class UICameraHandlersMixin:
         elif mode == "phone_ctrl":
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(False)
+            if hasattr(self, "btn_tab_room_calib"):
+                self.btn_tab_room_calib.setVisible(False)
             if hasattr(self, "btn_tab_calib"):
                 self.btn_tab_calib.setVisible(False)
             if hasattr(self, "btn_tab_controller"):
@@ -346,6 +365,8 @@ class UICameraHandlersMixin:
                 self.btn_tab_controller.setVisible(False)
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(True)
+            if hasattr(self, "btn_tab_room_calib"):
+                self.btn_tab_room_calib.setVisible(mode in ("pscam", "webcam"))
             if hasattr(self, "btn_tab_calib"):
                 is_unified_phone = (
                     mode == "phone_cam" and bool(self.cfg.get("webapp_controller_enabled", True))

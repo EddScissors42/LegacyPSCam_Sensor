@@ -21,6 +21,7 @@ from sensor.config_manager import ConfigManager
 from skalitz.kinematics.play_space_calibrator import (
     DEFAULT_SQUARE_TARGETS,
     PlaySpaceCalibrator,
+    compute_play_space_score,
 )
 
 
@@ -188,6 +189,15 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertFalse(res.recommend_small_space)
         self.assertGreater(res.samples_count, 40)
 
+        rep = compute_play_space_score(res)
+        self.assertGreaterEqual(rep.score, 85)
+        self.assertLessEqual(rep.score, 100)
+        self.assertEqual(rep.rating, "Excellent")
+        self.assertIn("Ideal", rep.distance_label)
+        self.assertIn("Wide", rep.space_label)
+        self.assertIn("Full body", rep.camera_label)
+        self.assertIn("Well lit", rep.lighting_label)
+
     def test_compact_room_and_manual_accept_fallback(self):
         cal = PlaySpaceCalibrator(is_pscam=True)
         # Close standing distance (1.35 m) with cropped feet (feet_y=0.995 -> not visible)
@@ -214,6 +224,11 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertTrue(res.recommend_small_space)
         self.assertIsNone(res.floor_y_norm)
         self.assertFalse(res.lighting_ok)
+
+        rep_bad = compute_play_space_score(res)
+        self.assertLess(rep_bad.score, 68)
+        self.assertIn(rep_bad.rating, ("Fair", "Needs Adjustment"))
+        self.assertIn("Small Space Assist", rep_bad.tip)
 
     def test_config_manager_persists_sanitizes_and_clears_wizard_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,13 +367,24 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
             wiz.stop_wizard()
             wiz.close()
 
-        # Verify Tracking page wires Play Space Calibration controls and root_stack index 2
+        # Verify dedicated Calibration tab (stacked_view index 4) & root_stack index 2
         win = LegacySensorGUI(auto_discover=False)
         try:
+            self.assertTrue(hasattr(win, "btn_tab_room_calib"))
             self.assertTrue(hasattr(win, "btn_calibrate_room"))
             self.assertTrue(hasattr(win, "btn_reset_room_calib"))
+            self.assertTrue(hasattr(win, "lbl_room_score_value"))
             self.assertTrue(hasattr(win, "play_space_wizard"))
             self.assertGreaterEqual(win.root_stack.count(), 3)
+            self.assertEqual(win.stacked_view.count(), 5)
+
+            win._set_mode("pscam", animate=False, persist=False)
+            self.assertFalse(win.btn_tab_room_calib.isHidden())
+            win._switch_tab("room_calib", animate=False)
+            self.assertEqual(win.stacked_view.currentIndex(), 4)
+
+            win._set_mode("ds4", animate=False, persist=False)
+            self.assertTrue(win.btn_tab_room_calib.isHidden())
         finally:
             win.close()
 

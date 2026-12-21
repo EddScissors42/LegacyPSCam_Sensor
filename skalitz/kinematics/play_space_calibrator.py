@@ -792,10 +792,173 @@ class PlaySpaceCalibrator:
         )
 
 
+@dataclass(frozen=True)
+class PlaySpaceScoreReport:
+    """User-friendly 0-100 room score and plain-language summary for UI display."""
+
+    score: int
+    rating: str
+    headline: str
+    distance_label: str
+    space_label: str
+    camera_label: str
+    lighting_label: str
+    tip: str
+
+
+def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
+    """
+    Converts a `PlaySpaceResult` or a cached `room_calibration_cache` dict into a
+    0-100 Room Score and plain-language descriptions for non-technical users.
+    """
+    if isinstance(data, PlaySpaceResult):
+        d: Dict[str, object] = data.to_cache_kwargs()
+    elif isinstance(data, dict):
+        d = data
+    else:
+        d = {}
+
+    def _f(key: str) -> Optional[float]:
+        v = d.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+            return float(v)
+        return None
+
+    dist_m = _f("baseline_z_m")
+    front_m = _f("front_z_m")
+    back_m = _f("back_z_m")
+    span_m = _f("span_x_m")
+    pitch_deg = _f("pitch_deg") or 0.0
+    luma = _f("lighting_luma")
+    feet_vis = bool(d.get("feet_visible", d.get("floor_y_norm") is not None))
+    tier = str(d.get("play_space_tier", "") or "").strip().lower()
+
+    # 1. Distance & Depth (0-35 pts)
+    if dist_m is None:
+        dist_pts = 20.0
+        dist_label = "Not measured yet"
+    else:
+        if 1.75 <= dist_m <= 2.60:
+            dist_pts = 35.0
+            dist_tag = "Ideal"
+        elif 1.45 <= dist_m < 1.75:
+            dist_pts = 22.0 + 13.0 * ((dist_m - 1.45) / 0.30)
+            dist_tag = "Slightly close"
+        elif 2.60 < dist_m <= 3.30:
+            dist_pts = 25.0 + 10.0 * (1.0 - (dist_m - 2.60) / 0.70)
+            dist_tag = "A bit far"
+        elif dist_m < 1.45:
+            dist_pts = max(8.0, 22.0 * (dist_m / 1.45))
+            dist_tag = "Very close"
+        else:
+            dist_pts = 16.0
+            dist_tag = "Too far"
+
+        dist_label = f"{dist_tag} ({dist_m:.1f} m)"
+        if front_m is not None and back_m is not None and back_m > front_m + 0.15:
+            dist_label += f"  •  Step range {front_m:.1f}–{back_m:.1f} m"
+
+    # 2. Play Area Width (0-25 pts)
+    if span_m is not None:
+        if span_m >= 2.35:
+            space_pts = 25.0
+        elif span_m >= 1.75:
+            space_pts = 17.0 + 8.0 * ((span_m - 1.75) / 0.60)
+        else:
+            space_pts = max(8.0, 17.0 * (span_m / 1.75))
+    elif tier == "wide":
+        space_pts = 25.0
+    elif tier == "standard":
+        space_pts = 20.0
+    elif tier == "compact":
+        space_pts = 12.0
+    else:
+        space_pts = 18.0
+
+    if tier == "wide" or (not tier and span_m is not None and span_m >= 2.35):
+        space_label = "Wide room — plenty of room to move"
+    elif tier == "compact" or (not tier and ((span_m is not None and span_m < 1.75) or (dist_m is not None and dist_m < 1.65))):
+        space_label = "Compact room — cozy play area"
+    else:
+        space_label = "Standard room — comfortable dance space"
+    if span_m is not None:
+        space_label += f" (~{span_m:.1f} m wide)"
+
+    # 3. Framing & Camera Angle (0-20 pts)
+    cam_pts = 20.0 if feet_vis else 11.0
+    if abs(pitch_deg) > 12.0:
+        cam_pts = max(6.0, cam_pts - min(6.0, (abs(pitch_deg) - 12.0) * 0.6))
+    if feet_vis:
+        body_str = "Full body visible"
+    else:
+        body_str = "Upper body only (feet near edge)"
+    if abs(pitch_deg) <= 5.0:
+        tilt_str = "camera level"
+    elif pitch_deg < -5.0:
+        tilt_str = "tilted slightly down"
+    else:
+        tilt_str = "tilted slightly up"
+    camera_label = f"{body_str}  •  {tilt_str}"
+
+    # 4. Lighting (0-20 pts)
+    if luma is None:
+        light_pts = 15.0
+        lighting_label = "Not checked yet"
+    elif luma >= 90.0:
+        light_pts = 20.0
+        lighting_label = "Well lit — crisp and clear"
+    elif luma >= 55.0:
+        light_pts = 14.0 + 6.0 * ((luma - 55.0) / 35.0)
+        lighting_label = "Good lighting"
+    elif luma >= 40.0:
+        light_pts = 9.0 + 5.0 * ((luma - 40.0) / 15.0)
+        lighting_label = "Slightly dim — more light helps"
+    else:
+        light_pts = max(4.0, 9.0 * (luma / 40.0))
+        lighting_label = "Too dark — turn on a light"
+
+    score = int(max(0, min(100, round(dist_pts + space_pts + cam_pts + light_pts))))
+
+    if score >= 85:
+        rating = "Excellent"
+        headline = "Your play space is set up great for full-body dancing."
+    elif score >= 68:
+        rating = "Good"
+        headline = "Ready to dance with solid, reliable tracking."
+    elif score >= 50:
+        rating = "Fair"
+        headline = "Playable space — a small tweak or two will make it even better."
+    else:
+        rating = "Needs Adjustment"
+        headline = "Your camera has a tough view — try adjusting light or distance."
+
+    tips: List[str] = []
+    if luma is not None and luma < 48.0:
+        tips.append("Turn on a room light so the camera sees your arms clearly.")
+    if tier == "compact" or (dist_m is not None and dist_m < 1.65) or not feet_vis:
+        tips.append("Enable Small Space Assist in Tracking for smoother moves in tighter rooms.")
+    if abs(pitch_deg) > 12.0:
+        tips.append("Aim the camera a little straighter toward your chest.")
+    tip = " ".join(tips) if tips else "Everything looks well balanced — you're ready to dance!"
+
+    return PlaySpaceScoreReport(
+        score=score,
+        rating=rating,
+        headline=headline,
+        distance_label=dist_label,
+        space_label=space_label,
+        camera_label=camera_label,
+        lighting_label=lighting_label,
+        tip=tip,
+    )
+
+
 __all__ = [
     "SquareTarget",
     "DEFAULT_SQUARE_TARGETS",
     "PlaySpaceLiveStatus",
     "PlaySpaceResult",
+    "PlaySpaceScoreReport",
     "PlaySpaceCalibrator",
+    "compute_play_space_score",
 ]
