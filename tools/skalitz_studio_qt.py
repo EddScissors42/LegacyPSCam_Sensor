@@ -43,8 +43,7 @@ import skalitz_studio as core
 ROOT = core.PROJECT_ROOT
 ACCENT = "#1565C0"
 ZOOM_STEPS = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)
-SOURCES = (("PS4 Camera", "pscam", None), ("Webcam 0", "webcam", 0), ("Webcam 1", "webcam", 1),
-           ("Webcam 2", "webcam", 2), ("Webcam 3", "webcam", 3))
+SOURCES = (("PlayStation 4 Camera", "pscam", None),)
 
 QSS = f"""
 QWidget {{ color: #222; }}
@@ -353,22 +352,16 @@ class StudioWindow(QMainWindow):
         row.addWidget(self.connect_btn)
         row.addWidget(self.status_label, 1)
         sl.addLayout(row)
-        self.source_combo = QComboBox()
-        for label, _m, _i in SOURCES:
-            self.source_combo.addItem(label)
-        mode, index, eye, orientation = source
-        for i, (_label, m, idx) in enumerate(SOURCES):
-            if m == mode and (idx is None or idx == index):
-                self.source_combo.setCurrentIndex(i)
+        _mode, _index, eye, orientation = source
+        self.source_label = QLabel("PlayStation 4 Camera", objectName="Section")
         self.eye_combo = QComboBox()
         self.eye_combo.addItems(["Right eye", "Left eye"])
         self.eye_combo.setCurrentIndex(0 if eye == "right" else 1)
         self._orientation = orientation
         src_row = QHBoxLayout()
-        src_row.addWidget(self.source_combo, 2)
+        src_row.addWidget(self.source_label, 2)
         src_row.addWidget(self.eye_combo, 1)
         sl.addLayout(src_row)
-        self.source_combo.currentIndexChanged.connect(lambda _i: self._source_changed())
         self.eye_combo.currentIndexChanged.connect(lambda _i: self._source_changed())
 
         self.streams_label = QLabel("", objectName="Section")
@@ -594,9 +587,9 @@ class StudioWindow(QMainWindow):
 
     # ------------------------------------------------------------ connection
     def current_source(self) -> Tuple[str, int, str, int, str]:
-        label, mode, idx = SOURCES[self.source_combo.currentIndex()]
+        label, mode, _idx = SOURCES[0]
         eye = "right" if self.eye_combo.currentIndex() == 0 else "left"
-        index = idx if idx is not None else int(core.load_app_settings().get("camera_index", 0) or 0)
+        index = int(core.load_app_settings().get("camera_index", 0) or 0)
         return mode, index, eye, self._orientation, label
 
     def connect_source(self) -> None:

@@ -86,14 +86,19 @@ class TestSkalitzStudioDepth(unittest.TestCase):
 
 class TestSkalitzStudioSetup(unittest.TestCase):
     def test_camera_comes_from_the_app_settings_unless_given(self):
-        none = argparse.Namespace(mode=None, camera=None, eye=None, orientation=None)
+        none = argparse.Namespace(camera=None, eye=None, orientation=None)
         self.assertEqual(studio.resolve_source(none, {"camera_mode": "pscam", "camera_index": 1, "ps4_eye": "left",
                                                       "camera_orientation": 180}), ("pscam", 1, "left", 180))
-        self.assertEqual(studio.resolve_source(none, {"camera_mode": "phone_cam", "webcam_index": 2}),
-                         ("webcam", 2, "right", 0))
-        given = argparse.Namespace(mode="webcam", camera=0, eye="right", orientation=0)
-        self.assertEqual(studio.resolve_source(given, {"camera_mode": "pscam", "camera_index": 1}),
-                         ("webcam", 0, "right", 0))
+        # Always resolves to PS4 Camera even if the main app is currently set to webcam or phone_cam
+        self.assertEqual(studio.resolve_source(none, {"camera_mode": "phone_cam", "webcam_index": 2, "camera_index": 1}),
+                         ("pscam", 1, "right", 0))
+        self.assertEqual(studio.resolve_source(none, {"camera_mode": "webcam", "webcam_index": 0}),
+                         ("pscam", 0, "right", 0))
+        given = argparse.Namespace(camera=1, eye="left", orientation=90)
+        self.assertEqual(studio.resolve_source(given, {"camera_mode": "pscam", "camera_index": 0}),
+                         ("pscam", 1, "left", 90))
+        with self.assertRaises(ValueError):
+            studio.StudioApp("webcam", 0)
 
     def test_never_part_of_the_app_build(self):
         spec_text = (ROOT / "packaging" / "legacy_pscam_sensor.spec").read_text(encoding="utf-8")
@@ -393,6 +398,7 @@ class TestSkalitzStudioSetup(unittest.TestCase):
             built.append(threading.current_thread().name)
             return app
 
+        self.assertEqual([m for _label, m, _idx in sq.SOURCES], ["pscam"])
         win = sq.StudioWindow(sq.LogBuffer(), ("pscam", 1, "right", 0), app_factory=factory)
         win.resize(1200, 760)
         win.show()

@@ -1,15 +1,14 @@
 """
 Skalitz Studio — local development viewer for the Skalitz Tracking Engine (never packaged, never imported by the app).
 
-Shows live how the PlayStation 4 Camera (or a webcam) sees the room, in tabs: an overview grid, RGB with the
-SkalitzTracker skeleton and joint depth, the stereo depth heatmap with click-to-probe, a 3D scene (point cloud of
-what the stereo pair has captured, the skeleton, floor and camera) that turns with the mouse, a top-down X x Z
-radar and stereo/kinematics telemetry. It does not write to the game's shared memory and does not save the app
-configuration.
+PlayStation 4 Camera exclusive: shows live how the PS4 Camera stereo pair sees the room, in tabs: an overview grid,
+RGB with the SkalitzTracker skeleton and joint depth, the stereo depth heatmap with click-to-probe, a 3D scene
+(point cloud of what the stereo pair has captured, the skeleton, floor and camera) that turns with the mouse, a
+top-down X x Z radar and stereo/kinematics telemetry. It does not write to the game's shared memory and does not save
+the app configuration.
 
-    Skalitz Studio.cmd                       (camera, eye and orientation from the app settings)
-    py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode pscam --camera 1
-    py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode webcam --camera 0
+    SkalitzStudio.exe                        (eye and orientation from the app settings; PS4 Camera only)
+    py LegacyPSCam_Sensor/tools/skalitz_studio.py --eye right
 
 Depth uses the stereo calibration of skalitz/vision/stereo_matcher.py (CUH-ZEY2, 2026-12-20: f = 815 px,
 B = 80.4 mm at 1280 px width, fixed offset d0 ~ 0): Z = f*B / (disparity - d0).
@@ -55,7 +54,6 @@ CLOUD_MIN_Z, CLOUD_MAX_Z = 0.40, 6.00     # points kept in the 3D scene
 STEREO_FB = NOMINAL_FOCAL_AT_1280 * PS4_STEREO_BASELINE_M   # px*m at 1280 px width (calibrated: 65.53)
 STEREO_D0_PX = 0.0   # fixed disparity offset between the two eye crops at 1280 px (measured ~0 on 2026-12-20)
 PS4_HFOV_DEG = math.degrees(2.0 * math.atan(NOMINAL_REF_W * 0.5 / NOMINAL_FOCAL_AT_1280))   # ~76.3 deg
-WEBCAM_HFOV_DEG = 62.0
 PERSON_DEPTH_BAND_M = 0.6   # silhouette pixels farther than this from the body's median depth are the wall behind
 ROOM_MAX_GRAY = 165         # the room stays mid-grey so the person, drawn near pure white, stands out
 SKELETON_GRAY = (150, 150, 150)
@@ -172,11 +170,9 @@ def probe_patch(disp_1280: np.ndarray, nx: float, ny: float, half: int = 3) -> T
     return d, (STEREO_FB / eff if eff > 0.0 else None)
 
 
-def focal_at_1280(is_pscam: bool) -> float:
-    """Focal length in px at 1280 px width: calibrated on the PS4 Camera, from a 62 deg field of view on webcams."""
-    if is_pscam:
-        return NOMINAL_FOCAL_AT_1280
-    return (NOMINAL_REF_W * 0.5) / math.tan(math.radians(WEBCAM_HFOV_DEG * 0.5))
+def focal_at_1280(is_pscam: bool = True) -> float:
+    """Calibrated focal length in px at 1280 px width for the PlayStation 4 Camera."""
+    return NOMINAL_FOCAL_AT_1280
 
 
 def unproject(nx, ny, z, aspect_hw: float, f1280: float):
@@ -548,10 +544,12 @@ def _conf_color(conf: float) -> Tuple[int, int, int]:
 class StudioApp:
     """Owns the camera and tracker; `step()` returns the window image (tab bar + current view)."""
 
-    def __init__(self, mode: str, camera_index: int, eye: str = "right", width: int = 0, height: int = 0,
-                 fps: int = 0, camera=None, tracker=None, orientation: int = 0):
-        self.mode = mode
-        self.is_pscam = mode == "pscam"
+    def __init__(self, mode: str = "pscam", camera_index: int = 0, eye: str = "right", width: int = 0,
+                 height: int = 0, fps: int = 0, camera=None, tracker=None, orientation: int = 0):
+        if str(mode or "pscam").strip().lower() != "pscam":
+            raise ValueError("Skalitz Studio is exclusive to PlayStation 4 Camera (mode='pscam').")
+        self.mode = "pscam"
+        self.is_pscam = True
         self.eye = eye
         self.orientation = int(orientation) % 360
         self.frozen = False
@@ -586,24 +584,34 @@ class StudioApp:
 
         if camera is None:
             from sensor.camera_capture import LatestFrameCamera
+            from sensor.camera_manager import CameraManager
 
-            # PS4 Camera at its native 1280x800 a eye: sharper images give the stereo matcher steadier depth
-            w = width or (1280 if self.is_pscam else 640)
-            h = height or (800 if self.is_pscam else 480)
-            f = fps or (60 if self.is_pscam else 30)
+            ps4_state = CameraManager.get_ps4_camera_state()
+            if not (ps4_state.get("active_hw") or ps4_state.get("bootloader") or ps4_state.get("vcam_count")):
+                raise RuntimeError(
+                    "PlayStation 4 Camera not connected. Connect the PS4 Camera to a USB 3.0 port and click Connect."
+                )
+
+            # PS4 Camera at its native 1280x800 per eye: sharper images give the stereo matcher steadier depth
+            w = width or 1280
+            h = height or 800
+            f = fps or 60
             camera = LatestFrameCamera(
-                camera_index=camera_index, target_w=w, target_h=h, target_fps=f, is_pscam=self.is_pscam,
-                orientation=self.orientation, ps4_eye=eye,
-                anti_motion_blur=bool(self.cfg.get("anti_motion_blur_enabled", True)),
-                shutter_exposure_ev=int(self.cfg.get("shutter_exposure_ev", -7)),
+                camera_index=camera_index, target_w=w, target_h=h, target_fps=f, is_pscam=True,
+                orientation=self.orientation, ps4_eye=eye, anti_motion_blur=True,
             )
+            if camera.ps4_backend is None and not (camera.fb_reader and camera.fb_reader.is_connected):
+                camera.release()
+                raise RuntimeError(
+                    "PlayStation 4 Camera stereo backend unavailable (refusing to fall back to a standard webcam)."
+                )
         self.camera = camera
         if tracker is None:
             from skalitz.engine.tracker import SkalitzTracker
 
             tracker = SkalitzTracker(cfg=self.cfg, max_players=1,
                                      target_height_m=float(self.cfg.get("target_height_m", 1.75)))
-            tracker.stereo_mode = "sparse_metric" if self.is_pscam else "disabled"
+            tracker.stereo_mode = "sparse_metric"
         self.tracker = tracker
 
         # Last results (kept while frozen)
@@ -944,8 +952,6 @@ class StudioApp:
         return full
 
     def _no_depth_reason(self) -> str:
-        if not self.is_pscam:
-            return "Monocular (no stereo depth)"
         if self.stereo_eye() is None:
             return "No stereo pair at 90/270 degrees (lenses stacked)"
         return "Waiting for the stereo pair..."
@@ -985,7 +991,7 @@ class StudioApp:
         for z in np.arange(0.5, 4.51, 0.5):
             grid.append((np.array([-2.0, floor, z]), np.array([2.0, floor, z])))
         _draw_segments(img, view, grid, (60, 60, 60))
-        hx = math.tan(math.radians((PS4_HFOV_DEG if self.is_pscam else WEBCAM_HFOV_DEG) * 0.5)) * 0.4
+        hx = math.tan(math.radians(PS4_HFOV_DEG * 0.5)) * 0.4
         hy = hx * self.aspect_hw()
         o = np.zeros(3)
         corners = [np.array([sx * hx, sy * hy, 0.4]) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
@@ -1037,7 +1043,7 @@ class StudioApp:
             x = to_px(v, 0)[0]
             if 0 <= x < pw:
                 cv2.line(panel, (x, 0), (x, cy), (45, 45, 45), 1)
-        half = math.radians((PS4_HFOV_DEG if self.is_pscam else WEBCAM_HFOV_DEG) * 0.5)
+        half = math.radians(PS4_HFOV_DEG * 0.5)
         for sgn in (-1, 1):
             cv2.line(panel, (cx, cy), to_px(sgn * 4.0 * math.tan(half), 4.0), (90, 90, 90), 1, cv2.LINE_AA)
         cv2.circle(panel, (cx, cy), 5, (220, 220, 220), -1)
@@ -1393,9 +1399,8 @@ def load_app_settings() -> Dict[str, Any]:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Skalitz Studio (local dev viewer)")
-    ap.add_argument("--mode", choices=("pscam", "webcam"), default=None, help="default: the app's camera mode")
-    ap.add_argument("--camera", type=int, default=None, help="camera index (default: the app's camera)")
+    ap = argparse.ArgumentParser(description="Skalitz Studio (PlayStation 4 Camera local dev viewer)")
+    ap.add_argument("--camera", type=int, default=None, help="PS4 Camera device index (default: from app settings)")
     ap.add_argument("--eye", choices=("right", "left"), default=None, help="PS4 Camera primary eye")
     ap.add_argument("--orientation", type=int, choices=(0, 90, 180, 270), default=None)
     ap.add_argument("--tab", choices=[k for k, _ in TABS], default="overview", help="view to open on")
@@ -1407,18 +1412,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 def resolve_source(args: argparse.Namespace, settings: Dict[str, Any]) -> Tuple[str, int, str, int]:
-    """Fills what the command line left out from the app settings (phone and controller modes -> webcam)."""
-    mode = args.mode or ("pscam" if str(settings.get("camera_mode", "pscam")) == "pscam" else "webcam")
-    if args.camera is not None:
-        index = args.camera
-    elif mode == "webcam":
-        index = int(settings.get("webcam_index", settings.get("camera_index", 0)) or 0)
-    else:
-        index = int(settings.get("camera_index", 0) or 0)
-    eye = args.eye or (str(settings.get("ps4_eye", "right")).lower() if settings.get("ps4_eye") in ("left", "right")
-                       else "right")
-    orientation = args.orientation if args.orientation is not None else int(settings.get("camera_orientation", 0) or 0)
-    return mode, index, eye, orientation % 360
+    """Always resolves to PlayStation 4 Camera, filling eye/orientation from the app settings."""
+    index = int(args.camera) if getattr(args, "camera", None) is not None else int(settings.get("camera_index", 0) or 0)
+    eye = getattr(args, "eye", None) or (
+        str(settings.get("ps4_eye", "right")).lower() if settings.get("ps4_eye") in ("left", "right") else "right"
+    )
+    arg_orient = getattr(args, "orientation", None)
+    orientation = arg_orient if arg_orient is not None else int(settings.get("camera_orientation", 0) or 0)
+    return "pscam", index, eye, orientation % 360
 
 
 def main(argv: Optional[List[str]] = None) -> int:
