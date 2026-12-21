@@ -102,7 +102,7 @@ Você também pode executar diretamente a suíte modular `unittest` (compatível
 python -m unittest discover -s LegacyPSCam_Sensor/tests -v
 ```
 
-A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os 36 módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_phone_webapp_and_legacylab.py`, `test_ps4_camera_enhancements.py`, `test_relay_and_cpu_scheduler.py`, `test_smooth_dll_and_zero_copy.py`, `test_mediapipe_turbo.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`, `test_priority3_contracts.py`, `test_p0_audit_fixes.py`, `test_p1_audit_fixes.py`, `test_capture_resilience.py` (relógio PTS, exposição, despertar do relay e câmera travada), `test_reliability_fixes.py` (recuperação do rastreamento, controles, celular, atualizador e interface), `test_skeleton_estimator.py` (estimador único e fusão estéreo contra movimento sintético de posição conhecida), `test_small_space.py` (Small Space Assist: braços e pernas fora da imagem, ganho lateral, silhueta e aviso), `test_ipc_isolation.py` (canais de teste separados dos reais e emulador sem conectar ao jogo), `test_camera_discovery_dedupe.py` (descoberta de câmeras sem repetição), `test_dll_writer_liveness.py` (a `Legacy20_x64.dll` larga o corpo e a silhueta quando o app para de escrever), `test_firewall_scope.py` (regra do firewall restrita à rede local), `test_ps4_stream_shutdown.py` (parar a PS4 Camera durante uma abertura lenta não deixa o handle WinUSB preso; reconexão com espera crescente; erros no `session.log`), `test_webcam_release.py` (a webcam é liberada mesmo se a thread de captura estiver presa numa reabertura)):
+A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os 39 módulos dedicados em `tests/` (`test_tracking_math.py`, `test_controllers_and_cli.py`, `test_audit_fixes.py`, `test_session_and_ps4_backend.py`, `test_tracking_phase5.py`, `test_gpu_accelerator.py`, `test_async_pipeline_and_webcam.py`, `test_auto_updater.py`, `test_level1_optimizations.py`, `test_phone_controller.py`, `test_phone_webapp_and_legacylab.py`, `test_ps4_camera_enhancements.py`, `test_relay_and_cpu_scheduler.py`, `test_smooth_dll_and_zero_copy.py`, `test_mediapipe_turbo.py`, `test_skalitz_isolation.py`, `test_priority1_fixes.py`, `test_priority2_fixes.py`, `test_priority3_contracts.py`, `test_p0_audit_fixes.py`, `test_p1_audit_fixes.py`, `test_capture_resilience.py` (relógio PTS, exposição, despertar do relay e câmera travada), `test_reliability_fixes.py` (recuperação do rastreamento, controles, celular, atualizador e interface), `test_skeleton_estimator.py` (estimador único e fusão estéreo contra movimento sintético de posição conhecida), `test_small_space.py` (Small Space Assist: braços e pernas fora da imagem, ganho lateral, silhueta e aviso), `test_ipc_isolation.py` (canais de teste separados dos reais e emulador sem conectar ao jogo), `test_camera_discovery_dedupe.py` (descoberta de câmeras sem repetição), `test_dll_writer_liveness.py` (a `Legacy20_x64.dll` larga o corpo e a silhueta quando o app para de escrever), `test_firewall_scope.py` (regra do firewall restrita à rede local), `test_ps4_stream_shutdown.py` (parar a PS4 Camera durante uma abertura lenta não deixa o handle WinUSB preso; reconexão com espera crescente; erros no `session.log`), `test_webcam_release.py` (a webcam é liberada mesmo se a thread de captura estiver presa numa reabertura), `test_skalitz_studio.py` (mapa de profundidade do Skalitz Studio alinhado ao olho principal, calibração estéreo do app e ferramenta fora do build)):
 
 | Teste | Módulo Testado | Critério de Sucesso |
 |---|---|---|
@@ -170,6 +170,29 @@ python LegacyPSCam_Sensor/tools/build_dlls.py --check
 python LegacyPSCam_Sensor/tools/replay_kinematics.py
 python LegacyPSCam_Sensor/tools/replay_kinematics.py --csv "%APPDATA%\LegacyPSCam_Sensor\logs\session_telemetry.csv"
 ```
+
+## 🔬 Skalitz Studio (`tools/skalitz_studio.py`) — Visualizador Local de Desenvolvimento
+
+Ferramenta só de desenvolvimento, inspirada no Kinect Studio, para ver ao vivo como a PS4 Camera (ou uma webcam) enxerga o ambiente e o esqueleto do `SkalitzTracker`. **Não faz parte do app:** não entra em `packaging/legacy_pscam_sensor.spec`, não é importada por `skalitz/`, `sensor/`, `ui/` ou `pose_backends/` (garantido por `tests/test_skalitz_studio.py`), não grava na memória compartilhada do jogo e só **lê** as configurações do app, nunca as salva.
+
+```powershell
+# Atalho na raiz do projeto (usa a câmera, o olho e a rotação salvos no app)
+"LegacyPSCam_Sensor\Skalitz Studio.cmd"
+
+# Ou escolhendo a fonte
+py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode pscam --camera 1
+py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode webcam --camera 0
+```
+
+Janela 2×2 (1280×800):
+1. **RGB + esqueleto** (vista espelhada; o tracker sempre recebe o frame bruto): 20 juntas coloridas pela confiança, Z da cabeça e dos ombros, Z dos punhos com `ΔZ` em relação ao ombro (verde quando a mão está mais de 25 cm à frente) e silhueta opcional (`M`).
+2. **Mapa de profundidade estéreo** (SGBM 160×100 ou 320×200, `R`) em `COLORMAP_TURBO` de 0,70 a 3,80 m, preto onde não há medida, com legenda. O mapa fica alinhado ao olho principal seja qual for o lado dele no par (`geometric_stereo_eye`). **Clique para medir:** pixel, disparidade na escala 1280 e Z (mediana de 7×7). Na webcam mostra a máscara do jogador.
+3. **Radar visto de cima (X × Z):** grade de 0,5 m, cone de visão (~76,3° na PS4 Camera, pela focal calibrada; 62° na webcam), linha da distância de base do estéreo, ombros, mãos, quadril, cabeça e o ponto clicado.
+4. **Telemetria:** FPS de captura e de tracking, tempo do SGBM, cobertura estéreo, Z de base/tronco/cabeça, óptica (`f·B`, `d0`, deslocamento vertical, olho), inclinação da câmera, chão, tier de calibração, ossos aprendidos e o olho secundário em miniatura.
+
+Teclas: `Q`/`Esc` sai · `Space`/`P` congela · `R` SGBM rápido/HQ · `M` silhueta · `C` recalibra · `O` gira 90° · `S` salva RGB, olho secundário, profundidade (colorida e em mm, PNG 16 bits) e JSON em `%TEMP%\lpscam_studio_snapshots\`.
+
+A profundidade usa a calibração estéreo do app (`skalitz/vision/stereo_matcher.py`, CUH-ZEY2: f = 815 px, B = 80,4 mm, `f·B = 65,53` na escala 1280) e `STEREO_D0_PX = 0` (deslocamento fixo medido ≈ 0): `Z = f·B / (disparidade − d0)`.
 
 ---
 
