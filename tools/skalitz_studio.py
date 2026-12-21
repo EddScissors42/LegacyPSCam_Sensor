@@ -1,9 +1,11 @@
 """
 Skalitz Studio — local development viewer for the Skalitz Tracking Engine (never packaged, never imported by the app).
 
-Shows live how the PlayStation 4 Camera (or a webcam) sees the room: RGB with the SkalitzTracker skeleton and joint
-depth, the stereo depth heatmap with click-to-probe, a top-down X x Z radar and stereo/kinematics telemetry.
-It does not write to the game's shared memory and does not save the app configuration.
+Shows live how the PlayStation 4 Camera (or a webcam) sees the room, in tabs: an overview grid, RGB with the
+SkalitzTracker skeleton and joint depth, the stereo depth heatmap with click-to-probe, a 3D scene (point cloud of
+what the stereo pair has captured, the skeleton, floor and camera) that turns with the mouse, a top-down X x Z
+radar and stereo/kinematics telemetry. It does not write to the game's shared memory and does not save the app
+configuration.
 
     Skalitz Studio.cmd                       (camera, eye and orientation from the app settings)
     py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode pscam --camera 1
@@ -11,7 +13,8 @@ It does not write to the game's shared memory and does not save the app configur
 
 Depth uses the stereo calibration of skalitz/vision/stereo_matcher.py (CUH-ZEY2, 2026-12-20: f = 815 px,
 B = 80.4 mm at 1280 px width, fixed offset d0 ~ 0): Z = f*B / (disparity - d0).
-Keys: Q/Esc quit | Space/P freeze | R SGBM fast/hq | M silhouette | C recalibrate | O rotate 90 | S snapshot
+Keys: 1-6 / Tab views | Q/Esc quit | Space/P freeze | R SGBM fast/hq | M silhouette | C recalibrate | O rotate 90
+      S snapshot | 3D view: drag rotate, right-drag pan, wheel zoom, double-click reset, T colors, A memory
 """
 from __future__ import annotations
 
@@ -32,17 +35,20 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from skalitz.kinematics.landmarks import KINECT_CONNECTIONS  # noqa: E402
-from skalitz.vision import stereo_matcher as _sm  # noqa: E402
 from skalitz.vision.stereo_matcher import (  # noqa: E402
     NOMINAL_FOCAL_AT_1280,
     NOMINAL_REF_W,
     PS4_STEREO_BASELINE_M,
     StereoDepthEngine,
+    geometric_stereo_eye,
 )
 
 WINDOW = "Skalitz Studio"
-PANEL_W, PANEL_H = 640, 400
-Z_NEAR_M, Z_FAR_M = 0.70, 3.80
+CANVAS_W, CANVAS_H = 1280, 800            # view area (below the tab bar)
+TAB_H = 34
+PANEL_W, PANEL_H = CANVAS_W // 2, CANVAS_H // 2
+Z_NEAR_M, Z_FAR_M = 0.70, 3.80            # heatmap range
+CLOUD_MIN_Z, CLOUD_MAX_Z = 0.40, 6.00     # points kept in the 3D scene
 STEREO_FB = NOMINAL_FOCAL_AT_1280 * PS4_STEREO_BASELINE_M   # px*m at 1280 px width (calibrated: 65.53)
 STEREO_D0_PX = 0.0   # fixed disparity offset between the two eye crops at 1280 px (measured ~0 on 2026-12-20)
 PS4_HFOV_DEG = math.degrees(2.0 * math.atan(NOMINAL_REF_W * 0.5 / NOMINAL_FOCAL_AT_1280))   # ~76.3 deg
@@ -51,39 +57,16 @@ SGBM_FAST = (160, 100, 32)   # width, height, numDisparities (same as StereoDept
 SGBM_HQ = (320, 200, 48)
 SNAPSHOT_DIR = Path(tempfile.gettempdir()) / "lpscam_studio_snapshots"
 
+TABS = (("overview", "1 Overview"), ("rgb", "2 RGB"), ("depth", "3 Depth"), ("3d", "4 3D"),
+        ("radar", "5 Radar"), ("telemetry", "6 Telemetry"))
+
 # Kinect v1 20-joint indices (skalitz/kinematics/landmarks.py KINECT_CONNECTIONS)
 J_HIP_C, J_SPINE, J_SH_C, J_HEAD = 0, 1, 2, 3
 J_SH_L, J_WRIST_L, J_SH_R, J_WRIST_R = 4, 6, 8, 10
-
-# The eye-order fix (geometric_stereo_eye) lives on the wip/stereo-eye-order branch until it is merged.
-ENGINE_HAS_EYE_FIX = hasattr(_sm, "geometric_stereo_eye")
+J_FOOT_L, J_FOOT_R = 15, 19
 
 
-def geometric_stereo_eye(eye_label: str, orientation: int = 0) -> Optional[str]:
-    """Place of the PS4 Camera eye in the stereo pair ("left" = left camera of the pair); None at 90/270 degrees."""
-    fn = getattr(_sm, "geometric_stereo_eye", None)
-    if fn is not None:
-        return fn(eye_label, orientation)
-    # Same mapping as the branch: the camera's "right" eye is the left camera of the pair, 180 degrees swaps them
-    rot = int(orientation or 0) % 360
-    if rot in (90, 270):
-        return None
-    is_left = str(eye_label or "right").strip().lower() != "left"
-    if rot == 180:
-        is_left = not is_left
-    return "left" if is_left else "right"
-
-
-def _sgbm_full_width(matcher, num_disparities: int, mono_l: np.ndarray, mono_r: np.ndarray) -> np.ndarray:
-    fn = getattr(StereoDepthEngine, "_sgbm_full_width", None)
-    if fn is not None:
-        return fn(matcher, num_disparities, mono_l, mono_r)
-    n = int(num_disparities)
-    pad_l = cv2.copyMakeBorder(mono_l, 0, 0, n, 0, cv2.BORDER_CONSTANT, value=0)
-    pad_r = cv2.copyMakeBorder(mono_r, 0, 0, n, 0, cv2.BORDER_CONSTANT, value=0)
-    return matcher.compute(pad_l, pad_r)[:, n:]
-
-
+# ============================================================== depth helpers
 def _to_gray(img: np.ndarray) -> np.ndarray:
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
@@ -102,9 +85,9 @@ def compute_disparity(
     sm = cv2.resize(_to_gray(secondary), (w_s, h_s), interpolation=cv2.INTER_AREA)
     t0 = time.perf_counter()
     if stereo_eye == "left":
-        disp16 = _sgbm_full_width(matcher, ndisp, pm, sm)
+        disp16 = StereoDepthEngine._sgbm_full_width(matcher, ndisp, pm, sm)
     else:
-        disp16 = cv2.flip(_sgbm_full_width(matcher, ndisp, cv2.flip(pm, 1), cv2.flip(sm, 1)), 1)
+        disp16 = cv2.flip(StereoDepthEngine._sgbm_full_width(matcher, ndisp, cv2.flip(pm, 1), cv2.flip(sm, 1)), 1)
     ms = (time.perf_counter() - t0) * 1000.0
     disp = disp16.astype(np.float32) / 16.0
     disp[disp <= 0.0] = 0.0
@@ -141,6 +124,108 @@ def probe_patch(disp_1280: np.ndarray, nx: float, ny: float, half: int = 3) -> T
     return d, (STEREO_FB / eff if eff > 0.0 else None)
 
 
+def focal_at_1280(is_pscam: bool) -> float:
+    """Focal length in px at 1280 px width: calibrated on the PS4 Camera, from a 62 deg field of view on webcams."""
+    if is_pscam:
+        return NOMINAL_FOCAL_AT_1280
+    return (NOMINAL_REF_W * 0.5) / math.tan(math.radians(WEBCAM_HFOV_DEG * 0.5))
+
+
+def unproject(nx, ny, z, aspect_hw: float, f1280: float):
+    """
+    Camera-space metres from normalized raw-image coordinates (arrays or scalars).
+    Kinect convention: +X = left of the raw image (the viewer's right in the mirrored view), +Y = up, +Z = away.
+    """
+    k = NOMINAL_REF_W / f1280
+    x = (0.5 - nx) * k * z
+    y = (0.5 - ny) * k * aspect_hw * z
+    return x, y, z
+
+
+# ============================================================== 3D scene
+class OrbitView:
+    """Virtual camera orbiting a target point; yaw/pitch in radians, `dist` in metres."""
+
+    HOME = (0.0, 0.32, 2.6, (0.0, -0.15, 2.0))
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.yaw, self.pitch, self.dist, target = self.HOME
+        self.target = np.array(target, np.float64)
+
+    def rotation(self) -> np.ndarray:
+        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+        rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, sp], [0.0, -sp, cp]])
+        return rx @ ry
+
+    def project(self, pts: np.ndarray, w: int, h: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Screen x, y and view depth of N x 3 world points (depth <= 0.05 means behind the virtual camera)."""
+        q = (np.asarray(pts, np.float64) - self.target) @ self.rotation().T
+        zc = q[:, 2] + self.dist
+        f = 0.85 * w
+        safe = np.where(zc > 0.05, zc, 1.0)
+        return w * 0.5 + f * q[:, 0] / safe, h * 0.5 - f * q[:, 1] / safe, zc
+
+    def orbit(self, dx: float, dy: float) -> None:
+        self.yaw += dx * 0.008
+        self.pitch = float(np.clip(self.pitch + dy * 0.008, -1.45, 1.45))
+
+    def pan(self, dx: float, dy: float) -> None:
+        r = self.rotation()
+        step = self.dist * 0.0016
+        self.target += (-dx * r[0] + dy * r[1]) * step
+
+    def zoom(self, steps: float) -> None:
+        self.dist = float(np.clip(self.dist * (0.88 ** steps), 0.3, 12.0))
+
+
+def render_cloud(img: np.ndarray, view: OrbitView, pts: np.ndarray, colors: np.ndarray, size: int) -> None:
+    """Draws colored points far-to-near (near points win) as size x size squares."""
+    if pts.shape[0] == 0:
+        return
+    h, w = img.shape[:2]
+    sx, sy, zc = view.project(pts, w, h)
+    keep = (zc > 0.05) & (sx >= 0) & (sx < w - size) & (sy >= 0) & (sy < h - size)
+    if not np.any(keep):
+        return
+    order = np.argsort(-zc[keep])
+    xs = sx[keep][order].astype(np.int32)
+    ys = sy[keep][order].astype(np.int32)
+    cols = colors[keep][order]
+    for oy in range(size):
+        for ox in range(size):
+            img[ys + oy, xs + ox] = cols
+
+
+def _draw_segments(img: np.ndarray, view: OrbitView, segs: List[Tuple[np.ndarray, np.ndarray]], color, thick=1):
+    if not segs:
+        return
+    h, w = img.shape[:2]
+    a = np.array([s[0] for s in segs], np.float64)
+    b = np.array([s[1] for s in segs], np.float64)
+    ax, ay, az = view.project(a, w, h)
+    bx, by, bz = view.project(b, w, h)
+    for i in range(len(segs)):
+        if az[i] > 0.05 and bz[i] > 0.05:
+            cv2.line(img, (int(ax[i]), int(ay[i])), (int(bx[i]), int(by[i])), color, thick, cv2.LINE_AA)
+
+
+def write_ply(path: Path, pts: np.ndarray, colors_bgr: np.ndarray) -> None:
+    """ASCII PLY point cloud (metres, Kinect axes) that Blender / MeshLab open directly."""
+    with path.open("w", encoding="ascii") as fh:
+        fh.write("ply\nformat ascii 1.0\n")
+        fh.write(f"element vertex {pts.shape[0]}\n")
+        fh.write("property float x\nproperty float y\nproperty float z\n")
+        fh.write("property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+        for (x, y, z), (b, g, r) in zip(pts.tolist(), colors_bgr.tolist(), strict=True):
+            fh.write(f"{x:.4f} {y:.4f} {z:.4f} {r} {g} {b}\n")
+
+
+# ============================================================== drawing utils
 def fit_into(img: np.ndarray, w: int, h: int, interp=cv2.INTER_LINEAR) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
     """Letterboxes `img` into a w x h black panel; returns the panel and the image rect (x, y, w, h)."""
     ih, iw = img.shape[:2]
@@ -166,8 +251,9 @@ def _conf_color(conf: float) -> Tuple[int, int, int]:
     return (60, 60, 230)
 
 
+# ============================================================== app
 class StudioApp:
-    """Owns the camera and tracker; `step()` returns the 1280x800 canvas for the current frame."""
+    """Owns the camera and tracker; `step()` returns the window image (tab bar + current view)."""
 
     def __init__(self, mode: str, camera_index: int, eye: str = "right", width: int = 0, height: int = 0,
                  fps: int = 0, camera=None, tracker=None, orientation: int = 0):
@@ -178,16 +264,26 @@ class StudioApp:
         self.frozen = False
         self.hq = False
         self.show_mask = False
+        self.tab = "overview"
         self.probe: Optional[Tuple[float, float]] = None   # normalized point in the RAW primary frame
-        self.panel_rects: Dict[int, Tuple[int, int, int, int]] = {}
+        self.panel_rects: Dict[str, Tuple[int, int, int, int]] = {}   # image rect inside each panel
+        self.layout: List[Tuple[str, int, int, int, int]] = []         # (panel, x, y, w, h) in the window
+        self.view3d = OrbitView()
+        self.cloud_rgb = True        # 3D point colors: camera image or depth
+        self.cloud_memory = True     # keep what was seen before where the current frame has no depth
+        self._drag: Optional[Tuple[str, int, int]] = None
+        self._mem_z: Optional[np.ndarray] = None
+        self._mem_col: Optional[np.ndarray] = None
+        self._floor_y: Optional[float] = None
         self.cfg = self._load_cfg()
         self.cfg["camera_orientation"] = self.orientation
         self.depth_engine = StereoDepthEngine()
+        self.f1280 = focal_at_1280(self.is_pscam)
 
         if camera is None:
             from sensor.camera_capture import LatestFrameCamera
 
-            w = width or (640 if self.is_pscam else 640)
+            w = width or 640
             h = height or (400 if self.is_pscam else 480)
             f = fps or (60 if self.is_pscam else 30)
             camera = LatestFrameCamera(
@@ -253,12 +349,30 @@ class StudioApp:
             inst = 1.0 / max(1e-4, now - self._last_track_ts)
             self.track_fps = inst if self.track_fps <= 0 else 0.9 * self.track_fps + 0.1 * inst
         self._last_track_ts = now
+        self._recompute_depth()
 
+    def _recompute_depth(self) -> None:
         st_eye = self.stereo_eye()
         if self.is_pscam and self.secondary is not None and st_eye is not None:
             self.disp, self.sgbm_ms = compute_disparity(self.frame, self.secondary, st_eye, self.hq, self.depth_engine)
+            self._update_memory()
         else:
             self.disp = None
+
+    def _update_memory(self) -> None:
+        z = disparity_to_z(self.disp)
+        valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
+        col = cv2.resize(self.frame, (z.shape[1], z.shape[0]), interpolation=cv2.INTER_AREA)
+        if self._mem_z is None or self._mem_z.shape != z.shape:
+            self._mem_z = np.zeros_like(z)
+            self._mem_col = np.zeros_like(col)
+        self._mem_z[valid] = z[valid]
+        self._mem_col[valid] = col[valid]
+
+    def reset_memory(self) -> None:
+        self._mem_z = None
+        self._mem_col = None
+        self._floor_y = None
 
     # --------------------------------------------------------------- helpers
     def slot(self):
@@ -272,6 +386,12 @@ class StudioApp:
         z = float(p.kinect_joints[j][2])
         return z if math.isfinite(z) and z > 0 else None
 
+    def aspect_hw(self) -> float:
+        if self.frame is None:
+            return 0.625
+        h, w = self.frame.shape[:2]
+        return h / float(w)
+
     def probe_reading(self) -> Dict[str, Any]:
         if self.probe is None or self.frame is None:
             return {}
@@ -283,8 +403,8 @@ class StudioApp:
             out["disp_1280"] = d
             out["z_m"] = z
             if z is not None:
-                f_px = NOMINAL_FOCAL_AT_1280 * w / float(NOMINAL_REF_W)
-                out["x_m"] = (w * 0.5 - nx * w) * z / f_px   # Kinect convention: +X = left of the raw image
+                x, y, _ = unproject(nx, ny, z, self.aspect_hw(), self.f1280)
+                out["x_m"], out["y_m"] = float(x), float(y)
         return out
 
     def stereo_coverage(self) -> Optional[float]:
@@ -292,8 +412,55 @@ class StudioApp:
             return None
         return float(np.count_nonzero(self.disp > 0.0)) / float(self.disp.size)
 
+    def skeleton_3d(self) -> Optional[List[Optional[np.ndarray]]]:
+        """Joints in camera space from their image position and tracked Z (lines up with the point cloud)."""
+        p = self.player
+        if p is None or not p.pixel_joints or not p.kinect_joints or self.frame is None:
+            return None
+        h, w = self.frame.shape[:2]
+        out: List[Optional[np.ndarray]] = []
+        for j, (px, py, conf) in enumerate(p.pixel_joints):
+            z = self.joint_z(j)
+            if z is None or conf <= 0.05:
+                out.append(None)
+                continue
+            x, y, z = unproject(px / max(1.0, w - 1.0), py / max(1.0, h - 1.0), z, self.aspect_hw(), self.f1280)
+            out.append(np.array([x, y, z], np.float64))
+        return out
+
+    def point_cloud(self) -> Tuple[np.ndarray, np.ndarray]:
+        """N x 3 points and N x 3 BGR colors: the current depth plus, if on, remembered depth (dimmed)."""
+        if self.disp is None:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
+        z = disparity_to_z(self.disp)
+        hh, ww = z.shape
+        valid = (z >= CLOUD_MIN_Z) & (z <= CLOUD_MAX_Z)
+        col = cv2.resize(self.frame, (ww, hh), interpolation=cv2.INTER_AREA)
+        zz, cc = z.copy(), col.copy()
+        if not self.cloud_rgb:
+            cc = colorize_depth(z)
+        use = valid.copy()
+        if self.cloud_memory and self._mem_z is not None and self._mem_z.shape == z.shape:
+            mem = (~valid) & (self._mem_z > 0.0)
+            zz[mem] = self._mem_z[mem]
+            mem_col = self._mem_col if self.cloud_rgb else colorize_depth(self._mem_z)
+            cc[mem] = (mem_col[mem] * 0.45).astype(np.uint8)
+            use |= mem
+        gy, gx = np.nonzero(use)
+        nx = (gx + 0.5) / float(ww)
+        ny = (gy + 0.5) / float(hh)
+        x, y, zv = unproject(nx, ny, zz[gy, gx], self.aspect_hw(), self.f1280)
+        return np.stack([x, y, zv], axis=1), cc[gy, gx]
+
+    def floor_y(self, skel: Optional[List[Optional[np.ndarray]]]) -> float:
+        feet = [skel[j][1] for j in (J_FOOT_L, J_FOOT_R) if skel and j < len(skel) and skel[j] is not None]
+        if feet:
+            y = float(min(feet))
+            self._floor_y = y if self._floor_y is None else 0.9 * self._floor_y + 0.1 * y
+        return self._floor_y if self._floor_y is not None else -1.0
+
     # ---------------------------------------------------------------- panels
-    def panel_rgb(self) -> np.ndarray:
+    def panel_rgb(self, pw: int, ph: int) -> np.ndarray:
         frame = self.frame
         h, w = frame.shape[:2]
         view = cv2.flip(frame, 1)   # display only: the tracker always gets the raw, unmirrored frame
@@ -304,8 +471,8 @@ class StudioApp:
             tint = view.copy()
             tint[m] = (0.45 * tint[m] + 0.55 * np.array([230, 200, 40])).astype(np.uint8)
             view = tint
-        panel, rect = fit_into(view, PANEL_W, PANEL_H)
-        self.panel_rects[1] = rect
+        panel, rect = fit_into(view, pw, ph)
+        self.panel_rects["rgb"] = rect
         x0, y0, rw, rh = rect
         sx, sy = rw / float(w), rh / float(h)
 
@@ -339,44 +506,47 @@ class StudioApp:
                             color = (80, 255, 80)   # hand clearly in front of the shoulder (punch)
                     _text(panel, s, (px + 6, py + 14), color=color, scale=0.4)
         else:
-            _text(panel, "no dancer tracked", (12, PANEL_H - 14), color=(60, 180, 255))
-        self._draw_probe_mark(panel, 1, w, h)
+            _text(panel, "no dancer tracked", (12, ph - 14), color=(60, 180, 255))
+        self._draw_probe_mark(panel, "rgb")
         _text(panel, "RGB + skeleton (mirrored view)" + ("  [mask]" if self.show_mask else ""), (10, 20))
         return panel
 
-    def panel_depth(self) -> np.ndarray:
+    def panel_depth(self, pw: int, ph: int) -> np.ndarray:
         if self.disp is None:
             p = self.player
             mask = None
             if p is not None and p.body_mask is not None:
                 mask = cv2.applyColorMap(p.body_mask, cv2.COLORMAP_BONE)
             src = cv2.flip(mask, 1) if mask is not None else np.zeros((240, 320, 3), np.uint8)
-            panel, rect = fit_into(src, PANEL_W, PANEL_H, interp=cv2.INTER_NEAREST)
-            self.panel_rects[2] = rect
-            if not self.is_pscam:
-                msg = "Monocular (no stereo depth) - player mask"
-            elif self.stereo_eye() is None:
-                msg = "No stereo pair at 90/270 degrees (lenses stacked)"
-            else:
-                msg = "Waiting for the stereo pair..."
-            _text(panel, msg, (10, 20), color=(60, 200, 255))
+            panel, rect = fit_into(src, pw, ph, interp=cv2.INTER_NEAREST)
+            self.panel_rects["depth"] = rect
+            _text(panel, self._no_depth_reason() + (" - player mask" if not self.is_pscam else ""), (10, 20),
+                  color=(60, 200, 255))
             return panel
         z = disparity_to_z(self.disp)
         heat = cv2.flip(colorize_depth(z), 1)
-        panel, rect = fit_into(heat, PANEL_W - 60, PANEL_H, interp=cv2.INTER_NEAREST)
-        full = np.zeros((PANEL_H, PANEL_W, 3), np.uint8)
-        full[:, :PANEL_W - 60] = panel
-        self.panel_rects[2] = rect
+        legend_w = 60
+        panel, rect = fit_into(heat, pw - legend_w, ph, interp=cv2.INTER_NEAREST)
+        full = np.zeros((ph, pw, 3), np.uint8)
+        full[:, :pw - legend_w] = panel
+        self.panel_rects["depth"] = rect
         self._draw_legend(full)
-        h, w = self.frame.shape[:2]
-        self._draw_probe_mark(full, 2, w, h)
+        self._draw_probe_mark(full, "depth")
         cov = self.stereo_coverage() or 0.0
         _text(full, f"Stereo depth SGBM {'hq 320x200' if self.hq else 'fast 160x100'} | valid {cov * 100:.0f}%",
               (10, 20))
         return full
 
+    def _no_depth_reason(self) -> str:
+        if not self.is_pscam:
+            return "Monocular (no stereo depth)"
+        if self.stereo_eye() is None:
+            return "No stereo pair at 90/270 degrees (lenses stacked)"
+        return "Waiting for the stereo pair..."
+
     def _draw_legend(self, panel: np.ndarray) -> None:
-        x0, x1, top, bot = PANEL_W - 46, PANEL_W - 30, 40, PANEL_H - 30
+        ph, pw = panel.shape[:2]
+        x0, x1, top, bot = pw - 46, pw - 30, 40, ph - 30
         for y in range(top, bot):
             zz = 0.8 + (3.5 - 0.8) * (y - top) / float(bot - top)
             norm = (zz - Z_NEAR_M) / (Z_FAR_M - Z_NEAR_M)
@@ -386,7 +556,7 @@ class StudioApp:
             y = int(top + (zz - 0.8) / (3.5 - 0.8) * (bot - top))
             _text(panel, f"{zz:.1f}", (x1 + 2, y + 4), scale=0.35)
 
-    def _draw_probe_mark(self, panel: np.ndarray, which: int, w: int, h: int) -> None:
+    def _draw_probe_mark(self, panel: np.ndarray, which: str) -> None:
         if self.probe is None or which not in self.panel_rects:
             return
         x0, y0, rw, rh = self.panel_rects[which]
@@ -397,21 +567,65 @@ class StudioApp:
         if r.get("z_m") is not None:
             _text(panel, f"{r['z_m']:.2f}m", (px + 8, py - 8), color=(255, 120, 255))
 
-    def panel_radar(self) -> np.ndarray:
-        panel = np.full((PANEL_H, PANEL_W, 3), 18, np.uint8)
-        scale = (PANEL_H - 30) / 4.0              # px per metre (Z 0..4 m)
-        cx, cy = PANEL_W // 2, PANEL_H - 12
+    def panel_3d(self, pw: int, ph: int) -> np.ndarray:
+        img = np.full((ph, pw, 3), 22, np.uint8)
+        view = self.view3d
+        skel = self.skeleton_3d()
+        floor = self.floor_y(skel)
+        # Floor grid (0.5 m) and the camera at the origin with its field of view
+        grid = []
+        for x in np.arange(-2.0, 2.01, 0.5):
+            grid.append((np.array([x, floor, 0.5]), np.array([x, floor, 4.5])))
+        for z in np.arange(0.5, 4.51, 0.5):
+            grid.append((np.array([-2.0, floor, z]), np.array([2.0, floor, z])))
+        _draw_segments(img, view, grid, (60, 60, 60))
+        hx = math.tan(math.radians((PS4_HFOV_DEG if self.is_pscam else WEBCAM_HFOV_DEG) * 0.5)) * 0.4
+        hy = hx * self.aspect_hw()
+        o = np.zeros(3)
+        corners = [np.array([sx * hx, sy * hy, 0.4]) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        frustum = [(o, c) for c in corners] + [(corners[i], corners[(i + 1) % 4]) for i in range(4)]
+        _draw_segments(img, view, frustum, (200, 200, 200))
+        pts, cols = self.point_cloud()
+        render_cloud(img, view, pts, cols, size=2 if self.hq else 3)
+        # Skeleton on top
+        if skel:
+            bones = [(skel[a], skel[b]) for a, b in KINECT_CONNECTIONS
+                     if a < len(skel) and b < len(skel) and skel[a] is not None and skel[b] is not None]
+            _draw_segments(img, view, bones, (80, 255, 80), 2)
+            joints = np.array([j for j in skel if j is not None])
+            if joints.size:
+                jx, jy, jz = view.project(joints, pw, ph)
+                for i in range(len(joints)):
+                    if jz[i] > 0.05:
+                        cv2.circle(img, (int(jx[i]), int(jy[i])), 4, (255, 255, 255), -1, cv2.LINE_AA)
+        r = self.probe_reading()
+        if r.get("z_m") is not None:
+            px, py, pz = view.project(np.array([[r["x_m"], r["y_m"], r["z_m"]]]), pw, ph)
+            if pz[0] > 0.05:
+                cv2.drawMarker(img, (int(px[0]), int(py[0])), (255, 0, 255), cv2.MARKER_CROSS, 18, 2)
+        title = f"3D scene | {pts.shape[0]} points" if self.disp is not None else f"3D scene | {self._no_depth_reason()}"
+        _text(img, title + (" | memory on" if self.cloud_memory else "") + (" | depth colors" if not self.cloud_rgb
+                                                                               else ""), (10, 20))
+        _text(img, "drag rotate | right-drag pan | wheel zoom | double-click reset | T colors | A memory",
+              (10, ph - 12), color=(170, 170, 170), scale=0.4)
+        return img
+
+    def panel_radar(self, pw: int, ph: int) -> np.ndarray:
+        panel = np.full((ph, pw, 3), 18, np.uint8)
+        scale = (ph - 30) / 4.0              # px per metre (Z 0..4 m)
+        cx, cy = pw // 2, ph - 12
 
         def to_px(x_m: float, z_m: float) -> Tuple[int, int]:
             return int(cx + x_m * scale), int(cy - z_m * scale)
 
         for v in np.arange(0.5, 4.01, 0.5):
             y = to_px(0, v)[1]
-            cv2.line(panel, (0, y), (PANEL_W, y), (45, 45, 45), 1)
+            cv2.line(panel, (0, y), (pw, y), (45, 45, 45), 1)
             _text(panel, f"{v:.1f}", (4, y - 2), color=(130, 130, 130), scale=0.35)
-        for v in np.arange(-2.0, 2.01, 0.5):
+        for v in np.arange(-4.0, 4.01, 0.5):
             x = to_px(v, 0)[0]
-            cv2.line(panel, (x, 0), (x, cy), (45, 45, 45), 1)
+            if 0 <= x < pw:
+                cv2.line(panel, (x, 0), (x, cy), (45, 45, 45), 1)
         half = math.radians((PS4_HFOV_DEG if self.is_pscam else WEBCAM_HFOV_DEG) * 0.5)
         for sgn in (-1, 1):
             cv2.line(panel, (cx, cy), to_px(sgn * 4.0 * math.tan(half), 4.0), (90, 90, 90), 1, cv2.LINE_AA)
@@ -420,9 +634,9 @@ class StudioApp:
         base_z = getattr(self.slot().calibrator, "stereo_baseline_z", None)
         if base_z:
             y = to_px(0, float(base_z))[1]
-            for x in range(0, PANEL_W, 14):
+            for x in range(0, pw, 14):
                 cv2.line(panel, (x, y), (x + 7, y), (200, 200, 60), 1)
-            _text(panel, f"baseline Z {float(base_z):.2f}m", (PANEL_W - 170, y - 4), color=(200, 200, 60), scale=0.4)
+            _text(panel, f"baseline Z {float(base_z):.2f}m", (pw - 170, y - 4), color=(200, 200, 60), scale=0.4)
 
         p = self.player
         if p is not None and p.kinect_joints:
@@ -451,12 +665,13 @@ class StudioApp:
         _text(panel, "Top-down radar X x Z (camera at bottom, +X = viewer's right)", (10, 20))
         return panel
 
-    def panel_telemetry(self) -> np.ndarray:
-        panel = np.full((PANEL_H, PANEL_W, 3), 12, np.uint8)
+    def panel_telemetry(self, pw: int, ph: int) -> np.ndarray:
+        panel = np.full((ph, pw, 3), 12, np.uint8)
         if self.secondary is not None:
-            mini, _ = fit_into(cv2.flip(self.secondary, 1), 200, 125)
-            panel[8:133, PANEL_W - 208:PANEL_W - 8] = mini
-            _text(panel, "secondary eye", (PANEL_W - 204, 146), scale=0.35)
+            mw, mh = (200, 125) if pw <= PANEL_W else (400, 250)
+            mini, _ = fit_into(cv2.flip(self.secondary, 1), mw, mh)
+            panel[8:8 + mh, pw - mw - 8:pw - 8] = mini
+            _text(panel, "secondary eye", (pw - mw - 4, mh + 21), scale=0.35)
         slot = self.slot()
         cal = slot.calibrator
         eng = self.tracker.stereo_engine
@@ -464,9 +679,9 @@ class StudioApp:
         stereo_joints = None
         if self.player is not None and self.player.kinect_joints and self.disp is not None:
             stereo_joints = 0
+            h, w = self.frame.shape[:2]
             for (px, py, conf) in (self.player.pixel_joints or []):
                 if conf > 0.05:
-                    h, w = self.frame.shape[:2]
                     d, _z = probe_patch(self.disp, px / max(1, w - 1), py / max(1, h - 1), half=1)
                     stereo_joints += int(d is not None)
         bones = getattr(slot.body_cache, "_bones", {})
@@ -475,7 +690,9 @@ class StudioApp:
             v = getattr(bones.get(n), "value", None)
             return f"{v:.2f}" if v else "--"
 
-        fmt = (lambda v, u="m": f"{v:.2f}{u}" if isinstance(v, (int, float)) and v else "--")
+        def fmt(v, u="m") -> str:
+            return f"{v:.2f}{u}" if isinstance(v, (int, float)) and v else "--"
+
         r = self.probe_reading()
         lines = [
             f"Capture FPS {getattr(self.camera, 'measured_fps', 0.0):5.1f} | Track FPS {self.track_fps:5.1f} "
@@ -488,31 +705,57 @@ class StudioApp:
             f"d0 {STEREO_D0_PX:+.1f} px",
             f"  vertical_offset {getattr(eng, 'vertical_offset_px', 0.0):+.2f} px | eye {self.eye} -> stereo "
             f"{self.stereo_eye() or 'none'} | rot {self.orientation}",
-            "  engine eye-order fix: " + ("yes" if ENGINE_HAS_EYE_FIX else "NOT merged (tracker joint Z unreliable)"),
             f"Room pitch {cal.camera_pitch_deg:+.1f} deg | floor_y {fmt(slot.body_cache.floor_y_norm, '')} | "
             f"tier {getattr(self.player, 'calibration_tier', 'none')}",
             f"Body upper_arm {bone('upper_arm')} | forearm {bone('forearm')} | shoulders {bone('shoulder_width')}",
             "Probe " + (f"px {r['pixel']} | disp {r['disp_1280']:.1f} px | Z {r['z_m']:.2f} m"
                         if r.get("disp_1280") is not None else (f"px {r['pixel']} | no stereo match" if r else "--")),
             "",
-            "Q quit  Space freeze  R sgbm  M mask  C recal  O rotate  S snapshot"
+            "1-6/Tab views  Q quit  Space freeze  R sgbm  M mask  C recal  O rotate  S snapshot"
             + ("   [FROZEN]" if self.frozen else ""),
         ]
-        y = 168
+        y = 168 if pw <= PANEL_W else 300
         for s in lines:
-            _text(panel, s, (10, y), scale=0.43)
-            y += 21
+            _text(panel, s, (10, y), scale=0.43 if pw <= PANEL_W else 0.6)
+            y += 21 if pw <= PANEL_W else 30
         return panel
 
+    # ---------------------------------------------------------------- layout
+    def _panel(self, name: str, pw: int, ph: int) -> np.ndarray:
+        return {
+            "rgb": self.panel_rgb, "depth": self.panel_depth, "3d": self.panel_3d,
+            "radar": self.panel_radar, "telemetry": self.panel_telemetry,
+        }[name](pw, ph)
+
     def render(self) -> np.ndarray:
-        canvas = np.zeros((PANEL_H * 2, PANEL_W * 2, 3), np.uint8)
-        canvas[:PANEL_H, :PANEL_W] = self.panel_rgb()
-        canvas[:PANEL_H, PANEL_W:] = self.panel_depth()
-        canvas[PANEL_H:, :PANEL_W] = self.panel_radar()
-        canvas[PANEL_H:, PANEL_W:] = self.panel_telemetry()
-        cv2.line(canvas, (PANEL_W, 0), (PANEL_W, PANEL_H * 2), (70, 70, 70), 1)
-        cv2.line(canvas, (0, PANEL_H), (PANEL_W * 2, PANEL_H), (70, 70, 70), 1)
+        canvas = np.zeros((TAB_H + CANVAS_H, CANVAS_W, 3), np.uint8)
+        self._draw_tabs(canvas)
+        if self.tab == "overview":
+            self.layout = [("rgb", 0, TAB_H, PANEL_W, PANEL_H), ("depth", PANEL_W, TAB_H, PANEL_W, PANEL_H),
+                           ("radar", 0, TAB_H + PANEL_H, PANEL_W, PANEL_H),
+                           ("telemetry", PANEL_W, TAB_H + PANEL_H, PANEL_W, PANEL_H)]
+        else:
+            self.layout = [(self.tab, 0, TAB_H, CANVAS_W, CANVAS_H)]
+        for name, x, y, w, h in self.layout:
+            canvas[y:y + h, x:x + w] = self._panel(name, w, h)
+        if self.tab == "overview":
+            cv2.line(canvas, (PANEL_W, TAB_H), (PANEL_W, TAB_H + CANVAS_H), (70, 70, 70), 1)
+            cv2.line(canvas, (0, TAB_H + PANEL_H), (CANVAS_W, TAB_H + PANEL_H), (70, 70, 70), 1)
         return canvas
+
+    def _draw_tabs(self, canvas: np.ndarray) -> None:
+        canvas[:TAB_H] = (28, 28, 28)
+        tw = CANVAS_W // len(TABS)
+        for i, (key, label) in enumerate(TABS):
+            x0 = i * tw
+            if key == self.tab:
+                canvas[:TAB_H, x0:x0 + tw] = (70, 52, 24)
+                cv2.line(canvas, (x0, TAB_H - 3), (x0 + tw, TAB_H - 3), (255, 170, 40), 3)
+            cv2.line(canvas, (x0, 6), (x0, TAB_H - 6), (60, 60, 60), 1)
+            _text(canvas, label, (x0 + 14, 23), color=(255, 255, 255) if key == self.tab else (170, 170, 170),
+                  scale=0.5)
+        if self.frozen:
+            _text(canvas, "FROZEN", (CANVAS_W - 80, 23), color=(60, 200, 255), scale=0.5)
 
     def step(self) -> Optional[np.ndarray]:
         if not self.grab():
@@ -521,38 +764,92 @@ class StudioApp:
         return self.render()
 
     # ---------------------------------------------------------------- events
+    def _hit(self, x: int, y: int) -> Optional[Tuple[str, int, int, int, int]]:
+        for name, px, py, w, h in self.layout:
+            if px <= x < px + w and py <= y < py + h:
+                return name, x - px, y - py, w, h
+        return None
+
+    def on_mouse(self, event: int, x: int, y: int, flags: int = 0) -> None:
+        if event == cv2.EVENT_LBUTTONDOWN and y < TAB_H:
+            self.set_tab(TABS[min(len(TABS) - 1, x // (CANVAS_W // len(TABS)))][0])
+            return
+        hit = self._hit(x, y)
+        if event == cv2.EVENT_MOUSEWHEEL:
+            if hit and hit[0] == "3d":
+                self.view3d.zoom(1.0 if cv2.getMouseWheelDelta(flags) > 0 else -1.0)
+            return
+        if event == cv2.EVENT_LBUTTONDBLCLK and hit and hit[0] == "3d":
+            self.view3d.reset()
+            return
+        if event in (cv2.EVENT_LBUTTONDOWN, cv2.EVENT_RBUTTONDOWN, cv2.EVENT_MBUTTONDOWN):
+            if hit and hit[0] == "3d":
+                kind = "orbit" if event == cv2.EVENT_LBUTTONDOWN else "pan"
+                self._drag = (kind, x, y)
+            elif hit and event == cv2.EVENT_LBUTTONDOWN:
+                self._probe_click(hit)
+            return
+        if event == cv2.EVENT_MOUSEMOVE and self._drag is not None:
+            kind, lx, ly = self._drag
+            if kind == "orbit":
+                self.view3d.orbit(x - lx, y - ly)
+            else:
+                self.view3d.pan(x - lx, y - ly)
+            self._drag = (kind, x, y)
+            return
+        if event in (cv2.EVENT_LBUTTONUP, cv2.EVENT_RBUTTONUP, cv2.EVENT_MBUTTONUP):
+            self._drag = None
+
     def on_click(self, x: int, y: int) -> None:
-        for which, ox, oy in ((1, 0, 0), (2, PANEL_W, 0)):
-            rect = self.panel_rects.get(which)
-            if rect is None:
-                continue
-            rx, ry, rw, rh = rect
-            lx, ly = x - ox - rx, y - oy - ry
-            if 0 <= lx < rw and 0 <= ly < rh:
-                self.probe = (1.0 - lx / float(rw), ly / float(rh))   # panels are mirrored: back to raw x
-                return
+        self.on_mouse(cv2.EVENT_LBUTTONDOWN, x, y)
+
+    def _probe_click(self, hit: Tuple[str, int, int, int, int]) -> None:
+        name, lx, ly, _w, _h = hit
+        rect = self.panel_rects.get(name)
+        if name not in ("rgb", "depth") or rect is None:
+            return
+        rx, ry, rw, rh = rect
+        ix, iy = lx - rx, ly - ry
+        if 0 <= ix < rw and 0 <= iy < rh:
+            self.probe = (1.0 - ix / float(rw), iy / float(rh))   # panels are mirrored: back to raw x
+
+    def set_tab(self, tab: str) -> None:
+        if tab in {k for k, _ in TABS}:
+            self.tab = tab
+            self._drag = None
 
     def on_key(self, key: int) -> bool:
         """Returns False to quit."""
         k = key & 0xFF
+        keys = [kk for kk, _ in TABS]
         if k in (ord("q"), ord("Q"), 27):
             return False
-        if k in (ord(" "), ord("p"), ord("P")):
+        if ord("1") <= k < ord("1") + len(TABS):
+            self.set_tab(keys[k - ord("1")])
+        elif k == 9:   # Tab
+            self.set_tab(keys[(keys.index(self.tab) + 1) % len(keys)])
+        elif k in (ord(" "), ord("p"), ord("P")):
             self.frozen = not self.frozen
         elif k in (ord("r"), ord("R")):
             self.hq = not self.hq
-            if self.frozen and self.frame is not None and self.secondary is not None and self.stereo_eye():
-                self.disp, self.sgbm_ms = compute_disparity(self.frame, self.secondary, self.stereo_eye(),
-                                                            self.hq, self.depth_engine)
+            self.reset_memory()
+            if self.frozen and self.frame is not None:
+                self._recompute_depth()
         elif k in (ord("m"), ord("M")):
             self.show_mask = not self.show_mask
+        elif k in (ord("t"), ord("T")):
+            self.cloud_rgb = not self.cloud_rgb
+        elif k in (ord("a"), ord("A")):
+            self.cloud_memory = not self.cloud_memory
         elif k in (ord("c"), ord("C")):
             self.tracker.recalibrate()
+            self.reset_memory()
         elif k in (ord("o"), ord("O")):
             self.orientation = (self.orientation + 90) % 360
             self.camera.set_orientation(self.orientation)
             self.tracker.cfg["camera_orientation"] = self.orientation
             self.probe = None
+            self.reset_memory()
         elif k in (ord("s"), ord("S")):
             print(f"[STUDIO] snapshot saved: {self.save_snapshot()}")
         return True
@@ -562,21 +859,26 @@ class StudioApp:
         stem = SNAPSHOT_DIR / time.strftime("studio_%Y%m%d_%H%M%S")
         if self.frame is not None:
             cv2.imwrite(str(stem) + "_rgb.png", self.frame)
+            cv2.imwrite(str(stem) + "_3d.png", self.panel_3d(CANVAS_W, CANVAS_H))
         if self.secondary is not None:
             cv2.imwrite(str(stem) + "_mono.png", self.secondary)
         if self.disp is not None:
             z = disparity_to_z(self.disp)
             cv2.imwrite(str(stem) + "_depth.png", colorize_depth(z))
             cv2.imwrite(str(stem) + "_depth_mm.png", np.clip(z * 1000.0, 0, 65535).astype(np.uint16))
+            pts, cols = self.point_cloud()
+            write_ply(Path(str(stem) + "_cloud.ply"), pts, cols)
         cal = self.slot().calibrator
         p = self.player
         meta = {
             "mode": self.mode, "eye": self.eye, "stereo_eye": self.stereo_eye(), "orientation": self.orientation,
             "sgbm": "hq" if self.hq else "fast", "stereo_fb": STEREO_FB, "stereo_d0_px": STEREO_D0_PX,
-            "engine_eye_fix": ENGINE_HAS_EYE_FIX, "stereo_coverage": self.stereo_coverage(),
+            "stereo_coverage": self.stereo_coverage(),
             "vertical_offset_px": float(getattr(self.tracker.stereo_engine, "vertical_offset_px", 0.0)),
             "stereo_baseline_z": cal.stereo_baseline_z, "camera_pitch_deg": cal.camera_pitch_deg,
             "probe": self.probe_reading(),
+            "view3d": {"yaw": self.view3d.yaw, "pitch": self.view3d.pitch, "dist": self.view3d.dist,
+                       "target": self.view3d.target.tolist()},
             "kinect_joints": [list(map(float, j)) for j in (p.kinect_joints or [])] if p is not None else None,
             "pixel_joints": [list(map(float, j)) for j in (p.pixel_joints or [])] if p is not None else None,
         }
@@ -609,6 +911,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--camera", type=int, default=None, help="camera index (default: the app's camera)")
     ap.add_argument("--eye", choices=("right", "left"), default=None, help="PS4 Camera primary eye")
     ap.add_argument("--orientation", type=int, choices=(0, 90, 180, 270), default=None)
+    ap.add_argument("--tab", choices=[k for k, _ in TABS], default="overview", help="view to open on")
     ap.add_argument("--width", type=int, default=0)
     ap.add_argument("--height", type=int, default=0)
     ap.add_argument("--fps", type=int, default=0)
@@ -636,17 +939,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"[STUDIO] Skalitz Studio: {mode} camera {index}, eye {eye}, rotation {orientation}")
     app = StudioApp(mode, index, eye=eye, width=args.width, height=args.height, fps=args.fps,
                     orientation=orientation)
-    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(WINDOW, PANEL_W * 2, PANEL_H * 2)
-    cv2.setMouseCallback(WINDOW, lambda ev, x, y, *_: app.on_click(x, y) if ev == cv2.EVENT_LBUTTONDOWN else None)
+    app.set_tab(args.tab)
+    cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(WINDOW, lambda ev, x, y, flags, *_: app.on_mouse(ev, x, y, flags))
     last = None
     try:
         while True:
             canvas = app.step()
             if canvas is not None:
                 last = canvas
-            elif app.frozen and app.frame is not None:
-                last = app.render()
             if last is not None:
                 cv2.imshow(WINDOW, last)
             key = cv2.waitKey(1 if canvas is not None else 5)

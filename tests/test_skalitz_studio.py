@@ -145,16 +145,114 @@ class TestSkalitzStudioSetup(unittest.TestCase):
 
         app = studio.StudioApp("pscam", 1, eye="right", camera=Camera(), tracker=Tracker())
         canvas = app.step()
-        self.assertEqual(canvas.shape, (800, 1280, 3))
-        app.on_click(studio.PANEL_W + 290, 200)              # probe in the depth panel
+        self.assertEqual(canvas.shape, (studio.TAB_H + 800, 1280, 3))
+        app.on_click(studio.PANEL_W + 290, studio.TAB_H + 200)   # probe in the depth panel of the overview
         reading = app.probe_reading()
         self.assertAlmostEqual(reading["disp_1280"], 32.0, delta=1.0)
         self.assertAlmostEqual(reading["z_m"], studio.STEREO_FB / 32.0, delta=0.1)
-        for key in "mrpo":
+        for tab_key in "123456":                               # every tab renders full size
+            app.on_key(ord(tab_key))
+            self.assertEqual(app.render().shape, (studio.TAB_H + 800, 1280, 3))
+        for key in "mrpotaT":
             self.assertTrue(app.on_key(ord(key)))
             app.render()
         self.assertFalse(app.on_key(ord("q")))
         app.close()
+
+    def _app_with_pair(self):
+        scene = _textured_scene()
+
+        class Camera:
+            measured_fps = 60.0
+
+            def read_synced(self, only_new=False):
+                return True, cv2.cvtColor(scene[:, 0:640].copy(), cv2.COLOR_GRAY2BGR), scene[:, 16:656].copy(), 60.0
+
+            def set_orientation(self, _o):
+                pass
+
+            def release(self):
+                pass
+
+        slot = types.SimpleNamespace(calibrator=types.SimpleNamespace(stereo_baseline_z=None, camera_pitch_deg=0.0),
+                                     body_cache=types.SimpleNamespace(floor_y_norm=None, _bones={}))
+        tracker = types.SimpleNamespace(
+            slots=[slot], stereo_engine=types.SimpleNamespace(vertical_offset_px=0.0), cfg={},
+            process_frame_multi=lambda frame, **_kw: types.SimpleNamespace(primary_player=None),
+            recalibrate=lambda: None, close=lambda: None,
+        )
+        return studio.StudioApp("pscam", 1, eye="right", camera=Camera(), tracker=tracker)
+
+    def test_tabs_switch_by_click_and_keys(self):
+        app = self._app_with_pair()
+        app.step()
+        tab_w = studio.CANVAS_W // len(studio.TABS)
+        app.on_mouse(cv2.EVENT_LBUTTONDOWN, 3 * tab_w + 10, 10)
+        self.assertEqual(app.tab, "3d")
+        app.on_key(9)                                          # Tab cycles
+        self.assertEqual(app.tab, "radar")
+        app.on_key(ord("1"))
+        self.assertEqual(app.tab, "overview")
+        app.close()
+
+    def test_3d_view_turns_and_zooms_with_the_mouse(self):
+        app = self._app_with_pair()
+        app.on_key(ord("4"))
+        app.step()
+        yaw0, pitch0, dist0 = app.view3d.yaw, app.view3d.pitch, app.view3d.dist
+        y = studio.TAB_H + 300
+        app.on_mouse(cv2.EVENT_LBUTTONDOWN, 600, y)
+        app.on_mouse(cv2.EVENT_MOUSEMOVE, 700, y + 40, cv2.EVENT_FLAG_LBUTTON)
+        app.on_mouse(cv2.EVENT_LBUTTONUP, 700, y + 40)
+        self.assertNotAlmostEqual(app.view3d.yaw, yaw0)
+        self.assertGreater(app.view3d.pitch, pitch0)
+        self.assertIsNone(app.probe)                          # dragging in 3D never places a probe
+        target0 = app.view3d.target.copy()
+        app.on_mouse(cv2.EVENT_RBUTTONDOWN, 600, y)
+        app.on_mouse(cv2.EVENT_MOUSEMOVE, 650, y, cv2.EVENT_FLAG_RBUTTON)
+        app.on_mouse(cv2.EVENT_RBUTTONUP, 650, y)
+        self.assertGreater(float(np.linalg.norm(app.view3d.target - target0)), 0.0)
+        app.view3d.zoom(2)
+        self.assertLess(app.view3d.dist, dist0)
+        app.on_mouse(cv2.EVENT_LBUTTONDBLCLK, 600, y)
+        self.assertEqual((app.view3d.yaw, app.view3d.pitch, app.view3d.dist), studio.OrbitView.HOME[:3])
+        app.close()
+
+    def test_point_cloud_sits_where_the_depth_says_and_memory_fills_holes(self):
+        app = self._app_with_pair()
+        app.step()
+        pts, cols = app.point_cloud()
+        self.assertGreater(pts.shape[0], 0.9 * app.disp.size)
+        self.assertEqual(cols.shape, (pts.shape[0], 3))
+        np.testing.assert_allclose(np.median(pts[:, 2]), studio.STEREO_FB / 32.0, rtol=0.03)
+        # Unprojection matches the probe: the frame centre is straight ahead
+        x, y, z = studio.unproject(0.5, 0.5, 2.0, 0.625, studio.NOMINAL_FOCAL_AT_1280)
+        self.assertEqual((x, y, z), (0.0, 0.0, 2.0))
+        x, _y, _z = studio.unproject(0.0, 0.5, 2.0, 0.625, studio.NOMINAL_FOCAL_AT_1280)
+        self.assertGreater(x, 0.0)                             # left of the raw image = +X (Kinect)
+        # A frame with no depth keeps showing what was seen before (memory), dimmed
+        app.disp[:] = 0.0
+        mem_pts, mem_cols = app.point_cloud()
+        self.assertEqual(mem_pts.shape[0], pts.shape[0])
+        self.assertLess(int(mem_cols.max()), int(cols.max()))
+        app.on_key(ord("a"))                                   # memory off -> nothing
+        self.assertEqual(app.point_cloud()[0].shape[0], 0)
+        app.close()
+
+    def test_view_from_above_shows_far_floor_higher_and_ply_export(self):
+        view = studio.OrbitView()
+        view.yaw, view.pitch = 0.0, 0.5
+        near_far = np.array([[0.0, -1.0, view.target[2] - 1.0], [0.0, -1.0, view.target[2] + 1.0]])
+        _sx, sy, zc = view.project(near_far, 1280, 800)
+        self.assertTrue(np.all(zc > 0))
+        self.assertLess(sy[1], sy[0])                          # looking down: the far floor is higher on screen
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cloud.ply"
+            studio.write_ply(path, np.array([[0.1, 0.2, 2.0]]), np.array([[10, 20, 30]], np.uint8))
+            text = path.read_text(encoding="ascii")
+        self.assertIn("element vertex 1", text)
+        self.assertTrue(text.strip().endswith("0.1000 0.2000 2.0000 30 20 10"))   # BGR stored as RGB
 
 
 if __name__ == "__main__":

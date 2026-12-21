@@ -9,6 +9,7 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ### Skalitz Studio (development tool)
 - **New local viewer `tools/skalitz_studio.py`**, opened by `Skalitz Studio.cmd` in the project root: RGB with the tracker skeleton and joint depth, the stereo depth heatmap with click-to-measure, a top-down room radar and stereo/kinematics telemetry. It uses the app's stereo calibration (f·B 65.53, d0 0), reads the app settings without saving them, never writes to the game's shared memory and is not part of the app build.
+- **Tabs and a 3D scene:** the views now sit in tabs (click or keys 1-6) next to the overview grid. The new 3D tab shows the stereo point cloud in the camera colours, the skeleton, the floor and the camera, and turns with the mouse (drag to rotate, right-drag to pan, wheel to zoom). It keeps what it has already seen of the room where the current frame has no depth. Snapshots also save the view and a `.ply` point cloud.
 
 ### Small Space Assist
 New optional mode (Tracking page, off by default) for dancing about 1.1-1.6 m from the camera. Figures below come from synthetic motion with a known true position, not from a real camera or game session.
