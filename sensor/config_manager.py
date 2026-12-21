@@ -275,6 +275,15 @@ class ConfigManager:
         if not isinstance(data, dict):
             return {}
         clean: Dict[str, Any] = dict(data)
+        # Strip obsolete removed Stage Focus / Face Follow keys from older config.json files
+        for obsolete_key in (
+            "stage_zone_roi_enabled",
+            "stage_focus_enabled",
+            "dynamic_body_roi_enabled",
+            "face_follow_zoom",
+            "face_follow_adaptive_zoom",
+        ):
+            clean.pop(obsolete_key, None)
 
         def _enum_str(key: str, allowed: frozenset) -> None:
             if key not in clean:

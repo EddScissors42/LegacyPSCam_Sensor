@@ -27,7 +27,7 @@ LegacyPSCam_Sensor/
 │   ├── logging_bridge.py       # Ponte de logs injetável (set_logger_sink, log_event, log_throttled)
 │   ├── overlay.py              # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
 │   ├── engine/                 # Orquestração interna do motor de rastreamento
-│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (StageZoneROI c/ histerese, Parallel 2P e orquestração 1P/2P)
+│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (full-frame 1P, Parallel 2P e orquestração 1P–4P)
 │   │   ├── player_slot.py      # Estado por jogador (PlayerSlotState), MaskBuildJob / compose_mask_jobs, 20/25 joints Durango e JMI2
 │   │   ├── async_pipeline.py   # Pipeline multi-core (FrameBufferPool Zero-Copy, AsyncPoseWorker c/ 1P 2-Worker Relay FIFO, AsyncBridgeImageWorker c/ Mask Offload & Ping-Pong, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)

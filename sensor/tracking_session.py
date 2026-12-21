@@ -1000,7 +1000,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),
                 "frame_pool_allocs": pool_allocs,
                 "frame_pool_reuses": pool_reuses,
-                "stage_roi_pct": turbo_stats.get("stage_roi_pct", 0.0),
                 "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
                 "relay_1p_pct": turbo_stats.get("relay_1p_pct", 0.0),
                 "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),

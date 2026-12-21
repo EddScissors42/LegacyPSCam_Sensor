@@ -201,7 +201,7 @@ class SkalitzTracker:
         self._low_light_lut: Optional[np.ndarray] = None
         self._low_light_gamma: float = 1.0
         self._luma_check_counter: int = 0
-        # Stabilized StageZoneROI (1P HD hysteresis crop) & Parallel 2P per-slot crop state
+        # Parallel 2P/4P per-slot crop state (1P Stage Focus crop was removed)
         self._roi_box: Optional[Tuple[float, float, float, float]] = None
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
@@ -211,7 +211,6 @@ class SkalitzTracker:
         self._parallel_2p_miss_cooldown: int = 0
         self._parallel_2p_partial_streak: int = 0
         # Turbo pipeline telemetry counters
-        self.frames_stage_roi: int = 0
         self.frames_parallel_2p: int = 0
         self.frames_checkerboard_4p: int = 0
         self.frames_fullframe: int = 0
@@ -425,14 +424,12 @@ class SkalitzTracker:
         self._parallel_2p_miss_cooldown = 0
 
     def get_turbo_stats(self) -> dict:
-        """Returns live StageZoneROI, 1P Relay & Parallel 2P usage ratios for session diagnostics."""
-        total = max(1, int(self.frames_stage_roi + self.frames_parallel_2p + self.frames_fullframe))
+        """Returns live 1P Relay & Parallel 2P usage ratios for session diagnostics."""
+        total = max(1, int(self.frames_parallel_2p + self.frames_fullframe))
         return {
-            "frames_stage_roi": int(self.frames_stage_roi),
             "frames_parallel_2p": int(self.frames_parallel_2p),
             "frames_fullframe": int(self.frames_fullframe),
             "frames_relay_1p": int(self.frames_relay_1p),
-            "stage_roi_pct": round((self.frames_stage_roi / float(total)) * 100.0, 1),
             "parallel_2p_pct": round((self.frames_parallel_2p / float(total)) * 100.0, 1),
             "relay_1p_pct": round((self.frames_relay_1p / float(total)) * 100.0, 1),
         }
@@ -1534,8 +1531,6 @@ class SkalitzTracker:
             self.frames_checkerboard_4p += 1
         elif used_parallel_2p:
             self.frames_parallel_2p += 1
-        elif self._active_roi_box is not None:
-            self.frames_stage_roi += 1
         else:
             self.frames_fullframe += 1
 
@@ -1634,10 +1629,7 @@ class SkalitzTracker:
         get_gpu_accelerator().record_inference_time(float(infer_ms))
 
         self.frames_relay_1p += 1
-        if job.roi_box is not None:
-            self.frames_stage_roi += 1
-        else:
-            self.frames_fullframe += 1
+        self.frames_fullframe += 1
 
         return self._finalize_detections(
             result=result,
