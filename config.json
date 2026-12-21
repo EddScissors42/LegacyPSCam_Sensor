@@ -70,5 +70,6 @@
     "static_ghost_filter_enabled": true,
     "exclusion_zones": [],
     "room_memory_enabled": true,
-    "room_calibration_cache": {}
+    "room_calibration_cache": {},
+    "ipc_bgra_fps_cap": 30.0
 }

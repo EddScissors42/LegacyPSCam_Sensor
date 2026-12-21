@@ -1506,6 +1506,7 @@ def compose_player_index_mask(
     players: List[Optional[PlayerFrame]],
     width: int = 320,
     height: int = 240,
+    out_buf: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """
     Composes a single 320x240 uint8 player index mask for Kinect JMI2 shared memory:
@@ -1513,12 +1514,21 @@ def compose_player_index_mask(
       - 1 = Player 1 (Slot 0)
       - 2 = Player 2 (Slot 1)
     When both players overlap, the player closer to the camera (smaller `center_z`) overwrites the farther one.
+    When `out_buf` is provided with shape `(height, width)` and dtype `uint8`, reuses it in-place.
     """
     active = [p for p in players if p is not None and p.tracked and p.body_mask is not None]
     if not active:
         return None
 
-    combined = np.zeros((height, width), dtype=np.uint8)
+    if (
+        out_buf is not None
+        and out_buf.shape == (height, width)
+        and out_buf.dtype == np.uint8
+    ):
+        out_buf.fill(0)
+        combined = out_buf
+    else:
+        combined = np.zeros((height, width), dtype=np.uint8)
     ordered = sorted(active, key=lambda p: float(p.center_z), reverse=True)
     for p in ordered:
         p_idx = int(p.slot_index) + 1  # 1 for Slot 0, 2 for Slot 1
@@ -1534,6 +1544,7 @@ def compose_mask_jobs(
     mask_jobs: Optional[List[tuple]],
     width: int = 320,
     height: int = 240,
+    out_buf: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """
     Executes deferred per-slot silhouette build jobs off the pose thread and composes
@@ -1548,7 +1559,7 @@ def compose_mask_jobs(
         except Exception:
             pass
         players.append(pf)
-    return compose_player_index_mask(players, width=width, height=height)
+    return compose_player_index_mask(players, width=width, height=height, out_buf=out_buf)
 
 
 __all__ = [

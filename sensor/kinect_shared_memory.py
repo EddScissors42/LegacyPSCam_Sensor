@@ -726,7 +726,8 @@ class KinectImageSharedMemory:
                 bgra_payload = None
                 if not do_skip_bgra:
                     if has_valid_precomp:
-                        bgra_payload = memoryview(np.ascontiguousarray(precomputed_bgra))
+                        bgra_src = precomputed_bgra if precomputed_bgra.flags["C_CONTIGUOUS"] else np.ascontiguousarray(precomputed_bgra)
+                        bgra_payload = memoryview(bgra_src)
                     elif frame_bgr is not None:
                         if frame_bgr.shape[0] != IMAGE_H or frame_bgr.shape[1] != IMAGE_W:
                             cv2.resize(frame_bgr, (IMAGE_W, IMAGE_H), dst=self._resized_bgr, interpolation=cv2.INTER_LINEAR)

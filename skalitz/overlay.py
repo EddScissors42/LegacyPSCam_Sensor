@@ -268,6 +268,8 @@ class TrackingOverlay:
         self._dbg_accel_g_ema = 0.0
         self._dbg_filtered_vr = None
         self._p_mask_buf: Optional[np.ndarray] = None
+        self._sil_tinted_buf: Optional[np.ndarray] = None
+        self._sil_blended_buf: Optional[np.ndarray] = None
 
     def toggle_debug(self) -> bool:
         """Toggles the spatial debug overlay ([D] key: floor grid, top-down X/Z radar, body cache)."""
@@ -867,11 +869,20 @@ class TrackingOverlay:
                 return frame
 
             # 1. Exact pixel-accurate translucent tint ("sombrinha") preserving interior gaps (arms/legs)
-            # Uses pure OpenCV C++ SIMD uint8 ops (addWeighted + masked copyTo) for <1 ms latency.
+            # Uses pre-allocated scratch buffers + OpenCV C++ SIMD uint8 ops (zero per-frame allocs).
             roi = frame[y0:y1, x0:x1]
-            tinted = np.empty_like(roi)
+            if (
+                self._sil_tinted_buf is None
+                or self._sil_tinted_buf.shape[0] < fh
+                or self._sil_tinted_buf.shape[1] < fw
+                or self._sil_tinted_buf.shape[2] != frame.shape[2]
+            ):
+                self._sil_tinted_buf = np.empty((fh, fw, frame.shape[2]), dtype=np.uint8)
+                self._sil_blended_buf = np.empty((fh, fw, frame.shape[2]), dtype=np.uint8)
+            tinted = self._sil_tinted_buf[:rh, :rw]
+            blended = self._sil_blended_buf[:rh, :rw]
             tinted[:, :] = color
-            blended = cv2.addWeighted(tinted, alpha, roi, 1.0 - alpha, 0)
+            cv2.addWeighted(tinted, alpha, roi, 1.0 - alpha, 0, dst=blended)
             cv2.copyTo(blended, bin_roi, roi)
 
             # 2. Smooth anti-aliased contour (CHAIN_APPROX_SIMPLE cuts contour vertex overhead by ~6x)

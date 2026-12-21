@@ -64,13 +64,18 @@ def depacketize_uvc_packet(packet_bytes: bytes) -> tuple[Optional[int], Optional
 
 
 def demux_stereo_frame_yuy2(
-    raw_frame_buffer: np.ndarray, geom: IspGeometry = DEFAULT_ISP_GEOMETRY
+    raw_frame_buffer: np.ndarray,
+    geom: IspGeometry = DEFAULT_ISP_GEOMETRY,
+    dst_left: Optional[np.ndarray] = None,
+    dst_right: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Demultiplexes a complete OV580 raw ISP frame into independent Left and Right YUY2 planes.
     Each row of `raw_frame_buffer` has shape:
         [32B header][64B audio][Left Eye (eye_w * 2B)][Right Eye (eye_w * 2B)][trailer]
     Returns (left_yuy2, right_yuy2), each of shape (eye_h, eye_w, 2) with dtype=uint8.
+    When `dst_left` and `dst_right` are supplied with shape `(eye_h, eye_w, 2)` and dtype `uint8`,
+    copies directly into them with zero heap allocation.
     """
     image_bytes = geom.eye_h * geom.row_bytes
     if raw_frame_buffer.size < image_bytes:
@@ -86,13 +91,42 @@ def demux_stereo_frame_yuy2(
     r_start = geom.right_offset
     r_end = r_start + geom.band_bytes
 
-    left_yuy2 = np.ascontiguousarray(rows_2d[:, l_start:l_end]).reshape((geom.eye_h, geom.eye_w, 2))
-    right_yuy2 = np.ascontiguousarray(rows_2d[:, r_start:r_end]).reshape((geom.eye_h, geom.eye_w, 2))
+    target_shape = (geom.eye_h, geom.eye_w, 2)
+    if (
+        dst_left is not None
+        and dst_left.shape == target_shape
+        and dst_left.dtype == np.uint8
+        and dst_left.flags["C_CONTIGUOUS"]
+    ):
+        np.copyto(dst_left.reshape((geom.eye_h, geom.band_bytes)), rows_2d[:, l_start:l_end])
+        left_yuy2 = dst_left
+    else:
+        left_yuy2 = np.ascontiguousarray(rows_2d[:, l_start:l_end]).reshape(target_shape)
+
+    if (
+        dst_right is not None
+        and dst_right.shape == target_shape
+        and dst_right.dtype == np.uint8
+        and dst_right.flags["C_CONTIGUOUS"]
+    ):
+        np.copyto(dst_right.reshape((geom.eye_h, geom.band_bytes)), rows_2d[:, r_start:r_end])
+        right_yuy2 = dst_right
+    else:
+        right_yuy2 = np.ascontiguousarray(rows_2d[:, r_start:r_end]).reshape(target_shape)
+
     return left_yuy2, right_yuy2
 
 
-def yuy2_to_bgr(yuy2_plane: np.ndarray) -> np.ndarray:
+def yuy2_to_bgr(yuy2_plane: np.ndarray, dst: Optional[np.ndarray] = None) -> np.ndarray:
     """Converts a (H, W, 2) YUY2 array into a (H, W, 3) BGR image for OpenCV / MediaPipe."""
+    h, w = yuy2_plane.shape[:2]
+    if (
+        dst is not None
+        and dst.shape == (h, w, 3)
+        and dst.dtype == np.uint8
+        and dst.flags["C_CONTIGUOUS"]
+    ):
+        return cv2.cvtColor(yuy2_plane, cv2.COLOR_YUV2BGR_YUY2, dst=dst)
     return cv2.cvtColor(yuy2_plane, cv2.COLOR_YUV2BGR_YUY2)
 
 
@@ -136,6 +170,13 @@ class PS4CameraBackend:
         self._left_yuy2: Optional[np.ndarray] = None
         self._right_yuy2: Optional[np.ndarray] = None
         self._selected_bgr: Optional[np.ndarray] = None
+        # Pre-allocated zero-copy buffers (eliminates ~491 MB/s of NumPy churn at 60 FPS)
+        self._left_yuy2_buf: Optional[np.ndarray] = None
+        self._right_yuy2_buf: Optional[np.ndarray] = None
+        self._bgr_ring: list[Optional[np.ndarray]] = [None, None]
+        self._bgr_ring_idx: int = 0
+        self._secondary_mono_ring: list[Optional[np.ndarray]] = [None, None]
+        self._secondary_mono_ring_idx: int = 0
         self._demuxed_seq: int = 0
         self._demuxed_pts: int = 0
         self._demuxed_ts_ms: int = 0
@@ -175,16 +216,26 @@ class PS4CameraBackend:
             self._bgr_seq = 0
             self._bgr_eye = norm
 
-    @staticmethod
     def _compose_selected_bgr_unlocked(
-        left_yuy2: np.ndarray, right_yuy2: np.ndarray, eye: str
+        self, left_yuy2: np.ndarray, right_yuy2: np.ndarray, eye: str
     ) -> np.ndarray:
-        if eye == EYE_LEFT:
-            return yuy2_to_bgr(left_yuy2)
         if eye == EYE_BOTH_SBS:
             sbs_yuy2 = np.hstack((left_yuy2, right_yuy2))
             return yuy2_to_bgr(sbs_yuy2)
-        return yuy2_to_bgr(right_yuy2)
+        src = left_yuy2 if eye == EYE_LEFT else right_yuy2
+        h, w = src.shape[:2]
+        ring = getattr(self, "_bgr_ring", None)
+        if ring is None:
+            ring = [None, None]
+            self._bgr_ring = ring
+            self._bgr_ring_idx = 0
+        slot = int(getattr(self, "_bgr_ring_idx", 0))
+        self._bgr_ring_idx = 1 - slot
+        dst = ring[slot]
+        if dst is None or dst.shape != (h, w, 3) or dst.dtype != np.uint8:
+            dst = np.empty((h, w, 3), dtype=np.uint8)
+            ring[slot] = dst
+        return yuy2_to_bgr(src, dst=dst)
 
     @property
     def is_connected(self) -> bool:
@@ -270,7 +321,18 @@ class PS4CameraBackend:
             frame_perf = self._last_frame_perf
 
         try:
-            left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(raw_buf, geom)
+            target_shape = (geom.eye_h, geom.eye_w, 2)
+            l_buf = getattr(self, "_left_yuy2_buf", None)
+            if l_buf is None or l_buf.shape != target_shape:
+                l_buf = np.empty(target_shape, dtype=np.uint8)
+                self._left_yuy2_buf = l_buf
+            r_buf = getattr(self, "_right_yuy2_buf", None)
+            if r_buf is None or r_buf.shape != target_shape:
+                r_buf = np.empty(target_shape, dtype=np.uint8)
+                self._right_yuy2_buf = r_buf
+            left_yuy2, right_yuy2 = demux_stereo_frame_yuy2(
+                raw_buf, geom, dst_left=l_buf, dst_right=r_buf
+            )
         finally:
             with self.lock:
                 self._slot_readers[slot_idx] = max(0, self._slot_readers[slot_idx] - 1)
@@ -364,10 +426,21 @@ class PS4CameraBackend:
                 return None
             pts = self._demuxed_pts
             cap_perf = self._demuxed_perf
-            if active_eye == EYE_LEFT:
-                secondary_mono = np.ascontiguousarray(right_yuy2[:, :, 0])
-            elif active_eye == EYE_RIGHT:
-                secondary_mono = np.ascontiguousarray(left_yuy2[:, :, 0])
+            if active_eye in (EYE_LEFT, EYE_RIGHT):
+                sec_plane = right_yuy2[:, :, 0] if active_eye == EYE_LEFT else left_yuy2[:, :, 0]
+                m_ring = getattr(self, "_secondary_mono_ring", None)
+                if m_ring is None:
+                    m_ring = [None, None]
+                    self._secondary_mono_ring = m_ring
+                    self._secondary_mono_ring_idx = 0
+                m_slot = int(getattr(self, "_secondary_mono_ring_idx", 0))
+                self._secondary_mono_ring_idx = 1 - m_slot
+                dst_mono = m_ring[m_slot]
+                if dst_mono is None or dst_mono.shape != sec_plane.shape or dst_mono.dtype != np.uint8:
+                    dst_mono = np.empty(sec_plane.shape, dtype=np.uint8)
+                    m_ring[m_slot] = dst_mono
+                np.copyto(dst_mono, sec_plane)
+                secondary_mono = dst_mono
             else:
                 secondary_mono = None
             cached_bgr = (

@@ -646,11 +646,13 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
 
+    raw_bgra_cap = float(config.get("ipc_bgra_fps_cap", 30.0))
+    bgra_fps_cap = 12.0 if low_end_mode else max(0.0, raw_bgra_cap)
     image_worker = AsyncBridgeImageWorker(
         bridge,
         gpu_aux_worker=gpu_aux_worker,
         thread_init_cb=cpu_scheduler.configure_current_thread,
-        bgra_fps_cap=12.0 if low_end_mode else 0.0,
+        bgra_fps_cap=bgra_fps_cap,
     )
     image_worker.start()
     pose_worker = AsyncPoseWorker(
@@ -995,6 +997,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 "avg_fps": round(total_frames / max(1.0, dur), 1),
                 "cv2_threads": _active_cv2_threads,
                 "ipc_img_writes": image_worker.writes_completed,
+                "ipc_bgra_writes": int(getattr(image_worker, "bgra_writes", 0)),
+                "ipc_mask_only_writes": int(getattr(image_worker, "mask_only_writes", 0)),
                 "ipc_img_dropped": image_worker.dropped_stale,
                 "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
                 "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),

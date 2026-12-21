@@ -392,10 +392,13 @@ class AsyncBridgeImageWorker:
         # and ref-counted pool for mirrored 320x240 masks (zero per-frame allocs & race-free preview)
         self._ext_frame_pool = FrameBufferPool(max_slots=3)
         self._mask_pool = FrameBufferPool(max_slots=4)
+        self._raw_idx_mask_buf: Optional[np.ndarray] = None
         self._ipc_mask_aspect_buf: Optional[np.ndarray] = None
 
         # Telemetry metrics
         self.writes_completed: int = 0
+        self.bgra_writes: int = 0
+        self.mask_only_writes: int = 0
         self.dropped_stale: int = 0
         self.last_write_ms: float = 0.0
         self.write_ms_ema: float = 0.0
@@ -520,7 +523,9 @@ class AsyncBridgeImageWorker:
             try:
                 if mask is None and mask_jobs is not None:
                     t_m0 = time.perf_counter()
-                    raw_idx_mask = compose_mask_jobs(mask_jobs)
+                    if self._raw_idx_mask_buf is None or self._raw_idx_mask_buf.shape != (240, 320):
+                        self._raw_idx_mask_buf = np.empty((240, 320), dtype=np.uint8)
+                    raw_idx_mask = compose_mask_jobs(mask_jobs, out_buf=self._raw_idx_mask_buf)
                     if raw_idx_mask is not None:
                         local_mask_buf = self._mask_pool.acquire(raw_idx_mask.shape, raw_idx_mask.dtype)
                         cv2.flip(raw_idx_mask, 1, dst=local_mask_buf.array)
@@ -597,6 +602,10 @@ class AsyncBridgeImageWorker:
                 self.last_write_ms = elapsed_ms
                 self.write_ms_ema = elapsed_ms if self.write_ms_ema <= 0.0 else (0.9 * self.write_ms_ema + 0.1 * elapsed_ms)
                 self.writes_completed += 1
+                if skip_bgra:
+                    self.mask_only_writes += 1
+                else:
+                    self.bgra_writes += 1
             except Exception as exc:
                 try:
                     from skalitz.logging_bridge import log_throttled

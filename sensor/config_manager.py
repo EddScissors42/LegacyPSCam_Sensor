@@ -85,6 +85,7 @@ DEFAULT_CONFIG = {
     "small_space_assist_enabled": False,
     "small_space_lateral_boost": 1.40,
     "webapp_controller_enabled": True,
+    "ipc_bgra_fps_cap": 30.0,
 }
 
 PRESETS_PSCAM = [
@@ -352,6 +353,7 @@ class ConfigManager:
         _float_range("phone_ctrl_sensitivity", 0.25, 3.0)
         _float_range("depth_gain", 0.10, 2.50)
         _float_range("arm_raise_hold_seconds", 0.5, 10.0)
+        _float_range("ipc_bgra_fps_cap", 0.0, 60.0)
 
         for key, default_val in DEFAULT_CONFIG.items():
             if isinstance(default_val, bool) and key in clean and not isinstance(clean[key], bool):
