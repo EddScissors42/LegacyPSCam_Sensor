@@ -838,6 +838,80 @@ def get_dropdown_arrow_url(arrow_path: Path, dark_mode: bool = False) -> str:
     return str(arrow_path).replace("\\", "/")
 
 
+def generate_kofi_icon_pil(size=(18, 15), scale: int = 4, dark_mode: bool = False):
+    """
+    Renders a crisp, anti-aliased Ko-fi coffee cup icon with its signature coral heart (#FF5E5B).
+    Uses Qt's QSvgRenderer with 4x supersampling for Retina/High-DPI clarity, with a Pillow fallback.
+    """
+    w, h = size
+    pw, ph = w * scale, h * scale
+    stroke = "#E2E8F0" if dark_mode else "#334155"
+    cup_fill = "#FFFFFF"
+    heart_fill = "#FF5E5B"
+    svg_bytes = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 20">'
+        f'<path d="M2.2 3.2h14.6a1.1 1.1 0 0 1 1.1 1.1v1.4h1.4a3.7 3.7 0 0 1 0 7.4h-1.6'
+        f'c-.5 2.4-2.5 4.2-5 4.2H7.2a5.1 5.1 0 0 1-5-5.1V4.3a1.1 1.1 0 0 1 1.1-1.1z'
+        f'M17.9 7.5v3.8h1.3a1.9 1.9 0 0 0 0-3.8h-1.3z"'
+        f' fill="{cup_fill}" stroke="{stroke}" stroke-width="1.35" stroke-linejoin="round"/>'
+        f'<path d="M10.0 14.3c-.2 0-.4-.1-.6-.2-1.7-1.2-3.4-2.6-3.4-4.2 0-1.3 1.0-2.2 2.2-2.2'
+        f' 0.8 0 1.4.4 1.8 1.0.4-.6 1.0-1.0 1.8-1.0 1.2 0 2.2.9 2.2 2.2 0 1.6-1.7 3.0-3.4 4.2'
+        f'-.2.1-.4.2-.6.2z" fill="{heart_fill}"/>'
+        "</svg>"
+    ).encode("utf-8")
+
+    try:
+        from PySide6.QtCore import QByteArray, Qt
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.instance() is not None:
+            ren = QSvgRenderer(QByteArray(svg_bytes))
+            if ren.isValid():
+                qimg = QImage(pw, ph, QImage.Format.Format_RGBA8888)
+                qimg.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(qimg)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                ren.render(painter)
+                painter.end()
+                raw = qimg.constBits().tobytes()
+                return Image.frombytes("RGBA", (pw, ph), raw, "raw", "RGBA")
+    except Exception:
+        pass
+
+    # Pure Pillow vector fallback (4x supersampled)
+    img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s_col = (226, 232, 240, 255) if dark_mode else (51, 65, 85, 255)
+    lw = max(1, int(scale * 1.2))
+    # Handle ring on the right
+    d.ellipse(
+        [int(pw * 0.62), int(ph * 0.28), int(pw * 0.94), int(ph * 0.72)],
+        outline=s_col,
+        width=lw,
+    )
+    # Cup body
+    d.rounded_rectangle(
+        [int(pw * 0.08), int(ph * 0.14), int(pw * 0.74), int(ph * 0.88)],
+        radius=int(ph * 0.24),
+        fill=(255, 255, 255, 255),
+        outline=s_col,
+        width=lw,
+    )
+    # Coral heart inside cup
+    cx, cy = int(pw * 0.41), int(ph * 0.54)
+    r = max(2, int(ph * 0.12))
+    d.ellipse([cx - int(r * 1.8), cy - r, cx, cy + r], fill=(255, 94, 91, 255))
+    d.ellipse([cx, cy - r, cx + int(r * 1.8), cy + r], fill=(255, 94, 91, 255))
+    d.polygon(
+        [(cx - int(r * 1.75), cy + int(r * 0.2)), (cx + int(r * 1.75), cy + int(r * 0.2)), (cx, cy + int(r * 2.1))],
+        fill=(255, 94, 91, 255),
+    )
+    return img
+
+
 def generate_status_icons(size=(38, 38), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_status_icons_pil returning supersampled PIL.Image status badges."""
     return generate_status_icons_pil(size=size, scale=scale, dark_mode=dark_mode)

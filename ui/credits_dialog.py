@@ -11,8 +11,8 @@ import platform
 from importlib import metadata as importlib_metadata
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -27,7 +27,11 @@ from PySide6.QtWidgets import (
 
 import version
 from sensor import ENGINE_NAME, ENGINE_VERSION
+from ui.icons import generate_kofi_icon_pil
 from ui.theme import PALETTE, is_dark_mode
+from ui.widgets import pil_to_qpixmap
+
+KOFI_URL = "https://ko-fi.com/edd42"
 
 
 def _safe_pkg_version(pkg_name: str, fallback: str = "N/A") -> str:
@@ -167,6 +171,20 @@ class CreditsInfoPage(QWidget):
         self.lbl_cred.setStyleSheet(
             f"font-family: '{self.font_body}'; color: {PALETTE['text_main']}; font-size: 13px; background: transparent;"
         )
+        if hasattr(self, "lbl_support_desc"):
+            self.lbl_support_desc.setStyleSheet(
+                f"font-family: '{self.font_body}'; color: {PALETTE['text_muted']}; font-size: 12px; background: transparent;"
+            )
+        if hasattr(self, "btn_kofi_about"):
+            kofi_pil = generate_kofi_icon_pil(size=(18, 15), scale=4, dark_mode=dark)
+            self.btn_kofi_about.setIcon(QIcon(pil_to_qpixmap(kofi_pil, 4.0)))
+            self.btn_kofi_about.setStyleSheet(
+                f"QPushButton {{ font-family: '{self.font_heading}'; font-size: 12px; font-weight: 600; "
+                f"background-color: {PALETTE['bg_window']}; color: {PALETTE['text_main']}; "
+                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 10px; padding: 6px 14px; }}"
+                f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; "
+                f"border-color: {PALETTE['ps_blue']}; }}"
+            )
         self.lbl_eng.setStyleSheet(
             f"font-family: '{self.font_body}'; color: {PALETTE['text_main']}; font-size: 12.5px; background: transparent;"
         )
@@ -290,7 +308,7 @@ class CreditsInfoPage(QWidget):
         l_disc.addWidget(self.lbl_disc)
         col.addWidget(c_disc)
 
-        # Card 2 — Credits & Inspiration
+        # Card 2 — Credits & Support
         c_cred, l_cred = self._make_card()
         self._add_kicker(l_cred, "Credits")
         self.lbl_cred = QLabel(
@@ -301,6 +319,30 @@ class CreditsInfoPage(QWidget):
         self.lbl_cred.setTextFormat(Qt.TextFormat.RichText)
         l_cred.addWidget(self.lbl_cred)
         col.addWidget(c_cred)
+
+        # Card 2.5 — Support the Project (Ko-fi)
+        c_sup, l_sup = self._make_card()
+        self._add_kicker(l_sup, "Support the Project")
+        self.lbl_support_desc = QLabel(
+            "Legacy PSCam Sensor is free and open-source. If it helped you dance on PC, "
+            "you can support ongoing development:"
+        )
+        self.lbl_support_desc.setWordWrap(True)
+        l_sup.addWidget(self.lbl_support_desc)
+
+        sup_row = QHBoxLayout()
+        sup_row.setContentsMargins(0, 2, 0, 0)
+        sup_row.setSpacing(8)
+        self.btn_kofi_about = QPushButton(" Buy me a coffee!", c_sup)
+        self.btn_kofi_about.setFixedHeight(34)
+        self.btn_kofi_about.setIconSize(QSize(18, 15))
+        self.btn_kofi_about.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_kofi_about.setToolTip(KOFI_URL)
+        self.btn_kofi_about.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(KOFI_URL)))
+        sup_row.addWidget(self.btn_kofi_about)
+        sup_row.addStretch()
+        l_sup.addLayout(sup_row)
+        col.addWidget(c_sup)
 
         # Card 3 — Motion & AI Engine (clean Apple-style summary)
         c_eng, l_eng = self._make_card()

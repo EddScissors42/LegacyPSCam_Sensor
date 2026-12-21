@@ -31,12 +31,12 @@ try:
 except Exception:
     pass
 
-from PySide6.QtCore import Qt, QTimer, QSize, QPointF, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QSize, QPointF, QUrl, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QFrame, QMessageBox
 )
-from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor
+from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor, QDesktopServices
 
 from ui.theme import (
     PALETTE, CALIB_PRESETS,
@@ -75,9 +75,12 @@ from ui.icons import (
     generate_mode_icons_pil,
     generate_status_icons_pil,
     generate_reload_icon_pil,
+    generate_kofi_icon_pil,
     tint_rgba_image_pil,
     get_dropdown_arrow_url,
 )
+
+KOFI_URL = "https://ko-fi.com/edd42"
 from assets import (
     ICON_APP_ICO_PATH,
     ICON_PSCAMERA_PATH,
@@ -1095,6 +1098,8 @@ class LegacySensorQtGUI(
             self.lbl_version.setStyleSheet(
                 f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_dim']}; background: transparent;"
             )
+        if hasattr(self, "_style_kofi_button"):
+            self._style_kofi_button()
 
         # Sidebar device navigation cards
         for card_attr, pix_a, pix_i in (
@@ -1247,6 +1252,16 @@ class LegacySensorQtGUI(
         footer_layout.setContentsMargins(0, 2, 0, 0)
         footer_layout.setSpacing(8)
 
+        self.btn_kofi = QPushButton(" Buy me a coffee!", parent)
+        self.btn_kofi.setObjectName("btnKofiFooter")
+        self.btn_kofi.setFixedHeight(24)
+        self.btn_kofi.setIconSize(QSize(18, 15))
+        self.btn_kofi.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_kofi.setToolTip(f"Support Legacy PSCam Sensor on Ko-fi ({KOFI_URL})")
+        self.btn_kofi.clicked.connect(self._on_open_kofi)
+        if hasattr(self, "_style_kofi_button"):
+            self._style_kofi_button()
+
         self._pending_update_url: str = ""
         self._pending_update_info = None
         self.btn_update_available = QPushButton("", parent)
@@ -1260,10 +1275,43 @@ class LegacySensorQtGUI(
         self.lbl_version.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; color: {PALETTE['text_dim']}; background: transparent;"
         )
+        footer_layout.addWidget(self.btn_kofi)
         footer_layout.addStretch()
         footer_layout.addWidget(self.btn_update_available)
         footer_layout.addWidget(self.lbl_version)
         return self.bottom_action_layout, footer_layout
+
+    def _style_kofi_button(self) -> None:
+        """Applies crisp light/dark styling and Ko-fi cup icon to the footer support button."""
+        if not hasattr(self, "btn_kofi"):
+            return
+        dark = is_dark_mode()
+        kofi_pil = generate_kofi_icon_pil(size=(18, 15), scale=4, dark_mode=dark)
+        self.btn_kofi.setIcon(QIcon(pil_to_qpixmap(kofi_pil, 4.0)))
+        self.btn_kofi.setStyleSheet(f"""
+            QPushButton#btnKofiFooter {{
+                font-family: '{self.font_heading}', sans-serif;
+                font-size: 11px;
+                font-weight: 600;
+                color: {PALETTE["text_muted"]};
+                background-color: transparent;
+                border: 1px solid transparent;
+                border-radius: 11px;
+                padding: 0px 9px 0px 7px;
+            }}
+            QPushButton#btnKofiFooter:hover {{
+                color: {PALETTE["text_main"]};
+                background-color: {PALETTE["tab_gray_hover"]};
+                border-color: {PALETTE["border_subtle"]};
+            }}
+            QPushButton#btnKofiFooter:pressed {{
+                background-color: {PALETTE["btn_sec_pressed"]};
+            }}
+        """)
+
+    def _on_open_kofi(self) -> None:
+        """Opens the developer's Ko-fi support page in the default web browser."""
+        QDesktopServices.openUrl(QUrl(KOFI_URL))
 
     @Slot(object)
     def _on_update_available(self, info):
