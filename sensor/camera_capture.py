@@ -121,6 +121,9 @@ class LatestFrameCamera:
         self._exp_skip = 0
         self._exp_first_ev = self._exp_ev
         self._exp_first_luma: Optional[float] = None
+        self._exp_mon_samples: list[float] = []
+        self._exp_mon_last_sample_ts: float = 0.0
+        self._exp_mon_cooldown_until: float = 0.0
         self._ts_pll = TimestampPLL(nominal_fps=float(target_fps or 30))
 
         self.cap = None
@@ -349,6 +352,11 @@ class LatestFrameCamera:
     EXPOSURE_MIN_LUMA = 55.0       # mean brightness (0-255) a usable image needs
     EXPOSURE_MAX_EV = -2
     EXPOSURE_MIN_FPS_RATIO = 0.85  # a longer shutter may not cost more than this share of the frame rate
+    EXPOSURE_MONITOR_INTERVAL_S = 0.5
+    EXPOSURE_MONITOR_WINDOW = 6    # ~3s sustained lighting change before mid-session re-adjustment
+    EXPOSURE_REOPEN_LUMA = 44.0    # below this for ~3s -> re-open shutter 1 step / auto fallback
+    EXPOSURE_TIGHTEN_LUMA = 148.0  # above this for ~3s -> tighten shutter 1 step closer to fast target
+    EXPOSURE_COOLDOWN_S = 10.0     # minimum quiet window between mid-session exposure changes
 
     def _auto_exposure_value(self) -> float:
         # Media Foundation treats any non-zero value as "auto"; DirectShow expects 0.75
@@ -405,10 +413,60 @@ class LatestFrameCamera:
                 self._set_auto_exposure(self.cap)
                 result = "too dark for a fast shutter in this light, using auto exposure"
         self._exp_tuning = False
+        self._exp_mon_samples.clear()
+        self._exp_mon_cooldown_until = cap_ts + self.EXPOSURE_COOLDOWN_S
         self._log_camera_event(
             "INFO",
             f"Anti-Motion-Blur: shutter {self._exp_first_ev} too dark (brightness {self._exp_first_luma:.0f}); {result}.",
         )
+
+    def _monitor_exposure(self, frame, cap_ts: float) -> None:
+        """
+        Lightweight continuous brightness monitor active after initial shutter tuning converges.
+        Reacts only to sustained (~3 s) room lighting changes (e.g. room lights turned on/off)
+        with strong hysteresis and a 10 s cooldown so brief TV flashes never cause shutter hunting.
+        """
+        if cap_ts < self._exp_mon_cooldown_until:
+            return
+        if self._exp_mon_last_sample_ts > 0.0 and (cap_ts - self._exp_mon_last_sample_ts) < self.EXPOSURE_MONITOR_INTERVAL_S:
+            return
+        self._exp_mon_last_sample_ts = cap_ts
+        self._exp_mon_samples.append(float(frame[::32, ::32].mean()))
+        if len(self._exp_mon_samples) < self.EXPOSURE_MONITOR_WINDOW:
+            return
+
+        mean_luma = sum(self._exp_mon_samples) / len(self._exp_mon_samples)
+        self._exp_mon_samples.clear()
+
+        if mean_luma < self.EXPOSURE_REOPEN_LUMA:
+            if self._exposure_locked and self._exp_ev < self.EXPOSURE_MAX_EV:
+                self._exp_first_ev = self._exp_ev
+                self._exp_first_luma = mean_luma
+                self._exp_samples.clear()
+                self._exp_skip = 0
+                self._exp_tuning = True
+                self._log_camera_event(
+                    "INFO",
+                    f"Anti-Motion-Blur: room darkened (brightness {mean_luma:.0f}); re-tuning shutter from EV {self._exp_ev}.",
+                )
+        elif mean_luma > self.EXPOSURE_TIGHTEN_LUMA:
+            target_ev = None
+            if not self._exposure_locked:
+                # Room brightened after earlier auto-exposure fallback: re-lock a moderately fast shutter
+                target_ev = min(self.EXPOSURE_MAX_EV, max(self.shutter_exposure_ev, self.shutter_exposure_ev + 2))
+            elif self._exp_ev > self.shutter_exposure_ev:
+                target_ev = max(self.shutter_exposure_ev, self._exp_ev - 1)
+            if target_ev is not None:
+                with _CAMERA_HW_LOCK:
+                    if self.cap is None:
+                        return
+                    self._exp_ev = int(target_ev)
+                    self._set_manual_exposure(self.cap, self._exp_ev)
+                self._exp_mon_cooldown_until = cap_ts + self.EXPOSURE_COOLDOWN_S
+                self._log_camera_event(
+                    "INFO",
+                    f"Anti-Motion-Blur: room brightened (brightness {mean_luma:.0f}); tightened shutter to EV {self._exp_ev}.",
+                )
 
     def _restore_exposure(self) -> None:
         """
@@ -658,6 +716,13 @@ class LatestFrameCamera:
             self._last_good_frame_ts = cap_ts
             if self._exp_tuning and not self.is_prewarming and self.cap is not None:
                 self._tune_exposure(frame, cap_ts)
+            elif (
+                self.anti_motion_blur
+                and not self.is_prewarming
+                and not self.is_pscam
+                and self.cap is not None
+            ):
+                self._monitor_exposure(frame, cap_ts)
 
             with self.lock:
                 self.latest_frame = frame

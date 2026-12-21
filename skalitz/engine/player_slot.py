@@ -918,8 +918,10 @@ class PlayerSlotState:
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
         live_ar = (float(w) / float(h)) if (w > 0 and h > 0) else (4.0 / 3.0)
+        learned_sh_m = self.body_cache.get_bone_length("shoulder_width") if hasattr(self, "body_cache") else None
         translated = apply_camera_space_translation(
-            smoothed_kinect, norm_lm, self.camera_x_tracker, self.cfg, dt=dt_infer, room_z_m=live_room_z
+            smoothed_kinect, norm_lm, self.camera_x_tracker, self.cfg,
+            dt=dt_infer, room_z_m=live_room_z, shoulder_width_m=learned_sh_m,
         )
 
         # 4.3 Apply C0-continuous slot snap

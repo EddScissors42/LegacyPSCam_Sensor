@@ -626,6 +626,10 @@ class CameraSpaceXTracker:
     """
     REF_DT = 1.0 / 30.0
     BOOST_FULL_AT = 0.12   # image widths from the centre where the Small Space lateral boost is complete
+    AUTO_FOV_MIN_SAMPLES = 15
+    AUTO_FOV_SPAN_MIN_M = 1.65
+    AUTO_FOV_SPAN_MAX_M = 3.10
+    AUTO_FOV_NOMINAL_SHOULDER_M = 0.38
 
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
@@ -633,14 +637,74 @@ class CameraSpaceXTracker:
         self.valid = False
         self._prev_target = 0.0
         self._vel_x = 0.0
+        self._sh_w_samples: list[float] = []
+        self._sh_w_ref: Optional[float] = None
+        self._learned_span_x_m: Optional[float] = None
 
     def reset(self):
         self.offset = 0.0
         self.valid = False
         self._prev_target = 0.0
         self._vel_x = 0.0
+        self._sh_w_samples = []
+        self._sh_w_ref = None
+        self._learned_span_x_m = None
 
-    def update(self, norm, dt=None, room_z_m=None):
+    def _observe_auto_fov_span(self, norm, shoulder_width_m=None) -> Optional[float]:
+        """
+        Passively estimates the camera's visible horizontal span (meters) at the dancer's
+        standing distance from frontal 2D shoulder width (`span_x_m = shoulder_m / sh_w_norm`).
+        Active only for monocular cameras (non-PS4) so narrow laptop webcams and wide USB
+        webcams both deliver consistent 1:1 metric lateral movement without manual FOV setup.
+        """
+        if not self.cfg.get('camera_auto_fov_x_enabled', True):
+            return None
+        if str(self.cfg.get('camera_mode', '')).strip().lower() not in ('webcam', 'phone_cam'):
+            return None
+        if len(norm) <= RIGHT_SHOULDER:
+            return self._learned_span_x_m
+        ls = norm[LEFT_SHOULDER]
+        rs = norm[RIGHT_SHOULDER]
+        vis_l = float(getattr(ls, 'visibility', 1.0))
+        vis_r = float(getattr(rs, 'visibility', 1.0))
+        lx, rx = float(ls.x), float(rs.x)
+        if min(vis_l, vis_r) < 0.70 or not (0.06 <= lx <= 0.94 and 0.06 <= rx <= 0.94):
+            return self._learned_span_x_m
+        sh_w = abs(rx - lx)
+        if not (0.08 <= sh_w <= 0.45):
+            return self._learned_span_x_m
+
+        ref_sh_m = (
+            float(shoulder_width_m)
+            if (shoulder_width_m is not None and 0.26 <= float(shoulder_width_m) <= 0.56)
+            else self.AUTO_FOV_NOMINAL_SHOULDER_M
+        )
+
+        if self._sh_w_ref is None:
+            self._sh_w_samples.append(sh_w)
+            if len(self._sh_w_samples) >= self.AUTO_FOV_MIN_SAMPLES:
+                # Upper quartile (75th pct) rejects side-profile frames that shrink 2D shoulder width
+                ordered = sorted(self._sh_w_samples)
+                q75_idx = min(len(ordered) - 1, int(len(ordered) * 0.75))
+                self._sh_w_ref = ordered[q75_idx]
+                raw_span = ref_sh_m / max(0.05, self._sh_w_ref)
+                self._learned_span_x_m = max(self.AUTO_FOV_SPAN_MIN_M, min(self.AUTO_FOV_SPAN_MAX_M, raw_span))
+            return self._learned_span_x_m
+
+        # Ignore side-profile turns (apparent shoulder width shrinks >25% below frontal reference)
+        if sh_w < 0.75 * self._sh_w_ref:
+            return self._learned_span_x_m
+
+        self._sh_w_ref = 0.985 * self._sh_w_ref + 0.015 * sh_w
+        raw_span = ref_sh_m / max(0.05, self._sh_w_ref)
+        clamped_span = max(self.AUTO_FOV_SPAN_MIN_M, min(self.AUTO_FOV_SPAN_MAX_M, raw_span))
+        if self._learned_span_x_m is None:
+            self._learned_span_x_m = clamped_span
+        else:
+            self._learned_span_x_m = 0.97 * self._learned_span_x_m + 0.03 * clamped_span
+        return self._learned_span_x_m
+
+    def update(self, norm, dt=None, room_z_m=None, shoulder_width_m=None):
         if not self.cfg.get('camera_x_slot_tracking', True):
             return 0.0
         try:
@@ -675,7 +739,9 @@ class CameraSpaceXTracker:
                 span_x_m = max(1.80, min(2.75, 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))))
                 target = centered * span_x_m
             else:
-                target = centered * float(self.cfg.get('camera_x_range_m', 2.2))
+                auto_span = self._observe_auto_fov_span(norm, shoulder_width_m=shoulder_width_m)
+                eff_range_m = auto_span if auto_span is not None else float(self.cfg.get('camera_x_range_m', 2.2))
+                target = centered * eff_range_m
 
             if self.cfg.get('coach_assist_enabled', False):
                 target = target * float(self.cfg.get('coach_assist_multiplier', 1.0))
@@ -713,14 +779,14 @@ class CameraSpaceXTracker:
             return self.offset if self.valid else 0.0
 
 
-def apply_camera_space_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None):
+def apply_camera_space_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None, shoulder_width_m=None):
     """
     Translates all 20 joints in Kinect space by the lateral camera-space offset dx
     using a zero-NumPy scalar list comprehension (preserves full float64 precision).
     """
     if not joints or tracker is None:
         return joints
-    dx = float(tracker.update(norm, dt=dt, room_z_m=room_z_m))
+    dx = float(tracker.update(norm, dt=dt, room_z_m=room_z_m, shoulder_width_m=shoulder_width_m))
     if abs(dx) < 1e-5:
         return joints
     return [(float(j[0]) + dx, float(j[1]), float(j[2]), float(j[3])) for j in joints]
