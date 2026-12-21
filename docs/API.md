@@ -458,15 +458,16 @@ O módulo `sensor.psmove_shared_memory` e as bibliotecas proxy in-process `tools
 O pacote `skalitz.vision.stereo_matcher` implementa o pipeline óptico de visão estéreo para a PlayStation 4 Camera (sensores dual OV9713 e ponte OV580):
 
 ### 10.1 Constantes Ópticas
-- `PS4_STEREO_BASELINE_M = 0.0852`: Distância física entre centros ópticos (85.2 mm).
-- `NOMINAL_FOCAL_AT_1280 = 860.0`: Distância focal de referência em pixels a 1280x800 (HFOV ~73°).
+- `PS4_STEREO_BASELINE_M = 0.0804`: Baseline efetivo calibrado (80,4 mm; calibrado em 20/12/2026 em CUH-ZEY2 1280×800 contra alvo 200×275 mm em 3 distâncias: 1,10 m / 1,59 m / 2,29 m, erro < 2%, `d0 ≈ 0`).
+- `NOMINAL_FOCAL_AT_1280 = 815.0`: Distância focal calibrada em pixels a 1280×800 (`HFOV ~76,3°`, `f·B = 65,53 px·m`).
+- `geometric_stereo_eye(eye_label, orientation=0)`: Mapeia o rótulo da lente da PS4 Camera (`"right"` → `"left"` geométrico, invertido a 180°, `None` em 90°/270°).
 - `STEREO_MODES`: `("disabled", "sparse_metric", "full_depth")`.
 
 ### 10.2 Classes Principais
-- `StereoCalibrator(baseline_m=0.0852)`:
+- `StereoCalibrator(baseline_m=0.0804)`:
   - `update_resolution(w, h)`: Computa matrizes intrínsecas $K_1, K_2$, rotação $R$, translação $T = [-B, 0, 0]^T$ e look-up tables `cv2.initUndistortRectifyMap`.
   - `rectify(left, right, force_remap=False) -> (rect_left, rect_right)`: Em geometria rígida de fábrica sem distorção (`is_identity=True`), retorna os frames diretamente em $<0.001\text{ ms}$ (zero-copy), eliminando remapeamento bilinear redundante. Quando calibração customizada estiver presente ou `force_remap=True`, executa `cv2.remap` em $<0.8\text{ ms}$.
-- `StereoDepthEngine(baseline_m=0.0852)`:
+- `StereoDepthEngine(baseline_m=0.0804)`:
   - `triangulate_sparse_joints(rect_left, rect_right, joints_2d, search_radius_px=48, patch_half_size=6, vertical_tol_px=4) -> Dict[joint_id, (X, Y, Z, conf)]`:
     Executa busca em banda epipolar 2D no canal verde (`cv2.matchTemplate` com interpolação parabólica 2D) seguida de refinamento sub-pixel por Fluxo Óptico Piramidal Lucas-Kanade (`cv2.calcOpticalFlowPyrLK` em ROIs locais) em $<0.8\text{ ms}$, computando profundidade métrica $Z = \frac{f \cdot B}{d}$ e auto-calibrando dinamicamente o desalinhamento vertical entre as lentes (`vertical_offset_px`).
   - `compute_dense_depth_mask(rect_left, rect_right, target_w=320, target_h=240, min_z_m=0.8, max_z_m=2.8, align_to_right=True) -> np.ndarray`:

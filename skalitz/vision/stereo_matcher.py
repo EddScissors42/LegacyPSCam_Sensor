@@ -14,12 +14,13 @@ import numpy as np
 # =============================================================================
 # 1. PS4 Camera Optical & Geometric Constants (CUH-ZEY1 & CUH-ZEY2)
 # =============================================================================
-PS4_STEREO_BASELINE_M = 0.0852  # 85.2 mm inter-pupillary distance
+# Calibrated 2026-12-20 on CUH-ZEY2 (1280x800 @ 60 FPS) across 3 measured distances
+# (1.10 m, 1.59 m, 2.29 m) against a 200x275 mm textured target (< 2% error, d0 ~ 0):
+#   f = 815.0 px (HFOV ~ 76.3 deg), effective B = 80.4 mm -> f * B = 65.53 px*m
+PS4_STEREO_BASELINE_M = 0.0804  # 80.4 mm effective calibrated baseline
 
-# Nominal sensor characteristics for OmniVision OV9713 (1/4" color CMOS)
-# Field of View: ~73.0° horizontal, ~48.0° vertical
-# Baseline focal length at 1280x800: f ≈ 860.0 px
-NOMINAL_FOCAL_AT_1280 = 860.0
+# Calibrated sensor characteristics for OmniVision OV9713 (1/4" color CMOS)
+NOMINAL_FOCAL_AT_1280 = 815.0
 NOMINAL_REF_W = 1280
 NOMINAL_REF_H = 800
 
@@ -33,6 +34,22 @@ STEREO_MODES = (
     STEREO_MODE_SPARSE_METRIC,
     STEREO_MODE_FULL_DEPTH,
 )
+
+
+def geometric_stereo_eye(eye_label: str, orientation: int = 0) -> Optional[str]:
+    """
+    Maps the PS4 Camera eye name to its place in the stereo pair, the meaning the stereo code uses ("left" = the
+    camera whose image shows the scene shifted right). The PS4 Camera names its eyes from the point of view of
+    the person facing it, so its "right" eye is the left camera of the pair. Turning the camera upside down
+    swaps them again, and at 90/270 degrees the lenses are stacked vertically, so there is no usable pair (None).
+    """
+    rot = int(orientation or 0) % 360
+    if rot in (90, 270):
+        return None
+    is_left = str(eye_label or "right").strip().lower() != "left"
+    if rot == 180:
+        is_left = not is_left
+    return "left" if is_left else "right"
 
 
 class StereoCalibrator:
@@ -270,6 +287,17 @@ class StereoDepthEngine:
                 mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
             )
         return self._sgbm_fast
+
+    @staticmethod
+    def _sgbm_full_width(matcher, num_disparities: int, mono_l: np.ndarray, mono_r: np.ndarray) -> np.ndarray:
+        """
+        Runs SGBM on a black border as wide as the disparity range, so the left edge of the frame gets depth too.
+        Without it the first `num_disparities` columns (15-20% of the frame) never have a value.
+        """
+        n = int(num_disparities)
+        pad_l = cv2.copyMakeBorder(mono_l, 0, 0, n, 0, cv2.BORDER_CONSTANT, value=0)
+        pad_r = cv2.copyMakeBorder(mono_r, 0, 0, n, 0, cv2.BORDER_CONSTANT, value=0)
+        return matcher.compute(pad_l, pad_r)[:, n:]
 
     def reset_calibration(self) -> None:
         """Resets the learned vertical epipolar offset, arm template cache, and depth mask cache."""
@@ -679,7 +707,7 @@ class StereoDepthEngine:
 
         # SGBM Disparity (scaled by 16 in OpenCV) — serialized for thread safety
         with self._sgbm_lock:
-            disp16 = self._get_sgbm().compute(mono_l, mono_r)
+            disp16 = self._sgbm_full_width(self._get_sgbm(), 48, mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         # Scale focal length to 320x200
@@ -737,7 +765,7 @@ class StereoDepthEngine:
         mono_r = small_r[:, :, 1] if small_r.ndim == 3 else small_r
 
         with self._sgbm_lock:
-            disp16 = self._get_sgbm().compute(mono_l, mono_r)
+            disp16 = self._sgbm_full_width(self._get_sgbm(), 48, mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
 
         fx_small = self.calibrator.fx * (inter_w / float(self.calibrator.current_w or NOMINAL_REF_W))
@@ -775,7 +803,7 @@ class StereoDepthEngine:
     ) -> np.ndarray:
         """Computes a shared 160x100 metric depth map (meters, 0.0 = invalid) with Z-buffered alignment."""
         with self._sgbm_lock:
-            disp16 = self._get_sgbm_fast().compute(mono_l, mono_r)
+            disp16 = self._sgbm_full_width(self._get_sgbm_fast(), 32, mono_l, mono_r)
         disp = disp16.astype(np.float32) / 16.0
         valid_disp = disp > 1.0
         if align_to_right:

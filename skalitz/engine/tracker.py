@@ -47,6 +47,7 @@ from skalitz.vision.stereo_matcher import (
     STEREO_MODE_SPARSE_METRIC,
     STEREO_MODE_FULL_DEPTH,
     PS4_STEREO_BASELINE_M,
+    geometric_stereo_eye,
 )
 from skalitz.vision.person_lock import (
     InertialCoastingFilter,
@@ -1678,6 +1679,11 @@ class SkalitzTracker:
         staggered_hold_slots: Optional[set] = None,
     ) -> MultiPoseFrame:
         active_slots = self.slots[: self.max_players]
+        # Translate PS4 Camera's viewer-perspective eye name into its geometric place in the stereo pair
+        stereo_eye = geometric_stereo_eye(primary_eye, int(self.cfg.get("camera_orientation", 0) or 0))
+        if stereo_eye is None:
+            frame_left = None
+        primary_eye = stereo_eye or "right"
         if capture_ts is not None:
             raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
             if self._pipeline_latency_ms_ema is None:

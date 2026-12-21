@@ -1332,8 +1332,8 @@ def test_stereo_vision_engine():
     from skalitz.kinematics.pose_filters import SkeletonCalibrator
     from sensor.kinect_shared_memory import NEUTRAL_POSE
 
-    # 1. Optical Constants & Factory Geometry
-    assert math.isclose(PS4_STEREO_BASELINE_M, 0.0852, rel_tol=1e-3), "PS4 baseline must be 85.2 mm"
+    # 1. Optical Constants & Factory Geometry (calibrated on CUH-ZEY2: f=815 px, B=80.4 mm)
+    assert math.isclose(PS4_STEREO_BASELINE_M, 0.0804, rel_tol=1e-3), "PS4 calibrated baseline must be 80.4 mm"
     calibrator = StereoCalibrator(baseline_m=PS4_STEREO_BASELINE_M)
     calibrator.update_resolution(1280, 800)
     assert calibrator.current_w == 1280 and calibrator.current_h == 800
