@@ -99,6 +99,45 @@ class TestWebcamExposure(unittest.TestCase):
             self.assertFalse(cam._exp_tuning)
             cam.release()
 
+    def test_auto_exposure_uses_backend_specific_value_on_open_and_dshow_fallback(self):
+        # MSMF requires 1.0 and DSHOW requires 0.75; passing MSMF's 1.0 to DSHOW stalls UVC drivers at ~1 FPS.
+        calls = []
+
+        class _BackendAwareCap(_FakeCap):
+            def __init__(self, idx, api=None):
+                super().__init__(idx, api)
+                self._api = api
+
+            def set(self, key, value):
+                if key == cv2.CAP_PROP_AUTO_EXPOSURE:
+                    calls.append((self._api, float(value)))
+                return super().set(key, value)
+
+        _FakeCap.device = {cv2.CAP_PROP_AUTO_EXPOSURE: 0.0, cv2.CAP_PROP_EXPOSURE: -6.0}
+        with mock.patch.object(cc.cv2, "VideoCapture", _BackendAwareCap), mock.patch.object(
+            cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda *_a: None)
+        ):
+            cam = _open_fake_camera(anti_motion_blur=False)
+            self.assertEqual(calls[-1], (cv2.CAP_MSMF, 1.0))
+            cam._recover_webcam_stream(prefer_dshow=True, reason="msmf_no_first_frame")
+            self.assertEqual(calls[-1], (cv2.CAP_DSHOW, 0.75))
+            cam.release()
+
+    def test_activate_live_resets_open_ts_when_prewarm_had_no_frame_yet(self):
+        _FakeCap.device = {}
+        with mock.patch.object(cc.cv2, "VideoCapture", _FakeCap), mock.patch.object(
+            cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda *_a: None)
+        ):
+            cam = _open_fake_camera(is_prewarming=True, anti_motion_blur=False)
+            cam._open_ts = time.perf_counter() - 5.0
+            cam._last_good_frame_ts = cam._open_ts
+            cam._consecutive_read_failures = 7
+            cam.activate_live()
+            self.assertFalse(cam.is_prewarming)
+            self.assertLess(time.perf_counter() - cam._open_ts, 0.5)
+            self.assertEqual(cam._consecutive_read_failures, 0)
+            cam.release()
+
     def _tune(self, luma_at, fps_at, frames=400):
         """Feeds frames whose brightness and rate depend on the shutter, as a real sensor would."""
         _FakeCap.device = {cv2.CAP_PROP_AUTO_EXPOSURE: 0.75, cv2.CAP_PROP_EXPOSURE: -4.0}

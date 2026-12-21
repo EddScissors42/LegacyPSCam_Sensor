@@ -161,6 +161,8 @@ class LatestFrameCamera:
         self._open_ts = time.perf_counter()
         self._last_good_frame_ts = self._open_ts
         self._consecutive_read_failures = 0
+        self._slow_dshow_streak = 0
+        self._last_slow_ae_kick_ts = 0.0
         self._stall_recovery_count = 0
         self._last_recovery_ts = 0.0
         self._tried_dshow_fallback = False
@@ -291,6 +293,10 @@ class LatestFrameCamera:
                 self.cap = cap
                 return False
 
+            # Set backend name BEFORE exposure negotiation so _auto_exposure_value()
+            # selects the right backend convention (MSMF = 1.0, DSHOW = 0.75) even on MSMF->DSHOW fallback.
+            self._webcam_backend_name = backend_name
+
             # For standard USB webcams, request MJPG BEFORE resolution/FPS at >= 30 FPS
             # so MSMF/DirectShow unlocks real 30/60 FPS instead of falling back to 15 FPS YUY2.
             # PlayStation 4 Camera (is_pscam=True) MUST ALWAYS preserve native YUY2/NV12.
@@ -303,6 +309,20 @@ class LatestFrameCamera:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_h)
             cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+
+            # Some DirectShow UVC drivers ignore FOURCC before WIDTH/HEIGHT and drop to YUY2;
+            # retry MJPG once after resolution negotiation if DSHOW fell back to uncompressed video.
+            if (
+                not self.is_pscam
+                and backend_name == "DSHOW"
+                and self.target_fps >= 30
+                and self._decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC)) != "MJPG"
+            ):
+                try:
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+                except Exception:
+                    pass
 
             try:
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -320,7 +340,7 @@ class LatestFrameCamera:
                         self._exp_samples.clear()
                         self._exp_skip = self.EXPOSURE_SETTLE_FRAMES
                     else:
-                        self._set_auto_exposure(cap)
+                        self._set_auto_exposure(cap, backend_name=backend_name)
                 except Exception:
                     pass
 
@@ -330,12 +350,12 @@ class LatestFrameCamera:
             prop_fps = cap.get(cv2.CAP_PROP_FPS)
             self.actual_fps = prop_fps if prop_fps and prop_fps > 0 else self.target_fps
             self._ts_pll.reset(nominal_fps=float(self.actual_fps))
-            self._webcam_backend_name = backend_name
             self._webcam_fourcc = self._decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
             now_mono = time.perf_counter()
             self._open_ts = now_mono
             self._last_good_frame_ts = now_mono
             self._consecutive_read_failures = 0
+            self._slow_dshow_streak = 0
 
         msg = (
             f"Aberta câmera {self.camera_index} [{self._webcam_backend_name}/{self._webcam_fourcc}]: "
@@ -358,12 +378,13 @@ class LatestFrameCamera:
     EXPOSURE_TIGHTEN_LUMA = 148.0  # above this for ~3s -> tighten shutter 1 step closer to fast target
     EXPOSURE_COOLDOWN_S = 10.0     # minimum quiet window between mid-session exposure changes
 
-    def _auto_exposure_value(self) -> float:
-        # Media Foundation treats any non-zero value as "auto"; DirectShow expects 0.75
-        return 1.0 if self._webcam_backend_name == "MSMF" else 0.75
+    def _auto_exposure_value(self, backend_name: Optional[str] = None) -> float:
+        # Media Foundation treats any non-zero value as "auto" (1.0); DirectShow expects 0.75
+        effective_backend = backend_name if backend_name is not None else self._webcam_backend_name
+        return 1.0 if effective_backend == "MSMF" else 0.75
 
-    def _set_auto_exposure(self, cap) -> None:
-        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, self._auto_exposure_value())
+    def _set_auto_exposure(self, cap, backend_name: Optional[str] = None) -> None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, self._auto_exposure_value(backend_name))
         self._exposure_locked = False
 
     def _set_manual_exposure(self, cap, ev: int) -> None:
@@ -488,8 +509,10 @@ class LatestFrameCamera:
         """
         self._last_recovery_ts = time.perf_counter()
         old_backend = self._webcam_backend_name or "AUTO"
+        had_cap = False
         with _CAMERA_HW_LOCK:
             if self.cap is not None:
+                had_cap = True
                 try:
                     self.cap.release()
                 except Exception:
@@ -498,6 +521,9 @@ class LatestFrameCamera:
 
         if self._stop_event.is_set():
             return False   # release() started meanwhile: never reopen a camera that is being closed
+        # Give Windows UVC drivers a brief moment to release the exclusive device handle when switching backends
+        if had_cap and self._stop_event.wait(0.12):
+            return False
         ok = self._open_webcam_capture(prefer_dshow=prefer_dshow)
         if self._stop_event.is_set():
             self._release_webcam_cap()
@@ -712,8 +738,37 @@ class LatestFrameCamera:
                 cap_ts = self._apply_hw_pts_cadence_lock(int(hw_pts), cap_ts)
             else:
                 cap_ts = self._ts_pll.update(cap_ts)
+            prev_good_ts = self._last_good_frame_ts
             self._consecutive_read_failures = 0
             self._last_good_frame_ts = cap_ts
+            # Guard against DirectShow UVC drivers stuck in ~1 FPS long-exposure mode when auto-exposure is active
+            if (
+                not self.is_pscam
+                and not self.is_phone_cam
+                and not self.is_prewarming
+                and not self.anti_motion_blur
+                and self._webcam_backend_name == "DSHOW"
+                and self.cap is not None
+                and self.frame_seq >= 1
+            ):
+                frame_gap_s = cap_ts - prev_good_ts
+                if frame_gap_s >= 0.70:
+                    self._slow_dshow_streak += 1
+                    if self._slow_dshow_streak >= 4 and (cap_ts - self._last_slow_ae_kick_ts) >= 8.0:
+                        self._slow_dshow_streak = 0
+                        self._last_slow_ae_kick_ts = cap_ts
+                        with _CAMERA_HW_LOCK:
+                            if self.cap is not None:
+                                try:
+                                    self._set_auto_exposure(self.cap, backend_name="DSHOW")
+                                except Exception:
+                                    pass
+                        self._log_camera_event(
+                            "WARN",
+                            f"DirectShow webcam delivering ~{1.0 / max(frame_gap_s, 1e-3):.1f} FPS; re-applied DSHOW auto-exposure (0.75).",
+                        )
+                else:
+                    self._slow_dshow_streak = 0
             if self._exp_tuning and not self.is_prewarming and self.cap is not None:
                 self._tune_exposure(frame, cap_ts)
             elif (
@@ -980,11 +1035,18 @@ class LatestFrameCamera:
     def activate_live(self):
         """
         Transitions camera from low-CPU standby pre-warming (<0.4% CPU) to full-speed live tracking.
+        Resets startup/stall timers so a camera that spent seconds pre-warming does not immediately
+        trigger an MSMF first-frame timeout upon adoption.
         """
+        now_mono = time.perf_counter()
         with self.lock:
             self.is_prewarming = False
             self.fps_counter = 0
             self.fps_last_time = time.time()
+            self._last_good_frame_ts = now_mono
+            if self.frame_seq == 0:
+                self._open_ts = now_mono
+                self._consecutive_read_failures = 0
         self._wake_event.set()
 
     def is_compatible(

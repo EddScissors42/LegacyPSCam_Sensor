@@ -752,10 +752,16 @@ class SettingRow(QFrame):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        # Inset wrapper aligns the rounded hover highlight cleanly inside the parent card's
+        # 1px border & 14px corners without touching/clipping edges, while keeping content at 16px/12px.
+        surface_wrap = QVBoxLayout()
+        surface_wrap.setContentsMargins(6, 3, 6, 3)
+        surface_wrap.setSpacing(0)
+
         self._row_surface = QFrame(self)
         self._row_surface.setObjectName("settingRowSurface")
         row_layout = QHBoxLayout(self._row_surface)
-        row_layout.setContentsMargins(16, 12, 16, 12)
+        row_layout.setContentsMargins(10, 9, 10, 9)
         row_layout.setSpacing(14)
 
         text_col = QVBoxLayout()
@@ -780,7 +786,8 @@ class SettingRow(QFrame):
         self.control_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row_layout.addLayout(self.control_layout)
 
-        outer.addWidget(self._row_surface)
+        surface_wrap.addWidget(self._row_surface)
+        outer.addLayout(surface_wrap)
 
         self._divider: Optional[QFrame] = None
         if show_divider:
@@ -796,14 +803,15 @@ class SettingRow(QFrame):
 
     def refresh_theme(self) -> None:
         self.setStyleSheet("QFrame#settingRow { background: transparent; border: none; }")
+        hover_bg = PALETTE["bg_card_hover"] if is_dark_mode() else PALETTE["input_bg"]
         self._row_surface.setStyleSheet(f"""
             QFrame#settingRowSurface {{
                 background-color: transparent;
                 border: none;
-                border-radius: 10px;
+                border-radius: 9px;
             }}
             QFrame#settingRowSurface:hover {{
-                background-color: {PALETTE["bg_card_subtle"]};
+                background-color: {hover_bg};
             }}
         """)
         self.lbl_title.setStyleSheet(
