@@ -14,6 +14,34 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 APP_LABEL = "Legacy PSCam"
 
+# The tray menu has no parent window, so neither the app stylesheet nor the palette reach it reliably
+# (Windows dark mode left white text on a white menu): it carries its own explicit colors.
+TRAY_MENU_QSS = """
+QMenu {
+    background-color: #ffffff;
+    color: #000000;
+    border: 1px solid #c8c8c8;
+    padding: 4px 0px;
+}
+QMenu::item {
+    background-color: transparent;
+    color: #000000;
+    padding: 6px 24px 6px 16px;
+}
+QMenu::item:selected {
+    background-color: #e3ecfa;
+    color: #000000;
+}
+QMenu::item:disabled {
+    color: #6b6b6b;
+}
+QMenu::separator {
+    height: 1px;
+    background: #dcdcdc;
+    margin: 4px 8px;
+}
+"""
+
 
 class BackgroundTray(QObject):
     """Tray icon with a status line and the Open / Start / Stop / Quit actions."""
@@ -27,6 +55,7 @@ class BackgroundTray(QObject):
         super().__init__(parent)
         self._tray = QSystemTrayIcon(icon, parent)
         self._menu = QMenu()
+        self._menu.setStyleSheet(TRAY_MENU_QSS)
         self.act_status = QAction("Idle", self._menu)
         self.act_status.setEnabled(False)
         self.act_open = QAction(f"Open {APP_LABEL}", self._menu)

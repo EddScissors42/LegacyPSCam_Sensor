@@ -7,8 +7,12 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Single instance
+- **Two copies are explicitly forbidden (`sensor/single_instance.py`, `main.py`):** they would fight over the PS4 Camera / webcam, the DualShock 4, the phone server ports, the shared-memory channels and the Just Dance hook. The first copy holds a named mutex; a second one (GUI or `--start`) shows "Legacy PSCam Sensor is already running", brings the open copy to the front (even from the tray) and exits, without touching the running copy's `session.log`. The lock is retried for 3 s so the auto-updater relaunch is not refused.
+
 ### Background Mode (replaces Insta-Open)
 - **Waits in the system tray and wakes when Just Dance opens (`ui/tray.py`, `ui/mixins/tracking_handlers.py`, `ui/gui_qt.py`):** Settings → General → *Background Mode (System Tray)* (`background_mode_enabled`, off by default) replaces Insta-Open completely; a saved `insta_open_enabled` choice is carried over once and the old key is dropped. The app starts with no window, only a tray icon ("Legacy PSCam — Idle"). When the Kinect emulator hooks Just Dance it starts tracking with the last PS4 Camera, webcam or DS4, waiting up to 30 s for the device (PS4 Camera firmware upload and USB re-enumeration included); when the game closes the session stops and the app goes back to Idle. No preview or status window opens while you play; problems are shown as tray notifications, never as the menu. Phone Camera / Phone Controller only get a tray notice, since they need the menu to pair. The tray menu has Open, Start Tracking Now, Stop Tracking and Quit; the window's X hides it to the tray. While idle the PS4 Camera gets its firmware but stays closed (LED off), and MediaPipe is preloaded with one warm-up inference so a wake costs no model load.
+- **Tray menu readable in Windows dark mode (`ui/tray.py`):** the menu now has its own colors (black text on white); before, it could show white text on a white menu.
 - **Headless tracking sessions (`sensor/tracking_session.py`, `ui/controllers/`):** `run_tracking_session(..., headless=True)` (and the DS4 session) run with no OpenCV window: the game still gets the body, the silhouette and the PS Move state, preview work is skipped, and the session ends through `stop_event`.
 
 ### PS4 Camera front LED

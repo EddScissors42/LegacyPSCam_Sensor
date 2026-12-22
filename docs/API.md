@@ -339,6 +339,8 @@ python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,pho
 | `--mode` | `pscam`, `webcam`, `phone_cam`, `ds4`, `phone_ctrl` | Configurado em `config.json` | Força o modo de sensor/controle (aplicado em `--start` e na GUI). |
 | `--camera` | Inteiro (`0`, `1`, ...) | Configurado em `config.json` | Força o índice da câmera de captura no OpenCV (aplicado em `--start` e na GUI). |
 
+**Instância única (`sensor/single_instance.py`):** duas cópias do Legacy PSCam Sensor são proibidas, na GUI e em `--start`. Depois de ler os argumentos (então `--version`/`--help` sempre funcionam) e antes de iniciar o logger, `main.py` pega o mutex nomeado `Local\LegacyPSCamSensor.SingleInstance` (tenta por até 3 s, para cobrir o relançamento do auto-updater). Se outra cópia o detém, a nova mostra um aviso, sinaliza o evento `Local\LegacyPSCamSensor.Activate` (a cópia aberta mostra a janela, mesmo escondida na bandeja) e sai com código `1`. Sob `LEGACYPSCAM_IPC_NAMESPACE` os dois nomes recebem o sufixo de teste.
+
 ---
 
 ## 7. Pacote de Interface Gráfica (`ui`)

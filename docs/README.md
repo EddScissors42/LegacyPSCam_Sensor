@@ -135,6 +135,7 @@ LegacyPSCam_Sensor/
 │   ├── tracking_session.py     # Tracking loop orchestrator (wires MediaPipePoseBackend into SkalitzTracker) and hotkeys
 │   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDB2, JDP1, JDP2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry
+│   ├── single_instance.py      # Only one copy may run (named mutex + bring-to-front event)
 │   ├── update_checker.py       # Asynchronous GitHub Stable/Latest release checker & asset metadata extractor (stdlib only)
 │   ├── auto_updater.py         # In-app auto-updater (SHA-256 verification, Zip-Slip guard, atomic onefile/onedir swap & relaunch)
 │   └── config_manager.py       # config.json persistence & AppData/Portable path resolution

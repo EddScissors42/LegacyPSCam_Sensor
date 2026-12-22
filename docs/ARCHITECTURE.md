@@ -56,6 +56,7 @@ LegacyPSCam_Sensor/
 ├── sensor/                     # Camada de Hardware, IPC, Sessão e Rede (enxuta)
 │   ├── __init__.py             # Exports unificados da API (inclui re-exports PEP 562 de skalitz/ e pose_backends/)
 │   ├── session_logger.py       # Subsistema de log de sessão e telemetria de dança (CSV thread-safe e diagnóstico)
+│   ├── single_instance.py      # Trava de instância única (mutex nomeado) + evento que traz a cópia aberta para frente
 │   ├── ps4_backend/            # Backend Próprio em Espaço de Usuário (WinUSB) para PlayStation 4 Camera
 │   │   ├── __init__.py         # Exports públicos do backend nativo
 │   │   ├── constants.py        # IDs USB (0580/058A/058B), hashes SHA-1/SHA-256 e geometrias ISP

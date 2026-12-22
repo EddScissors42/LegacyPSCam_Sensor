@@ -263,6 +263,7 @@ class LegacySensorQtGUI(
     ps4_driver_install_done_signal = Signal(object)
     manual_update_check_signal = Signal(object)
     game_status_signal = Signal(bool, str, int)
+    activate_instance_signal = Signal()
 
     def __init__(
         self,
@@ -374,6 +375,7 @@ class LegacySensorQtGUI(
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.game_status_signal.connect(self._on_game_status)
+        self.activate_instance_signal.connect(self._show_main_window)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
@@ -384,6 +386,12 @@ class LegacySensorQtGUI(
         self._update_start_button_state()
 
         if auto_discover:
+            # A second copy that was refused asks this one to come to the front (even from the tray)
+            try:
+                from sensor.single_instance import start_activation_listener
+                start_activation_listener(self._emit_activate_instance)
+            except Exception:
+                pass
             self._refresh_cameras_async()
 
             if bool(self.cfg.get("background_mode_enabled", False)):
@@ -1004,6 +1012,13 @@ class LegacySensorQtGUI(
         """Persists Display Stats Overlay (`show_hud`) preference from Settings -> General."""
         self.cfg["show_hud"] = bool(enabled)
         self._save_settings()
+
+    def _emit_activate_instance(self) -> None:
+        if not getattr(self, "_is_closing", False):
+            try:
+                self.activate_instance_signal.emit()
+            except RuntimeError:
+                pass
 
     def _on_background_mode_toggled(self, enabled: bool) -> None:
         """Persists Background Mode (`background_mode_enabled`) and turns the tray icon on or off live."""

@@ -150,6 +150,7 @@ a = Analysis(
         'sensor.ps4_backend.winusb_bindings',
         'sensor.psmove_shared_memory',
         'sensor.session_logger',
+        'sensor.single_instance',
         'sensor.telemetry_benchmark',
         'sensor.tracking_session',
         'sensor.update_checker',

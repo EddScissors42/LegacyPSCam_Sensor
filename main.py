@@ -60,6 +60,13 @@ def run():
         _close_pyi_splash()
         raise
 
+    # Two copies are explicitly forbidden (cameras, DS4 and the game hook are exclusive). Checked before the
+    # logger starts so a refused copy never rotates the running copy's session.log.
+    from sensor.single_instance import enforce_single_instance
+    if not enforce_single_instance():
+        _close_pyi_splash()
+        sys.exit(1)
+
     # Initialize unified diagnostic session logger only after CLI flags (--version/--help) succeed
     from sensor.config_manager import ConfigManager
     from sensor.session_logger import get_session_logger
