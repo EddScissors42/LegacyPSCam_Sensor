@@ -29,15 +29,33 @@ class UITrackingHandlersMixin:
         # Ensure Full AI model is ready in local / %APPDATA% cache
         self._ensure_pose_model_async("full")
 
-        if "mediapipe" in sys.modules:
+        deep = bool(getattr(self, "_background_mode", False))
+        if "mediapipe" in sys.modules and not deep:
             return
+        warm_cfg = {"stereo_mode": "disabled", "pose_model": "full", "max_players": 1}
 
         def _warm_worker():
             try:
                 import pose_backends.mediapipe.backend  # noqa: F401
                 import skalitz.engine.tracker  # noqa: F401
+                import sensor.tracking_session  # noqa: F401
             except Exception:
-                pass
+                return
+            if not deep:
+                return
+            # Background Mode: one real warm-up inference so the model file, XNNPACK kernels and
+            # every import are hot when Just Dance wakes tracking (the tracker is closed right after)
+            try:
+                import numpy as np
+                from skalitz.engine.tracker import SkalitzTracker
+
+                tracker = SkalitzTracker(cfg=dict(warm_cfg), max_players=1)
+                try:
+                    tracker.process_frame_multi(np.zeros((480, 640, 3), dtype=np.uint8))
+                finally:
+                    tracker.close()
+            except Exception as exc:
+                print(f"[WARN] MediaPipe warm-up skipped: {exc}")
 
         threading.Thread(target=_warm_worker, daemon=True, name="MediaPipePrewarmThread").start()
 
@@ -293,7 +311,7 @@ class UITrackingHandlersMixin:
         self._save_settings()
 
     # =========================================================================
-    # INSTA-OPEN (AUTO-START TRACKING ON LAUNCH)
+    # BACKGROUND MODE (SYSTEM TRAY, WAKES WHEN JUST DANCE OPENS)
     # =========================================================================
     @staticmethod
     def _dismiss_pyi_splash() -> None:
@@ -304,94 +322,165 @@ class UITrackingHandlersMixin:
         except Exception:
             pass
 
-    # Longest wait for the saved device before showing the menu instead
-    INSTA_OPEN_MAX_WAIT_MS = {"pscam": 20000, "webcam": 10000, "ds4": 10000}
-    # A device never seen during this launch is taken as unplugged after this long
-    INSTA_OPEN_ABSENT_GRACE_MS = 3000
-    INSTA_OPEN_RETRY_MS = 1500
+    # Devices Background Mode can start on its own (phones need the menu to pair)
+    BACKGROUND_WAKE_MODES = ("pscam", "webcam", "ds4")
+    # How long a wake keeps waiting for the device (PS4 Camera firmware upload + USB re-enumeration)
+    BACKGROUND_WAKE_WAIT_S = 30.0
+    BACKGROUND_WAKE_POLL_MS = 1000
+    BACKGROUND_NUDGE_S = 3.0
+    _DEVICE_LABELS = {
+        "pscam": "PS4 Camera",
+        "webcam": "Webcam",
+        "ds4": "DualShock 4",
+        "phone_cam": "Phone Camera",
+        "phone_ctrl": "Phone Controller",
+    }
 
-    def _insta_open_wait(self, device_seen: bool, retry=None) -> None:
-        """
-        Keeps Insta-Open armed (main window hidden) while the saved device is still coming up,
-        instead of opening the menu. A device seen once during this launch is waited for up to
-        INSTA_OPEN_MAX_WAIT_MS (the PS4 Camera drops off USB for a moment while it re-enumerates
-        after its firmware upload); one never seen is taken as unplugged after the short grace.
-        """
-        if not getattr(self, "_insta_open_pending", False) or getattr(self, "_is_closing", False):
-            return
-        if device_seen:
-            self._insta_open_seen_device = True
-        if not getattr(self, "_insta_open_seen_device", False):
-            started = getattr(self, "_insta_open_started_at", None) or time.monotonic()
-            elapsed_ms = (time.monotonic() - started) * 1000.0
-            if elapsed_ms >= self.INSTA_OPEN_ABSENT_GRACE_MS:
-                self._cancel_insta_open_and_show_ui()
-                return
-            if not getattr(self, "_insta_open_absent_check_armed", False):
-                self._insta_open_absent_check_armed = True
-                QTimer.singleShot(
-                    int(self.INSTA_OPEN_ABSENT_GRACE_MS - elapsed_ms) + 50, self, self._insta_open_absent_check
-                )
-        if retry is not None:
-            QTimer.singleShot(self.INSTA_OPEN_RETRY_MS, self, lambda: self._insta_open_retry(retry))
+    def _device_label(self, mode=None) -> str:
+        m = str(mode or self.cfg.get("camera_mode", "pscam")).strip().lower()
+        return self._DEVICE_LABELS.get(m, "Camera")
 
-    def _insta_open_absent_check(self) -> None:
-        self._insta_open_absent_check_armed = False
-        if getattr(self, "_insta_open_pending", False) and not getattr(self, "_insta_open_seen_device", False):
-            self._cancel_insta_open_and_show_ui()
+    def _set_tray_status(self, text: str, tracking: bool = False) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.set_status(text, tracking=tracking)
 
-    def _insta_open_retry(self, retry) -> None:
-        if getattr(self, "_insta_open_pending", False) and not getattr(self, "_is_closing", False):
-            retry()
+    def _tray_notify(self, title: str, message: str, warning: bool = False) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.notify(title, message, warning=warning)
 
-    def _try_trigger_insta_open(self) -> bool:
-        """
-        Attempts to launch tracking directly when Insta-Open is armed and the last
-        selected hardware device (PS4 Camera, Webcam, or DualShock 4) is ready.
-        """
-        if (
-            not getattr(self, "_insta_open_pending", False)
-            or getattr(self, "_is_closing", False)
-            or getattr(self, "is_tracking_active", False)
-            or getattr(self, "_is_preparing_tracking", False)
-        ):
-            return False
-
-        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
-        if mode not in ("pscam", "webcam", "ds4"):
-            self._cancel_insta_open_and_show_ui()
-            return False
-
-        if not self.is_device_ready_for_tracking(mode):
-            return False
-
-        self._insta_open_pending = False
-        self._launched_via_insta_open = True
-        fb_timer = getattr(self, "_insta_open_fallback_timer", None)
-        if fb_timer is not None:
-            fb_timer.stop()
-        self._update_start_button_state()
-        self._dismiss_pyi_splash()
-        self._start_tracking()
-        return True
-
-    def _cancel_insta_open_and_show_ui(self) -> None:
-        """Falls back gracefully to the normal main GUI window when Insta-Open cannot auto-start."""
-        was_pending = bool(getattr(self, "_insta_open_pending", False))
-        self._insta_open_pending = False
-        fb_timer = getattr(self, "_insta_open_fallback_timer", None)
-        if fb_timer is not None:
-            fb_timer.stop()
-        self._dismiss_pyi_splash()
+    def _emit_game_status(self, connected: bool, game_name: str, pid: int) -> None:
+        """Kinect emulator callback (its own thread): hands the game status to the Qt thread."""
         if getattr(self, "_is_closing", False):
             return
-        if not self.isVisible():
-            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-            self.show()
-            self.raise_()
-            self.activateWindow()
-        if was_pending and str(self.cfg.get("camera_mode", "pscam")).strip().lower() in ("pscam", "webcam"):
-            self._schedule_camera_warmup(400)
+        try:
+            self.game_status_signal.emit(bool(connected), str(game_name or ""), int(pid or 0))
+        except RuntimeError:
+            pass
+
+    @Slot(bool, str, int)
+    def _on_game_status(self, connected: bool, game_name: str, pid: int) -> None:
+        """Just Dance opened (the emulator hooked it) or closed: wake tracking up or put it back to sleep."""
+        if not getattr(self, "_background_mode", False) or getattr(self, "_is_closing", False):
+            return
+        if connected:
+            if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+                return  # already tracking (started from the menu or the tray)
+            mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+            if mode not in self.BACKGROUND_WAKE_MODES:
+                self._tray_notify(
+                    "Just Dance detected",
+                    f"Open Legacy PSCam to connect your {self._device_label(mode)}.",
+                )
+                return
+            if self.isVisible() and not self.isMinimized():
+                # The menu is open: leave the start to the user
+                self._tray_notify("Just Dance detected", "Press START TRACKING when you are ready.")
+                return
+            self._begin_background_wake()
+        else:
+            self._bg_wake_pending = False
+            if getattr(self, "_bg_session", False) and getattr(self, "is_tracking_active", False):
+                self._set_tray_status("Stopping tracking...", tracking=True)
+                self.controller.stop_tracking()
+            elif not getattr(self, "is_tracking_active", False):
+                self._set_tray_status("Idle")
+
+    def _wake_if_game_running(self) -> None:
+        emu = getattr(self, "kinect_emulator", None)
+        if emu is None or not getattr(self, "_background_mode", False):
+            return
+        try:
+            st = emu.get_status()
+        except Exception:
+            return
+        if st.get("connected"):
+            self._on_game_status(True, str(st.get("game_name") or ""), int(st.get("pid") or 0))
+
+    def _begin_background_wake(self) -> None:
+        """Starts the saved device as soon as it is ready, without showing any window."""
+        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+            return
+        self._bg_wake_pending = True
+        self._bg_wake_deadline = time.monotonic() + self.BACKGROUND_WAKE_WAIT_S
+        self._bg_last_nudge = 0.0
+        self._set_tray_status(f"Starting {self._device_label()}...", tracking=True)
+        self._try_background_wake()
+
+    def _try_background_wake(self) -> bool:
+        """Starts the headless session once the device is ready; polls until BACKGROUND_WAKE_WAIT_S runs out."""
+        if not getattr(self, "_bg_wake_pending", False) or getattr(self, "_is_closing", False):
+            return False
+        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+            self._bg_wake_pending = False
+            return False
+        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+        if self.is_device_ready_for_tracking(mode):
+            self._bg_wake_pending = False
+            self._bg_session = True
+            self._update_start_button_state()
+            self._start_tracking(headless=True)
+            return True
+        now = time.monotonic()
+        if now >= getattr(self, "_bg_wake_deadline", 0.0):
+            self._bg_wake_pending = False
+            self._set_tray_status("Idle")
+            self._tray_notify(
+                f"{self._device_label(mode)} not found",
+                f"Connect your {self._device_label(mode)}, then choose Start Tracking Now in the tray menu.",
+                warning=True,
+            )
+            return False
+        if now - getattr(self, "_bg_last_nudge", 0.0) >= self.BACKGROUND_NUDGE_S:
+            # The PS4 Camera state is polled every second already; webcams and the DS4 need a nudge
+            self._bg_last_nudge = now
+            if mode == "webcam":
+                self._refresh_cameras_async()
+            elif mode == "ds4":
+                self._reconnect_ds4()
+        if not getattr(self, "_bg_poll_armed", False):
+            # One poll timer at a time (device-ready hooks also call in here)
+            self._bg_poll_armed = True
+            QTimer.singleShot(self.BACKGROUND_WAKE_POLL_MS, self, self._background_wake_poll)
+        return False
+
+    def _background_wake_poll(self) -> None:
+        self._bg_poll_armed = False
+        self._try_background_wake()
+
+    def _on_tray_start(self) -> None:
+        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+            return
+        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+        if mode not in self.BACKGROUND_WAKE_MODES:
+            self._show_main_window()
+            return
+        self._begin_background_wake()
+
+    def _on_tray_stop(self) -> None:
+        self._bg_wake_pending = False
+        if getattr(self, "is_tracking_active", False):
+            self._set_tray_status("Stopping tracking...", tracking=True)
+            self.controller.stop_tracking()
+
+    def _on_tray_quit(self) -> None:
+        self._quit_requested = True
+        self.close()
+        try:
+            from PySide6.QtWidgets import QApplication
+            QApplication.quit()
+        except Exception:
+            pass
+
+    def _show_main_window(self) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        self._dismiss_pyi_splash()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     # =========================================================================
     # TRACKING SESSION LIFECYCLE
@@ -402,13 +491,17 @@ class UITrackingHandlersMixin:
             return None
         return getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
 
-    def _start_tracking(self):
+    def _start_tracking(self, headless: bool = False):
         if self.is_tracking_active or getattr(self, "_is_preparing_tracking", False):
             return
         if hasattr(self, "btn_start") and not self.btn_start.isEnabled():
+            if headless:
+                self._bg_session = False
+                self._set_tray_status("Idle")
             return
 
         mode = self.cfg.get("camera_mode", "pscam")
+        self._pending_headless = bool(headless)
         self._is_preparing_tracking = True
         if hasattr(self, "btn_start"):
             self.btn_start.setText("PREPARING DEVICE...")
@@ -433,35 +526,40 @@ class UITrackingHandlersMixin:
         if str(self.cfg.get("camera_mode", "pscam")) != str(mode):
             self._update_start_button_state()
             return
+        headless = bool(getattr(self, "_pending_headless", False))
+        self._pending_headless = False
         if not ok:
-            self._launched_via_insta_open = False
             self._update_start_button_state()
+            if headless:
+                # Background Mode never pops the menu: report in the tray instead
+                self._bg_session = False
+                self._set_tray_status("Idle")
+                self._tray_notify(title, msg, warning=True)
+                return
             if not self.isVisible():
-                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-                self.show()
-                self.raise_()
-                self.activateWindow()
+                self._show_main_window()
             QMessageBox.warning(self, title, msg)
             return
 
         self._save_settings()
 
         self._tracking_session_mode = str(mode)
-        started = self.controller.start_tracking()
+        started = self.controller.start_tracking(headless=headless)
         if not started:
             self._tracking_session_mode = None
-            self._launched_via_insta_open = False
             self._update_start_button_state()
-            if not self.isVisible():
-                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-                self.show()
-                self.raise_()
-                self.activateWindow()
+            if headless:
+                self._bg_session = False
+                self._set_tray_status("Idle")
+                self._tray_notify("Tracking did not start", f"Could not start the {self._device_label(mode)}.", warning=True)
+            elif not self.isVisible():
+                self._show_main_window()
             return
 
         self.btn_start.setText("TRACKING IN PROGRESS...")
         self.btn_start.setEnabled(False)
-        if self.isVisible():
+        self._set_tray_status(f"Tracking ({self._device_label(mode)})", tracking=True)
+        if self.isVisible() and not headless:
             self.showMinimized()
 
     @Slot(bool, str)
@@ -470,15 +568,26 @@ class UITrackingHandlersMixin:
             return
         mode = getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
         self._tracking_session_mode = None
-        self._launched_via_insta_open = False
         self.is_tracking_active = False
+        was_background = bool(getattr(self, "_bg_session", False))
+        self._bg_session = False
         self._update_start_button_state()
         self._refresh_play_space_calib_ui()
+        self._set_tray_status("Idle")
+        if was_background:
+            # Background Mode goes back to sleep in the tray (game closed or Stop from the tray menu)
+            self._refresh_cameras_async(only_if_changed=True)
+            self._update_pscam_status()
+            if not success:
+                detail = f" ({err_msg})" if err_msg else ""
+                self._tray_notify(
+                    "Tracking stopped",
+                    f"The {self._device_label(mode)} session ended with an error{detail}.",
+                    warning=True,
+                )
+            return
         # Clear only the minimized flag so a maximized window comes back maximized
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._show_main_window()
         # The camera list is still valid unless a device was plugged or unplugged during the session
         self._refresh_cameras_async(only_if_changed=True)
         self._update_pscam_status()

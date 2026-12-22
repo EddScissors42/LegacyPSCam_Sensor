@@ -40,12 +40,12 @@ class SettingsPage(QWidget):
         font_heading: str = "Segoe UI",
         font_body: str = "Segoe UI",
         show_hud_enabled: bool = True,
-        insta_open_enabled: bool = False,
+        background_mode_enabled: bool = False,
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
         webapp_controller_enabled: bool = True,
         on_show_hud_toggled: Optional[Callable[[bool], None]] = None,
-        on_insta_open_toggled: Optional[Callable[[bool], None]] = None,
+        on_background_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_open_logs: Optional[Callable[[], None]] = None,
         on_check_updates: Optional[Callable[[], None]] = None,
         on_repair_ps4_driver: Optional[Callable[[], None]] = None,
@@ -70,7 +70,7 @@ class SettingsPage(QWidget):
         self.font_heading = font_heading
         self.font_body = font_body
         self._on_show_hud_toggled = on_show_hud_toggled
-        self._on_insta_open_toggled = on_insta_open_toggled
+        self._on_background_mode_toggled = on_background_mode_toggled
         self._on_open_logs = on_open_logs
         self._on_check_updates = on_check_updates
         self._on_repair_ps4_driver = on_repair_ps4_driver
@@ -93,7 +93,7 @@ class SettingsPage(QWidget):
         self.setObjectName("settingsPage")
         self._build_ui(
             show_hud_enabled=bool(show_hud_enabled),
-            insta_open_enabled=bool(insta_open_enabled),
+            background_mode_enabled=bool(background_mode_enabled),
             dark_mode_enabled=bool(dark_mode_enabled),
             gpu_accel_enabled=bool(gpu_accel_enabled),
             webapp_controller_enabled=bool(webapp_controller_enabled),
@@ -108,7 +108,7 @@ class SettingsPage(QWidget):
     def _build_ui(
         self,
         show_hud_enabled: bool,
-        insta_open_enabled: bool,
+        background_mode_enabled: bool,
         dark_mode_enabled: bool,
         gpu_accel_enabled: bool,
         on_dark_mode_toggled: Optional[Callable[[bool], None]],
@@ -164,7 +164,7 @@ class SettingsPage(QWidget):
         # Tab 0 — General
         self.general_tab = self._build_general_tab(
             show_hud_enabled=show_hud_enabled,
-            insta_open_enabled=insta_open_enabled,
+            background_mode_enabled=background_mode_enabled,
             legacy_phone_modes_enabled=not bool(webapp_controller_enabled),
         )
         self.tab_stack.addWidget(self.general_tab)
@@ -217,7 +217,7 @@ class SettingsPage(QWidget):
     def _build_general_tab(
         self,
         show_hud_enabled: bool,
-        insta_open_enabled: bool = False,
+        background_mode_enabled: bool = False,
         legacy_phone_modes_enabled: bool = False,
     ) -> QWidget:
         """Builds Tab 0 (General): Display Stats Overlay, Phone Input Modes, Logs Folder, and Updates."""
@@ -284,20 +284,20 @@ class SettingsPage(QWidget):
         self._general_theme_widgets.append(hdr_ov)
         ov_lay.addWidget(hdr_ov)
 
-        row_insta_open = SettingRow(
-            "Insta-Open (Auto-Start Tracking)",
-            "Skip the main menu on launch and open straight into tracking with your last device (press Q to open the menu)",
+        row_background_mode = SettingRow(
+            "Background Mode (System Tray)",
+            "Waits in the system tray and starts tracking with your last device when Just Dance opens, with no windows while you play",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=True,
             parent=self.general_overlay_card,
         )
-        self.chk_insta_open = ToggleSwitch("", row_insta_open)
-        self.chk_insta_open.setChecked(bool(insta_open_enabled))
-        self.chk_insta_open.toggled.connect(self._handle_insta_open_toggled)
-        row_insta_open.control_layout.addWidget(self.chk_insta_open)
-        self._general_theme_widgets.extend([row_insta_open, self.chk_insta_open])
-        ov_lay.addWidget(row_insta_open)
+        self.chk_background_mode = ToggleSwitch("", row_background_mode)
+        self.chk_background_mode.setChecked(bool(background_mode_enabled))
+        self.chk_background_mode.toggled.connect(self._handle_background_mode_toggled)
+        row_background_mode.control_layout.addWidget(self.chk_background_mode)
+        self._general_theme_widgets.extend([row_background_mode, self.chk_background_mode])
+        ov_lay.addWidget(row_background_mode)
 
         row_hud = SettingRow(
             "Display Stats Overlay",
@@ -491,15 +491,15 @@ class SettingsPage(QWidget):
         if self._on_show_hud_toggled is not None:
             self._on_show_hud_toggled(bool(checked))
 
-    def _handle_insta_open_toggled(self, checked: bool) -> None:
-        if self._on_insta_open_toggled is not None:
-            self._on_insta_open_toggled(bool(checked))
+    def _handle_background_mode_toggled(self, checked: bool) -> None:
+        if self._on_background_mode_toggled is not None:
+            self._on_background_mode_toggled(bool(checked))
 
-    def set_insta_open_checked(self, checked: bool) -> None:
-        """Synchronizes Insta-Open toggle without re-emitting callback."""
-        prev = self.chk_insta_open.blockSignals(True)
-        self.chk_insta_open.setChecked(bool(checked))
-        self.chk_insta_open.blockSignals(prev)
+    def set_background_mode_checked(self, checked: bool) -> None:
+        """Synchronizes the Background Mode toggle without re-emitting the callback."""
+        prev = self.chk_background_mode.blockSignals(True)
+        self.chk_background_mode.setChecked(bool(checked))
+        self.chk_background_mode.blockSignals(prev)
 
     def _handle_legacy_phone_modes_toggled(self, checked: bool) -> None:
         if self._on_webapp_controller_toggled is not None:

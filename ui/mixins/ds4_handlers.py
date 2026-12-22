@@ -85,10 +85,8 @@ class UIDS4HandlersMixin:
         if getattr(self, "_is_closing", False):
             return
         self._update_ds4_ui_readout()
-        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "ds4":
-            if not self._try_trigger_insta_open():
-                # The controller may still be turning on or pairing: retry until the Insta-Open wait runs out
-                self._insta_open_wait(device_seen=True, retry=self._reconnect_ds4)
+        if getattr(self, "_bg_wake_pending", False) and self.cfg.get("camera_mode") == "ds4":
+            self._try_background_wake()
 
     def _on_ds4_permissive_changed(self, state: int):
         val = (state == Qt.CheckState.Checked.value or state == 2)

@@ -261,17 +261,21 @@ def set_high_resolution_timer(enable=True):
         pass
 
 
-def run_tracking_session(config, on_close_callback=None, stop_event=None, prewarmed_camera=None):
+def run_tracking_session(config, on_close_callback=None, stop_event=None, prewarmed_camera=None, headless=False):
     """
     Starts the live tracking loop (supports 1 Player Solo and 2 Players Duo).
     config: dictionary with tracking parameters.
     on_close_callback: optional function called when tracking terminates.
     stop_event: optional threading.Event to signal loop termination.
     prewarmed_camera: optional running LatestFrameCamera instance to adopt with 0s latency.
+    headless: run without the preview window (Background Mode): the game still gets the body and
+        silhouette, and the session ends only through `stop_event`.
     """
     mode = config.get("camera_mode", "pscam")
     if mode == "ds4":
-        return run_ds4_tracking_session(config, on_close_callback=on_close_callback, stop_event=stop_event)
+        return run_ds4_tracking_session(
+            config, on_close_callback=on_close_callback, stop_event=stop_event, headless=headless
+        )
     if mode == "phone_ctrl":
         return run_phone_controller_session(config, on_close_callback=on_close_callback, stop_event=stop_event)
 
@@ -493,10 +497,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # *window* itself follows the camera image aspect so there are no black borders by default.
     from skalitz.overlay import compute_ui_canvas_size
     normal_win_size = fit_window_size(w, h)
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
-    cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
-    apply_window_icon(window_name)
-    window_hwnd = _find_window_hwnd(window_name)
+    window_hwnd = None
+    if not headless:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+        cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
+        apply_window_icon(window_name)
+        window_hwnd = _find_window_hwnd(window_name)
     _ui_canvas_buf = None
     _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
     _last_canvas_probe_ts = 0.0
@@ -748,6 +754,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                     elif (now_dc - phone_disconnect_since) >= PHONE_RECONNECT_GRACE_S:
                         print("[PHONE-CAM] Smartphone disconnected (grace window expired). Ending tracking session...")
                         break
+
+            if headless:
+                # No preview window: the pose worker keeps feeding the game; skip every preview job
+                pose_worker.set_preview_visibility(False, False)
+                if stop_event is not None:
+                    stop_event.wait(0.05)
+                else:
+                    time.sleep(0.05)
+                continue
 
             # Publish preview visibility state so AsyncPoseWorker optimizes frame sizing behind fullscreen game
             if not window_hwnd:
@@ -1132,7 +1147,7 @@ class _DS4AutoReconnect:
             self._thread.join(timeout=2.0)
 
 
-def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
+def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None, headless=False):
     """
     Dedicated motion tracking loop for the Sony DualShock 4 controller over Bluetooth/USB.
     Streams 6-axis physical IMU (accelerometer + gyroscope) and button inputs directly into
@@ -1180,9 +1195,10 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
     overlay = TrackingOverlay(show_hud=True)
 
     window_name = "Legacy PSCam Sensor — DualShock 4 (PS Move)"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
-    cv2.resizeWindow(window_name, 720, 480)
-    apply_window_icon(window_name)
+    if not headless:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+        cv2.resizeWindow(window_name, 720, 480)
+        apply_window_icon(window_name)
 
     print("\n==========================================")
     print("  STARTING DUALSHOCK 4 -> PS MOVE (ZCM2) SESSION")
@@ -1294,6 +1310,14 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None):
                     )
                 except Exception:
                     pass
+
+            if headless:
+                # Background Mode: no status window; keep the 60 Hz pacing of the windowed loop
+                if stop_event is not None:
+                    stop_event.wait(0.016)
+                else:
+                    time.sleep(0.016)
+                continue
 
             frame = dark_bg.copy()
 

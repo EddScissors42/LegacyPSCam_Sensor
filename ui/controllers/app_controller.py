@@ -217,8 +217,10 @@ class SensorAppController(QObject):
 
         threading.Thread(target=_worker, daemon=True, name="PreTrackingValidateThread").start()
 
-    def start_tracking(self, on_finished: Optional[Callable[[bool, str], None]] = None) -> bool:
-        """Adopts pre-warmed camera and launches tracking session asynchronously."""
+    def start_tracking(
+        self, on_finished: Optional[Callable[[bool, str], None]] = None, headless: bool = False
+    ) -> bool:
+        """Adopts pre-warmed camera and launches tracking session asynchronously (headless: no preview window)."""
         if self.session.is_tracking_active:
             return False
 
@@ -249,6 +251,7 @@ class SensorAppController(QObject):
             prewarmed_provider=None if prewarmed is not None else (
                 lambda: self.camera.take_prewarmed_camera(wait_s=self.CAMERA_HANDOFF_WAIT_S)
             ),
+            headless=headless,
         )
         if not started:
             self.camera.set_tracking_active(False)

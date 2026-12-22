@@ -90,15 +90,15 @@ def launch_app(cli_overrides=None) -> int:
     apply_light_palette(app)
 
     window = LegacySensorQtGUI(cli_overrides=cli_overrides)
-    if not getattr(window, "is_insta_open_pending", False):
+    if not getattr(window, "starts_hidden", False):
         window.show()
-        # Dismiss PyInstaller native boot splash screen as soon as Qt window is painted
-        try:
-            import pyi_splash  # type: ignore[import-not-found]
-            if pyi_splash.is_alive():
-                pyi_splash.close()
-        except Exception:
-            pass
+    # Dismiss PyInstaller native boot splash screen as soon as the window (or the tray icon) is up
+    try:
+        import pyi_splash  # type: ignore[import-not-found]
+        if pyi_splash.is_alive():
+            pyi_splash.close()
+    except Exception:
+        pass
 
     return app.exec()
 

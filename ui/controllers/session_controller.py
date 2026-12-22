@@ -39,10 +39,12 @@ class SessionController:
         prewarmed_camera=None,
         on_finished: Optional[Callable[[bool, str], None]] = None,
         prewarmed_provider: Optional[Callable[[], Any]] = None,
+        headless: bool = False,
     ) -> bool:
         """
         Starts tracking session asynchronously on a background thread.
         Adopts the pre-warmed camera instance if available for instant 0s start.
+        `headless=True` runs it without the preview window (Background Mode).
         """
         if self.is_tracking_active:
             return False
@@ -61,6 +63,7 @@ class SessionController:
                     self.cfg,
                     stop_event=self._tracking_stop_event,
                     prewarmed_camera=camera,
+                    headless=bool(headless),
                 )
             except Exception as e:
                 err_msg = str(e)

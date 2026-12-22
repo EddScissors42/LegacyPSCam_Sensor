@@ -86,7 +86,8 @@ DEFAULT_CONFIG = {
     "small_space_lateral_boost": 1.40,
     "webapp_controller_enabled": True,
     "ipc_bgra_fps_cap": 30.0,
-    "insta_open_enabled": False,
+    # Background Mode: lives in the system tray and starts tracking (no preview window) when Just Dance opens
+    "background_mode_enabled": False,
 }
 
 PRESETS_PSCAM = [
@@ -458,6 +459,12 @@ class ConfigManager:
                     self.config.update(sanitized)
                 migrated = False
                 if isinstance(data, dict) and self._migrate_legacy_tracking_defaults(data):
+                    migrated = True
+                if isinstance(data, dict) and "insta_open_enabled" in data:
+                    # Insta-Open was replaced by Background Mode: carry the user's choice over once
+                    if "background_mode_enabled" not in data:
+                        self.config["background_mode_enabled"] = bool(data.get("insta_open_enabled"))
+                    self.config.pop("insta_open_enabled", None)
                     migrated = True
                 if isinstance(data, dict) and "low_end_mode" not in data and (os.cpu_count() or 8) <= 4:
                     self.config["low_end_mode"] = True

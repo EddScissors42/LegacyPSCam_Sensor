@@ -111,6 +111,7 @@ LegacyPSCam_Sensor/
 │   ├── widgets.py              # Componentes Qt 6 reutilizáveis (SlidingStackedWidget, DeviceNavCard, CalibPresetCard, SettingBlock)
 │   ├── theme.py                # Paleta de cores, tipografia e Quality Presets (Performance, Balanced [RECOMMENDED], High, Custom)
 │   ├── icons.py                # Gerador e renderizador de ícones vetoriais e supersampled
+│   ├── tray.py                 # Ícone da bandeja do Background Mode (Idle/Tracking, Open/Start/Stop/Quit)
 │   └── controllers/            # Camada de Controle Desacoplada (MVP / Controller Facade)
 │       ├── __init__.py         # Exports unificados da camada de controle
 │       ├── app_controller.py   # SensorAppController (fachada central QObject que coordena a aplicação)

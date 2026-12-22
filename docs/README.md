@@ -146,7 +146,8 @@ LegacyPSCam_Sensor/
 │   ├── mixins/                 # 6 modular Qt 6 event/readout mixins (device_readout, camera, phone, phone_ctrl, ds4, tracking)
 │   ├── widgets.py              # Reusable Qt 6 widgets (SlidingStackedWidget, DeviceNavCard, CalibPresetCard, SettingBlock)
 │   ├── theme.py                # Palette, fonts, and calibration presets
-│   └── icons.py                # Supersampled icons, SVGs, and status badges
+│   ├── icons.py                # Supersampled icons, SVGs, and status badges
+│   └── tray.py                 # Background Mode system tray icon
 ├── assets/                     # Visual assets and media
 │   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)

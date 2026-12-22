@@ -167,6 +167,7 @@ a = Analysis(
         'ui.pages.phone_ctrl_page',
         'ui.pages.settings_page',
         'ui.styles',
+        'ui.tray',
         'ui.mixins',
         'ui.mixins.device_readout',
         'ui.mixins.camera_handlers',

@@ -381,7 +381,8 @@ class UICameraHandlersMixin:
                 else:
                     self._start_phone_cam_server_async()
             else:
-                if not getattr(self, "_insta_open_pending", False):
+                # Hidden in the tray the camera stays closed (LED off) until Just Dance wakes tracking
+                if not (getattr(self, "_background_mode", False) and not self.isVisible()):
                     self._schedule_camera_warmup(300)
             self._refresh_presets()
             self._update_camera_dropdown_for_mode()
@@ -667,15 +668,8 @@ class UICameraHandlersMixin:
                 self.btn_install_ps4_driver.setVisible(False)
 
         self._update_video_view_visibility()
-        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "pscam":
-            if state == "READY":
-                self._try_trigger_insta_open()
-            elif state == "NOT_INSTALLED":
-                # Needs the user to install the driver: show the menu with the install button
-                self._cancel_insta_open_and_show_ui()
-            else:
-                # Uploading firmware, re-enumerating (briefly DISCONNECTED) or binding the driver: keep waiting
-                self._insta_open_wait(device_seen=state in ("BOOTLOADER_UPLOADING", "WAITING_VCAM", "DRIVER_STOPPED"))
+        if state == "READY" and getattr(self, "_bg_wake_pending", False) and self.cfg.get("camera_mode") == "pscam":
+            self._try_background_wake()
 
     def _refresh_cameras(self):
         self._refresh_cameras_async()
@@ -708,10 +702,8 @@ class UICameraHandlersMixin:
         self._update_pscam_status()
         self._update_camera_dropdown_for_mode()
         self._update_start_button_state()
-        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "webcam":
-            if not self._try_trigger_insta_open():
-                # USB webcams can enumerate late right after boot: rescan instead of opening the menu
-                self._insta_open_wait(device_seen=False, retry=self._refresh_cameras_async)
+        if getattr(self, "_bg_wake_pending", False) and self.cfg.get("camera_mode") == "webcam":
+            self._try_background_wake()
 
     def _on_camera_selected(self, index: int):
         sel_text = self.cb_cameras.currentText()

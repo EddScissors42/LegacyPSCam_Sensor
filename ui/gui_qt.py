@@ -14,7 +14,6 @@ Features:
 import math
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -263,6 +262,7 @@ class LegacySensorQtGUI(
     ps4_driver_manage_done_signal = Signal(str, bool, str)
     ps4_driver_install_done_signal = Signal(object)
     manual_update_check_signal = Signal(object)
+    game_status_signal = Signal(bool, str, int)
 
     def __init__(
         self,
@@ -303,6 +303,11 @@ class LegacySensorQtGUI(
         self.bridge = get_kinect_bridge()
         self.controller.session.start_kinect_emulator()
         self.kinect_emulator = self.controller.session.kinect_emulator
+        try:
+            # Background Mode wakes on these: the emulator hooks Just Dance when it opens, releases it when it closes
+            self.kinect_emulator.register_status_callback(self._emit_game_status)
+        except Exception:
+            pass
 
         self._current_pscam_state = "DISCONNECTED"
         self.active_tab = "video"
@@ -326,18 +331,17 @@ class LegacySensorQtGUI(
         self.is_adv_calib_open = False
         self._is_closing = False
         self._is_preparing_tracking = False
-        self._launched_via_insta_open = False
-        _init_mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
-        self._insta_open_pending = bool(
-            auto_discover
-            and bool(self.cfg.get("insta_open_enabled", False))
-            and _init_mode in ("pscam", "webcam", "ds4")
-        )
-        self._insta_open_fallback_timer: Optional[QTimer] = None
-        # Whether the saved device showed up at all during this launch, and when the launch began
-        self._insta_open_seen_device = False
-        self._insta_open_absent_check_armed = False
-        self._insta_open_started_at = time.monotonic()
+        # Background Mode: live in the system tray, wake tracking (no preview window) when Just Dance opens
+        self._background_mode = False
+        self._tray = None
+        self._tray_hint_shown = False
+        self._quit_requested = False
+        self._bg_session = False       # the running session was started by a wake (or the tray menu)
+        self._bg_wake_pending = False
+        self._bg_wake_deadline = 0.0
+        self._bg_last_nudge = 0.0
+        self._bg_poll_armed = False
+        self._pending_headless = False
         self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
         self._reload_buttons = []
@@ -369,6 +373,7 @@ class LegacySensorQtGUI(
         self.ps4_driver_install_done_signal.connect(self._finish_install_ps4_driver)
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
+        self.game_status_signal.connect(self._on_game_status)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
@@ -381,21 +386,16 @@ class LegacySensorQtGUI(
         if auto_discover:
             self._refresh_cameras_async()
 
+            if bool(self.cfg.get("background_mode_enabled", False)):
+                self._enable_background_mode(announce=False)
+
             # Background MediaPipe pre-warming after the GUI window is already painted on screen
+            # (a full warm-up run in Background Mode, so a wake costs nothing)
             QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
 
-            if self._insta_open_pending:
-                # Skip competing camera warmup when launching straight into tracking; arm the last-resort
-                # timer that shows the menu. The PS4 Camera may need a firmware upload plus a USB
-                # re-enumeration first; a DS4 may still be pairing over Bluetooth.
-                fallback_ms = self.INSTA_OPEN_MAX_WAIT_MS.get(initial_mode, 10000)
-                self._insta_open_fallback_timer = QTimer(self)
-                self._insta_open_fallback_timer.setSingleShot(True)
-                self._insta_open_fallback_timer.timeout.connect(self._cancel_insta_open_and_show_ui)
-                self._insta_open_fallback_timer.start(fallback_ms)
-                QTimer.singleShot(120, self, self._try_trigger_insta_open)
-            else:
-                # Fast background camera pre-warming (400ms after GUI is visible)
+            if not self._background_mode:
+                # Fast background camera pre-warming (400ms after GUI is visible). Background Mode keeps
+                # the camera closed (LED off) until Just Dance wakes tracking.
                 self._schedule_camera_warmup(400)
 
             # Non-blocking GitHub stable release check after startup settles
@@ -418,8 +418,9 @@ class LegacySensorQtGUI(
     # CONTROLLER DELEGATES & COMPATIBILITY PROPERTIES
     # =========================================================================
     @property
-    def is_insta_open_pending(self) -> bool:
-        return bool(getattr(self, "_insta_open_pending", False))
+    def starts_hidden(self) -> bool:
+        """True when the app starts in the system tray (Background Mode) instead of showing the menu."""
+        return bool(getattr(self, "_background_mode", False) and getattr(self, "_tray", None) is not None)
 
     @property
     def _is_refreshing_cams(self) -> bool:
@@ -683,12 +684,12 @@ class LegacySensorQtGUI(
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_hud_enabled=bool(self.cfg.get("show_hud", True)),
-            insta_open_enabled=bool(self.cfg.get("insta_open_enabled", False)),
+            background_mode_enabled=bool(self.cfg.get("background_mode_enabled", False)),
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
             webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", True)),
             on_show_hud_toggled=self._on_show_hud_toggled,
-            on_insta_open_toggled=self._on_insta_open_toggled,
+            on_background_mode_toggled=self._on_background_mode_toggled,
             on_open_logs=self._open_logs_folder,
             on_check_updates=self._on_manual_update_check,
             on_repair_ps4_driver=self._on_settings_repair_ps4_driver,
@@ -725,7 +726,7 @@ class LegacySensorQtGUI(
         self.experimental_page = self.settings_page.experimental_tab
         self.credits_page = self.settings_page.about_tab
         self.chk_hud = self.settings_page.chk_hud
-        self.chk_insta_open = self.settings_page.chk_insta_open
+        self.chk_background_mode = self.settings_page.chk_background_mode
         self.btn_logs_folder = self.settings_page.btn_logs_folder
         self.btn_check_updates = self.settings_page.btn_check_updates
 
@@ -1004,10 +1005,66 @@ class LegacySensorQtGUI(
         self.cfg["show_hud"] = bool(enabled)
         self._save_settings()
 
-    def _on_insta_open_toggled(self, enabled: bool) -> None:
-        """Persists Insta-Open (`insta_open_enabled`) auto-start tracking preference."""
-        self.cfg["insta_open_enabled"] = bool(enabled)
+    def _on_background_mode_toggled(self, enabled: bool) -> None:
+        """Persists Background Mode (`background_mode_enabled`) and turns the tray icon on or off live."""
+        self.cfg["background_mode_enabled"] = bool(enabled)
         self._save_settings()
+        if enabled:
+            self._enable_background_mode(announce=True)
+        else:
+            self._disable_background_mode()
+
+    def _enable_background_mode(self, announce: bool = True) -> bool:
+        """Shows the tray icon; closing the window then keeps the app running there."""
+        if self._tray is None:
+            try:
+                from ui.tray import BackgroundTray
+                if not BackgroundTray.is_available():
+                    return False
+                icon = self.windowIcon()
+                if icon.isNull():
+                    from PySide6.QtWidgets import QApplication
+                    icon = QApplication.windowIcon()
+                tray = BackgroundTray(icon, self)
+                tray.open_requested.connect(self._show_main_window)
+                tray.start_requested.connect(self._on_tray_start)
+                tray.stop_requested.connect(self._on_tray_stop)
+                tray.quit_requested.connect(self._on_tray_quit)
+                self._tray = tray
+            except Exception as exc:
+                print(f"[WARN] System tray unavailable: {exc}")
+                self._tray = None
+                return False
+        self._background_mode = True
+        self._tray.set_status(
+            f"Tracking ({self._device_label()})" if self.is_tracking_active else "Idle",
+            tracking=bool(self.is_tracking_active),
+        )
+        self._tray.show()
+        try:
+            from PySide6.QtWidgets import QApplication
+            QApplication.instance().setQuitOnLastWindowClosed(False)
+        except Exception:
+            pass
+        # Just Dance may already be open (hooked before this window registered for the news)
+        QTimer.singleShot(1500, self, self._wake_if_game_running)
+        if announce:
+            self._tray_notify(
+                "Background Mode on",
+                "Close this window and Legacy PSCam waits in the tray. Tracking starts by itself when Just Dance opens.",
+            )
+        return True
+
+    def _disable_background_mode(self) -> None:
+        self._background_mode = False
+        self._bg_wake_pending = False
+        if self._tray is not None:
+            self._tray.hide()
+        try:
+            from PySide6.QtWidgets import QApplication
+            QApplication.instance().setQuitOnLastWindowClosed(True)
+        except Exception:
+            pass
 
     def _on_dark_mode_toggled(self, enabled: bool) -> None:
         """Persists and applies Dark Mode live across the entire Qt 6 interface."""
@@ -1477,10 +1534,21 @@ class LegacySensorQtGUI(
             box.open()
 
     def closeEvent(self, event):
+        if getattr(self, "_background_mode", False) and self._tray is not None and not self._quit_requested:
+            # Background Mode: the X sends the menu to the tray; Quit lives in the tray menu
+            event.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self._tray_notify(
+                    "Legacy PSCam is still running",
+                    "It waits in the tray and starts tracking when Just Dance opens. Right-click the icon to quit.",
+                )
+            return
         self._is_closing = True
-        self._insta_open_pending = False
-        if getattr(self, "_insta_open_fallback_timer", None) is not None:
-            self._insta_open_fallback_timer.stop()
+        self._bg_wake_pending = False
+        if self._tray is not None:
+            self._tray.hide()
         if hasattr(self, "play_space_wizard") and self.play_space_wizard is not None:
             self.play_space_wizard.stop_wizard()
         if hasattr(self, "timer_periodic") and self.timer_periodic is not None:

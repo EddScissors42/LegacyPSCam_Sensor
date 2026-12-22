@@ -563,7 +563,7 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
             sess = SessionController(cfg_mgr)
             with mock.patch(
                 "ui.controllers.session_controller.tracking_session.run_tracking_session",
-                side_effect=lambda cfg, stop_event=None, prewarmed_camera=None: seen.setdefault("cam", prewarmed_camera),
+                side_effect=lambda cfg, stop_event=None, prewarmed_camera=None, headless=False: seen.setdefault("cam", prewarmed_camera),
             ):
                 done = threading.Event()
                 sess.start_tracking(
