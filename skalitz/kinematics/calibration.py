@@ -44,6 +44,35 @@ def dt_adjusted_alpha(alpha_at_ref: float, dt_sec: float, ref_dt: float = _REF_D
     return 1.0 - (1.0 - a) ** (dt_sec / ref_dt)
 
 
+from skalitz.kinematics.play_space_calibrator import is_room_calibration_usable
+
+
+def resolve_room_calibration_entry(cfg: Optional[dict], *, require_wizard: bool = False) -> Optional[dict]:
+    """
+    Looks up the active camera's saved `room_calibration_cache` profile from `cfg`.
+    When `require_wizard=True`, returns the entry only if it passed the Skalitz Tuner
+    safety gate (`is_room_calibration_usable`), preventing close-up/desk tests from
+    affecting live tracking.
+    """
+    if not isinstance(cfg, dict) or not bool(cfg.get("room_memory_enabled", True)):
+        return None
+    cache = cfg.get("room_calibration_cache")
+    if not isinstance(cache, dict) or not cache:
+        return None
+    rk = cfg.get("_room_key")
+    if not rk:
+        cmode = str(cfg.get("camera_mode", "")).strip().lower()
+        cidx = cfg.get("camera_index", 0)
+        if cmode:
+            rk = f"{cmode}:{cidx}"
+    entry = cache.get(rk) if rk else None
+    if not isinstance(entry, dict) or not entry:
+        return None
+    if require_wizard and not is_room_calibration_usable(entry):
+        return None
+    return entry
+
+
 class SkeletonCalibrator:
     """
     Calibrates skeleton height and coordinate frame to match Just Dance Kinect expectations.
@@ -87,22 +116,15 @@ class SkeletonCalibrator:
         self._pitch_samples = []        # Upright standing pitch buffer (median-filtered, locked after ~40 frames)
         self._pitch_seeded_from_room = False
         self._pitch_drift_streak = 0
+        self.room_wall_z_m = None       # Optional empty-room background wall depth (m) from Skalitz Tuner
+        self.tuner_baseline_z_m = None  # Optional neutral standing Z (m) from Skalitz Tuner
         self._seed_room_pitch()
 
     def _seed_room_pitch(self) -> None:
-        if not bool(self.cfg.get("room_memory_enabled", True)):
+        entry = resolve_room_calibration_entry(self.cfg, require_wizard=False)
+        if not entry:
             return
-        cache = self.cfg.get("room_calibration_cache")
-        if not isinstance(cache, dict) or not cache:
-            return
-        rk = self.cfg.get("_room_key")
-        if not rk:
-            cmode = str(self.cfg.get("camera_mode", "")).strip().lower()
-            cidx = self.cfg.get("camera_index", 0)
-            if cmode:
-                rk = f"{cmode}:{cidx}"
-        entry = cache.get(rk) if rk else None
-        if isinstance(entry, dict) and "pitch_deg" in entry:
+        if "pitch_deg" in entry:
             try:
                 p_deg = float(entry["pitch_deg"])
                 if math.isfinite(p_deg) and -25.0 <= p_deg <= 25.0:
@@ -111,6 +133,19 @@ class SkeletonCalibrator:
                     self._pitch_drift_streak = 0
             except (TypeError, ValueError):
                 pass
+        # Full Skalitz Tuner profile seeding (guarded by safety gate against desk/bust calibrations)
+        if is_room_calibration_usable(entry):
+            bz = entry.get("baseline_z_m")
+            if isinstance(bz, (int, float)) and not isinstance(bz, bool) and math.isfinite(float(bz)):
+                bz_f = max(1.10, min(3.40, float(bz)))
+                self.tuner_baseline_z_m = bz_f
+                if str(self.cfg.get("camera_mode", "")).strip().lower() == "pscam":
+                    self.stereo_baseline_z = bz_f
+            wz = entry.get("empty_room_z_m")
+            if isinstance(wz, (int, float)) and not isinstance(wz, bool) and math.isfinite(float(wz)):
+                wz_f = float(wz)
+                if 1.20 <= wz_f <= 6.00:
+                    self.room_wall_z_m = wz_f
 
     def _reset_fusion(self) -> None:
         self.limb_depth_sigma = {}
@@ -158,6 +193,13 @@ class SkeletonCalibrator:
         and follows real forward/backward steps smoothly in < 0.8 s without jumping while standing.
         """
         # Include Head (3) with 1.5x weight: face/hair texture is far steadier than plain dark shirts
+        # When Skalitz Tuner measured the empty background wall (`room_wall_z_m`), filter out
+        # background wall bleed-through (`z >= wall - 0.12 m`) when dancer is clearly in front.
+        wall_limit = (
+            (self.room_wall_z_m - 0.12)
+            if (self.room_wall_z_m is not None and (self.stereo_baseline_z is None or self.stereo_baseline_z < self.room_wall_z_m - 0.20))
+            else None
+        )
         joint_weights = ((3, 1.5), (0, 1.0), (1, 1.0), (2, 1.0), (4, 1.0), (8, 1.0), (12, 0.8), (16, 0.8))
         samples = [
             (
@@ -165,8 +207,21 @@ class SkeletonCalibrator:
                 jw / (self.stereo_sigma(float(stereo_depths[j][2]), float(stereo_depths[j][3])) ** 2),
             )
             for j, jw in joint_weights
-            if j in stereo_depths and stereo_depths[j][3] >= 0.30 and 0.8 <= stereo_depths[j][2] <= 4.5
+            if j in stereo_depths
+            and stereo_depths[j][3] >= 0.30
+            and 0.8 <= stereo_depths[j][2] <= 4.5
+            and (wall_limit is None or float(stereo_depths[j][2]) < wall_limit)
         ]
+        if not samples and wall_limit is not None:
+            # Fallback if dancer intentionally walked right up against the back wall
+            samples = [
+                (
+                    float(stereo_depths[j][2]),
+                    jw / (self.stereo_sigma(float(stereo_depths[j][2]), float(stereo_depths[j][3])) ** 2),
+                )
+                for j, jw in joint_weights
+                if j in stereo_depths and stereo_depths[j][3] >= 0.30 and 0.8 <= stereo_depths[j][2] <= 4.5
+            ]
         if not samples:
             return
         center = float(np.median([z for z, _ in samples]))
@@ -228,6 +283,7 @@ class SkeletonCalibrator:
         self._pitch_samples = []
         self._pitch_seeded_from_room = False
         self._pitch_drift_streak = 0
+        self._seed_room_pitch()
 
     def observe_camera_pitch(self, joints, stereo_depths=None) -> bool:
         """
@@ -492,6 +548,13 @@ class SkeletonCalibrator:
                     _, _, cand_z, cand_conf = stereo_depths[j_cand]
                     if cand_conf >= 0.55 and 0.8 <= cand_z <= 4.5:
                         cz_f = float(cand_z)
+                        if (
+                            self.room_wall_z_m is not None
+                            and self.stereo_baseline_z is not None
+                            and self.stereo_baseline_z < self.room_wall_z_m - 0.20
+                            and cz_f >= self.room_wall_z_m - 0.12
+                        ):
+                            continue
                         torso_zs.append(cz_f)
                         if cand_conf >= 0.65:
                             if j_cand in (2, 4, 8):
@@ -667,6 +730,22 @@ class CameraSpaceXTracker:
         self._sh_w_samples: list[float] = []
         self._sh_w_ref: Optional[float] = None
         self._learned_span_x_m: Optional[float] = None
+        self._room_center_x_offset: float = 0.0
+        self._tuner_span_x_m: Optional[float] = None
+        self._seed_from_room_cache()
+
+    def _seed_from_room_cache(self) -> None:
+        entry = resolve_room_calibration_entry(self.cfg, require_wizard=True)
+        if not entry:
+            return
+        cx_off = entry.get("center_x_offset_norm")
+        if isinstance(cx_off, (int, float)) and not isinstance(cx_off, bool) and math.isfinite(float(cx_off)):
+            self._room_center_x_offset = max(-0.20, min(0.20, float(cx_off)))
+        sp = entry.get("span_x_m")
+        if isinstance(sp, (int, float)) and not isinstance(sp, bool) and math.isfinite(float(sp)):
+            sp_clamped = max(self.AUTO_FOV_SPAN_MIN_M, min(self.AUTO_FOV_SPAN_MAX_M, float(sp)))
+            self._tuner_span_x_m = sp_clamped
+            self._learned_span_x_m = sp_clamped
 
     def reset(self):
         self.offset = 0.0
@@ -675,7 +754,7 @@ class CameraSpaceXTracker:
         self._vel_x = 0.0
         self._sh_w_samples = []
         self._sh_w_ref = None
-        self._learned_span_x_m = None
+        self._learned_span_x_m = self._tuner_span_x_m
 
     def _observe_auto_fov_span(self, norm, shoulder_width_m=None) -> Optional[float]:
         """
@@ -747,10 +826,11 @@ class CameraSpaceXTracker:
             else:
                 return self.offset if self.valid else 0.0
 
+            ref_center_x = 0.5 + self._room_center_x_offset
             if self.cfg.get('camera_x_reverse_for_coach_selection', True):
-                centered = 0.5 - cam_x
+                centered = ref_center_x - cam_x
             else:
-                centered = cam_x - 0.5
+                centered = cam_x - ref_center_x
 
             dz = float(self.cfg.get('camera_x_deadzone', 0.025))
             if abs(centered) < dz:
@@ -763,11 +843,19 @@ class CameraSpaceXTracker:
                 z_clamped = max(1.40, min(3.80, float(room_z_m)))
                 default_hfov = 73.0 if str(self.cfg.get('camera_mode', '')).lower() == 'pscam' else 62.0
                 hfov_deg = max(45.0, min(90.0, float(self.cfg.get('camera_hfov_deg', default_hfov))))
-                span_x_m = max(1.80, min(2.75, 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))))
+                pinhole_span = max(1.80, min(2.75, 2.0 * z_clamped * math.tan(math.radians(hfov_deg * 0.5))))
+                if self._tuner_span_x_m is not None and str(self.cfg.get('camera_mode', '')).lower() != 'pscam':
+                    span_x_m = max(1.65, min(3.10, self._tuner_span_x_m))
+                else:
+                    span_x_m = pinhole_span
                 target = centered * span_x_m
             else:
                 auto_span = self._observe_auto_fov_span(norm, shoulder_width_m=shoulder_width_m)
-                eff_range_m = auto_span if auto_span is not None else float(self.cfg.get('camera_x_range_m', 2.2))
+                eff_range_m = (
+                    auto_span
+                    if auto_span is not None
+                    else (self._tuner_span_x_m if self._tuner_span_x_m is not None else float(self.cfg.get('camera_x_range_m', 2.2)))
+                )
                 target = centered * eff_range_m
 
             if self.cfg.get('coach_assist_enabled', False):

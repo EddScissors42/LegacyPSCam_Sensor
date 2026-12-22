@@ -538,6 +538,31 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             f"webcam_backend={getattr(camera, '_webcam_backend_name', '') or mode}, "
             f"fourcc={getattr(camera, '_webcam_fourcc', '') or 'native'}",
         )
+        # Log Skalitz Tuner profile integration state for this camera
+        try:
+            from skalitz.kinematics.play_space_calibrator import compute_play_space_score, is_room_calibration_usable
+            _rc = session_cfg.get("room_calibration_cache")
+            _re = _rc.get(room_key) if isinstance(_rc, dict) else None
+            if isinstance(_re, dict) and _re.get("calibrated_via_wizard"):
+                if is_room_calibration_usable(_re):
+                    _rep = compute_play_space_score(_re)
+                    session_logger.log_event(
+                        "INFO",
+                        "TUNER",
+                        f"Applied Skalitz Tuner profile '{room_key}': Z={_re.get('baseline_z_m')}m, "
+                        f"span={_re.get('span_x_m')}m, center_x={_re.get('center_x_offset_norm')}, "
+                        f"floor_y={_re.get('floor_y_norm')}, pitch={_re.get('pitch_deg')}deg, "
+                        f"wall_z={_re.get('empty_room_z_m')}m (Score {_rep.score}/100 - {_rep.rating})",
+                    )
+                else:
+                    session_logger.log_event(
+                        "INFO",
+                        "TUNER",
+                        f"Skipped Skalitz Tuner profile '{room_key}' via safety gate "
+                        f"(too close / bust framing: Z={_re.get('baseline_z_m')}m, framing={_re.get('body_framing')})",
+                    )
+        except Exception:
+            pass
         session_logger.map_active_controller(
             controller_type="camera",
             name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
@@ -1017,7 +1042,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
         # Persist fixed-room camera geometry (pitch + floor_y) when converged during a valid session
-        if bool(config.get("room_memory_enabled", True)) and total_frames >= 60:
+        # (Never overwrite an explicit Skalitz Tuner calibration with passive session drift)
+        _existing_rc = config.get("room_calibration_cache")
+        _existing_re = _existing_rc.get(room_key) if isinstance(_existing_rc, dict) else None
+        _has_wizard_profile = isinstance(_existing_re, dict) and bool(_existing_re.get("calibrated_via_wizard"))
+        if bool(config.get("room_memory_enabled", True)) and total_frames >= 60 and not _has_wizard_profile:
             try:
                 p0_slot = tracker.slots[0] if getattr(tracker, "slots", None) else None
                 if p0_slot is not None:

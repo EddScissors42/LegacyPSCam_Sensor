@@ -43,6 +43,7 @@ from skalitz.kinematics.landmarks import (
     avg,
     lerp,
 )
+from skalitz.kinematics.calibration import resolve_room_calibration_entry
 from skalitz.kinematics.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
@@ -169,17 +170,9 @@ class PlayerSlotState:
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
         self.calibrator.uncertainty_fusion = self.unified_estimator
         self.body_cache = SessionBodyCache()
-        if bool(self.cfg.get("room_memory_enabled", True)):
-            rcache = self.cfg.get("room_calibration_cache")
-            if isinstance(rcache, dict) and rcache:
-                rk = self.cfg.get("_room_key")
-                if not rk:
-                    cmode = str(self.cfg.get("camera_mode", "")).strip().lower()
-                    if cmode:
-                        rk = f"{cmode}:{self.cfg.get('camera_index', 0)}"
-                rentry = rcache.get(rk) if rk else None
-                if isinstance(rentry, dict) and "floor_y_norm" in rentry:
-                    self.body_cache.seed_floor_y(rentry["floor_y_norm"])
+        rentry = resolve_room_calibration_entry(self.cfg, require_wizard=False)
+        if isinstance(rentry, dict) and "floor_y_norm" in rentry:
+            self.body_cache.seed_floor_y(rentry["floor_y_norm"])
         self.wrist_flow = WristOpticalFlowTracker()
         self.arm_ik = ArmTwoBoneIKSolver()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
@@ -826,7 +819,11 @@ class PlayerSlotState:
         # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
         mono_room_z = None
         if stereo_depths is None and self.calibrator.stereo_baseline_z is None:
-            base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
+            tuner_z = getattr(self.calibrator, "tuner_baseline_z_m", None)
+            if tuner_z is not None:
+                base_z_cfg = max(1.45, min(3.00, float(tuner_z)))
+            else:
+                base_z_cfg = float(self.cfg.get("baseline_z_m", 2.2))
             mono_room_z = self.body_cache.estimate_monocular_room_z(norm_lm, base_z=base_z_cfg, dt=dt_infer, aspect_ratio=(float(w) / float(h)) if h > 0 else None
             )
         if stereo_depths is not None and stereo_engine is not None:

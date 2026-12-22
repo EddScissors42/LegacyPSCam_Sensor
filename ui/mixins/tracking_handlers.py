@@ -431,7 +431,7 @@ class UITrackingHandlersMixin:
     def _refresh_play_space_calib_ui(self) -> None:
         if not hasattr(self, "btn_calibrate_room"):
             return
-        from skalitz.kinematics.play_space_calibrator import compute_play_space_score
+        from skalitz.kinematics.play_space_calibrator import compute_play_space_score, is_room_calibration_usable
 
         mode, _idx, room_key, _preset, cam_label, ready = self._active_play_space_room_info()
         tracking_busy = bool(getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False))
@@ -450,6 +450,7 @@ class UITrackingHandlersMixin:
         cache = self.cfg.get("room_calibration_cache")
         entry = cache.get(room_key) if (isinstance(cache, dict) and room_key) else None
         has_wizard = isinstance(entry, dict) and bool(entry.get("calibrated_via_wizard"))
+        usable = is_room_calibration_usable(entry) if has_wizard else False
         if hasattr(self, "btn_reset_room_calib"):
             self.btn_reset_room_calib.setVisible(bool(entry) and supported and not tracking_busy)
 
@@ -458,10 +459,14 @@ class UITrackingHandlersMixin:
         if hasattr(self, "lbl_play_space_sub") and self.lbl_play_space_sub is not None:
             if not supported:
                 self.lbl_play_space_sub.setText("Available for PlayStation Camera and Standard Webcam modes")
+            elif has_wizard and usable:
+                self.lbl_play_space_sub.setText(f"Active in Skalitz Engine  •  {cam_label}")
+            elif has_wizard and not usable:
+                self.lbl_play_space_sub.setText(
+                    f"Saved for {cam_label} (paused — step back & recalibrate to apply)"
+                )
             elif not ready:
                 self.lbl_play_space_sub.setText(f"Connect {cam_label or 'your camera'} to run a new room calibration")
-            elif has_wizard:
-                self.lbl_play_space_sub.setText(f"Saved room profile for {cam_label}")
             else:
                 self.lbl_play_space_sub.setText(f"Quick 4-step room check for {cam_label}")
 

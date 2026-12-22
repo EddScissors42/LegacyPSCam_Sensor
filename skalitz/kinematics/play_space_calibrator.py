@@ -1072,6 +1072,27 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
     )
 
 
+def is_room_calibration_usable(entry: object) -> bool:
+    """
+    Safety gate deciding whether a saved `room_calibration_cache` entry from the
+    Skalitz Tuner is physically valid to apply to live tracking.
+    Rejects close-up/desk calibrations (`body_framing == 'bust'`, `baseline_z_m < 1.10`,
+    or `span_x_m < 1.20`) so a sitting test never degrades live dance tracking.
+    """
+    if not isinstance(entry, dict) or not bool(entry.get("calibrated_via_wizard")):
+        return False
+    framing = str(entry.get("body_framing", "") or "").strip().lower()
+    if framing == "bust":
+        return False
+    bz = entry.get("baseline_z_m")
+    if isinstance(bz, (int, float)) and not isinstance(bz, bool) and float(bz) < 1.10:
+        return False
+    sx = entry.get("span_x_m")
+    if isinstance(sx, (int, float)) and not isinstance(sx, bool) and float(sx) < 1.20:
+        return False
+    return True
+
+
 __all__ = [
     "SquareTarget",
     "DEFAULT_SQUARE_TARGETS",
@@ -1080,4 +1101,5 @@ __all__ = [
     "PlaySpaceScoreReport",
     "PlaySpaceCalibrator",
     "compute_play_space_score",
+    "is_room_calibration_usable",
 ]

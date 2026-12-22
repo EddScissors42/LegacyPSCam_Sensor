@@ -22,6 +22,7 @@ from skalitz.kinematics.play_space_calibrator import (
     DEFAULT_SQUARE_TARGETS,
     PlaySpaceCalibrator,
     compute_play_space_score,
+    is_room_calibration_usable,
 )
 
 
@@ -263,6 +264,102 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertEqual(rep.rating, "Needs Adjustment")
         self.assertIn("Way too close", rep.distance_label)
         self.assertIn("shoulders/head", rep.camera_label)
+        self.assertFalse(is_room_calibration_usable(res.to_cache_kwargs()))
+
+    def test_tuner_runtime_integration_in_calibrator_and_x_tracker(self):
+        """Verifies Skalitz Tuner cache actively seeds SkeletonCalibrator, wall-gate & CameraSpaceXTracker."""
+        from types import SimpleNamespace
+        from skalitz.kinematics.calibration import CameraSpaceXTracker, SkeletonCalibrator
+
+        # 1. Valid PS4 Camera Tuner profile -> seeds pitch, stereo_baseline_z & wall-rejection gate
+        ps_cfg = {
+            "camera_mode": "pscam",
+            "camera_index": 1,
+            "_room_key": "pscam:1",
+            "room_memory_enabled": True,
+            "room_calibration_cache": {
+                "pscam:1": {
+                    "pitch_deg": -8.9,
+                    "floor_y_norm": 0.84,
+                    "baseline_z_m": 1.78,
+                    "center_x_offset_norm": -0.05,
+                    "span_x_m": 2.75,
+                    "empty_room_z_m": 2.60,
+                    "feet_visible": True,
+                    "body_framing": "full",
+                    "play_space_tier": "standard",
+                    "calibrated_via_wizard": True,
+                }
+            },
+        }
+        cal = SkeletonCalibrator(cfg=ps_cfg)
+        self.assertAlmostEqual(cal.camera_pitch_deg, -8.9, places=1)
+        self.assertAlmostEqual(cal.stereo_baseline_z, 1.78, places=2)
+        self.assertAlmostEqual(cal.room_wall_z_m, 2.60, places=2)
+
+        # Wall-rejection gate: if most torso joints bleed onto back wall (2.56m >= 2.60-0.12),
+        # only true dancer joints (1.82m) drive _track_room_depth!
+        cal.uncertainty_fusion = True
+        stereo_depths = {
+            3: (0.0, 0.4, 1.82, 0.90),   # Head (dancer)
+            0: (0.0, 0.0, 2.56, 0.80),   # Hip bleeding onto back wall
+            1: (0.0, 0.2, 2.58, 0.80),   # Spine bleeding onto back wall
+        }
+        cal._track_room_depth(stereo_depths, dt=1.0 / 30.0)
+        self.assertLess(cal.stereo_baseline_z, 1.95)
+
+        # 2. Valid Webcam Tuner profile -> centers avatar on center_x_offset_norm & seeds span_x_m
+        wb_cfg = {
+            "camera_mode": "webcam",
+            "camera_index": 0,
+            "_room_key": "webcam:0",
+            "room_memory_enabled": True,
+            "camera_pinhole_unprojection": True,
+            "room_calibration_cache": {
+                "webcam:0": {
+                    "baseline_z_m": 2.05,
+                    "center_x_offset_norm": 0.08,
+                    "span_x_m": 2.60,
+                    "feet_visible": True,
+                    "body_framing": "full",
+                    "play_space_tier": "wide",
+                    "calibrated_via_wizard": True,
+                }
+            },
+        }
+        x_tr = CameraSpaceXTracker(cfg=wb_cfg)
+        self.assertAlmostEqual(x_tr._room_center_x_offset, 0.08, places=3)
+        self.assertAlmostEqual(x_tr._tuner_span_x_m, 2.60, places=2)
+
+        # Standing at calibrated center (cam_x = 0.50 + 0.08 = 0.58) -> dx == 0.0!
+        norm_center = [SimpleNamespace(x=0.58, y=0.50, visibility=0.95) for _ in range(33)]
+        dx_center = x_tr.update(norm_center, dt=1.0 / 30.0, room_z_m=2.05)
+        self.assertAlmostEqual(dx_center, 0.0, places=4)
+
+        # 3. Safety gate: sitting/bust calibration must NOT poison live tracking!
+        bad_cfg = {
+            "camera_mode": "webcam",
+            "camera_index": 0,
+            "_room_key": "webcam:0",
+            "room_memory_enabled": True,
+            "room_calibration_cache": {
+                "webcam:0": {
+                    "baseline_z_m": 0.65,
+                    "center_x_offset_norm": -0.15,
+                    "span_x_m": 0.72,
+                    "feet_visible": False,
+                    "body_framing": "bust",
+                    "play_space_tier": "compact",
+                    "calibrated_via_wizard": True,
+                }
+            },
+        }
+        cal_bad = SkeletonCalibrator(cfg=bad_cfg)
+        x_bad = CameraSpaceXTracker(cfg=bad_cfg)
+        self.assertIsNone(cal_bad.tuner_baseline_z_m)
+        self.assertIsNone(cal_bad.stereo_baseline_z)
+        self.assertEqual(x_bad._room_center_x_offset, 0.0)
+        self.assertIsNone(x_bad._tuner_span_x_m)
 
     def test_config_manager_persists_sanitizes_and_clears_wizard_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
