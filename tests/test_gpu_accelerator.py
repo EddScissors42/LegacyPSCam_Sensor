@@ -138,7 +138,8 @@ class TestGPUAccelerator(unittest.TestCase):
         from sensor.session_logger import SessionLogger, TELEMETRY_CSV_HEADER
         from skalitz.engine.gpu_accelerator import GPUAccelerator
 
-        self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("gpu_backend,gpu_preproc_ms,infer_ms"))
+        self.assertIn(",gpu_backend,gpu_preproc_ms,infer_ms,", TELEMETRY_CSV_HEADER)
+        self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("coasting,missing_joints"))
 
         with tempfile.TemporaryDirectory(prefix="legacy_gpu_log_") as td:
             logger = SessionLogger(logs_dir=td)

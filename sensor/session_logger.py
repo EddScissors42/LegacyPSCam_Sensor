@@ -60,7 +60,8 @@ TELEMETRY_CSV_HEADER = (
     "wrist_r_x,wrist_r_y,wrist_r_z,"
     "joints_tracked_count,cam_fps,infer_fps,game_feedback,controller_btn,"
     "rumble_game,rumble_ctrl,"
-    "gpu_backend,gpu_preproc_ms,infer_ms\n"
+    "gpu_backend,gpu_preproc_ms,infer_ms,"
+    "coasting,missing_joints\n"
 )
 
 PHONE_TELEMETRY_CSV_HEADER = (
@@ -541,6 +542,8 @@ class SessionLogger:
         gpu_backend: str = "cpu",
         gpu_preproc_ms: float = 0.0,
         infer_ms: float = 0.0,
+        coasting: bool = False,
+        missing_joints: str = "",
     ) -> None:
         """
         Pushes a single dance telemetry sample into the non-blocking writer queue.
@@ -581,7 +584,8 @@ class SessionLogger:
             f"{joints_tracked_count},{cam_fps:.1f},{infer_fps:.1f},"
             f"{_csv_esc(game_feedback)},{_csv_esc(btn)},"
             f"{int(rumble_game)},{int(rumble_ctrl)},"
-            f"{_csv_esc(gpu_backend)},{float(gpu_preproc_ms):.3f},{float(infer_ms):.3f}\n"
+            f"{_csv_esc(gpu_backend)},{float(gpu_preproc_ms):.3f},{float(infer_ms):.3f},"
+            f"{1 if coasting else 0},{_csv_esc(missing_joints)}\n"
         )
 
         try:

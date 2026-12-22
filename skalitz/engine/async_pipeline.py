@@ -650,6 +650,19 @@ def _extract_joint_xyz(joint) -> Tuple[float, float, float]:
     return (float(getattr(joint, "x", 0.0)), float(getattr(joint, "y", 0.0)), float(getattr(joint, "z", 0.0)))
 
 
+def _missing_joint_names(joints, min_conf: float = 0.3) -> str:
+    """'|'-joined names of the joints at or below `min_conf` (same threshold as joints_tracked_count)."""
+    from skalitz.kinematics.landmarks import KINECT20_JOINT_NAMES
+
+    if not joints:
+        return ""
+    return "|".join(
+        KINECT20_JOINT_NAMES[i] if i < len(KINECT20_JOINT_NAMES) else f"J{i}"
+        for i, j in enumerate(joints)
+        if _extract_joint_conf(j) <= min_conf
+    )
+
+
 def _extract_joint_conf(joint) -> float:
     if joint is None:
         return 0.0
@@ -1085,6 +1098,8 @@ class AsyncPoseWorker:
                 e_r = _extract_joint_xyz(kinect_joints[idx_el]) if (kinect_joints and len(kinect_joints) > idx_el) else (0.0, 0.0, 0.0)
                 w_r = _extract_joint_xyz(kinect_joints[idx_wr]) if (kinect_joints and len(kinect_joints) > idx_wr) else (0.0, 0.0, 0.0)
                 j_count = sum(1 for j in kinect_joints if _extract_joint_conf(j) > 0.3) if kinect_joints else 0
+                missing_names = _missing_joint_names(kinect_joints) if (is_tracked and kinect_joints) else ""
+                is_coasting = bool(is_tracked and primary_p is not None and getattr(primary_p, "coasting", False))
                 now_telemetry = time.perf_counter()
                 rel_hand = (h_pos[0] - s_r[0], h_pos[1] - s_r[1], h_pos[2] - s_r[2])
                 if is_tracked and telemetry_prev_hand is not None:
@@ -1114,6 +1129,8 @@ class AsyncPoseWorker:
                     gpu_backend=self._gpu_accel.active_backend,
                     gpu_preproc_ms=self._gpu_accel.last_preproc_ms,
                     infer_ms=self._gpu_accel.last_infer_ms,
+                    coasting=is_coasting,
+                    missing_joints=missing_names,
                 )
                 self._logger.log_throttled(
                     "gpu_telem_periodic",

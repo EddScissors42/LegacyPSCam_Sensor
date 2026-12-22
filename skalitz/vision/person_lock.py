@@ -66,9 +66,16 @@ class InertialCoastingFilter:
     joint trajectories using damped physical velocities and smoothly blending back upon re-detection.
     """
     REF_DT = 1.0 / 60.0
+    # A dancer whose torso was well inside the picture when detection stopped cannot have walked
+    # out of it within a few frames: such a miss is the model blinking (fast spin, motion blur,
+    # CPU stall), so it is bridged longer than a dropout at the frame edge, where the player may
+    # really be leaving.
+    INFRAME_COAST_MS = 650.0
+    INFRAME_MARGIN = 0.12
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None):
         self.cfg = dict(cfg) if cfg else {}
+        self._dropout_inframe: Optional[bool] = None
         self.last_joints_3d: Optional[List[Tuple[float, float, float, float]]] = None
         self.vel_3d: Optional[List[Tuple[float, float, float]]] = None
         self.last_joints_2d: Optional[List[Tuple[int, int, float]]] = None
@@ -111,6 +118,16 @@ class InertialCoastingFilter:
         self.coasting_frames = 0
         self.coasting_elapsed_s = 0.0
         self.reentry_remaining = 0
+        self._dropout_inframe = None
+
+    def _torso_inside_frame(self, frame_w: int, frame_h: int) -> bool:
+        """True when the last real Spine (joint 1) sat inside the frame, away from its side edges."""
+        joints = self.last_joints_2d
+        if not joints or len(joints) < 2 or frame_w <= 0 or frame_h <= 0:
+            return False
+        sx, sy = float(joints[1][0]), float(joints[1][1])
+        margin = self.INFRAME_MARGIN
+        return (margin * frame_w <= sx <= (1.0 - margin) * frame_w) and (0.0 < sy < float(frame_h))
 
     def _resolve_dt(self, dt: Optional[float]) -> float:
         now = time.perf_counter()
@@ -240,15 +257,21 @@ class InertialCoastingFilter:
             return False, None, None, None
 
         dt_sec = self._resolve_dt(dt)
+        if self.coasting_frames == 0:
+            # Judge the dropout once, from the last real detection, never from extrapolated joints
+            self._dropout_inframe = self._torso_inside_frame(frame_w, frame_h)
         max_ms = (
             float(max_ms_override)
             if max_ms_override is not None
             else float(self.cfg.get("inertial_coasting_max_ms", 250.0))
         )
-        # Under moderate/heavy CPU load (< 29 FPS, dt >= 35ms), bridge up to 380ms (~9-10 frames)
-        # so fast 360-degree spins & wide steps never drop tracking mid-move.
-        if max_ms_override is None and dt_sec >= 0.035:
-            max_ms = max(max_ms, 380.0)
+        if max_ms_override is None:
+            # Under moderate/heavy CPU load (< 29 FPS, dt >= 35ms), bridge up to 380ms (~9-10 frames)
+            # so fast 360-degree spins & wide steps never drop tracking mid-move.
+            if dt_sec >= 0.035:
+                max_ms = max(max_ms, 380.0)
+            if self._dropout_inframe:
+                max_ms = max(max_ms, float(self.cfg.get("inertial_coasting_inframe_max_ms", self.INFRAME_COAST_MS)))
         self.coasting_elapsed_s += dt_sec
 
         if self.coasting_elapsed_s * 1000.0 > max_ms:

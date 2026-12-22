@@ -1050,8 +1050,10 @@ class SkalitzTracker:
 
         self._apply_low_light_gamma(self._infer_rgb, lut_already_applied=(fused_lut is not None))
 
-        # Peripheral ROI attenuation in 1-Player full-frame mode
-        if self.max_players == 1:
+        # Peripheral ROI attenuation in 1-Player full-frame mode, only while the dancer's pose is live:
+        # once tracking has dropped the lock keeps its identity but the dancer may be standing anywhere
+        # (e.g. walked up to the PC at the side), so the whole picture must reach MediaPipe at full brightness.
+        if self.max_players == 1 and self.slots[0].last_norm_landmarks is not None:
             self.slots[0].person_lock.apply_pre_inference_roi(self._infer_rgb)
 
         return sample_bgr

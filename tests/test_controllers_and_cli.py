@@ -391,7 +391,8 @@ class TestControllersAndCLI(unittest.TestCase):
         from sensor.tracking_session import run_phone_controller_session
 
         self.assertIn(",rumble_game,rumble_ctrl,", TELEMETRY_CSV_HEADER)
-        self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("gpu_backend,gpu_preproc_ms,infer_ms"))
+        self.assertIn(",gpu_backend,gpu_preproc_ms,infer_ms,", TELEMETRY_CSV_HEADER)
+        self.assertTrue(TELEMETRY_CSV_HEADER.strip().endswith("coasting,missing_joints"))
 
         # DS4State tracks both game-sent and controller-applied rumble
         st_ds4 = DS4State()

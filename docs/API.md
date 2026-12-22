@@ -504,7 +504,7 @@ O módulo `sensor.session_logger` gerencia o ciclo de vida dos arquivos de diagn
 - `logs/session_telemetry_previous.csv`: Backup da telemetria da sessão anterior.
 
 ### 12.2 Especificação do Esquema CSV (`session_telemetry.csv`)
-O arquivo CSV de telemetria possui cabeçalho de 28 colunas (`TELEMETRY_CSV_HEADER`), compatível com o parser header-aware de `sensor/telemetry_benchmark.py`:
+O arquivo CSV de telemetria possui cabeçalho de 35 colunas (`TELEMETRY_CSV_HEADER`), compatível com o parser header-aware de `sensor/telemetry_benchmark.py`:
 
 | Coluna | Tipo | Descrição |
 |---|---|---|
@@ -526,6 +526,11 @@ O arquivo CSV de telemetria possui cabeçalho de 28 colunas (`TELEMETRY_CSV_HEAD
 | `infer_fps` | `float32` | Taxa de inferência do MediaPipe Pose Landmarker. |
 | `game_feedback` | `string` | Classificação do movimento enviada pelo jogo (*PERFECT*, *SUPER*, *GOOD*, etc.). |
 | `controller_btn` | `string` | Último evento de botão físico acionado (`"L1:press"`, `"R1:press"`, etc.). |
+| `rumble_game` / `rumble_ctrl` | `int32` | Intensidade de vibração pedida pelo jogo e aplicada ao controle (`0` a `255`). |
+| `gpu_backend` | `string` | Backend de aceleração auxiliar ativo (`cpu`, `opencl_aux`, ...). |
+| `gpu_preproc_ms` / `infer_ms` | `float32` | Tempo do pré-processamento e tempo de CPU do loop de inferência, em ms. |
+| `coasting` | `uint32` | `1` quando o esqueleto está sendo carregado por inércia durante uma falha de detecção; `0` caso contrário. |
+| `missing_joints` | `string` | Nomes, separados por `\|`, das articulações com confiança $\le 0.3$ no quadro rastreado (ex.: `HandLeft\|FootRight`); vazio quando todas aparecem ou quando não há rastreamento. |
 
 ### 12.3 API Pública (`SessionLogger`)
 - `initialize(wipe_old_logs=True, backup_previous=True) -> None`: Prepara diretórios, rotaciona logs anteriores e inicia o consumidor assíncrono.
@@ -547,7 +552,7 @@ O módulo `skalitz.vision.person_lock` fornece persistência cinemática e trava
   - `is_enabled -> bool`: Verifica `person_lock_enabled` e `inertial_coasting_enabled`.
   - `set_enabled(enabled: bool) -> None`: Ativa ou desativa a predição inercial em tempo real.
   - `record_valid_frame(joints_3d, joints_2d, body_mask, norm_landmarks=None, dt=None) -> (joints_3d, joints_2d, body_mask)`: Atualiza velocidades 3D/2D amortecidas e aplica *re-entry LERP blend* por 3 frames após micro-quedas.
-  - `coast(dt=None, frame_w=640, frame_h=480) -> (is_coasting, coasted_3d, coasted_2d, coasted_mask)`: Extrapola o esqueleto 3D/2D e translada a máscara `320x240` durante perdas de detecção de até `inertial_coasting_max_ms` (`250 ms`).
+  - `coast(dt=None, frame_w=640, frame_h=480, max_ms_override=None, damping_override=None) -> (is_coasting, coasted_3d, coasted_2d, coasted_mask)`: Extrapola o esqueleto 3D/2D e translada a máscara `320x240` durante perdas de detecção de até `inertial_coasting_max_ms` (`250 ms`; `380 ms` com quadros de 35 ms ou mais). Sem `max_ms_override`, se a `Spine` da última detecção real estava a mais de 12% das laterais da imagem, o limite sobe para `inertial_coasting_inframe_max_ms` (`650 ms`). Os chamadores 2P/3P/4P passam o próprio limite e não são afetados.
 - `DancerIdentityLock(cfg=None)`:
   - `is_enabled -> bool` / `is_roi_focus_enabled -> bool`: Verifica `person_lock_enabled`, `dancer_lock_enabled` e `dancer_lock_roi_focus`.
   - `validate_candidate(frame_bgr, norm_landmarks, dt=None) -> bool`: Extrai o histograma HSV 12x8 do tronco e valida a continuidade espacial/escala em $<0.05\text{ ms}$, rejeitando falsos positivos de fundo ou transeuntes.

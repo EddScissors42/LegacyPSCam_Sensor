@@ -1897,10 +1897,13 @@ def test_person_lock_subsystem():
     b_3d, b_2d, _ = coasting.record_valid_frame(re_j3d, re_j2d, mask_in, dt=0.0166)
     assert prev_x < b_3d[0][0] < 0.30, f"Re-entry frame must smoothly blend between {prev_x:.3f} and 0.30, got {b_3d[0][0]:.3f}"
 
-    # Verify expiration after > 250 ms of loss
+    # Verify expiration: the torso sat mid-frame (x=300 px), so the in-frame budget (650 ms) applies
     for _ in range(20):
         ok, _, _, _ = coasting.coast(dt=0.020, frame_w=640, frame_h=480)
-    assert ok is False, "Coasting must expire and reset cleanly after exceeding 250 ms"
+    assert ok is True, "A mid-frame dropout must still be bridged at 400 ms (in-frame budget 650 ms)"
+    for _ in range(20):
+        ok, _, _, _ = coasting.coast(dt=0.020, frame_w=640, frame_h=480)
+    assert ok is False, "Coasting must expire and reset cleanly after exceeding the 650 ms in-frame budget"
 
     # Verify modular toggle short-circuit bypass
     coasting.set_enabled(False)

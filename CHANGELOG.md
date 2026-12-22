@@ -5,6 +5,15 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### Tracking continuity (1P)
+Checked against the 2026-12-21 dance session log (51.7 min): while dancing (shoulders more than 1.5 m from the camera) tracking dropped twice, 0.2 s in all; 111 of the 114 drops (155 s) happened about 1 m from the camera between songs.
+- **Longer bridge for blinks mid-frame (`skalitz/vision/person_lock.py`):** when detection stops while the torso is well inside the picture (more than 12% from the sides), the skeleton is now carried for up to 650 ms instead of 250-380 ms, since the dancer cannot have left the picture that fast. At the side edges the old budget stays, so a player walking out still disappears promptly. The two drops while dancing were 60 and 150 ms past the old budget. New setting `inertial_coasting_inframe_max_ms`. The 2P/3P/4P budgets are unchanged.
+- **The whole picture is searched again after a drop (`skalitz/engine/tracker.py`):** in 1P the area far outside the dancer's last position is dimmed to a quarter before MediaPipe, to ignore people at the sides. That dimming kept running after tracking had dropped, so a dancer who had moved sideways (for example to the PC) was looked for in a dark area. It now applies only while the pose is live. In a synthetic test the side edges reached MediaPipe at 25% brightness after a drop before the fix and at 100% after. This is not shown to be the cause of yesterday's drops near the camera.
+- **Half body was already handled:** on webcam frames cut to show only the top 75%, 55% and 40% of the body, MediaPipe still found the pose in 100% of the frames and all passed the plausibility gate, so no separate half-body mode was added.
+- **Telemetry names the missing joints (`sensor/session_logger.py`, `skalitz/engine/async_pipeline.py`):** `session_telemetry.csv` gets two columns at the end: `coasting` (1 while the skeleton is being carried through a miss) and `missing_joints` (the joints at or below confidence 0.3, such as `HandLeft|FootRight`).
+
 ## v0.15.0 (Alpha)
 
 ### Release Highlights

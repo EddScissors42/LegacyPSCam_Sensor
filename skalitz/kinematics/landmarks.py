@@ -41,6 +41,15 @@ RIGHT_HEEL = 30
 LEFT_FOOT_INDEX = 31
 RIGHT_FOOT_INDEX = 32
 
+# Names of the 20 Kinect v1-order joints the tracker emits (index = joint id), for diagnostics
+KINECT20_JOINT_NAMES = (
+    "HipCenter", "Spine", "ShoulderCenter", "Head",
+    "ShoulderLeft", "ElbowLeft", "WristLeft", "HandLeft",
+    "ShoulderRight", "ElbowRight", "WristRight", "HandRight",
+    "HipLeft", "KneeLeft", "AnkleLeft", "FootLeft",
+    "HipRight", "KneeRight", "AnkleRight", "FootRight",
+)
+
 # Kinect v1 Skeleton Connection Pairs (for drawing and kinematic checks)
 KINECT_CONNECTIONS = [
     # Torso & Head
