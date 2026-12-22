@@ -418,6 +418,11 @@ class LegacySensorQtGUI(
             self.timer_device_readout = QTimer(self)
             self.timer_device_readout.timeout.connect(self._update_device_readout)
             self.timer_device_readout.start(150)
+            if self._background_mode:
+                # Starts hidden in the tray: the menu readout waits until the window is opened, and a
+                # DS4 link opened while the UI was being built is dropped once that settles
+                self.timer_device_readout.stop()
+                QTimer.singleShot(3000, self, self._idle_if_hidden)
         else:
             self.timer_periodic = None
             self.timer_device_readout = None
@@ -1051,6 +1056,11 @@ class LegacySensorQtGUI(
                 self._tray = None
                 return False
         self._background_mode = True
+        # Everything stays off until Just Dance opens: no pre-warmed camera, no DS4 link while hidden
+        self.controller.camera.set_warmup_enabled(False)
+        self.controller.release_staged_prewarmed_camera()
+        if not self.isVisible():
+            self._enter_background_idle()
         self._tray.set_status(
             f"Tracking ({self._device_label()})" if self.is_tracking_active else "Idle",
             tracking=bool(self.is_tracking_active),
@@ -1070,9 +1080,16 @@ class LegacySensorQtGUI(
             )
         return True
 
+    def _idle_if_hidden(self) -> None:
+        if not self.isVisible():
+            self._enter_background_idle()
+
     def _disable_background_mode(self) -> None:
         self._background_mode = False
         self._bg_wake_pending = False
+        self.controller.camera.set_warmup_enabled(True)
+        if self.isVisible() and not self.is_tracking_active:
+            self._schedule_camera_warmup(400)
         if self._tray is not None:
             self._tray.hide()
         try:
@@ -1553,6 +1570,7 @@ class LegacySensorQtGUI(
             # Background Mode: the X sends the menu to the tray; Quit lives in the tray menu
             event.ignore()
             self.hide()
+            self._enter_background_idle()
             if not self._tray_hint_shown:
                 self._tray_hint_shown = True
                 self._tray_notify(

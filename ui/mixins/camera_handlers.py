@@ -381,9 +381,8 @@ class UICameraHandlersMixin:
                 else:
                     self._start_phone_cam_server_async()
             else:
-                # Hidden in the tray the camera stays closed (LED off) until Just Dance wakes tracking
-                if not (getattr(self, "_background_mode", False) and not self.isVisible()):
-                    self._schedule_camera_warmup(300)
+                # Background Mode keeps every camera closed (the controller refuses the warm-up)
+                self._schedule_camera_warmup(300)
             self._refresh_presets()
             self._update_camera_dropdown_for_mode()
             self._update_pscam_status()

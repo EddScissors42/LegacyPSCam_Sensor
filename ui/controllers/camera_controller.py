@@ -43,9 +43,21 @@ class CameraController(QObject):
 
         self._is_closing = False
         self._is_tracking_active = False
+        # Background Mode turns camera pre-warming off: no camera is opened until Just Dance wakes tracking
+        self._warmup_enabled = True
 
     def set_tracking_active(self, active: bool):
         self._is_tracking_active = bool(active)
+
+    def set_warmup_enabled(self, enabled: bool) -> None:
+        """Allows or forbids camera pre-warming; forbidding it also closes a pre-warmed camera (LED off)."""
+        self._warmup_enabled = bool(enabled)
+        if not self._warmup_enabled:
+            self.cancel_warmup(sync=False)
+
+    @property
+    def warmup_enabled(self) -> bool:
+        return bool(getattr(self, "_warmup_enabled", True))
 
     def set_closing(self, closing: bool):
         self._is_closing = bool(closing)
@@ -184,7 +196,7 @@ class CameraController(QObject):
     # =========================================================================
     def schedule_warmup(self, delay_ms: int = 350):
         """Schedules camera pre-warming with debounce so UI remains ultra-responsive."""
-        if self._is_closing or self._is_tracking_active:
+        if self._is_closing or self._is_tracking_active or not getattr(self, "_warmup_enabled", True):
             return
         self._warmup_timer.start(delay_ms)
 
@@ -253,7 +265,7 @@ class CameraController(QObject):
 
     def start_warmup_async(self):
         """Asynchronously pre-negotiates camera in low-CPU standby mode (<0.4% CPU)."""
-        if self._is_closing or self._is_tracking_active:
+        if self._is_closing or self._is_tracking_active or not getattr(self, "_warmup_enabled", True):
             return
         mode = self.cfg.get("camera_mode", "pscam")
         if mode not in ("pscam", "webcam"):
@@ -357,7 +369,7 @@ class CameraController(QObject):
                     with self._warmup_lock:
                         # A session that started meanwhile adopts this camera (take_prewarmed_camera waits for it):
                         # releasing it now would stop the stream the session is about to use.
-                        if self._is_closing or my_gen != getattr(self, "_warmup_gen", 0):
+                        if self._is_closing or my_gen != getattr(self, "_warmup_gen", 0) or not getattr(self, "_warmup_enabled", True):
                             cam.release()
                         else:
                             self._prewarmed_camera = cam

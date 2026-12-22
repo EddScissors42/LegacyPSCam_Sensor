@@ -203,12 +203,78 @@ class TestBackgroundModeWindow(unittest.TestCase):
         self.assertFalse(win._is_closing)
         self.assertTrue(win._tray_hint_shown)
 
+    def test_background_mode_refuses_every_camera_warmup(self):
+        win = self.win
+        cam = win.controller.camera
+        with mock.patch.object(win, "_tray_notify"):
+            win._enable_background_mode(announce=False)
+        self.assertFalse(cam.warmup_enabled)
+        with mock.patch("ui.controllers.camera_controller.threading.Thread") as m_thread:
+            cam.start_warmup_async()
+            win._schedule_camera_warmup(0)
+            self.assertFalse(cam._warmup_timer.isActive())
+            m_thread.assert_not_called()
+        win._disable_background_mode()
+        self.assertTrue(cam.warmup_enabled)
+
+    def test_hiding_to_tray_turns_everything_off(self):
+        win = self.win
+        warm = mock.MagicMock()
+        win.controller.camera._prewarmed_camera = warm
+        win.timer_device_readout = __import__("PySide6.QtCore", fromlist=["QTimer"]).QTimer(win)
+        win.timer_device_readout.start(150)
+        win.show()
+        with mock.patch.object(win.controller.devices, "disconnect_ds4") as m_ds4:
+            win.close()
+            m_ds4.assert_called_once()
+        deadline = time.monotonic() + 3.0
+        while not warm.release.called and time.monotonic() < deadline:
+            time.sleep(0.02)
+        warm.release.assert_called_once()
+        self.assertIsNone(win.controller.camera._prewarmed_camera)
+        self.assertFalse(win.timer_device_readout.isActive())
+        win._show_main_window()
+        self.assertTrue(win.timer_device_readout.isActive())
+
+    def test_background_session_end_goes_back_to_all_off(self):
+        win = self.win
+        win._bg_session = True
+        with mock.patch.object(win, "_refresh_cameras_async"), mock.patch.object(win, "_update_pscam_status"), \
+                mock.patch.object(win, "_enter_background_idle") as m_idle:
+            win._on_tracking_finished(True, "")
+            m_idle.assert_called_once()
+
     def test_menu_started_session_still_returns_to_menu(self):
         win = self.win
         win._bg_session = False
         with mock.patch.object(win, "_refresh_cameras_async"), mock.patch.object(win, "_update_pscam_status"):
             win._on_tracking_finished(True, "")
         self.assertTrue(win.isVisible())
+
+
+@unittest.skipUnless(__import__("sys").platform == "win32", "Win32 process list")
+class TestIdleGameWatch(unittest.TestCase):
+    def test_ticks_between_full_scans_skip_the_snapshot(self):
+        from sensor.kinect_emulator import KinectEmulatorDaemon
+
+        daemon = KinectEmulatorDaemon.__new__(KinectEmulatorDaemon)
+        daemon._pid_names = {}
+        daemon._last_full_scan = 0.0
+        snap = {100: "explorer.exe", 200: "Legacy.exe"}
+        with mock.patch.object(daemon, "_snapshot_process_names", return_value=dict(snap)) as m_snap, \
+                mock.patch.object(daemon, "_list_pids", return_value=[100, 200, 300]), \
+                mock.patch.object(daemon, "_process_name", return_value="JustDance.exe") as m_name, \
+                mock.patch.object(daemon, "_is_process_terminated", return_value=False):
+            first = daemon._scan_for_game_processes()
+            self.assertEqual(m_snap.call_count, 1)
+            self.assertEqual([m["pid"] for m in first], [200])
+            second = daemon._scan_for_game_processes()   # within FULL_SCAN_INTERVAL_S: PID list only
+            self.assertEqual(m_snap.call_count, 1)
+            m_name.assert_called_once_with(300)          # only the new PID is named
+            self.assertEqual(sorted(m["pid"] for m in second), [200, 300])
+            daemon._last_full_scan -= daemon.FULL_SCAN_INTERVAL_S
+            daemon._scan_for_game_processes()
+            self.assertEqual(m_snap.call_count, 2)
 
 
 class TestHeadlessSession(unittest.TestCase):

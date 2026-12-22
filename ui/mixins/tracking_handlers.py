@@ -473,9 +473,36 @@ class UITrackingHandlersMixin:
         except Exception:
             pass
 
+    def _enter_background_idle(self) -> None:
+        """
+        Background Mode idle in the tray: everything off. Closes any pre-warmed or staged camera (PS4 Camera
+        LED off), drops the DualShock 4 link and pauses the menu's 150 ms device readout. Only a wake
+        (Just Dance opening, or Start Tracking Now) turns a device on again.
+        """
+        if not getattr(self, "_background_mode", False) or getattr(self, "_is_closing", False):
+            return
+        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
+            return
+        try:
+            self.controller.camera.cancel_warmup(sync=False)
+            self.controller.release_staged_prewarmed_camera()
+        except Exception:
+            pass
+        if not getattr(self, "_bg_wake_pending", False):
+            try:
+                self.controller.devices.disconnect_ds4()
+            except Exception:
+                pass
+        timer = getattr(self, "timer_device_readout", None)
+        if timer is not None:
+            timer.stop()
+
     def _show_main_window(self) -> None:
         if getattr(self, "_is_closing", False):
             return
+        timer = getattr(self, "timer_device_readout", None)
+        if timer is not None and not timer.isActive():
+            timer.start(150)
         self._dismiss_pyi_splash()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
@@ -578,6 +605,8 @@ class UITrackingHandlersMixin:
             # Background Mode goes back to sleep in the tray (game closed or Stop from the tray menu)
             self._refresh_cameras_async(only_if_changed=True)
             self._update_pscam_status()
+            if not self.isVisible():
+                self._enter_background_idle()
             if not success:
                 detail = f" ({err_msg})" if err_msg else ""
                 self._tray_notify(

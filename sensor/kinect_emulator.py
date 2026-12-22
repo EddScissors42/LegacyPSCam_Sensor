@@ -228,6 +228,13 @@ class KinectEmulatorDaemon:
         self._k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
         self._k32.Process32NextW.restype = wintypes.BOOL
 
+        self._psapi.EnumProcesses.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        self._psapi.EnumProcesses.restype = wintypes.BOOL
+        # Idle game watch: pid -> exe name. Names come from a full Toolhelp32 snapshot (~6-12 ms of CPU) only
+        # every FULL_SCAN_INTERVAL_S; the 10 Hz ticks in between list PIDs (~0.1 ms) and name only new ones.
+        self._pid_names: Dict[int, str] = {}
+        self._last_full_scan = 0.0
+
         self._psapi.EnumProcessModulesEx.argtypes = [
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.DWORD
         ]
@@ -699,35 +706,78 @@ class KinectEmulatorDaemon:
         finally:
             self._k32.CloseHandle(h)
 
-    def _scan_for_game_processes(self) -> List[Dict[str, Any]]:
-        """
-        Scans active processes for target Just Dance executables using a lightweight
-        Win32 Toolhelp32 kernel snapshot (< 0.5ms), filtering out terminated zombie PIDs.
-        """
-        matches: List[Dict[str, Any]] = []
+    # Full name refresh period of the idle game watch (also bounds a missed PID reuse)
+    FULL_SCAN_INTERVAL_S = 5.0
+
+    def _snapshot_process_names(self) -> Optional[Dict[int, str]]:
+        """pid -> exe name of every process, from one Toolhelp32 snapshot (None if it fails)."""
         invalid_handle = ctypes.c_void_p(-1).value
         h_snap = self._k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not h_snap or h_snap == -1 or h_snap == invalid_handle:
-            return matches
-
+            return None
+        names: Dict[int, str] = {}
         try:
             pe = _PROCESSENTRY32W()
             pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
             if not self._k32.Process32FirstW(h_snap, ctypes.byref(pe)):
-                return matches
-
-            self_pid = os.getpid()
+                return names
             while True:
-                pid = int(pe.th32ProcessID)
-                if pid > 4 and pid != self_pid:
-                    exe_name = pe.szExeFile
-                    if self.is_target_process_name(exe_name) and not self._is_process_terminated(pid):
-                        matches.append({"pid": pid, "name": exe_name})
+                names[int(pe.th32ProcessID)] = pe.szExeFile
                 if not self._k32.Process32NextW(h_snap, ctypes.byref(pe)):
                     break
         finally:
             self._k32.CloseHandle(h_snap)
+        return names
 
+    def _list_pids(self) -> Optional[List[int]]:
+        """Every running PID via EnumProcesses (no names: a fraction of a snapshot's cost)."""
+        try:
+            cap = 4096
+            for _ in range(3):
+                arr = (wintypes.DWORD * cap)()
+                needed = wintypes.DWORD()
+                if not self._psapi.EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(needed)):
+                    return None
+                count = needed.value // ctypes.sizeof(wintypes.DWORD)
+                if count < cap:
+                    return [int(arr[i]) for i in range(count)]
+                cap *= 2
+        except Exception:
+            return None
+        return None
+
+    def _process_name(self, pid: int) -> str:
+        path = self._get_process_path(pid)
+        return path.rsplit("\\", 1)[-1] if path else ""
+
+    def _scan_for_game_processes(self) -> List[Dict[str, Any]]:
+        """
+        Finds running Just Dance executables, filtering out terminated zombie PIDs.
+
+        Cheap enough for the 10 Hz idle watch: a full Toolhelp32 snapshot (names of every process) runs only
+        every FULL_SCAN_INTERVAL_S; the ticks in between list PIDs and look up the name of new PIDs only.
+        """
+        now = time.monotonic()
+        names = None
+        if not self._pid_names or (now - self._last_full_scan) >= self.FULL_SCAN_INTERVAL_S:
+            names = self._snapshot_process_names()
+            if names is not None:
+                self._last_full_scan = now
+        if names is None:
+            pids = self._list_pids()
+            if pids is None:
+                names = self._snapshot_process_names() or {}
+            else:
+                known = self._pid_names
+                names = {pid: (known[pid] if pid in known else self._process_name(pid)) for pid in pids}
+        self._pid_names = names
+
+        matches: List[Dict[str, Any]] = []
+        self_pid = os.getpid()
+        for pid, exe_name in names.items():
+            if pid > 4 and pid != self_pid and self.is_target_process_name(exe_name):
+                if not self._is_process_terminated(pid):
+                    matches.append({"pid": pid, "name": exe_name})
         return matches
 
     def _scan_for_game_process(self) -> Optional[Dict[str, Any]]:
