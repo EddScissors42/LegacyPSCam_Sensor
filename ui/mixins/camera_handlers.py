@@ -381,7 +381,8 @@ class UICameraHandlersMixin:
                 else:
                     self._start_phone_cam_server_async()
             else:
-                self._schedule_camera_warmup(300)
+                if not getattr(self, "_insta_open_pending", False):
+                    self._schedule_camera_warmup(300)
             self._refresh_presets()
             self._update_camera_dropdown_for_mode()
             self._update_pscam_status()
@@ -666,6 +667,11 @@ class UICameraHandlersMixin:
                 self.btn_install_ps4_driver.setVisible(False)
 
         self._update_video_view_visibility()
+        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "pscam":
+            if state == "READY":
+                self._try_trigger_insta_open()
+            elif state in ("DISCONNECTED", "DRIVER_MISSING", "DRIVER_STOPPED"):
+                self._cancel_insta_open_and_show_ui()
 
     def _refresh_cameras(self):
         self._refresh_cameras_async()
@@ -698,6 +704,9 @@ class UICameraHandlersMixin:
         self._update_pscam_status()
         self._update_camera_dropdown_for_mode()
         self._update_start_button_state()
+        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "webcam":
+            if not self._try_trigger_insta_open():
+                self._cancel_insta_open_and_show_ui()
 
     def _on_camera_selected(self, index: int):
         sel_text = self.cb_cameras.currentText()

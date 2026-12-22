@@ -86,6 +86,7 @@ DEFAULT_CONFIG = {
     "small_space_lateral_boost": 1.40,
     "webapp_controller_enabled": True,
     "ipc_bgra_fps_cap": 30.0,
+    "insta_open_enabled": False,
 }
 
 PRESETS_PSCAM = [

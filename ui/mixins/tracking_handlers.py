@@ -292,6 +292,67 @@ class UITrackingHandlersMixin:
         self._save_settings()
 
     # =========================================================================
+    # INSTA-OPEN (AUTO-START TRACKING ON LAUNCH)
+    # =========================================================================
+    @staticmethod
+    def _dismiss_pyi_splash() -> None:
+        try:
+            import pyi_splash  # type: ignore[import-not-found]
+            if pyi_splash.is_alive():
+                pyi_splash.close()
+        except Exception:
+            pass
+
+    def _try_trigger_insta_open(self) -> bool:
+        """
+        Attempts to launch tracking directly when Insta-Open is armed and the last
+        selected hardware device (PS4 Camera, Webcam, or DualShock 4) is ready.
+        """
+        if (
+            not getattr(self, "_insta_open_pending", False)
+            or getattr(self, "_is_closing", False)
+            or getattr(self, "is_tracking_active", False)
+            or getattr(self, "_is_preparing_tracking", False)
+        ):
+            return False
+
+        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+        if mode not in ("pscam", "webcam", "ds4"):
+            self._cancel_insta_open_and_show_ui()
+            return False
+
+        if not self.is_device_ready_for_tracking(mode):
+            return False
+
+        self._insta_open_pending = False
+        self._launched_via_insta_open = True
+        fb_timer = getattr(self, "_insta_open_fallback_timer", None)
+        if fb_timer is not None:
+            fb_timer.stop()
+        self._update_start_button_state()
+        self._dismiss_pyi_splash()
+        self._start_tracking()
+        return True
+
+    def _cancel_insta_open_and_show_ui(self) -> None:
+        """Falls back gracefully to the normal main GUI window when Insta-Open cannot auto-start."""
+        was_pending = bool(getattr(self, "_insta_open_pending", False))
+        self._insta_open_pending = False
+        fb_timer = getattr(self, "_insta_open_fallback_timer", None)
+        if fb_timer is not None:
+            fb_timer.stop()
+        self._dismiss_pyi_splash()
+        if getattr(self, "_is_closing", False):
+            return
+        if not self.isVisible():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        if was_pending and str(self.cfg.get("camera_mode", "pscam")).strip().lower() in ("pscam", "webcam"):
+            self._schedule_camera_warmup(400)
+
+    # =========================================================================
     # TRACKING SESSION LIFECYCLE
     # =========================================================================
     def _active_session_mode(self):
@@ -332,7 +393,13 @@ class UITrackingHandlersMixin:
             self._update_start_button_state()
             return
         if not ok:
+            self._launched_via_insta_open = False
             self._update_start_button_state()
+            if not self.isVisible():
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+                self.show()
+                self.raise_()
+                self.activateWindow()
             QMessageBox.warning(self, title, msg)
             return
 
@@ -342,12 +409,19 @@ class UITrackingHandlersMixin:
         started = self.controller.start_tracking()
         if not started:
             self._tracking_session_mode = None
+            self._launched_via_insta_open = False
             self._update_start_button_state()
+            if not self.isVisible():
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+                self.show()
+                self.raise_()
+                self.activateWindow()
             return
 
         self.btn_start.setText("TRACKING IN PROGRESS...")
         self.btn_start.setEnabled(False)
-        self.showMinimized()
+        if self.isVisible():
+            self.showMinimized()
 
     @Slot(bool, str)
     def _on_tracking_finished(self, success: bool, err_msg: str):
@@ -355,12 +429,14 @@ class UITrackingHandlersMixin:
             return
         mode = getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
         self._tracking_session_mode = None
+        self._launched_via_insta_open = False
         self.is_tracking_active = False
         self._update_start_button_state()
         self._refresh_play_space_calib_ui()
         # Clear only the minimized flag so a maximized window comes back maximized
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
+        self.raise_()
         self.activateWindow()
         # The camera list is still valid unless a device was plugged or unplugged during the session
         self._refresh_cameras_async(only_if_changed=True)

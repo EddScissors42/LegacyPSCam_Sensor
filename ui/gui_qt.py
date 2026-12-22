@@ -325,6 +325,14 @@ class LegacySensorQtGUI(
         self.is_adv_calib_open = False
         self._is_closing = False
         self._is_preparing_tracking = False
+        self._launched_via_insta_open = False
+        _init_mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
+        self._insta_open_pending = bool(
+            auto_discover
+            and bool(self.cfg.get("insta_open_enabled", False))
+            and _init_mode in ("pscam", "webcam", "ds4")
+        )
+        self._insta_open_fallback_timer: Optional[QTimer] = None
         self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
         self._reload_buttons = []
@@ -371,8 +379,17 @@ class LegacySensorQtGUI(
             # Background MediaPipe pre-warming after the GUI window is already painted on screen
             QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
 
-            # Fast background camera pre-warming (400ms after GUI is visible)
-            self._schedule_camera_warmup(400)
+            if self._insta_open_pending:
+                # Skip competing camera warmup when launching straight into tracking; arm fallback timer
+                fallback_ms = 8000 if initial_mode == "pscam" else 4000
+                self._insta_open_fallback_timer = QTimer(self)
+                self._insta_open_fallback_timer.setSingleShot(True)
+                self._insta_open_fallback_timer.timeout.connect(self._cancel_insta_open_and_show_ui)
+                self._insta_open_fallback_timer.start(fallback_ms)
+                QTimer.singleShot(120, self, self._try_trigger_insta_open)
+            else:
+                # Fast background camera pre-warming (400ms after GUI is visible)
+                self._schedule_camera_warmup(400)
 
             # Non-blocking GitHub stable release check after startup settles
             QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
@@ -393,6 +410,10 @@ class LegacySensorQtGUI(
     # =========================================================================
     # CONTROLLER DELEGATES & COMPATIBILITY PROPERTIES
     # =========================================================================
+    @property
+    def is_insta_open_pending(self) -> bool:
+        return bool(getattr(self, "_insta_open_pending", False))
+
     @property
     def _is_refreshing_cams(self) -> bool:
         return bool(getattr(self.controller.camera, "_is_refreshing_cams", False))
@@ -655,10 +676,12 @@ class LegacySensorQtGUI(
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_hud_enabled=bool(self.cfg.get("show_hud", True)),
+            insta_open_enabled=bool(self.cfg.get("insta_open_enabled", False)),
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
             webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", True)),
             on_show_hud_toggled=self._on_show_hud_toggled,
+            on_insta_open_toggled=self._on_insta_open_toggled,
             on_open_logs=self._open_logs_folder,
             on_check_updates=self._on_manual_update_check,
             on_repair_ps4_driver=self._on_settings_repair_ps4_driver,
@@ -695,6 +718,7 @@ class LegacySensorQtGUI(
         self.experimental_page = self.settings_page.experimental_tab
         self.credits_page = self.settings_page.about_tab
         self.chk_hud = self.settings_page.chk_hud
+        self.chk_insta_open = self.settings_page.chk_insta_open
         self.btn_logs_folder = self.settings_page.btn_logs_folder
         self.btn_check_updates = self.settings_page.btn_check_updates
 
@@ -971,6 +995,11 @@ class LegacySensorQtGUI(
     def _on_show_hud_toggled(self, enabled: bool) -> None:
         """Persists Display Stats Overlay (`show_hud`) preference from Settings -> General."""
         self.cfg["show_hud"] = bool(enabled)
+        self._save_settings()
+
+    def _on_insta_open_toggled(self, enabled: bool) -> None:
+        """Persists Insta-Open (`insta_open_enabled`) auto-start tracking preference."""
+        self.cfg["insta_open_enabled"] = bool(enabled)
         self._save_settings()
 
     def _on_dark_mode_toggled(self, enabled: bool) -> None:
@@ -1442,6 +1471,9 @@ class LegacySensorQtGUI(
 
     def closeEvent(self, event):
         self._is_closing = True
+        self._insta_open_pending = False
+        if getattr(self, "_insta_open_fallback_timer", None) is not None:
+            self._insta_open_fallback_timer.stop()
         if hasattr(self, "play_space_wizard") and self.play_space_wizard is not None:
             self.play_space_wizard.stop_wizard()
         if hasattr(self, "timer_periodic") and self.timer_periodic is not None:

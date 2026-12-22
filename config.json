@@ -71,5 +71,6 @@
     "exclusion_zones": [],
     "room_memory_enabled": true,
     "room_calibration_cache": {},
-    "ipc_bgra_fps_cap": 30.0
+    "ipc_bgra_fps_cap": 30.0,
+    "insta_open_enabled": false
 }

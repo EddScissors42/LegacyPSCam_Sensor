@@ -85,6 +85,9 @@ class UIDS4HandlersMixin:
         if getattr(self, "_is_closing", False):
             return
         self._update_ds4_ui_readout()
+        if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "ds4":
+            if not self._try_trigger_insta_open():
+                self._cancel_insta_open_and_show_ui()
 
     def _on_ds4_permissive_changed(self, state: int):
         val = (state == Qt.CheckState.Checked.value or state == 2)
