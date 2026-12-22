@@ -49,6 +49,7 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 
 ### 2.1 PlayStation 4 Camera (CUH-ZEY1 / CUH-ZEY2 — OV580 + Dual OV9713)
 - **Backend Nativo WinUSB (`sensor/ps4_backend/`):** Captura isócrona direta em espaço de usuário a **1280×800 @ 60 FPS** (Olho Direito principal + Olho Esquerdo auxiliar estéreo), com botão integrado **Install / Repair PlayStation Camera Driver** no balão de status da interface (`assets/driver/legacy_pscam_device.inf` via `pnputil.exe` + `/scan-devices`, suporte local a `wdi-simple.exe` e download/abertura guiada do Zadig/libwdi oficial sob demanda caso o Windows Driver Signature Enforcement bloqueie INF sem catálogo), além de upload automático/offline do firmware OV580 verificado por SHA-1 e SHA-256.
+- **LED frontal (`sensor/ps4_backend/usb_device.py`):** O LED da câmera acende quando o app abre a PS4 Camera e apaga quando ela é parada ou fechada (inclusive na reconexão automática), como no console. O comando é a escrita do registrador `0x2706` do OV580 (`0x01` aceso, `0x00` apagado) pelo canal de registradores do fabricante (`0xa4`); se a câmera recusar, o vídeo segue normalmente. Verificado numa CUH-ZEY2 com o firmware final.
 - **Fast-Shutter Dance ISP:** Configura `CT_AE_PRIORITY_CONTROL = 0` (prioridade de framerate constante), AWB e Anti-Flicker 60 Hz para eliminar *motion blur* das mãos em ambientes pouco iluminados.
 - **Visão Estéreo Integrada (`skalitz/vision/stereo_matcher.py`):** Ativa por padrão na PS4 Camera, combinando triangulação sub-pixel `PyrLK` (tronco + braços com fallback adaptativo de patch `13×13 → 19×19`), auto-pitch métrico, memória de bias Estéreo→Mono, resgate dual-eye de braços ocluídos e recorte de fundo confirmado via SGBM 10 Hz (`Depth-Gated Silhouette`).
 - **Fallback PSCam4Win:** Mantém suporte opcional ao leitor `FrameBusReader` (`Global\PSCam4Win{slot}.FrameBus`) para usuários que prefiram o driver legado.
@@ -120,4 +121,3 @@ Para o histórico cronológico de versões e mudanças anteriores, consulte [`CH
 ## Roadmap Futuro
 
 1. **Modo Background / Headless (`--no-gui`):** Opção para desativar a janela de prévia OpenCV `cv2.imshow()`, dedicando 100% da CPU/GPU ao jogo em máquinas modestas.
-2. **Controle Estético do LED Vermelho da PS4 Camera (`CUH-ZEY2` / OV580):** Acender o LED frontal vermelho durante sessões ativas via GPIO USB proprietário do OV580 (aguarda captura `usbmon` em console PS4/PS5 físico).

@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### PS4 Camera front LED
+- **The LED now lights while the app uses the camera (`sensor/ps4_backend/usb_device.py`):** it turns on when the PS4 Camera opens and off when it is stopped or closed, including automatic reconnects. It is OV580 register `0x2706` written over the vendor register channel `0xa4` (found in the bigboss-ps3dev/PS4EYECam driver, with the payload layout PSCam4Win uses for the microphone). Checked on a CUH-ZEY2 with the final firmware: the LED followed start/stop and the stream stayed at about 60 FPS (484 frames in 8 s). If the camera refuses the write, the video is unaffected.
+
 ### Tracking continuity (1P)
 Checked against the 2026-12-21 dance session log (51.7 min): while dancing (shoulders more than 1.5 m from the camera) tracking dropped twice, 0.2 s in all; 111 of the 114 drops (155 s) happened about 1 m from the camera between songs.
 - **Longer bridge for blinks mid-frame (`skalitz/vision/person_lock.py`):** when detection stops while the torso is well inside the picture (more than 12% from the sides), the skeleton is now carried for up to 650 ms instead of 250-380 ms, since the dancer cannot have left the picture that fast. At the side edges the old budget stays, so a player walking out still disappears promptly. The two drops while dancing were 60 and 150 ms past the old budget. New setting `inertial_coasting_inframe_max_ms`. The 2P/3P/4P budgets are unchanged.

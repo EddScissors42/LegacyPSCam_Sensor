@@ -68,6 +68,15 @@ ISO_MAX_PAYLOAD_TRANSFER_SIZE = 49152  # 48 KB per SuperSpeed service interval
 ISO_PACKETS_PER_TRANSFER = 32          # Multiple of 8 microframes (4 ms per URB)
 ISO_NUM_TRANSFERS = 8                  # 8 concurrent URBs (~32 ms ring buffer)
 
+# OV580 vendor register channel (bigboss-ps3dev/PS4EYECam; payload layout as in PSCam4Win)
+# Write: bmRequestType 0x40, bRequest 0xa4, payload [0]=mode, [1..7]=0, [8]=reg_lo, [9]=reg_hi,
+# [10]=value, [11]=subaddress. The OV580's own registers live at subaddress 0xff (mode 0x03).
+OV580_REQ_SET_REGISTER = 0xa4
+OV580_SUBADDR = 0xff
+OV580_WRITE_MODE = 0x03
+# Front LED (GPIO output): 0x01 lit, 0x00 off. Verified on a CUH-ZEY2 with the final firmware.
+OV580_LED_REG = 0x2706
+
 # UVC Request Codes
 UVC_SET_CUR = 0x01
 UVC_GET_CUR = 0x81

@@ -64,5 +64,65 @@ class TestPS4CameraEnhancements(unittest.TestCase):
         self.assertTrue(np.all(blocks == blocks[:, :1, :, :1]))
 
 
+class _FakeWinUsb:
+    """Records every control transfer; `fail` makes them all report failure (unplugged camera)."""
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.sent = []
+
+    def WinUsb_ControlTransfer(self, handle, pkt, buf, length, transferred, overlapped):
+        self.sent.append((pkt.RequestType, pkt.Request, pkt.Value, pkt.Index, bytes(buf)[:length]))
+        return not self.fail
+
+    def WinUsb_ResetPipe(self, handle, pipe):
+        return True
+
+    def WinUsb_Free(self, handle):
+        return True
+
+
+class TestPS4FrontLed(unittest.TestCase):
+    def _device(self, fail: bool = False):
+        from types import SimpleNamespace
+        from sensor.ps4_backend.usb_device import PS4UsbDevice
+
+        dev = PS4UsbDevice()
+        fake = _FakeWinUsb(fail=fail)
+        dev.api = SimpleNamespace(winusb=fake, kernel32=SimpleNamespace(CloseHandle=lambda h: True), available=True)
+        dev.h_vc, dev.h_vs = 11, 12
+        return dev, fake
+
+    def test_led_on_sends_the_ov580_register_write(self):
+        dev, fake = self._device()
+        self.assertTrue(dev.set_led(True))
+        self.assertTrue(dev.led_on)
+        rt, req, val, idx, payload = fake.sent[-1]
+        self.assertEqual((rt, req, val, idx), (0x40, 0xA4, 0, 0))
+        # [0]=mode 0x03, [8..9]=0x2706 little-endian, [10]=1 (lit), [11]=subaddress 0xff
+        self.assertEqual(payload, bytes([0x03, 0, 0, 0, 0, 0, 0, 0, 0x06, 0x27, 0x01, 0xFF]))
+
+    def test_close_turns_the_led_off_before_releasing(self):
+        dev, fake = self._device()
+        dev.set_led(True)
+        fake.sent.clear()
+        dev.close()
+        self.assertEqual(fake.sent[0][4], bytes([0x03, 0, 0, 0, 0, 0, 0, 0, 0x06, 0x27, 0x00, 0xFF]))
+        self.assertFalse(dev.led_on)
+        self.assertIsNone(dev.h_vc)
+
+    def test_close_without_led_sends_nothing(self):
+        dev, fake = self._device()
+        dev.close()
+        self.assertEqual(fake.sent, [])
+
+    def test_failed_write_is_harmless(self):
+        dev, fake = self._device(fail=True)
+        self.assertFalse(dev.set_led(True))
+        self.assertFalse(dev.led_on)
+        dev.close()
+        self.assertIsNone(dev.h_vc)
+
+
 if __name__ == "__main__":
     unittest.main()

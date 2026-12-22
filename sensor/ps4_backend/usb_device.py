@@ -18,6 +18,10 @@ from .constants import (
     ISO_MAX_PAYLOAD_TRANSFER_SIZE,
     UVC_SET_CUR,
     UVC_GET_CUR,
+    OV580_REQ_SET_REGISTER,
+    OV580_SUBADDR,
+    OV580_WRITE_MODE,
+    OV580_LED_REG,
     VS_PROBE_CONTROL,
     VS_COMMIT_CONTROL,
     CT_AE_MODE_CONTROL,
@@ -72,6 +76,7 @@ class PS4UsbDevice:
         self.max_bytes_per_interval: int = ISO_MAX_PAYLOAD_TRANSFER_SIZE
         self.geometry: IspGeometry = DEFAULT_ISP_GEOMETRY
         self._is_open: bool = False
+        self.led_on: bool = False
 
     @property
     def is_open(self) -> bool:
@@ -228,6 +233,9 @@ class PS4UsbDevice:
                 return False
 
             self._is_open = True
+            # Light the front LED like the console does while the camera is in use (cosmetic: never fails open)
+            if not self.set_led(True):
+                ps4_log("WARN", "[PS4-USB] Front LED could not be turned on.", key="led")
             ps4_log(
                 "INFO",
                 f"[PS4-USB] Opened PlayStation 4 Camera (PID={self.active_pid:#06x}) | "
@@ -355,6 +363,35 @@ class PS4UsbDevice:
         self.apply_default_isp_controls()
         return True
 
+    def _ov580_register_write(self, reg: int, value: int) -> bool:
+        """Writes one OV580 register over the vendor channel (one try: callers must stay cosmetic)."""
+        if not self.h_vc:
+            return False
+        payload = bytearray(12)
+        payload[0] = OV580_WRITE_MODE
+        payload[8] = reg & 0xFF
+        payload[9] = (reg >> 8) & 0xFF
+        payload[10] = value & 0xFF
+        payload[11] = OV580_SUBADDR
+        c_data = (ctypes.c_uint8 * len(payload)).from_buffer(payload)
+        transferred = wintypes.ULONG(0)
+        pkt = WINUSB_SETUP_PACKET(0x40, OV580_REQ_SET_REGISTER, 0, 0, len(payload))
+        ok = self.api.winusb.WinUsb_ControlTransfer(
+            self.h_vc, pkt, c_data, len(payload), ctypes.byref(transferred), None
+        )
+        if not ok:
+            # A stall wedges the control pipe for every later request: resync before returning
+            self._recover_control_pipe()
+        return bool(ok)
+
+    def set_led(self, on: bool) -> bool:
+        """Turns the camera's front LED on or off. Returns True if the camera accepted the write."""
+        with self.lock:
+            ok = self._ov580_register_write(OV580_LED_REG, 0x01 if on else 0x00)
+            if ok:
+                self.led_on = bool(on)
+            return ok
+
     def _uvc_set_vc_control(self, selector: int, entity_id: int, payload: bytes) -> bool:
         """
         Sends a UVC SET_CUR control transfer to an entity on Interface 0 (VideoControl).
@@ -464,6 +501,13 @@ class PS4UsbDevice:
         """
         with self.lock:
             self._is_open = False
+            if self.led_on and self.h_vc:
+                # Leave the LED dark once the app lets go of the camera (fails harmlessly if it was unplugged)
+                try:
+                    self._ov580_register_write(OV580_LED_REG, 0x00)
+                except Exception:
+                    pass
+                self.led_on = False
             if self.h_vs:
                 try:
                     self.api.winusb.WinUsb_Free(self.h_vs)

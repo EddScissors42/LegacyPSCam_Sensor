@@ -235,7 +235,9 @@ Para desenvolvedores que importam os módulos internamente:
   - `upload_to_bootloader_device(allow_download: bool = True, wait_reenumerate_s: float = 6.0) -> Tuple[bool, str]`: Envia o firmware em blocos de 512B ao dispositivo `05A9:0580`, dispara o comando de reboot (`0x5B`) e aguarda a re-enumeração como `05A9:058B`.
 - `PS4UsbDevice`:
   - `probe_hardware_status() -> dict`: Inspeciona o estado PnP e WinUSB da câmera (`READY`, `BOOTLOADER_UPLOADING`, `DRIVER_MISSING`, `DISCONNECTED`).
-  - `open(target_w=1280, target_h=800, target_fps=60) -> bool`: Abre as interfaces WinUSB 0 (VideoControl) e 1 (VideoStreaming Alt 1), negocia Probe/Commit UVC YUY2 e ativa Auto-Exposure (`CT_AE_MODE_CONTROL = 0x02`) e Anti-Flicker 60Hz.
+  - `open(target_w=1280, target_h=800, target_fps=60) -> bool`: Abre as interfaces WinUSB 0 (VideoControl) e 1 (VideoStreaming Alt 1), negocia Probe/Commit UVC YUY2 e ativa Auto-Exposure (`CT_AE_MODE_CONTROL = 0x02`) e Anti-Flicker 60Hz. Ao abrir com sucesso, acende o LED frontal.
+  - `set_led(on: bool) -> bool`: Acende ou apaga o LED frontal escrevendo o registrador `0x2706` do OV580 (`bmRequestType 0x40`, `bRequest 0xa4`, 12 bytes: `[0]=0x03`, `[8..9]=0x2706` little-endian, `[10]=1/0`, `[11]=0xff`). Retorna `True` se a câmera aceitou; o estado fica em `led_on`.
+  - `close() -> None`: Apaga o LED (se estiver aceso) e libera as interfaces 1 e 0 e o handle do dispositivo.
 - `PS4CameraBackend`:
   - `start() -> bool` / `stop() -> None`: Inicia e encerra o anel isócrono de 8 URBs Overlapped (`WinUsb_ReadIsochPipeAsap`) no endpoint `0x81`.
   - `read_frame(only_new: bool = False) -> Optional[np.ndarray]`: Retorna o frame BGR do olho selecionado (`"right"` por padrão).
