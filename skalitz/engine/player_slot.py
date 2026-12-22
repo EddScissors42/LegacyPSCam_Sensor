@@ -219,6 +219,17 @@ class PlayerSlotState:
             return None
         return float(pipeline_ms) + self._own_latency_ms + 0.5 * min(33.4, self._pose_interval_ms or 0.0)
 
+    def _estimated_end_to_end_latency_ms(self, pipeline_ms: Optional[float], dt: Optional[float]) -> Optional[float]:
+        """
+        Estimated physical end-to-end age (ms) when the game reads shared memory:
+        shutter exposure midpoint-to-readout (~0.5 frame) + software pipeline-to-read latency.
+        """
+        sw_lat = self._latency_until_read_ms(pipeline_ms, dt)
+        if sw_lat is None:
+            return None
+        exposure_ms = 0.5 * min(33.4, self._pose_interval_ms or 0.0)
+        return sw_lat + exposure_ms
+
     @property
     def is_currently_tracked(self) -> bool:
         """True when this slot currently holds an active/coasting confirmed human dancer."""
@@ -896,6 +907,9 @@ class PlayerSlotState:
             if (pipeline_latency_ms is not None and bool(self.cfg.get("adaptive_phase_lead_enabled", True)))
             else None
         )
+        # Kinect v2 reference timing (~30 ms): compensate only excess latency above the game's native window
+        kinect_target_ms = max(0.0, min(60.0, float(self.cfg.get("kinect_target_latency_ms", 30.0))))
+        total_lat_ms = self._estimated_end_to_end_latency_ms(eff_measured_lat_ms, dt_infer)
         if self.unified_estimator:
             # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust
             stereo_arm_z_sign = None
@@ -912,11 +926,17 @@ class PlayerSlotState:
                 kinect_space,
                 dt=dt_infer,
                 body_cache=self.body_cache,
-                measured_latency_ms=self._latency_until_read_ms(eff_measured_lat_ms, dt_infer),
+                measured_latency_ms=total_lat_ms,
                 depth_sigma=self.calibrator.limb_depth_sigma or None,
                 stereo_arm_z_sign=stereo_arm_z_sign,
+                target_latency_ms=kinect_target_ms,
             )
         else:
+            legacy_lead_ms = (
+                max(0.0, float(total_lat_ms) - kinect_target_ms)
+                if total_lat_ms is not None
+                else None
+            )
             smoothed_kinect = self.smoother.apply(
                 kinect_space,
                 dt=dt_infer,
@@ -924,7 +944,7 @@ class PlayerSlotState:
                 learned_foot_length=self.body_cache.get_foot_length(),
                 learned_forearm_length=self.body_cache.get_bone_length("forearm"),
                 a_pose_locked=self.body_cache.a_pose_locked,
-                measured_latency_ms=eff_measured_lat_ms,
+                measured_latency_ms=legacy_lead_ms,
             )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection

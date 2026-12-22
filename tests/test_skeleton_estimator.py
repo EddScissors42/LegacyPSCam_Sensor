@@ -190,6 +190,39 @@ class TestUnifiedEstimator(unittest.TestCase):
         self.assertAlmostEqual(
             wrist_x(500.0), wrist_x(1000 * UnifiedSkeletonEstimator.MAX_PREDICTION_S), delta=1e-6)
 
+    def test_kinect_target_latency_compensates_only_excess_delay(self):
+        est = UnifiedSkeletonEstimator()
+        p = _body()
+        est.apply(_joints(p), dt=1 / 60, measured_latency_ms=25.0, target_latency_ms=30.0)
+        # Under the 30 ms Kinect v2 target: zero extrapolation (no overshoot)
+        est.apply(_joints(p), dt=1 / 60, measured_latency_ms=25.0, target_latency_ms=30.0)
+        self.assertAlmostEqual(est.last_prediction_sec, 0.0, delta=1e-6)
+
+        # PS4 Camera @ 60 FPS (~37 ms total vs 30 ms target -> ~7 ms lead)
+        est.apply(_joints(p), dt=1 / 60, measured_latency_ms=37.0, target_latency_ms=30.0)
+        self.assertAlmostEqual(est.last_prediction_sec, 0.007, delta=1e-6)
+
+        # Webcam @ 30 FPS (~57 ms total vs 30 ms target -> ~27 ms lead)
+        est.apply(_joints(p), dt=1 / 30, measured_latency_ms=57.0, target_latency_ms=30.0)
+        self.assertAlmostEqual(est.last_prediction_sec, 0.027, delta=1e-6)
+
+    def test_player_slot_latency_includes_shutter_and_ipc_wait(self):
+        from skalitz.engine.player_slot import PlayerSlotState
+
+        slot = PlayerSlotState(slot_index=0, cfg={"kinect_target_latency_ms": 30.0})
+        slot._own_latency_ms = 2.0
+        # 60 FPS (16.67 ms frame): 18 + 2 + 16.67 = 36.67 ms
+        lat_60 = slot._estimated_end_to_end_latency_ms(18.0, 1.0 / 60.0)
+        self.assertIsNotNone(lat_60)
+        self.assertAlmostEqual(lat_60, 36.67, delta=0.2)
+
+        slot30 = PlayerSlotState(slot_index=0, cfg={"kinect_target_latency_ms": 30.0})
+        slot30._own_latency_ms = 2.0
+        # 30 FPS (33.33 ms frame): 22 + 2 + 33.33 = 57.33 ms
+        lat_30 = slot30._estimated_end_to_end_latency_ms(22.0, 1.0 / 30.0)
+        self.assertIsNotNone(lat_30)
+        self.assertAlmostEqual(lat_30, 57.33, delta=0.2)
+
 
 class TestUncertaintyFusion(unittest.TestCase):
     def _calibrator(self):

@@ -74,6 +74,7 @@ DEFAULT_CONFIG = {
     "stereo_mode": "sparse_metric",
     "emulate_kinect_enabled": True,
     "adaptive_phase_lead_enabled": True,
+    "kinect_target_latency_ms": 30.0,
     "unified_estimator_enabled": True,
     "static_ghost_filter_enabled": True,
     "exclusion_zones": [],
@@ -356,6 +357,7 @@ class ConfigManager:
         _float_range("depth_gain", 0.10, 2.50)
         _float_range("arm_raise_hold_seconds", 0.5, 10.0)
         _float_range("ipc_bgra_fps_cap", 0.0, 60.0)
+        _float_range("kinect_target_latency_ms", 0.0, 60.0)
 
         for key, default_val in DEFAULT_CONFIG.items():
             if isinstance(default_val, bool) and key in clean and not isinstance(clean[key], bool):

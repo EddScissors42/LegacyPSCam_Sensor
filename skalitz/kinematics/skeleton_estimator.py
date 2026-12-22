@@ -118,6 +118,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         measured_latency_ms: Optional[float] = None,
         depth_sigma: Optional[Dict[int, float]] = None,
         stereo_arm_z_sign: Optional[Dict[int, float]] = None,
+        target_latency_ms: float = 0.0,
         **_unused: Any,
     ) -> List[Joint]:
         """
@@ -162,7 +163,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         x, v, pp, vv = self._combined()
         self.prev_joints = [(p[0], p[1], p[2], c) for p, c in zip(x.tolist(), conf.tolist(), strict=True)]
 
-        horizon = self._prediction_horizon(measured_latency_ms)
+        horizon = self._prediction_horizon(measured_latency_ms, target_latency_ms=target_latency_ms)
         out = x + self._prediction(v, vv, horizon)
         if self._offset.any():
             self._offset *= math.exp(-dt_sec / self.REACQUIRE_TAU)
@@ -346,8 +347,16 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
 
     # ------------------------------------------------------------------ prediction
 
-    def _prediction_horizon(self, measured_latency_ms: Optional[float]) -> float:
-        h = self.latency_lead_sec if measured_latency_ms is None else max(0.0, float(measured_latency_ms)) / 1000.0
+    def _prediction_horizon(
+        self,
+        measured_latency_ms: Optional[float],
+        target_latency_ms: float = 0.0,
+    ) -> float:
+        if measured_latency_ms is None:
+            h = self.latency_lead_sec
+        else:
+            net_ms = max(0.0, float(measured_latency_ms) - max(0.0, float(target_latency_ms)))
+            h = net_ms / 1000.0
         self.last_prediction_sec = min(self.MAX_PREDICTION_S, h)
         self._last_effective_lead_sec = self.last_prediction_sec
         return self.last_prediction_sec
