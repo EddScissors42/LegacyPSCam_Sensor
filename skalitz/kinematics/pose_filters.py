@@ -301,6 +301,13 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         # Depth-Layered Arm Crossover Coasting (Z-only layer separation during frontal wrist crossings)
         self._layer_back_side = None
         self._layer_age = 0.0
+        # Cross-Arm X Trajectory Continuity Resolver state
+        self._cross_vel_l = (0.0, 0.0)
+        self._cross_vel_r = (0.0, 0.0)
+        self._cross_entry_v_l = (0.0, 0.0)
+        self._cross_entry_v_r = (0.0, 0.0)
+        self._cross_window_s = 0.0
+        self._last_cross_unswapped = False
         # Post-drop / gap soft-blend (~120 ms) preventing 1-frame teleport velocity spikes on re-acquisition
         self._reacquire_from_joints = None
         self._reacquire_saved_ts = None
@@ -359,6 +366,12 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         self._just_unlocked_occ_sides = set()
         self._layer_back_side = None
         self._layer_age = 0.0
+        self._cross_vel_l = (0.0, 0.0)
+        self._cross_vel_r = (0.0, 0.0)
+        self._cross_entry_v_l = (0.0, 0.0)
+        self._cross_entry_v_r = (0.0, 0.0)
+        self._cross_window_s = 0.0
+        self._last_cross_unswapped = False
 
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)
@@ -483,6 +496,7 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         # Guard against MediaPipe Left<->Right arm swaps, hidden-arm theft, rear-arm occlusions,
         # and frontal depth-layered arm crossovers (e.g. Thumbs digging/swimming)
         joints = self._guard_arm_entanglement(joints, spin_active=spin_active)
+        joints = self._guard_cross_arm_trajectory(joints, dt_sec)
         joints = self._guard_rear_arm_occlusion(joints, dt_sec)
         joints = self._guard_arm_crossover_layers(joints, dt_sec)
         joints = self._suppress_unconfirmed_kinematic_spikes(joints, dt_sec)

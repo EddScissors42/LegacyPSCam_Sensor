@@ -72,6 +72,7 @@ from skalitz.kinematics.durango_body25 import (
     _DURANGO_BONE_PARENTS as _DURANGO_BONE_PARENTS,
     _bone_orientation_quat as _bone_orientation_quat,
     _quat_from_basis as _quat_from_basis,
+    HandQuaternionSmoother,
     build_durango_body25 as build_durango_body25,
 )
 
@@ -175,6 +176,7 @@ class PlayerSlotState:
             self.body_cache.seed_floor_y(rentry["floor_y_norm"])
         self.wrist_flow = WristOpticalFlowTracker()
         self.arm_ik = ArmTwoBoneIKSolver()
+        self.hand_quat_smoother = HandQuaternionSmoother()
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
         self.camera_y_tracker = CameraSpaceYTracker(cfg=self.cfg)
         self.person_lock = PersonLockController(cfg=self.cfg)
@@ -232,6 +234,7 @@ class PlayerSlotState:
         self.body_cache.reset()
         self.wrist_flow.reset()
         self.arm_ik.reset()
+        self.hand_quat_smoother.reset()
         self.smoother.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
@@ -255,6 +258,7 @@ class PlayerSlotState:
         self.small_space.reset()
         self.wrist_flow.reset()
         self.arm_ik.reset()
+        self.hand_quat_smoother.reset()
         self.smoother.reset(preserve_reacquire=True)
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset(preserve_baseline=True)
@@ -893,6 +897,16 @@ class PlayerSlotState:
             else None
         )
         if self.unified_estimator:
+            # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust
+            stereo_arm_z_sign = None
+            ref_tz = getattr(self.calibrator, "_last_raw_torso_z", None)
+            if stereo_depths and ref_tz is not None:
+                st_signs = {}
+                for w_idx in (6, 10):
+                    if w_idx in stereo_depths and float(stereo_depths[w_idx][3]) >= 0.55:
+                        st_signs[w_idx] = float(stereo_depths[w_idx][2]) - float(ref_tz)
+                if st_signs:
+                    stereo_arm_z_sign = st_signs
             # Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)
             smoothed_kinect = self.smoother.apply(
                 kinect_space,
@@ -900,6 +914,7 @@ class PlayerSlotState:
                 body_cache=self.body_cache,
                 measured_latency_ms=self._latency_until_read_ms(eff_measured_lat_ms, dt_infer),
                 depth_sigma=self.calibrator.limb_depth_sigma or None,
+                stereo_arm_z_sign=stereo_arm_z_sign,
             )
         else:
             smoothed_kinect = self.smoother.apply(
@@ -1066,6 +1081,8 @@ class PlayerSlotState:
             norm_lm=norm_lm,
             scale=cal_scale,
             depth_gain=depth_gain,
+            hand_quat_smoother=self.hand_quat_smoother,
+            dt=dt_infer,
         )
         pixel_hand_details = {
             "left": {

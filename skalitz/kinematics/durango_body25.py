@@ -115,12 +115,156 @@ def _bone_orientation_quat(
     return _quat_from_basis(rx, ry, rz, ux, uy, uz, fx, fy, fz)
 
 
+def _quat_slerp(
+    q0: Tuple[float, float, float, float],
+    q1: Tuple[float, float, float, float],
+    t: float,
+) -> Tuple[float, float, float, float]:
+    """Shortest-arc spherical linear interpolation (SLERP) between two unit quaternions."""
+    t_c = max(0.0, min(1.0, float(t)))
+    x0, y0, z0, w0 = q0
+    x1, y1, z1, w1 = q1
+    dot = x0 * x1 + y0 * y1 + z0 * z1 + w0 * w1
+    if dot < 0.0:
+        x1, y1, z1, w1 = -x1, -y1, -z1, -w1
+        dot = -dot
+    if dot > 0.9995:
+        rx = x0 + t_c * (x1 - x0)
+        ry = y0 + t_c * (y1 - y0)
+        rz = z0 + t_c * (z1 - z0)
+        rw = w0 + t_c * (w1 - w0)
+    else:
+        theta = math.acos(max(-1.0, min(1.0, dot)))
+        sin_t = math.sin(theta)
+        s0 = math.sin((1.0 - t_c) * theta) / sin_t
+        s1 = math.sin(t_c * theta) / sin_t
+        rx = s0 * x0 + s1 * x1
+        ry = s0 * y0 + s1 * y1
+        rz = s0 * z0 + s1 * z1
+        rw = s0 * w0 + s1 * w1
+    inv_n = 1.0 / max(1e-8, math.sqrt(rx * rx + ry * ry + rz * rz + rw * rw))
+    return (rx * inv_n, ry * inv_n, rz * inv_n, rw * inv_n)
+
+
+def _clamp_forearm_twist(
+    palm_fwd: Tuple[float, float, float],
+    forearm_dir: Tuple[float, float, float],
+    neutral_fwd: Tuple[float, float, float],
+    max_twist_rad: float = math.radians(85.0),
+) -> Tuple[float, float, float]:
+    """
+    Constrains forearm/palm axial pronation-supination twist around `forearm_dir` to
+    `+/- max_twist_rad` (default +/-85 deg) relative to `neutral_fwd`, eliminating
+    physically impossible 180-deg palm flips caused by noisy finger landmarks.
+    """
+    fn = math.sqrt(forearm_dir[0] ** 2 + forearm_dir[1] ** 2 + forearm_dir[2] ** 2)
+    if fn < 1e-4:
+        return palm_fwd
+    ux, uy, uz = forearm_dir[0] / fn, forearm_dir[1] / fn, forearm_dir[2] / fn
+
+    # Project both vectors onto the plane orthogonal to forearm axis `u`
+    p_ax = palm_fwd[0] * ux + palm_fwd[1] * uy + palm_fwd[2] * uz
+    px, py, pz = palm_fwd[0] - p_ax * ux, palm_fwd[1] - p_ax * uy, palm_fwd[2] - p_ax * uz
+    pn = math.sqrt(px * px + py * py + pz * pz)
+
+    n_ax = neutral_fwd[0] * ux + neutral_fwd[1] * uy + neutral_fwd[2] * uz
+    nx, ny, nz = neutral_fwd[0] - n_ax * ux, neutral_fwd[1] - n_ax * uy, neutral_fwd[2] - n_ax * uz
+    nn = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if pn < 1e-4 or nn < 1e-4:
+        return palm_fwd
+
+    px, py, pz = px / pn, py / pn, pz / pn
+    nx, ny, nz = nx / nn, ny / nn, nz / nn
+
+    # Signed angle from n_perp to p_perp around u
+    cos_a = max(-1.0, min(1.0, nx * px + ny * py + nz * pz))
+    cx = ny * pz - nz * py
+    cy = nz * px - nx * pz
+    cz = nx * py - ny * px
+    sin_a = cx * ux + cy * uy + cz * uz
+    angle = math.atan2(sin_a, cos_a)
+    if abs(angle) <= max_twist_rad:
+        return palm_fwd
+
+    # Rotate n_perp around u by clamped angle via Rodrigues' formula
+    clamped = math.copysign(max_twist_rad, angle)
+    ca, sa = math.cos(clamped), math.sin(clamped)
+    kx = uy * nz - uz * ny
+    ky = uz * nx - ux * nz
+    kz = ux * ny - uy * nx
+    rx = nx * ca + kx * sa
+    ry = ny * ca + ky * sa
+    rz = nz * ca + kz * sa
+    # Recombine with original axial component and normalize
+    ox = rx * pn + p_ax * ux
+    oy = ry * pn + p_ax * uy
+    oz = rz * pn + p_ax * uz
+    on = math.sqrt(ox * ox + oy * oy + oz * oz)
+    if on < 1e-5:
+        return neutral_fwd
+    return (ox / on, oy / on, oz / on)
+
+
+class HandQuaternionSmoother:
+    """
+    Adaptive dt-aware SLERP filter dedicated to the 6 distal hand/wrist bones
+    (WristL/R, HandL/R, HandTipL/R). Suppresses high-frequency finger-landmark
+    rotation jitter when calm (`tau=55 ms`) while speeding up cleanly (`tau=18 ms`)
+    during real fast wrist/hand turns.
+    """
+
+    DISTAL_HAND_JOINTS = (6, 7, 21, 10, 11, 23)
+    TAU_CALM_S = 0.055
+    TAU_FAST_S = 0.018
+    OMEGA_CALM_RPS = 1.2
+    OMEGA_FAST_RPS = 6.0
+
+    def __init__(self) -> None:
+        self._prev: Dict[int, Tuple[float, float, float, float]] = {}
+
+    def reset(self) -> None:
+        self._prev.clear()
+
+    def smooth(
+        self,
+        orients: List[Tuple[float, float, float, float]],
+        dt: Optional[float] = None,
+    ) -> List[Tuple[float, float, float, float]]:
+        if not orients or len(orients) < 25:
+            return orients
+        dt_eff = max(0.004, min(0.15, float(dt))) if (dt is not None and float(dt) > 0.0) else (1.0 / 30.0)
+        out = list(orients)
+        for j_idx in self.DISTAL_HAND_JOINTS:
+            q_cur = out[j_idx]
+            q_prev = self._prev.get(j_idx)
+            if q_prev is None:
+                self._prev[j_idx] = q_cur
+                continue
+            dot = abs(
+                q_prev[0] * q_cur[0]
+                + q_prev[1] * q_cur[1]
+                + q_prev[2] * q_cur[2]
+                + q_prev[3] * q_cur[3]
+            )
+            ang = 2.0 * math.acos(max(-1.0, min(1.0, dot)))
+            omega = ang / dt_eff
+            frac = max(0.0, min(1.0, (omega - self.OMEGA_CALM_RPS) / (self.OMEGA_FAST_RPS - self.OMEGA_CALM_RPS)))
+            tau = self.TAU_CALM_S + frac * (self.TAU_FAST_S - self.TAU_CALM_S)
+            alpha = 1.0 - math.exp(-dt_eff / tau)
+            q_sm = _quat_slerp(q_prev, q_cur, alpha)
+            self._prev[j_idx] = q_sm
+            out[j_idx] = q_sm
+        return out
+
+
 def build_durango_body25(
     joints_20: List[Tuple[float, float, float, float]],
     world_lm: Any = None,
     norm_lm: Any = None,
     scale: float = 1.0,
     depth_gain: float = 0.78,
+    hand_quat_smoother: Optional[HandQuaternionSmoother] = None,
+    dt: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Constructs a full Kinect v2 / Xbox One Durango 25-joint body dictionary:
@@ -308,6 +452,11 @@ def build_durango_body25(
     palm_fwd_r, hstate_r, hconf_r = _compute_palm_basis_and_state(
         RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0, torso_fwd
     )
+    # Clamp forearm/palm axial pronation-supination twist to physiological +/-85 deg
+    fo_dir_l = (j25[6][0] - j25[5][0], j25[6][1] - j25[5][1], j25[6][2] - j25[5][2])
+    fo_dir_r = (j25[10][0] - j25[9][0], j25[10][1] - j25[9][1], j25[10][2] - j25[9][2])
+    palm_fwd_l = _clamp_forearm_twist(palm_fwd_l, fo_dir_l, torso_fwd)
+    palm_fwd_r = _clamp_forearm_twist(palm_fwd_r, fo_dir_r, torso_fwd)
     wrist_fwd_l = _blend_fwd(torso_fwd, palm_fwd_l, 0.5)
     wrist_fwd_r = _blend_fwd(torso_fwd, palm_fwd_r, 0.5)
 
@@ -325,6 +474,9 @@ def build_durango_body25(
         else:
             ref_f = torso_fwd
         orients[child_idx] = _bone_orientation_quat(j25[parent_idx][:3], j25[child_idx][:3], ref_f)
+
+    if hand_quat_smoother is not None:
+        orients = hand_quat_smoother.smooth(orients, dt=dt)
 
     lean_x = max(-1.0, min(1.0, (spine_sh[0] - spine_base[0]) / 0.35))
     lean_y = max(-1.0, min(1.0, (spine_base[2] - spine_sh[2]) / 0.35))
@@ -344,5 +496,8 @@ __all__ = [
     "_DURANGO_BONE_PARENTS",
     "_quat_from_basis",
     "_bone_orientation_quat",
+    "_quat_slerp",
+    "_clamp_forearm_twist",
+    "HandQuaternionSmoother",
     "build_durango_body25",
 ]

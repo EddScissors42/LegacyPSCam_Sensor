@@ -643,6 +643,101 @@ class _AdaptiveSmootherArmGuardsMixin:
 
         return out
 
+    def _guard_cross_arm_trajectory(self, joints, dt_sec: float):
+        """
+        Cross-Arm Trajectory Continuity Resolver (< 0.02 ms/frame):
+        Prevents silent Left<->Right wrist bounces during fast X-crossovers in front of the
+        chest, where pure static position (`prev[6]` vs `prev[10]`) becomes ambiguous because
+        both wrists occupy nearly the same XY point. Tracks pre-crossing entry velocities when
+        separated (`>= 18 cm`) and requires converging trajectories to pass through rather than
+        reversing both wrists simultaneously at the crossing apex.
+        """
+        self._last_cross_unswapped = False
+        prev = self.prev_joints
+        if prev is None or len(joints) < 12 or len(prev) < 12:
+            return joints
+        if self._entangled_arm is not None or self._rear_occ_anchor:
+            self._cross_window_s = 0.0
+            return joints
+
+        dt_eff = max(0.004, min(0.10, float(dt_sec)))
+        inv_dt = 1.0 / dt_eff
+        out = list(joints)
+
+        pl_x, pl_y = prev[6][0], prev[6][1]
+        pr_x, pr_y = prev[10][0], prev[10][1]
+        cl_x, cl_y = out[6][0], out[6][1]
+        cr_x, cr_y = out[10][0], out[10][1]
+
+        wr_sep_xy = math.hypot(cl_x - cr_x, cl_y - cr_y)
+        el_sep_xy = math.hypot(out[5][0] - out[9][0], out[5][1] - out[9][1])
+
+        vl_ema = getattr(self, "_cross_vel_l", (0.0, 0.0))
+        vr_ema = getattr(self, "_cross_vel_r", (0.0, 0.0))
+        win_s = float(getattr(self, "_cross_window_s", 0.0))
+
+        # 1. Track clean pre-crossing wrist velocities when wrists are clearly separated
+        if win_s <= 0.0 and wr_sep_xy >= 0.18:
+            raw_vl = ((cl_x - pl_x) * inv_dt, (cl_y - pl_y) * inv_dt)
+            raw_vr = ((cr_x - pr_x) * inv_dt, (cr_y - pr_y) * inv_dt)
+            a_v = self._cutoff_alpha(5.0, dt_eff)
+            self._cross_vel_l = (vl_ema[0] + a_v * (raw_vl[0] - vl_ema[0]), vl_ema[1] + a_v * (raw_vl[1] - vl_ema[1]))
+            self._cross_vel_r = (vr_ema[0] + a_v * (raw_vr[0] - vr_ema[0]), vr_ema[1] + a_v * (raw_vr[1] - vr_ema[1]))
+            return out
+
+        # 2. Enter X-crossing window only when wrists converge rapidly with elbows still apart
+        if win_s <= 0.0 and wr_sep_xy < 0.16 and el_sep_xy >= 0.20:
+            dvx = vl_ema[0] - vr_ema[0]
+            dvy = vl_ema[1] - vr_ema[1]
+            rel_speed = math.hypot(dvx, dvy)
+            # Converging check: relative velocity points from prev_l toward prev_r
+            rx, ry = pr_x - pl_x, pr_y - pl_y
+            converging = (dvx * rx + dvy * ry) > 0.01
+            if rel_speed >= 0.35 and converging:
+                self._cross_window_s = 0.22
+                self._cross_entry_v_l = vl_ema
+                self._cross_entry_v_r = vr_ema
+                win_s = 0.22
+
+        if win_s <= 0.0:
+            return out
+
+        # 3. Active X-crossing continuity check: predict ballistic pass-through vs observed wrists
+        self._cross_window_s = max(0.0, win_s - dt_eff)
+        evl = getattr(self, "_cross_entry_v_l", (0.0, 0.0))
+        evr = getattr(self, "_cross_entry_v_r", (0.0, 0.0))
+
+        pred_lx, pred_ly = pl_x + evl[0] * dt_eff, pl_y + evl[1] * dt_eff
+        pred_rx, pred_ry = pr_x + evr[0] * dt_eff, pr_y + evr[1] * dt_eff
+
+        err_straight = math.hypot(cl_x - pred_lx, cl_y - pred_ly) + math.hypot(cr_x - pred_rx, cr_y - pred_ry)
+        err_swapped = math.hypot(cl_x - pred_rx, cl_y - pred_ry) + math.hypot(cr_x - pred_lx, cr_y - pred_ly)
+
+        step_lx, step_ly = cl_x - pl_x, cl_y - pl_y
+        step_rx, step_ry = cr_x - pr_x, cr_y - pr_y
+        both_bounced = (
+            (step_lx * evl[0] + step_ly * evl[1]) < -0.004
+            and (step_rx * evr[0] + step_ry * evr[1]) < -0.004
+        )
+
+        if (
+            err_swapped < err_straight * 0.68
+            and (err_straight - err_swapped) >= 0.035
+            and (both_bounced or err_swapped < err_straight * 0.55)
+        ):
+            out[6], out[10] = out[10], out[6]
+            out[7], out[11] = out[11], out[7]
+            # Swap elbows too only if swapped elbows match previous elbows more closely
+            el_straight = math.hypot(out[5][0] - prev[5][0], out[5][1] - prev[5][1]) + math.hypot(out[9][0] - prev[9][0], out[9][1] - prev[9][1])
+            el_swapped = math.hypot(out[5][0] - prev[9][0], out[5][1] - prev[9][1]) + math.hypot(out[9][0] - prev[5][0], out[9][1] - prev[5][1])
+            if el_swapped < el_straight * 0.75:
+                out[5], out[9] = out[9], out[5]
+            self._last_cross_unswapped = True
+
+        if wr_sep_xy >= 0.22:
+            self._cross_window_s = 0.0
+        return out
+
     def _guard_arm_crossover_layers(self, joints, dt_sec: float):
         """
         Soft Depth-Layer Z Separation for frontal arm overlaps (< 0.02 ms/frame):

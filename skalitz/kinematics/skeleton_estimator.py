@@ -117,6 +117,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         body_cache: Any = None,
         measured_latency_ms: Optional[float] = None,
         depth_sigma: Optional[Dict[int, float]] = None,
+        stereo_arm_z_sign: Optional[Dict[int, float]] = None,
         **_unused: Any,
     ) -> List[Joint]:
         """
@@ -143,6 +144,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         _, spin_active = self._update_spin_state(joints, guard_dt)
         self._update_torso_frame(joints, guard_dt)
         joints = self._guard_arm_entanglement(joints, spin_active=spin_active)
+        joints = self._guard_cross_arm_trajectory(joints, guard_dt)
         joints = self._guard_arm_crossover_layers(joints, guard_dt)
 
         meas = np.array(joints, dtype=np.float64)
@@ -173,7 +175,13 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         if depth_sigma:
             for j, s in depth_sigma.items():
                 spread[j, 2] = pp[j, 2] + float(s) ** 2
-        pts = self._fit_body(out.tolist(), spread.tolist(), body_cache, hidden.tolist())
+        pts = self._fit_body(
+            out.tolist(),
+            spread.tolist(),
+            body_cache,
+            hidden.tolist(),
+            stereo_arm_z_sign=stereo_arm_z_sign,
+        )
         hid = hidden.tolist()
         return [
             (p[0], p[1], p[2], max(c, 0.32) if (h > 0.0 and 5 <= j <= 11 and j != 8) else c)
@@ -368,11 +376,17 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     # ------------------------------------------------------------------ body fit
 
     def _fit_body(
-        self, p: List[List[float]], var: List[List[float]], body_cache: Any, hidden: List[float]
+        self,
+        p: List[List[float]],
+        var: List[List[float]],
+        body_cache: Any,
+        hidden: List[float],
+        stereo_arm_z_sign: Optional[Dict[int, float]] = None,
     ) -> List[List[float]]:
         for sh, el, wr, hd, side in _ARMS:
             self._limit_arm(p, sh, el, wr, hd, side, hidden)
         if body_cache is not None:
+            self._reconstruct_z_thrust(p, body_cache, hidden, stereo_arm_z_sign)
             for name, a, b, rest in _BONES:
                 length = body_cache.get_bone_length(name)
                 if length is not None:
@@ -380,6 +394,49 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         for hip, knee, ankle in _LEGS:
             self._limit_knee(p, hip, knee, ankle)
         return p
+
+    @staticmethod
+    def _reconstruct_z_thrust(
+        p: List[List[float]],
+        body_cache: Any,
+        hidden: List[float],
+        stereo_arm_z_sign: Optional[Dict[int, float]] = None,
+    ) -> None:
+        """
+        Bone-Constrained Frontal Z-Thrust Reconstructor (< 0.02 ms/frame):
+        When a visible forearm is strongly foreshortened in 2D camera XY (`flat_xy < 0.78 * L`)
+        during a frontal punch/push toward the camera, restores the true forward `-Z` projection
+        from the dancer's learned forearm length (`dz = -sqrt(L^2 - flat_xy^2)`). Uses stereo
+        wrist/hand sign confirmation when available (`0.85` blend) or clear monocular forward
+        sign (`0.55` blend), never pushing backward-pointing arms forward.
+        """
+        l_fo = body_cache.get_bone_length("forearm")
+        if l_fo is None or not (0.16 <= float(l_fo) <= 0.42):
+            return
+        l_fo_f = float(l_fo)
+        for _sh, el, wr, hd, _side in _ARMS:
+            if hidden[wr] >= 0.50:
+                continue
+            dx = p[wr][0] - p[el][0]
+            dy = p[wr][1] - p[el][1]
+            dz = p[wr][2] - p[el][2]
+            flat_fo = math.hypot(dx, dy)
+            if flat_fo >= 0.78 * l_fo_f:
+                continue
+
+            st_rel = stereo_arm_z_sign.get(wr) if stereo_arm_z_sign else None
+            if st_rel is not None and float(st_rel) <= -0.05:
+                weight = 0.85
+            elif dz <= -0.025:
+                weight = 0.55
+            else:
+                continue
+
+            want_dz = -math.sqrt(max(0.0, l_fo_f * l_fo_f - flat_fo * flat_fo))
+            if want_dz < dz:
+                boost = max(-0.18, (want_dz - dz) * weight)
+                p[wr][2] += boost
+                p[hd][2] += boost
 
     def _fit_bone(self, p, var, a, b, rest, length: float) -> None:
         """Moves the child (and what hangs from it) to the learned length along the least certain directions."""
