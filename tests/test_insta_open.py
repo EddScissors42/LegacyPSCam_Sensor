@@ -3,7 +3,8 @@ Tests for Insta-Open (Auto-Start Tracking on Launch):
   - ConfigManager persistence of `insta_open_enabled` (default False)
   - Settings -> General `chk_insta_open` toggle wiring
   - Direct tracking launch when PS4 Camera / Webcam becomes READY without showing main UI
-  - Instant fallback to main UI when device is disconnected or mode is Phone/QR
+  - Keeps waiting (window hidden) while the PS4 Camera re-enumerates after its firmware upload
+  - Fallback to main UI when the device never shows up, the driver is missing, or mode is Phone/QR
   - Main UI restoration when user presses Q (`_on_tracking_finished`)
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -64,27 +66,65 @@ class TestInstaOpen(unittest.TestCase):
             self.assertFalse(win._launched_via_insta_open)
             self.assertTrue(win.isVisible())
 
-            # 3. PS4 Camera DISCONNECTED -> instant fallback to main UI without starting tracking
+            # 3. Firmware upload then a brief USB drop-out while the camera re-enumerates: the menu
+            #    must stay hidden and tracking must still start once the camera is READY
             win.hide()
             win.cfg["camera_mode"] = "pscam"
             win._insta_open_pending = True
+            win._insta_open_seen_device = False
+            win._insta_open_started_at = time.monotonic() - 10.0  # well past the absent-device grace
             with mock.patch.object(win, "_start_tracking") as m_start:
+                win._apply_pscam_state({"state": "BOOTLOADER_UPLOADING"})
+                win._apply_pscam_state({"state": "DISCONNECTED"})
+                win._apply_pscam_state({"state": "DRIVER_STOPPED"})
+                self.assertTrue(win.is_insta_open_pending)
+                self.assertFalse(win.isVisible())
+                win._apply_pscam_state({"state": "READY"})
+                m_start.assert_called_once()
+            self.assertFalse(win.isVisible())
+            win._launched_via_insta_open = False
+
+            # 4. PS4 Camera never seen during this launch -> menu after the short grace, not before
+            win.hide()
+            win._insta_open_pending = True
+            win._insta_open_seen_device = False
+            win._insta_open_started_at = time.monotonic()
+            with mock.patch.object(win, "_start_tracking") as m_start:
+                win._apply_pscam_state({"state": "DISCONNECTED"})
+                self.assertTrue(win.is_insta_open_pending)
+                self.assertFalse(win.isVisible())
+                win._insta_open_started_at = time.monotonic() - 10.0
                 win._apply_pscam_state({"state": "DISCONNECTED"})
                 m_start.assert_not_called()
             self.assertFalse(win.is_insta_open_pending)
             self.assertTrue(win.isVisible())
 
-            # 4. Webcam scan returning empty list -> instant fallback to main UI
+            # 5. Driver not installed -> menu right away (the install button needs the user)
+            win.hide()
+            win._insta_open_pending = True
+            win._insta_open_seen_device = False
+            win._insta_open_started_at = time.monotonic()
+            win._apply_pscam_state({"state": "NOT_INSTALLED"})
+            self.assertFalse(win.is_insta_open_pending)
+            self.assertTrue(win.isVisible())
+
+            # 6. Webcam scan empty right after boot -> rescans while hidden; still empty past the grace -> menu
             win.hide()
             win.cfg["camera_mode"] = "webcam"
             win._insta_open_pending = True
+            win._insta_open_seen_device = False
+            win._insta_open_started_at = time.monotonic()
             with mock.patch.object(win, "_start_tracking") as m_start, mock.patch.object(win, "_update_pscam_status"):
+                win._on_cameras_refreshed([])
+                self.assertTrue(win.is_insta_open_pending)
+                self.assertFalse(win.isVisible())
+                win._insta_open_started_at = time.monotonic() - 10.0
                 win._on_cameras_refreshed([])
                 m_start.assert_not_called()
             self.assertFalse(win.is_insta_open_pending)
             self.assertTrue(win.isVisible())
 
-            # 5. Phone mode -> never blocks waiting; immediately shows main UI with QR code
+            # 7. Phone mode -> never blocks waiting; immediately shows main UI with QR code
             win.hide()
             win.cfg["camera_mode"] = "phone_cam"
             win._insta_open_pending = True

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtWidgets import QMessageBox
@@ -302,6 +303,46 @@ class UITrackingHandlersMixin:
                 pyi_splash.close()
         except Exception:
             pass
+
+    # Longest wait for the saved device before showing the menu instead
+    INSTA_OPEN_MAX_WAIT_MS = {"pscam": 20000, "webcam": 10000, "ds4": 10000}
+    # A device never seen during this launch is taken as unplugged after this long
+    INSTA_OPEN_ABSENT_GRACE_MS = 3000
+    INSTA_OPEN_RETRY_MS = 1500
+
+    def _insta_open_wait(self, device_seen: bool, retry=None) -> None:
+        """
+        Keeps Insta-Open armed (main window hidden) while the saved device is still coming up,
+        instead of opening the menu. A device seen once during this launch is waited for up to
+        INSTA_OPEN_MAX_WAIT_MS (the PS4 Camera drops off USB for a moment while it re-enumerates
+        after its firmware upload); one never seen is taken as unplugged after the short grace.
+        """
+        if not getattr(self, "_insta_open_pending", False) or getattr(self, "_is_closing", False):
+            return
+        if device_seen:
+            self._insta_open_seen_device = True
+        if not getattr(self, "_insta_open_seen_device", False):
+            started = getattr(self, "_insta_open_started_at", None) or time.monotonic()
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            if elapsed_ms >= self.INSTA_OPEN_ABSENT_GRACE_MS:
+                self._cancel_insta_open_and_show_ui()
+                return
+            if not getattr(self, "_insta_open_absent_check_armed", False):
+                self._insta_open_absent_check_armed = True
+                QTimer.singleShot(
+                    int(self.INSTA_OPEN_ABSENT_GRACE_MS - elapsed_ms) + 50, self, self._insta_open_absent_check
+                )
+        if retry is not None:
+            QTimer.singleShot(self.INSTA_OPEN_RETRY_MS, self, lambda: self._insta_open_retry(retry))
+
+    def _insta_open_absent_check(self) -> None:
+        self._insta_open_absent_check_armed = False
+        if getattr(self, "_insta_open_pending", False) and not getattr(self, "_insta_open_seen_device", False):
+            self._cancel_insta_open_and_show_ui()
+
+    def _insta_open_retry(self, retry) -> None:
+        if getattr(self, "_insta_open_pending", False) and not getattr(self, "_is_closing", False):
+            retry()
 
     def _try_trigger_insta_open(self) -> bool:
         """

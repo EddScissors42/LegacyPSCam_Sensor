@@ -14,6 +14,7 @@ Features:
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -333,6 +334,10 @@ class LegacySensorQtGUI(
             and _init_mode in ("pscam", "webcam", "ds4")
         )
         self._insta_open_fallback_timer: Optional[QTimer] = None
+        # Whether the saved device showed up at all during this launch, and when the launch began
+        self._insta_open_seen_device = False
+        self._insta_open_absent_check_armed = False
+        self._insta_open_started_at = time.monotonic()
         self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
         self._reload_buttons = []
@@ -380,8 +385,10 @@ class LegacySensorQtGUI(
             QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
 
             if self._insta_open_pending:
-                # Skip competing camera warmup when launching straight into tracking; arm fallback timer
-                fallback_ms = 8000 if initial_mode == "pscam" else 4000
+                # Skip competing camera warmup when launching straight into tracking; arm the last-resort
+                # timer that shows the menu. The PS4 Camera may need a firmware upload plus a USB
+                # re-enumeration first; a DS4 may still be pairing over Bluetooth.
+                fallback_ms = self.INSTA_OPEN_MAX_WAIT_MS.get(initial_mode, 10000)
                 self._insta_open_fallback_timer = QTimer(self)
                 self._insta_open_fallback_timer.setSingleShot(True)
                 self._insta_open_fallback_timer.timeout.connect(self._cancel_insta_open_and_show_ui)

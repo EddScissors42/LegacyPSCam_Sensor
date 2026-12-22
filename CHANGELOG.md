@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Insta-Open
+- **Opens straight into tracking more reliably (`ui/mixins/tracking_handlers.py`, `ui/mixins/camera_handlers.py`, `ui/mixins/ds4_handlers.py`):** with Insta-Open on, the menu stays hidden (built in the background) until `Q` ends tracking. Before, a PS4 Camera starting cold could open the menu: it drops off USB for a moment while it re-enumerates after the firmware upload, and that brief "disconnected" state cancelled Insta-Open, as did the 8 s limit. Now a camera seen once during the launch is waited for up to 20 s, webcams and the DS4 are retried every 1.5 s for up to 10 s, and the menu opens only if the device never appears within 3 s, the PS4 Camera driver is missing, or the wait runs out.
+
 ### PS4 Camera front LED
 - **The LED now lights while the app uses the camera (`sensor/ps4_backend/usb_device.py`):** it turns on when the PS4 Camera opens and off when it is stopped or closed, including automatic reconnects. It is OV580 register `0x2706` written over the vendor register channel `0xa4` (found in the bigboss-ps3dev/PS4EYECam driver, with the payload layout PSCam4Win uses for the microphone). Checked on a CUH-ZEY2 with the final firmware: the LED followed start/stop and the stream stayed at about 60 FPS (484 frames in 8 s). If the camera refuses the write, the video is unaffected.
 

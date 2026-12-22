@@ -670,8 +670,12 @@ class UICameraHandlersMixin:
         if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "pscam":
             if state == "READY":
                 self._try_trigger_insta_open()
-            elif state in ("DISCONNECTED", "DRIVER_MISSING", "DRIVER_STOPPED"):
+            elif state == "NOT_INSTALLED":
+                # Needs the user to install the driver: show the menu with the install button
                 self._cancel_insta_open_and_show_ui()
+            else:
+                # Uploading firmware, re-enumerating (briefly DISCONNECTED) or binding the driver: keep waiting
+                self._insta_open_wait(device_seen=state in ("BOOTLOADER_UPLOADING", "WAITING_VCAM", "DRIVER_STOPPED"))
 
     def _refresh_cameras(self):
         self._refresh_cameras_async()
@@ -706,7 +710,8 @@ class UICameraHandlersMixin:
         self._update_start_button_state()
         if getattr(self, "_insta_open_pending", False) and self.cfg.get("camera_mode") == "webcam":
             if not self._try_trigger_insta_open():
-                self._cancel_insta_open_and_show_ui()
+                # USB webcams can enumerate late right after boot: rescan instead of opening the menu
+                self._insta_open_wait(device_seen=False, retry=self._refresh_cameras_async)
 
     def _on_camera_selected(self, index: int):
         sel_text = self.cb_cameras.currentText()
