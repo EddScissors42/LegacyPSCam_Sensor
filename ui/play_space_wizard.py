@@ -249,9 +249,9 @@ class ClearRoomStage(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._room_clear: bool = False
-        self._countdown_int: int = 5
+        self._countdown_int: int = 3
         self._progress: float = 0.0
-        self._hint: str = "Step completely out of the camera's view to start the 5-second scan."
+        self._hint: str = "Step completely out of the camera's view (3s scan)."
         self._pip_pixmap: Optional[QPixmap] = None
         self._t0: float = time.perf_counter()
 
@@ -400,9 +400,11 @@ class PlaySpaceGridStage(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._title_text: str = "Step back into the play space."
-        self._hint_text: str = "Hold steady for 3 seconds to start."
+        self._hint_text: str = "Hold steady for 2 seconds to start."
         self._step_badge: str = "STEP 3 OF 4  •  WAITING FOR PLAYER"
         self._beam_active: bool = False
+        self._grid_cols: int = self.GRID_COLS
+        self._grid_rows: int = self.GRID_ROWS
         self._target_col: int = 1
         self._target_row: int = 1
         self._player_nx: float = 0.5
@@ -430,13 +432,19 @@ class PlaySpaceGridStage(QWidget):
         in_target: bool,
         progress: float,
         pip_pixmap: Optional[QPixmap],
+        grid_cols: Optional[int] = None,
+        grid_rows: Optional[int] = None,
     ) -> None:
         self._title_text = title
         self._hint_text = hint
         self._step_badge = step_badge
         self._beam_active = bool(beam_active)
-        self._target_col = max(0, min(self.GRID_COLS - 1, int(target_col)))
-        self._target_row = max(0, min(self.GRID_ROWS - 1, int(target_row)))
+        if grid_cols is not None:
+            self._grid_cols = max(3, min(7, int(grid_cols)))
+        if grid_rows is not None:
+            self._grid_rows = max(2, min(5, int(grid_rows)))
+        self._target_col = max(0, min(self._grid_cols - 1, int(target_col)))
+        self._target_row = max(0, min(self._grid_rows - 1, int(target_row)))
         self._player_nx = max(0.05, min(0.95, float(player_nx)))
         self._player_z_norm = max(0.10, min(0.90, float(player_z_norm)))
         self._tracked = bool(tracked)
@@ -487,16 +495,20 @@ class PlaySpaceGridStage(QWidget):
         now = time.perf_counter() - self._t0
         pulse = 0.5 + 0.5 * math.sin(now * 4.4)
 
-        # 2. Perspective 5x3 Floor Grid
-        active_col = int(max(0, min(self.GRID_COLS - 1, math.floor(self._player_nx_smooth * self.GRID_COLS))))
-        active_row = int(max(0, min(self.GRID_ROWS - 1, math.floor(self._player_z_smooth * self.GRID_ROWS))))
+        # 2. Adaptive Perspective Floor Grid (3x3 Compact, 5x3 Standard, or 5x4 Wide)
+        cols = self._grid_cols
+        rows = self._grid_rows
+        center_c = cols // 2
+        center_r = rows // 2
+        active_col = int(max(0, min(cols - 1, math.floor(self._player_nx_smooth * cols))))
+        active_row = int(max(0, min(rows - 1, math.floor(self._player_z_smooth * rows))))
 
-        for r in range(self.GRID_ROWS):
-            v0 = r / float(self.GRID_ROWS)
-            v1 = (r + 1) / float(self.GRID_ROWS)
-            for c in range(self.GRID_COLS):
-                u0 = c / float(self.GRID_COLS)
-                u1 = (c + 1) / float(self.GRID_COLS)
+        for r in range(rows):
+            v0 = r / float(rows)
+            v1 = (r + 1) / float(rows)
+            for c in range(cols):
+                u0 = c / float(cols)
+                u1 = (c + 1) / float(cols)
                 gap_u = 0.008
                 gap_v = 0.025
                 poly = QPolygonF(
@@ -509,7 +521,7 @@ class PlaySpaceGridStage(QWidget):
                 )
 
                 is_target = (self._beam_active and c == self._target_col and r == self._target_row)
-                is_entry_center = ((not self._beam_active) and c == 2 and r == 1)
+                is_entry_center = ((not self._beam_active) and c == center_c and r == center_r)
                 is_player_tile = (self._beam_active and self._tracked and c == active_col and r == active_row)
 
                 if is_target:
@@ -899,6 +911,7 @@ class PlaySpaceWizardPage(QWidget):
         self._result: Optional[PlaySpaceResult] = None
         self._worker: Optional[_WizardCameraWorker] = None
         self._last_snap_ts: float = -1.0
+        self._last_tick_perf: float = time.perf_counter()
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(33)
@@ -1063,7 +1076,7 @@ class PlaySpaceWizardPage(QWidget):
         ctrl_row.setSpacing(10)
 
         self.lbl_clear_help = QLabel(
-            "When the room is clear for 5 seconds, a sound cue will play and calibration advances automatically.",
+            "When the room is clear for 3 seconds, a sound cue plays and the floor grid adapts automatically to your room.",
             page,
         )
         ctrl_row.addWidget(self.lbl_clear_help, 1)
@@ -1096,7 +1109,7 @@ class PlaySpaceWizardPage(QWidget):
         ctrl_row.setSpacing(10)
 
         self.lbl_grid_help = QLabel(
-            "Stand in the room for 3 seconds to start the white beam, then step Left, Right, Front, and Back.",
+            "Stand in the room for 2 seconds to start the white beam, then step Left, Right, Front, and Back.",
             page,
         )
         ctrl_row.addWidget(self.lbl_grid_help, 1)
@@ -1294,11 +1307,14 @@ class PlaySpaceWizardPage(QWidget):
     def _go_to_clear_room_step(self) -> None:
         self._calibrator.reset_clear_room()
         self._result = None
+        self._last_tick_perf = time.perf_counter()
         self._set_step(1, animate=True)
 
     def _go_to_grid_step(self) -> None:
+        self._calibrator.adapt_grid_from_empty_room()
         self._calibrator.reset_grid()
         self._result = None
+        self._last_tick_perf = time.perf_counter()
         self._set_step(2, animate=True)
 
     def _restart_grid_step(self) -> None:
@@ -1369,6 +1385,10 @@ class PlaySpaceWizardPage(QWidget):
         if snap is None:
             return
 
+        now_wall = time.perf_counter()
+        dt_wall = max(0.004, min(0.15, now_wall - self._last_tick_perf))
+        self._last_tick_perf = now_wall
+
         is_new_frame = float(snap["ts"]) != self._last_snap_ts
         self._last_snap_ts = float(snap["ts"])
 
@@ -1417,9 +1437,8 @@ class PlaySpaceWizardPage(QWidget):
                 self.lbl_check_preview.setPixmap(_bgr_to_qpixmap(bgr))
 
         elif self.active_step == 1:
-            dt = float(snap["dt"]) if is_new_frame else 0.033
             cinfo = self._calibrator.observe_clear_room_frame(
-                dt=dt,
+                dt=dt_wall,
                 tracked=tracked,
                 empty_depth_median_m=empty_depth_med,
             )
@@ -1450,9 +1469,8 @@ class PlaySpaceWizardPage(QWidget):
                 self._go_to_grid_step()
 
         elif self.active_step == 2:
-            dt = float(snap["dt"]) if is_new_frame else 0.033
             info = self._calibrator.observe_square_frame(
-                dt=dt,
+                dt=dt_wall,
                 tracked=tracked,
                 lighting_luma=luma,
                 pixel_joints=pj,
@@ -1478,13 +1496,14 @@ class PlaySpaceWizardPage(QWidget):
 
             beam_active = bool(info["beam_active"])
             tgt = info["target"]
+            grid_tag = self._calibrator.grid_label
             if not beam_active:
                 title = "Step back into the play space."
-                step_badge = "STEP 3 OF 4  •  WAITING 3 SECONDS"
+                step_badge = f"STEP 3 OF 4  •  {grid_tag} GRID"
             else:
                 title = "Move to the white square."
                 step_badge = (
-                    f"Position {int(info['target_index']) + 1} of {int(info['total_targets'])}  •  {tgt.title}"
+                    f"{grid_tag}  •  Position {int(info['target_index']) + 1} of {int(info['total_targets'])}  •  {tgt.title}"
                 )
 
             self.grid_stage.set_state(
@@ -1500,6 +1519,8 @@ class PlaySpaceWizardPage(QWidget):
                 in_target=bool(info["in_target"]),
                 progress=float(info["progress"]),
                 pip_pixmap=pip_pm,
+                grid_cols=self._calibrator.grid_cols,
+                grid_rows=self._calibrator.grid_rows,
             )
 
             if bool(info["just_ticked"]):

@@ -21,6 +21,7 @@ from sensor.config_manager import ConfigManager
 from skalitz.kinematics.play_space_calibrator import (
     DEFAULT_SQUARE_TARGETS,
     PlaySpaceCalibrator,
+    build_adaptive_grid_layout,
     compute_play_space_score,
     is_room_calibration_usable,
 )
@@ -51,26 +52,32 @@ def _make_joints(
 
 
 class TestPlaySpaceCalibrator(unittest.TestCase):
-    def test_clear_room_5s_countdown_resets_when_person_visible(self):
+    def test_clear_room_3s_countdown_resets_and_adapts_grid_layout(self):
+        # Verify adaptive grid sizing from empty-room depth
+        self.assertEqual(build_adaptive_grid_layout(1.90)[:2], (3, 3))
+        self.assertEqual(build_adaptive_grid_layout(2.60)[:2], (5, 3))
+        self.assertEqual(build_adaptive_grid_layout(3.50)[:2], (5, 4))
+        self.assertEqual(build_adaptive_grid_layout(None)[:2], (5, 3))
+
         cal = PlaySpaceCalibrator(is_pscam=True)
-        # Empty room progresses for 2.0s
-        for _ in range(10):
-            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.15)
+        # Empty room progresses for 1.6s
+        for _ in range(8):
+            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=1.95)
         self.assertFalse(info["completed"])
         self.assertTrue(info["room_clear"])
-        self.assertAlmostEqual(cal.clear_elapsed, 2.0, places=2)
+        self.assertAlmostEqual(cal.clear_elapsed, 1.6, places=2)
 
-        # Person steps back in -> timer resets cleanly
-        info = cal.observe_clear_room_frame(dt=0.1, tracked=True, empty_depth_median_m=1.90)
+        # Person steps back in -> timer resets cleanly to 3s
+        info = cal.observe_clear_room_frame(dt=0.1, tracked=True, empty_depth_median_m=1.50)
         self.assertFalse(info["room_clear"])
         self.assertEqual(cal.clear_elapsed, 0.0)
-        self.assertEqual(info["countdown_int"], 5)
+        self.assertEqual(info["countdown_int"], 3)
 
-        # Full 5s empty room countdown -> completes automatically with tick events
+        # Full 3s empty room countdown -> completes and adapts to 3x3 Compact grid!
         ticks = []
         completed_flag = False
-        for _ in range(30):
-            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.20)
+        for _ in range(20):
+            info = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=1.95)
             if info["just_ticked"]:
                 ticks.append(info["countdown_int"])
             if info["just_completed"]:
@@ -78,29 +85,31 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
                 break
         self.assertTrue(completed_flag)
         self.assertTrue(cal.clear_completed)
-        self.assertIn(5, ticks)
+        self.assertEqual((cal.grid_cols, cal.grid_rows), (3, 3))
+        self.assertIn(3, ticks)
         self.assertIn(1, ticks)
 
     def test_four_step_entry_gate_and_left_right_front_back_sequence(self):
         self.assertEqual([t.key for t in DEFAULT_SQUARE_TARGETS], ["left", "right", "front", "back"])
 
         cal = PlaySpaceCalibrator(is_pscam=False)
-        # Stage 2: complete 5s clear room
-        for _ in range(26):
-            cinfo = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=3.40)
+        # Stage 2: complete 3s clear room (2.65m -> 5x3 Standard grid)
+        for _ in range(18):
+            cinfo = cal.observe_clear_room_frame(dt=0.2, tracked=False, empty_depth_median_m=2.65)
             if cinfo["completed"]:
                 break
         self.assertTrue(cal.clear_completed)
+        self.assertEqual((cal.grid_cols, cal.grid_rows), (5, 3))
 
-        # Stage 3 Phase A: 3-second dancer presence gate (beam must remain OFF until 3.0s)
+        # Stage 3 Phase A: 2-second dancer presence gate (beam must remain OFF until 2.0s)
         pj_c, kj_c = _make_joints(raw_x=0.52, z_m=2.15, feet_y=0.91, sh_w=0.16)
         activated = False
-        for i in range(18):
+        for i in range(14):
             info = cal.observe_square_frame(
                 dt=0.2, tracked=True, lighting_luma=115.0,
                 pixel_joints=pj_c, kinect_joints=kj_c, frame_w=640, frame_h=480, pitch_deg=-2.2,
             )
-            if i < 14:
+            if i < 9:
                 self.assertFalse(info["beam_active"])
                 self.assertEqual(info["phase"], "entry_wait")
             if info["beam_active"]:
@@ -177,7 +186,7 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         self.assertAlmostEqual(res.baseline_z_m, 2.03, delta=0.05)
         self.assertAlmostEqual(res.front_z_m, 1.71, delta=0.05)
         self.assertAlmostEqual(res.back_z_m, 2.32, delta=0.05)
-        self.assertAlmostEqual(res.empty_room_z_m, 3.40, places=2)
+        self.assertAlmostEqual(res.empty_room_z_m, 2.65, places=2)
         self.assertLess(res.front_z_m, res.baseline_z_m)
         self.assertLess(res.baseline_z_m, res.back_z_m)
         self.assertEqual(res.body_framing, "full")

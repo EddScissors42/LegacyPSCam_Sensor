@@ -41,7 +41,7 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         nx_target=0.31,
         axis="x",
         nx_tol=0.11,
-        hold_seconds=1.4,
+        hold_seconds=1.0,
     ),
     SquareTarget(
         key="right",
@@ -52,7 +52,7 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         nx_target=0.69,
         axis="x",
         nx_tol=0.11,
-        hold_seconds=1.4,
+        hold_seconds=1.0,
     ),
     SquareTarget(
         key="front",
@@ -63,7 +63,7 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         nx_target=0.50,
         axis="z_front",
         nx_tol=0.14,
-        hold_seconds=1.4,
+        hold_seconds=1.0,
     ),
     SquareTarget(
         key="back",
@@ -74,9 +74,41 @@ DEFAULT_SQUARE_TARGETS: Tuple[SquareTarget, ...] = (
         nx_target=0.50,
         axis="z_back",
         nx_tol=0.14,
-        hold_seconds=1.4,
+        hold_seconds=1.0,
     ),
 )
+
+
+def build_adaptive_grid_layout(
+    empty_room_z_m: Optional[float],
+) -> Tuple[int, int, Tuple[SquareTarget, ...], float, str]:
+    """
+    Adapts the floor grid dimensions and step targets based on the empty room depth
+    measured in Stage 2:
+      - Compact room (< 2.25 m):   3x3 grid (shorter steps, larger tiles)
+      - Standard room (2.25-3.15): 5x3 grid (default)
+      - Wide room (>= 3.15 m):     5x4 grid (extra depth row for deep rooms)
+    Returns (grid_cols, grid_rows, targets, z_step_delta_m, label).
+    """
+    if empty_room_z_m is not None and math.isfinite(float(empty_room_z_m)):
+        z = float(empty_room_z_m)
+        if z < 2.25:
+            targets = (
+                SquareTarget("left", "Left", "Take a small step left onto the white square.", 0, 1, 0.35, "x", 0.12, 1.0),
+                SquareTarget("right", "Right", "Take a small step right onto the white square.", 2, 1, 0.65, "x", 0.12, 1.0),
+                SquareTarget("front", "Front", "Center yourself and step slightly forward.", 1, 2, 0.50, "z_front", 0.15, 1.0),
+                SquareTarget("back", "Back", "Stay centered and step slightly back.", 1, 0, 0.50, "z_back", 0.15, 1.0),
+            )
+            return 3, 3, targets, 0.16, "3x3 Compact"
+        if z >= 3.15:
+            targets = (
+                SquareTarget("left", "Left", "Take a wide step left onto the white square.", 1, 2, 0.28, "x", 0.11, 1.0),
+                SquareTarget("right", "Right", "Take a wide step right onto the white square.", 3, 2, 0.72, "x", 0.11, 1.0),
+                SquareTarget("front", "Front", "Move to the center and step forward onto the white square.", 2, 3, 0.50, "z_front", 0.14, 1.0),
+                SquareTarget("back", "Back", "Stay centered and step back onto the white square.", 2, 0, 0.50, "z_back", 0.14, 1.0),
+            )
+            return 5, 4, targets, 0.24, "5x4 Wide"
+    return 5, 3, DEFAULT_SQUARE_TARGETS, 0.20, "5x3 Standard"
 
 
 @dataclass(frozen=True)
@@ -152,9 +184,9 @@ class PlaySpaceCalibrator:
     PS4_HFOV_DEG = 76.3
     WEBCAM_NOMINAL_HFOV_DEG = 62.0
     WEBCAM_DEFAULT_SPAN_M = 2.20
-    CLEAR_ROOM_SECONDS = 5.0
-    ENTRY_PRESENCE_SECONDS = 3.0
-    Z_STEP_DELTA_M = 0.20          # min forward/back step delta in meters when stereo Z is available
+    CLEAR_ROOM_SECONDS = 3.0
+    ENTRY_PRESENCE_SECONDS = 2.0
+    Z_STEP_DELTA_M = 0.20          # default forward/back step delta in meters (adapted by room depth)
     SH_W_FRONT_RATIO = 1.09        # min shoulder width growth for monocular forward step
     SH_W_BACK_RATIO = 0.91         # max shoulder width ratio for monocular backward step
 
@@ -167,10 +199,27 @@ class PlaySpaceCalibrator:
         entry_presence_seconds: float = ENTRY_PRESENCE_SECONDS,
     ) -> None:
         self.is_pscam = bool(is_pscam)
+        self._base_targets = targets
         self.targets = targets
+        self.grid_cols: int = 5
+        self.grid_rows: int = 3
+        self.grid_label: str = "5x3 Standard"
+        self.z_step_delta_m: float = self.Z_STEP_DELTA_M
         self.clear_room_seconds = max(0.5, float(clear_room_seconds))
         self.entry_presence_seconds = max(0.5, float(entry_presence_seconds))
         self.reset()
+
+    def adapt_grid_from_empty_room(self) -> Tuple[int, int, str]:
+        """Adapts grid size (`3x3`, `5x3`, `5x4`) and targets using Stage 2's measured empty-room depth."""
+        empty_z = _median(self._empty_room_z_samples)
+        cols, rows, adapted_targets, z_delta, label = build_adaptive_grid_layout(empty_z)
+        self.grid_cols = cols
+        self.grid_rows = rows
+        self.grid_label = label
+        self.z_step_delta_m = z_delta
+        if self._base_targets == DEFAULT_SQUARE_TARGETS:
+            self.targets = adapted_targets
+        return cols, rows, label
 
     def reset(self) -> None:
         self.reset_clear_room()
@@ -447,14 +496,15 @@ class PlaySpaceCalibrator:
             if self.clear_elapsed >= self.clear_room_seconds:
                 self.clear_completed = True
                 just_completed = True
+                self.adapt_grid_from_empty_room()
             hint = f"Room clear — scanning empty space ({cd_int}s)..." if cd_int > 0 else "Empty room scanned!"
         else:
-            # Person still in frame: reset timer so the 5s scan is genuinely empty
+            # Person still in frame: reset timer so the scan is genuinely empty
             self.clear_elapsed = 0.0
             self._last_clear_countdown = None
             remaining = self.clear_room_seconds
             cd_int = int(math.ceil(self.clear_room_seconds))
-            hint = "Step completely out of the camera's view to start the 5-second scan."
+            hint = f"Step completely out of the camera's view ({cd_int}s scan)."
 
         progress = max(0.0, min(1.0, self.clear_elapsed / self.clear_room_seconds))
         return {
@@ -638,7 +688,7 @@ class PlaySpaceCalibrator:
             elif target.axis == "z_front":
                 z_ok = False
                 if dist_m is not None and self.entry_ref_z_m is not None:
-                    z_ok = float(dist_m) <= (float(self.entry_ref_z_m) - self.Z_STEP_DELTA_M)
+                    z_ok = float(dist_m) <= (float(self.entry_ref_z_m) - self.z_step_delta_m)
                 elif m["sh_w"] is not None and self.entry_ref_sh_w is not None:
                     z_ok = float(m["sh_w"]) >= (float(self.entry_ref_sh_w) * self.SH_W_FRONT_RATIO)
                 in_target = x_ok and z_ok
@@ -649,7 +699,7 @@ class PlaySpaceCalibrator:
             elif target.axis == "z_back":
                 z_ok = False
                 if dist_m is not None and self.entry_ref_z_m is not None:
-                    z_ok = float(dist_m) >= (float(self.entry_ref_z_m) + self.Z_STEP_DELTA_M)
+                    z_ok = float(dist_m) >= (float(self.entry_ref_z_m) + self.z_step_delta_m)
                 elif m["sh_w"] is not None and self.entry_ref_sh_w is not None:
                     z_ok = float(m["sh_w"]) <= (float(self.entry_ref_sh_w) * self.SH_W_BACK_RATIO)
                 in_target = x_ok and z_ok
@@ -1096,6 +1146,7 @@ def is_room_calibration_usable(entry: object) -> bool:
 __all__ = [
     "SquareTarget",
     "DEFAULT_SQUARE_TARGETS",
+    "build_adaptive_grid_layout",
     "PlaySpaceLiveStatus",
     "PlaySpaceResult",
     "PlaySpaceScoreReport",
