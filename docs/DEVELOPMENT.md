@@ -131,6 +131,9 @@ Os testes usam cópias próprias dos canais de memória compartilhada: `tests/__
 
 As exceções são os 4 testes que carregam `tools/Legacy20_x64.dll`, cujos nomes de canal estão compilados na DLL. Eles usam os nomes reais via `tests/_real_ipc.py` e são pulados com aviso quando algum canal real já existe (app ou jogo aberto). Para cobertura completa, rode a suíte com os dois fechados.
 
+### Calibração Guiada do Play Space (Skalitz Tuner) em Desenvolvimento
+A aba **Calibration**, o assistente **Play Space Calibration** e o uso do perfil gravado pelo motor ficam desligados nas releases (`PLAY_SPACE_CALIBRATION_ENABLED = False` em `skalitz/kinematics/play_space_calibrator.py`, lido por `play_space_calibration_enabled()`). Para trabalhar nela sem mudar a constante, abra o app com `LEGACYPSCAM_DEV_PLAY_SPACE=1`. `tests/test_play_space_calibration.py` liga essa variável para os testes da própria calibração e verifica, com ela desligada, que a aba some, o assistente não abre e o motor ignora o perfil. Para lançar a função, troque a constante para `True`.
+
 ### Adicionando Novos Testes
 Para testes unitários focados em módulos específicos, adicione casos `unittest.TestCase` em `tests/test_<modulo>.py` (versionado automaticamente via `!tests/test_*.py` no `.gitignore` e executado tanto pelo `test_suite.py` quanto pelo CI). Para novos subsistemas ponta a ponta, adicione também uma função `test_<funcionalidade>()` em `test_suite.py`.
 

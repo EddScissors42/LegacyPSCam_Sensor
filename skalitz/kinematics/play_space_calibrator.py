@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 from typing import Dict, List, Optional, Tuple
 
 
@@ -1122,6 +1123,16 @@ def compute_play_space_score(data: object) -> PlaySpaceScoreReport:
     )
 
 
+# Guided Play Space Calibration (Skalitz Tuner: Calibration tab, 4-step wizard and the saved profile in the
+# engine) is still in development and is off in releases. Developers turn it on with LEGACYPSCAM_DEV_PLAY_SPACE=1.
+PLAY_SPACE_CALIBRATION_ENABLED = False
+
+
+def play_space_calibration_enabled() -> bool:
+    """True when the guided Play Space Calibration is available (release flag or developer override)."""
+    return bool(PLAY_SPACE_CALIBRATION_ENABLED) or os.environ.get("LEGACYPSCAM_DEV_PLAY_SPACE", "").strip() == "1"
+
+
 def is_room_calibration_usable(entry: object) -> bool:
     """
     Safety gate deciding whether a saved `room_calibration_cache` entry from the
@@ -1129,6 +1140,8 @@ def is_room_calibration_usable(entry: object) -> bool:
     Rejects close-up/desk calibrations (`body_framing == 'bust'`, `baseline_z_m < 1.10`,
     or `span_x_m < 1.20`) so a sitting test never degrades live dance tracking.
     """
+    if not play_space_calibration_enabled():
+        return False
     if not isinstance(entry, dict) or not bool(entry.get("calibrated_via_wizard")):
         return False
     framing = str(entry.get("body_framing", "") or "").strip().lower()
@@ -1153,4 +1166,6 @@ __all__ = [
     "PlaySpaceCalibrator",
     "compute_play_space_score",
     "is_room_calibration_usable",
+    "PLAY_SPACE_CALIBRATION_ENABLED",
+    "play_space_calibration_enabled",
 ]

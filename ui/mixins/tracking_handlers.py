@@ -772,6 +772,9 @@ class UITrackingHandlersMixin:
     def _open_play_space_wizard(self) -> None:
         if not hasattr(self, "play_space_wizard") or not hasattr(self, "root_stack"):
             return
+        from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+        if not play_space_calibration_enabled():
+            return
         mode, idx, _rk, preset, label, ready = self._active_play_space_room_info()
         if mode not in ("pscam", "webcam") or not ready:
             return

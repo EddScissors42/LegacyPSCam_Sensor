@@ -51,6 +51,98 @@ def _make_joints(
     return pj, kj
 
 
+_DEV_FLAG = "LEGACYPSCAM_DEV_PLAY_SPACE"
+_saved_dev_flag = None
+
+
+def setUpModule():
+    # The guided Play Space Calibration is off in releases; these tests exercise it with the developer switch.
+    global _saved_dev_flag
+    _saved_dev_flag = os.environ.get(_DEV_FLAG)
+    os.environ[_DEV_FLAG] = "1"
+
+
+def tearDownModule():
+    if _saved_dev_flag is None:
+        os.environ.pop(_DEV_FLAG, None)
+    else:
+        os.environ[_DEV_FLAG] = _saved_dev_flag
+
+
+def _wizard_profile_cfg():
+    return {
+        "camera_mode": "pscam",
+        "camera_index": 1,
+        "_room_key": "pscam:1",
+        "room_memory_enabled": True,
+        "room_calibration_cache": {
+            "pscam:1": {
+                "pitch_deg": -8.9,
+                "floor_y_norm": 0.84,
+                "baseline_z_m": 1.78,
+                "span_x_m": 2.75,
+                "empty_room_z_m": 2.60,
+                "body_framing": "full",
+                "calibrated_via_wizard": True,
+            }
+        },
+    }
+
+
+class TestPlaySpaceCalibrationReleaseSwitch(unittest.TestCase):
+    """With the release switch off, the Calibration tab, wizard and saved Tuner profile are all inactive."""
+
+    def setUp(self):
+        os.environ.pop(_DEV_FLAG, None)
+
+    def tearDown(self):
+        os.environ[_DEV_FLAG] = "1"
+
+    def test_release_build_has_the_feature_off(self):
+        from skalitz.kinematics import play_space_calibrator as psc
+
+        self.assertFalse(psc.PLAY_SPACE_CALIBRATION_ENABLED)
+        self.assertFalse(psc.play_space_calibration_enabled())
+        os.environ[_DEV_FLAG] = "1"
+        self.assertTrue(psc.play_space_calibration_enabled())
+
+    def test_engine_ignores_a_saved_tuner_profile(self):
+        from skalitz.kinematics.calibration import SkeletonCalibrator, resolve_room_calibration_entry
+
+        cfg = _wizard_profile_cfg()
+        self.assertFalse(is_room_calibration_usable(cfg["room_calibration_cache"]["pscam:1"]))
+        self.assertIsNone(resolve_room_calibration_entry(cfg, require_wizard=True))
+        cal = SkeletonCalibrator(cfg=cfg)
+        self.assertIsNone(cal.tuner_baseline_z_m)
+        self.assertIsNone(cal.room_wall_z_m)
+        # The passive room memory that 0.15.0 already had (camera pitch) still applies.
+        self.assertAlmostEqual(cal.camera_pitch_deg, -8.9, places=1)
+
+    def test_calibration_tab_and_wizard_are_unreachable(self):
+        from unittest import mock
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        from ui import LegacySensorGUI
+
+        win = LegacySensorGUI(auto_discover=False)
+        try:
+            win.cfg["camera_mode"] = "pscam"
+            win._update_video_view_visibility()
+            self.assertTrue(win.btn_tab_room_calib.isHidden())
+            win._switch_tab("room_calib")
+            self.assertNotEqual(getattr(win, "active_tab", ""), "room_calib")
+            with mock.patch.object(win.play_space_wizard, "start_wizard") as m_start:
+                win._open_play_space_wizard()
+                m_start.assert_not_called()
+        finally:
+            win._quit_requested = True
+            win.controller.cleanup()
+            win.close()
+
+
 class TestPlaySpaceCalibrator(unittest.TestCase):
     def test_clear_room_3s_countdown_resets_and_adapts_grid_layout(self):
         # Verify adaptive grid sizing from empty-room depth

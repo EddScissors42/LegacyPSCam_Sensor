@@ -19,6 +19,7 @@ from sensor.config_manager import (
     PRESETS_WEBCAM,
     PRESETS_PHONE_CAM,
 )
+from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled as _play_space_enabled
 from ui.theme import PALETTE
 
 
@@ -298,7 +299,9 @@ class UICameraHandlersMixin:
             )
         ):
             return
-        if tab_id == "room_calib" and self.cfg.get("camera_mode") not in ("pscam", "webcam"):
+        if tab_id == "room_calib" and (
+            self.cfg.get("camera_mode") not in ("pscam", "webcam") or not _play_space_enabled()
+        ):
             return
         target_idx = 0
         if tab_id == "calib":
@@ -366,7 +369,7 @@ class UICameraHandlersMixin:
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(True)
             if hasattr(self, "btn_tab_room_calib"):
-                self.btn_tab_room_calib.setVisible(mode in ("pscam", "webcam"))
+                self.btn_tab_room_calib.setVisible(mode in ("pscam", "webcam") and _play_space_enabled())
             if hasattr(self, "btn_tab_calib"):
                 is_unified_phone = (
                     mode == "phone_cam" and bool(self.cfg.get("webapp_controller_enabled", True))

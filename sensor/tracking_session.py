@@ -542,10 +542,14 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         )
         # Log Skalitz Tuner profile integration state for this camera
         try:
-            from skalitz.kinematics.play_space_calibrator import compute_play_space_score, is_room_calibration_usable
+            from skalitz.kinematics.play_space_calibrator import (
+                compute_play_space_score,
+                is_room_calibration_usable,
+                play_space_calibration_enabled,
+            )
             _rc = session_cfg.get("room_calibration_cache")
             _re = _rc.get(room_key) if isinstance(_rc, dict) else None
-            if isinstance(_re, dict) and _re.get("calibrated_via_wizard"):
+            if play_space_calibration_enabled() and isinstance(_re, dict) and _re.get("calibrated_via_wizard"):
                 if is_room_calibration_usable(_re):
                     _rep = compute_play_space_score(_re)
                     session_logger.log_event(
@@ -1058,7 +1062,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         # (Never overwrite an explicit Skalitz Tuner calibration with passive session drift)
         _existing_rc = config.get("room_calibration_cache")
         _existing_re = _existing_rc.get(room_key) if isinstance(_existing_rc, dict) else None
-        _has_wizard_profile = isinstance(_existing_re, dict) and bool(_existing_re.get("calibrated_via_wizard"))
+        from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+        _has_wizard_profile = (
+            play_space_calibration_enabled()
+            and isinstance(_existing_re, dict)
+            and bool(_existing_re.get("calibrated_via_wizard"))
+        )
         if bool(config.get("room_memory_enabled", True)) and total_frames >= 60 and not _has_wizard_profile:
             try:
                 p0_slot = tracker.slots[0] if getattr(tracker, "slots", None) else None
