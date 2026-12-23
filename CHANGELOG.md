@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### macOS test kit
+- **`tools/macos_test_kit/` (outside the app and the build):** step-by-step tests for someone with a Mac to find out whether the app can drive the Legacy Lab for Mac (a Wine wrapper) the same way it drives the Windows game. It runs the original `sensor/kinect_emulator.py` injection inside the game's own Wine with a portable Windows Python. It bridges the shared-memory channels from macOS into Wine, either through files mapped on both sides (`filemap`) or over TCP on localhost (`relay`, PS Move feedback included), and checks them the way the DLL reads them (`probe`). Then it sends a synthetic dancer and real webcam tracking (MediaPipe + Skalitz + `KinectBridge`) to the game; the PS4 Camera probe (firmware, descriptors, LED via libusb) is optional. The README asks the tester's AI agent to keep trying alternatives and to write a full report (`REPORT_TEMPLATE.md`). The bridge, the synthetic dancer, the webcam path and relay reconnection were tested on Windows under a test IPC namespace; nothing has run on macOS yet.
+
 ### Single instance
 - **Two copies are explicitly forbidden (`sensor/single_instance.py`, `main.py`):** they would fight over the PS4 Camera / webcam, the DualShock 4, the phone server ports, the shared-memory channels and the Just Dance hook. The first copy holds a named mutex; a second one (GUI or `--start`) shows "Legacy PSCam Sensor is already running", brings the open copy to the front (even from the tray) and exits, without touching the running copy's `session.log`. The lock is retried for 3 s so the auto-updater relaunch is not refused.
 

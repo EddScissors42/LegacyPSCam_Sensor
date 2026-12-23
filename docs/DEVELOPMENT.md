@@ -211,6 +211,19 @@ A profundidade usa a calibração estéreo do app (`skalitz/vision/stereo_matche
 
 ---
 
+## 🍎 Kit de Teste macOS (`tools/macos_test_kit/`)
+
+Kit para uma pessoa com Mac (e o agente de IA dela) descobrir se o app pode funcionar com o Legacy Lab para Mac, que embrulha um Wine. Fica fora do build e do app; as instruções e a ordem dos testes estão em `tools/macos_test_kit/README.md`, e o relatório de volta segue `tools/macos_test_kit/REPORT_TEMPLATE.md`.
+
+- **Lado Wine (Python de Windows portátil, só biblioteca padrão):**
+  - `wine/lpsc_wine_inject.py` roda o `sensor/kinect_emulator.py` original para a injeção;
+  - `wine/lpsc_wine_bridge.py` cria os canais `Local\...` em arquivos compartilhados com o Mac (`filemap`) ou recebidos por TCP `127.0.0.1:47820` (`relay`, com o retorno do PS Move); o modo `probe` lê os canais como a DLL.
+- **Lado Mac:**
+  - `mac/lpsc_mac_ipc.py` troca os `mmap(tagname=...)` dos módulos do app pelo transporte escolhido, sem mudar o contrato binário;
+  - `mac/fake_dancer.py` (boneco sintético) e `mac/webcam_tracker.py` (webcam + MediaPipe + Skalitz) escrevem pelo `KinectBridge` real;
+  - `mac/ps4cam_probe.py` (opcional) testa firmware, descritores e LED da PS4 Camera via `libusb`.
+- **Testado no Windows:** a ponte (`relay` e `filemap`), o boneco sintético, a webcam e a reconexão foram testados num namespace de IPC de teste. No macOS/Wine nada foi testado ainda: é o que o kit serve para descobrir.
+
 ## 📦 Integração Contínua (CI) e Publicação Automática de Releases (GitHub Actions)
 
 O projeto conta com dois workflows dedicados no GitHub Actions:
