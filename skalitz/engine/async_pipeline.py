@@ -23,21 +23,13 @@ import cv2
 import numpy as np
 
 
-def compute_optimal_opencv_threads(cpu_cores: Optional[int] = None, pose_on_opencv: bool = False) -> int:
+def compute_optimal_opencv_threads(cpu_cores: Optional[int] = None) -> int:
     """
     Computes an optimal OpenCV worker thread count based on logical CPU cores.
     Avoids artificially capping 8-16 core CPUs to 2 threads while keeping headroom
     for MediaPipe XNNPACK and Just Dance PC.
-
-    `pose_on_opencv`: the pose network itself runs on OpenCV DNN (RTMPose backend), so there is no
-    MediaPipe thread pool to leave room for and OpenCV gets that share instead. The count is set once
-    per session: changing it while other threads run OpenCV code can crash them.
     """
     cores = int(cpu_cores if cpu_cores is not None else (os.cpu_count() or 4))
-    if pose_on_opencv:
-        if cores <= 4:
-            return 3
-        return max(4, min(8, cores - 4))
     if cores <= 4:
         return 2
     if cores <= 7:

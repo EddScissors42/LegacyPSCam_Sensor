@@ -16,7 +16,6 @@
     "phone_ctrl_sync_feedback": true,
     "tracking_preset": "balanced",
     "pose_model": "full",
-    "pose_backend": "mediapipe",
     "infer_quality_mode": "auto",
     "segmentation_mode": "fast",
     "smoothing_alpha": 0.75,

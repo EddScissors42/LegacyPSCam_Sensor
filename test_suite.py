@@ -2847,16 +2847,15 @@ def test_multi_player_tracking():
         win = ui.LegacySensorQtGUI(auto_discover=False)
         try:
             assert win.btn_tab_calib.text().strip() == "Tracking", f"Expected tab text 'Tracking', got '{win.btn_tab_calib.text()}'"
-            assert win.cb_players_mode.itemText(0) == "1 Player", f"Expected '1 Player', got '{win.cb_players_mode.itemText(0)}'"
-            assert win.cb_players_mode.itemText(1) == "2 Players [Experimental]", f"Expected '2 Players [Experimental]', got '{win.cb_players_mode.itemText(1)}'"
-            assert hasattr(win, "cb_players_mode"), "Players Mode selector must exist in Calibration/Tracking tab"
-            assert hasattr(win, "two_player_warn_box"), "2-Player Lite AI warning banner must exist in Calibration/Tracking tab"
-            win.cb_players_mode.setCurrentIndex(1)  # Switch to 2 Players (Duo)
-            assert win.cfg["max_players"] == 2
-            assert not win.two_player_warn_box.isHidden(), "2P warning box must be visible when 2 Players is active"
-            win.cb_players_mode.setCurrentIndex(0)  # Restore 1 Player (Solo)
-            assert win.cfg["max_players"] == 1
-            assert win.two_player_warn_box.isHidden(), "2P warning box must be hidden in 1-Player mode"
+            # No player-count selector: PS4 Camera tracks 2 dancers, webcam / phone camera 1
+            from sensor.config_manager import players_for_camera_mode
+            assert not hasattr(win, "cb_players_mode"), "the 1P/2P selector was removed"
+            assert [players_for_camera_mode(m) for m in ("pscam", "webcam", "phone_cam")] == [2, 1, 1]
+            assert hasattr(win, "two_player_warn_box"), "2-Player tip banner must exist in the Tracking tab"
+            win._set_mode("pscam", animate=False, persist=False)
+            assert not win.two_player_warn_box.isHidden(), "2P tip must be visible on the PlayStation Camera"
+            win._set_mode("webcam", animate=False, persist=False)
+            assert win.two_player_warn_box.isHidden(), "2P tip must be hidden on the webcam (1P only)"
 
             # 7. Verify Reactive Start Button (matches actual hardware connection state)
             win._set_mode("pscam", animate=False)

@@ -30,7 +30,6 @@ DEFAULT_CONFIG = {
     "phone_ctrl_sync_feedback": True,
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
     "pose_model": "full",
-    "pose_backend": "mediapipe",  # "mediapipe" or "rtmpose" (Experimental; models downloaded on demand)
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
     "segmentation_mode": "fast",  # "fast" (geometric, zero neural seg overhead) or "accurate" (MediaPipe neural mask)
     "smoothing_alpha": 0.75,
@@ -205,6 +204,14 @@ def get_logs_dir(portable: Optional[bool] = None) -> Path:
     return logs_dir
 
 
+def players_for_camera_mode(camera_mode: str) -> int:
+    """
+    Dancers tracked by each camera: 2 on the PlayStation 4 Camera (stereo depth tells them apart),
+    1 on everything else (webcam, phone camera). There is no player-count setting.
+    """
+    return 2 if str(camera_mode or "").strip().lower() == "pscam" else 1
+
+
 def get_models_dir(portable: Optional[bool] = None) -> Path:
     """
     Returns the persistent directory for cached MediaPipe AI `.task` models.
@@ -259,7 +266,6 @@ class ConfigManager:
     _VALID_PS4_BACKENDS = frozenset({"native", "pscam4win"})
     _VALID_PS4_EYES = frozenset({"right", "left"})
     _VALID_POSE_MODELS = frozenset({"full"})
-    _VALID_POSE_BACKENDS = frozenset({"mediapipe", "rtmpose"})
     _VALID_INFER_QUALITY = frozenset({"low", "auto", "high"})
     _VALID_SEG_MODES = frozenset({"fast", "accurate"})
     _VALID_DS4_HANDS = frozenset({"left", "right"})
@@ -344,7 +350,6 @@ class ConfigManager:
         _enum_str("ps4_camera_backend", cls._VALID_PS4_BACKENDS)
         _enum_str("ps4_eye", cls._VALID_PS4_EYES)
         _enum_str("pose_model", cls._VALID_POSE_MODELS)
-        _enum_str("pose_backend", cls._VALID_POSE_BACKENDS)
         _enum_str("infer_quality_mode", cls._VALID_INFER_QUALITY)
         _enum_str("segmentation_mode", cls._VALID_SEG_MODES)
         _enum_str("ds4_hand", cls._VALID_DS4_HANDS)

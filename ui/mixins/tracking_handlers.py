@@ -258,26 +258,21 @@ class UITrackingHandlersMixin:
         self._save_settings()
         self._ensure_pose_model_async("full")
 
-    def _on_players_mode_changed(self, idx: int):
-        max_p = max(1, min(2, int(idx) + 1))
-        self.cfg["max_players"] = max_p
-        self._update_2p_warning_ui()
-        self._save_settings()
-
     def _update_2p_warning_ui(self):
-        max_p = max(1, min(2, int(self.cfg.get("max_players", 1))))
-        is_multi = (max_p >= 2)
+        from sensor.config_manager import players_for_camera_mode
+
+        is_multi = players_for_camera_mode(self.cfg.get("camera_mode", "pscam")) >= 2
         if hasattr(self, "two_player_warn_box"):
             self.two_player_warn_box.setVisible(is_multi)
         if hasattr(self, "lbl_2p_model_warning"):
             cur_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
             if cur_preset == "performance":
                 self.lbl_2p_model_warning.setText(
-                    "2-Player Mode Active: Performance preset is active to keep both dancers smooth and responsive."
+                    "PlayStation Camera tracks up to 2 dancers. Performance preset is active to keep both smooth and responsive."
                 )
             else:
                 self.lbl_2p_model_warning.setText(
-                    "Tip for 2 Players: Tracking two dancers increases CPU load. Switch to 'Performance' above if your framerate drops."
+                    "PlayStation Camera tracks up to 2 dancers. Two dancers increase CPU load: switch to 'Performance' above if your framerate drops."
                 )
 
     def _update_calib_cards_ui(self):

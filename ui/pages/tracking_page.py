@@ -96,54 +96,23 @@ class UITrackingPageMixin:
         tp_warn_layout.addWidget(self.lbl_tp_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_2p_model_warning = QLabel(
-            "Tip for 2 Players: Performance mode is recommended to keep both dancers smooth and responsive.",
+            "PlayStation Camera tracks up to 2 dancers. Performance mode is recommended to keep both smooth and responsive.",
             self.two_player_warn_box,
         )
         self.lbl_2p_model_warning.setWordWrap(True)
         tp_warn_layout.addWidget(self.lbl_2p_model_warning, stretch=1)
-        self.two_player_warn_box.setVisible(int(self.cfg.get("max_players", 1)) >= 2)
+        self.two_player_warn_box.setVisible(str(self.cfg.get("camera_mode", "pscam")) == "pscam")
         presets_body_layout.addWidget(self.two_player_warn_box)
 
         card_layout.addWidget(presets_body)
 
-        # Hairline divider above Players row
+        # Hairline divider above the options rows (the player count follows the camera: PS4 Camera 2P, others 1P)
         div_players_wrap = QHBoxLayout()
         div_players_wrap.setContentsMargins(16, 0, 16, 0)
         self.tracking_players_divider = QFrame(main_card)
         self.tracking_players_divider.setFixedHeight(1)
         div_players_wrap.addWidget(self.tracking_players_divider)
         card_layout.addLayout(div_players_wrap)
-
-        # Players Mode Row (1P / 2P segmented pill synced with cb_players_mode)
-        row_players = SettingRow(
-            "Players",
-            "Dance solo or with a friend side by side",
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            show_divider=True,
-            parent=main_card,
-        )
-        self.seg_players_mode = SegmentedControl(
-            ["1P", "2P"],
-            tooltips=[
-                "1 Player (Solo)",
-                "2 Players [Experimental] — Track two dancers side by side",
-            ],
-            font_heading=self.font_heading,
-            parent=row_players,
-        )
-        self.cb_players_mode = SyncedHiddenCombo(self.seg_players_mode, parent=main_card)
-        self.cb_players_mode.addItems([
-            "1 Player",
-            "2 Players [Experimental]",
-        ])
-        curr_mp = max(1, min(2, int(self.cfg.get("max_players", 1))))
-        self.cb_players_mode.setCurrentIndex(curr_mp - 1)
-        self.cb_players_mode.currentIndexChanged.connect(self._on_players_mode_changed)
-        self.seg_players_mode.indexChanged.connect(self.cb_players_mode.setCurrentIndex)
-        row_players.control_layout.addWidget(self.seg_players_mode)
-        self._tracking_theme_widgets.extend([row_players, self.seg_players_mode])
-        card_layout.addWidget(row_players)
 
         # Low-End PC / Eco Mode Row (Lite AI 256p, 12 Hz BGRA IPC, 10 FPS Preview, Low-Core Guard)
         low_core_hint = " — Recommended for your CPU" if (os.cpu_count() or 8) <= 4 else ""

@@ -257,7 +257,6 @@ class LegacySensorQtGUI(
     phone_server_ready_signal = Signal(bool)
     pre_tracking_validated_signal = Signal(bool, str, str, str)
     gpu_status_signal = Signal(str, str)
-    rtmpose_status_signal = Signal(str, str)
     ps4_driver_progress_signal = Signal(int, str)
     ps4_driver_info_signal = Signal(dict)
     ps4_driver_manage_done_signal = Signal(str, bool, str)
@@ -382,7 +381,6 @@ class LegacySensorQtGUI(
         self.game_status_signal.connect(self._on_game_status)
         self.activate_instance_signal.connect(self._show_main_window)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
-        self.rtmpose_status_signal.connect(self._on_rtmpose_status_ready)
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
         initial_mode = self.cfg.get("camera_mode", "pscam")
@@ -744,10 +742,6 @@ class LegacySensorQtGUI(
 
         # Clean references to embedded Settings tabs & controls
         self.experimental_page = self.settings_page.experimental_tab
-        self.experimental_page.bind_rtmpose(
-            str(self.cfg.get("pose_backend", "mediapipe")) == "rtmpose", self._on_rtmpose_toggled
-        )
-        self._refresh_rtmpose_status_async(download=False)
         self.credits_page = self.settings_page.about_tab
         self.chk_hud = self.settings_page.chk_hud
         self.chk_background_mode = self.settings_page.chk_background_mode
@@ -1210,59 +1204,6 @@ class LegacySensorQtGUI(
         """Persists Small Space Assist (dancing 1.1-1.6 m from the camera)."""
         self.cfg["small_space_assist_enabled"] = bool(enabled)
         self._save_settings()
-
-    def _on_rtmpose_toggled(self, enabled: bool) -> None:
-        """Experimental: switches the pose backend; downloads the RTMPose models off the UI thread."""
-        self.cfg["pose_backend"] = "rtmpose" if enabled else "mediapipe"
-        self._save_settings()
-        self._refresh_rtmpose_status_async(download=bool(enabled))
-
-    def _refresh_rtmpose_status_async(self, download: bool) -> None:
-        import threading
-
-        selected = str(self.cfg.get("pose_backend", "mediapipe")) == "rtmpose"
-        if not selected:
-            self.experimental_page.set_rtmpose_status("neutral", "MediaPipe in use.")
-            return
-        if download:
-            self.experimental_page.set_rtmpose_status("neutral", "Checking RTMPose models...")
-
-        def _emit(tone: str, text: str) -> None:
-            if not getattr(self, "_is_closing", False):
-                try:
-                    self.rtmpose_status_signal.emit(tone, text)
-                except RuntimeError:
-                    pass
-
-        def _worker():
-            try:
-                from pose_backends.rtmpose import model_manager as rtm_models
-
-                if not rtm_models.models_ready():
-                    if not download:
-                        _emit("warn", "RTMPose models not downloaded yet: turn the switch off and on to download them.")
-                        return
-                    total_mb = sum(s.size_mb for s in rtm_models.MODELS.values())
-
-                    last_mb = {}
-
-                    def _progress(key, done, _total):
-                        mb = done // (1024 * 1024)
-                        if last_mb.get(key) != mb:  # one UI update per MB, not per chunk
-                            last_mb[key] = mb
-                            _emit("neutral", f"Downloading RTMPose models (about {total_mb} MB): {key} {mb} MB")
-
-                    rtm_models.download_models(progress=_progress)
-                _emit("ok", "RTMPose ready: used from the next Start Tracking.")
-            except Exception as exc:
-                _emit("warn", f"Could not get the RTMPose models ({exc}). MediaPipe will be used.")
-
-        threading.Thread(target=_worker, daemon=True, name="RTMPoseModels").start()
-
-    @Slot(str, str)
-    def _on_rtmpose_status_ready(self, tone: str, text: str) -> None:
-        if hasattr(self, "experimental_page"):
-            self.experimental_page.set_rtmpose_status(tone, text)
 
     def _refresh_gpu_status_async(self, run_benchmark: bool = False, log_result: bool = False) -> None:
         """Probes/configures GPUAccelerator in a daemon thread so Qt 6 UI never blocks."""

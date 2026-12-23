@@ -336,6 +336,8 @@ class UICameraHandlersMixin:
     def _set_mode(self, mode: str, animate: bool = True, persist: bool = True):
         self.cfg["camera_mode"] = mode
         self._update_sidebar_buttons()
+        if hasattr(self, "_update_2p_warning_ui"):
+            self._update_2p_warning_ui()
         if mode == "ds4":
             if hasattr(self, "btn_tab_video"):
                 self.btn_tab_video.setVisible(False)

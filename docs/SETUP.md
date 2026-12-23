@@ -79,7 +79,7 @@ LegacyPSCam.exe
 
 - Abre a interface gráfica moderna estilo PlayStation (Qt 6 — Crisp White & PlayStation Blue, com Dark Mode ao vivo em **Settings → Experimental**) sem janela de console/terminal.
 - Permite alternar na barra lateral entre **PlayStation®Camera**, **Standard Webcam**, **DualShock 4**, **Phone Camera (Wi-Fi WebApp)** e **Phone Controller (iOS / Android Motion)**.
-- Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), modo de jogadores (**1 Player** ou **2 Players [Experimental]**) e preset de qualidade (**Performance**, **Balanced [RECOMMENDED]**, **High** ou **Custom**).
+- Permite escolher resolução, taxa de quadros (ex.: `1280x800 @ 60 FPS`), preset de qualidade (**Performance**, **Balanced [RECOMMENDED]**, **High** ou **Custom**). O número de jogadores segue a câmera: até 2 na PlayStation 4 Camera, 1 na webcam e no Phone Camera.
 - Clique em **`START TRACKING`** para iniciar a captura.
 
 ### Linha de Comando (CLI Avançada)

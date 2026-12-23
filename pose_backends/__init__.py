@@ -27,25 +27,9 @@ def create_pose_backend(
     use_lite_model: bool = False,
 ) -> PoseBackend:
     """
-    Factory creating the configured neural PoseBackend.
-
-    `MediaPipePoseBackend` by default. With `pose_backend: "rtmpose"` (Experimental) and its models
-    downloaded, `RTMPosePoseBackend`; if that cannot start, MediaPipe is used and the reason logged.
+    Factory creating the configured neural PoseBackend (`MediaPipePoseBackend`).
     """
     cfg_dict = cfg or {}
-    if str(cfg_dict.get("pose_backend", "mediapipe")).strip().lower() == "rtmpose":
-        from skalitz.logging_bridge import log_event
-
-        try:
-            from pose_backends.rtmpose import model_manager as rtm_models
-
-            if rtm_models.models_ready():
-                from pose_backends.rtmpose.backend import RTMPosePoseBackend
-
-                return RTMPosePoseBackend(max_players=max_players, detection_confidence=detection_confidence)
-            log_event("WARN", "TRACKING", "RTMPose selected but its models are not downloaded; using MediaPipe")
-        except Exception as exc:
-            log_event("WARN", "TRACKING", f"RTMPose backend could not start ({exc}); using MediaPipe")
     from pose_backends.mediapipe.backend import MediaPipePoseBackend
     from skalitz.engine.gpu_accelerator import wants_mediapipe_gpu_delegate
 

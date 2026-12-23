@@ -53,4 +53,3 @@ The Native WinUSB PlayStation 4 Camera backend (`sensor/ps4_backend/`) was devel
 | **NumPy** | 1.26+ / 2.x | BSD 3-Clause License | Zero-copy stereo row demultiplexing and vector math |
 | **PySide6 (Qt for Python)** | 6.x | LGPLv3 | User interface (`ui/gui_qt.py`) |
 | **Pillow (PIL)** | 10.x+ | MIT-CMU License | Image asset handling |
-| **RTMPose-s Halpe26 & YOLOX-tiny Human-Art (OpenMMLab MMPose / MMDetection, ONNX)** | `rtmpose-s_simcc-body7_pt-body7-halpe26_700e-256x192` & `yolox_tiny_8xb8-300e_humanart`, downloaded on demand from `download.openmmlab.com` (not bundled) | Apache License 2.0 | Experimental alternative pose backend (`pose_backends/rtmpose/`); the detector graph is cut before its NMS on download |

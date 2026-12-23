@@ -311,7 +311,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     raw_ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
     ps4_eye = raw_ps4_eye if raw_ps4_eye in ("left", "right") else "right"
     ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
-    max_players = max(1, min(4, int(config.get("max_players", 1))))
+    from sensor.config_manager import players_for_camera_mode
+
+    max_players = players_for_camera_mode(mode)  # PS4 Camera 2P, other cameras 1P (no setting)
 
     mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
     print("\n==========================================")
@@ -337,9 +339,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         compute_optimal_opencv_threads,
     )
     _prev_cv2_threads = None
-    _active_cv2_threads = compute_optimal_opencv_threads(
-        pose_on_opencv=str(config.get("pose_backend", "mediapipe")).strip().lower() == "rtmpose"
-    )
+    _active_cv2_threads = compute_optimal_opencv_threads()
     try:
         _prev_cv2_threads = int(cv2.getNumThreads())
         cv2.setNumThreads(_active_cv2_threads)

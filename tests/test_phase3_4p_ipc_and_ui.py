@@ -3,7 +3,7 @@ End-to-end regression tests for Phase 3 (4-Player IPC, Overlay, Config & Qt 6 UI
   1. `JDB2` v2 6-slot Body25 shared memory contract (4,976 bytes, tracked_mask bits 0..5).
   2. `TrackingOverlay` 4-player palettes (P1 Blue, P2 Orange, P3 Emerald, P4 Magenta),
      SIMD `draw_multi_player_silhouettes` for indices 1..4, and `[3P TRIO]` / `[4P SQUAD]` HUD.
-  3. `ConfigManager` clamping `max_players` to `1..4` and Qt 6 `TrackingPage` 1P/2P/3P/4P selector.
+  3. `ConfigManager` clamping `max_players` to `1..4` and the camera-driven player count (`players_for_camera_mode`: PS4 Camera 2P, others 1P).
 """
 from __future__ import annotations
 
@@ -125,7 +125,12 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
             cm3 = ConfigManager(config_path=str(cfg_path))
             self.assertEqual(cm3.config["max_players"], 4)
 
-        # Qt 6 offscreen verification of 1P/2P segmented control in UI (engine/IPC retain 4P support)
+        # The UI has no player-count selector: the camera decides (engine/IPC retain 4P support)
+        from sensor.config_manager import players_for_camera_mode
+
+        self.assertEqual(players_for_camera_mode("pscam"), 2)
+        for mode in ("webcam", "phone_cam", "", None):
+            self.assertEqual(players_for_camera_mode(mode), 1)
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
@@ -134,11 +139,7 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
         _ = app
         win = LegacySensorGUI()
         try:
-            self.assertEqual(win.cb_players_mode.count(), 2)
-            for idx, expected_mp in enumerate((1, 2)):
-                win.cb_players_mode.setCurrentIndex(idx)
-                self.assertEqual(win.cfg["max_players"], expected_mp)
-            win.cb_players_mode.setCurrentIndex(0)
+            self.assertFalse(hasattr(win, "cb_players_mode"))
         finally:
             win.close()
 
