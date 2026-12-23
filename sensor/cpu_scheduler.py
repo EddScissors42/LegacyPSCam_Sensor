@@ -280,7 +280,9 @@ class CpuScheduler:
         "telemetry": THREAD_PRIORITY_BELOW_NORMAL,
     }
 
-    AUX_AFFINITY_ROLES = frozenset(("ipc_image", "gpu_aux", "preview", "telemetry"))
+    # The silhouette writer (`ipc_image`) is not pinned: on hybrid CPUs the upper E-cores made each
+    # silhouette take ~22 ms in game, capping silhouette and pose at ~31/s. Windows places it freely.
+    AUX_AFFINITY_ROLES = frozenset(("gpu_aux", "preview", "telemetry"))
 
     def __init__(self, plan: Optional[CpuPartitionPlan] = None) -> None:
         self.plan: CpuPartitionPlan = plan if plan is not None else build_cpu_partition_plan()

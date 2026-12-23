@@ -74,5 +74,6 @@
     "room_memory_enabled": true,
     "room_calibration_cache": {},
     "ipc_bgra_fps_cap": 30.0,
+    "ipc_silhouette_hz": 30.0,
     "background_mode_enabled": false
 }

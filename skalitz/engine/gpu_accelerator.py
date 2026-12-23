@@ -99,6 +99,7 @@ class GPUAccelerator:
     SPEEDUP_THRESHOLD = 1.02  # Require >=2% measured win over CPU before engaging synchronous OpenCL hot-path
     AUX_MAX_GPU_MS_IGPU = 8.0  # Safe asynchronous auxiliary budget for iGPUs (Intel Iris Xe / AMD Vega)
     AUX_MAX_GPU_MS_DGPU = 10.0  # Safe asynchronous auxiliary budget for discrete GPUs
+    AUX_MIN_SPEEDUP = 1.0  # The 5th-thread assist runs only if the GPU is at least as fast as the CPU
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -361,7 +362,13 @@ class GPUAccelerator:
                 except Exception as exc:
                     self.caps.active_backend = "cpu_fallback"
                     self.caps.status_reason = f"OpenCL activation error: {exc}"
-            elif self.caps.bench_ran and 0.0 < self.caps.bench_gpu_ms <= max_aux_ms:
+            elif (
+                self.caps.bench_ran
+                and 0.0 < self.caps.bench_gpu_ms <= max_aux_ms
+                # Never when the GPU measured slower than the CPU: an iGPU also draws the game, and
+                # a slower assist only adds contention (Iris Xe: 1.17 ms GPU vs 0.80 ms CPU).
+                and self.caps.bench_speedup >= self.AUX_MIN_SPEEDUP
+            ):
                 # 5th-Thread Lightweight GPU Camera Assist (ideal for Intel Iris Xe / AMD Vega iGPUs):
                 # keeps Pose preprocessing on fast AVX2 CPU while offloading parallel camera BGRA prep to GPU.
                 try:

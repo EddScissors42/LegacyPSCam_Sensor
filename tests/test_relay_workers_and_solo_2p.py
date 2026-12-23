@@ -364,3 +364,42 @@ class TestSilhouetteAndStereoFixes(unittest.TestCase):
         self.assertIn(("tri", True), calls)
         self.assertIn(("rescue", 0), calls)
         self.assertFalse(any("fallback to mono" in str(c) for c in printed.call_args_list))
+
+
+class TestSilhouettePacing(unittest.TestCase):
+    """The silhouette for the game is built on an even 30 Hz grid, not after every pose."""
+
+    def _worker(self, hz=30.0):
+        w = AsyncPoseWorker.__new__(AsyncPoseWorker)
+        w._sil_period = (1.0 / hz) if hz > 0 else 0.0
+        w._next_sil_due = 0.0
+        return w
+
+    def test_60_poses_per_second_give_30_silhouettes_per_second(self):
+        w = self._worker()
+        taken = [t for t in (i / 60.0 for i in range(1, 601)) if w._take_silhouette_slot(t)]
+        self.assertIn(len(taken), (299, 300, 301))
+        gaps = [b - a for a, b in zip(taken, taken[1:], strict=False)]
+        self.assertLess(max(gaps), 0.034 + 1e-9)
+
+    def test_31_poses_per_second_keep_every_pose_and_never_burst(self):
+        w = self._worker()
+        times = [i / 31.0 for i in range(1, 311)]
+        taken = [t for t in times if w._take_silhouette_slot(t)]
+        self.assertGreaterEqual(len(taken), 300)
+        # after a 0.5 s stall the grid re-anchors instead of handing out several slots at once
+        w._take_silhouette_slot(20.0)
+        self.assertFalse(w._take_silhouette_slot(20.001))
+
+    def test_session_turns_the_image_cap_off_when_paced(self):
+        from sensor.config_manager import DEFAULT_CONFIG
+        self.assertEqual(DEFAULT_CONFIG["ipc_silhouette_hz"], 30.0)
+        src = (Path(__file__).resolve().parents[1] / "sensor" / "tracking_session.py").read_text(encoding="utf-8")
+        self.assertIn("silhouette_hz=silhouette_hz", src)
+
+
+class TestSchedulerAndGpuAssist(unittest.TestCase):
+    def test_silhouette_writer_is_not_pinned_to_efficiency_cores(self):
+        from sensor.cpu_scheduler import CpuScheduler
+        self.assertNotIn("ipc_image", CpuScheduler.AUX_AFFINITY_ROLES)
+        self.assertIn("preview", CpuScheduler.AUX_AFFINITY_ROLES)

@@ -702,6 +702,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     raw_bgra_cap = float(config.get("ipc_bgra_fps_cap", 30.0))
     bgra_fps_cap = 12.0 if low_end_mode else max(0.0, raw_bgra_cap)
+    silhouette_hz = max(0.0, min(60.0, float(config.get("ipc_silhouette_hz", 30.0))))
+    if silhouette_hz > 0.0 and bgra_fps_cap >= silhouette_hz:
+        # The silhouette is already paced at or below the image cap: every paced frame carries the image
+        # (the cap would otherwise drop the image from frames that arrive a few ms early on the grid).
+        bgra_fps_cap = 0.0
     image_worker = AsyncBridgeImageWorker(
         bridge,
         gpu_aux_worker=gpu_aux_worker,
@@ -724,6 +729,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         enable_1p_relay=enable_1p_relay,
         thread_init_cb=cpu_scheduler.configure_current_thread,
         relay_workers=relay_workers,
+        silhouette_hz=silhouette_hz,
     )
     pose_worker.start()
 

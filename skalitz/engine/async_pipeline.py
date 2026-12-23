@@ -730,6 +730,7 @@ class AsyncPoseWorker:
         enable_1p_relay: bool = False,
         thread_init_cb: Optional[Any] = None,
         relay_workers: int = 2,
+        silhouette_hz: float = 30.0,
     ) -> None:
         self._camera = camera
         self._tracker = tracker
@@ -747,6 +748,13 @@ class AsyncPoseWorker:
         # Relay jobs kept in flight at once (one per relay worker)
         self._relay_workers = max(2, min(4, int(relay_workers)))
         self._last_path_log = time.perf_counter()
+        # Silhouette + camera image for the game on an even grid at the game's own 30 Hz (Kinect v2
+        # body index rate) instead of after every pose: frees the GIL for the pose thread when poses run
+        # faster than 30/s and gives each game tick a fresh silhouette. 0 = after every pose.
+        hz = float(silhouette_hz or 0.0)
+        self._sil_period = (1.0 / hz) if hz > 0.0 else 0.0
+        self._next_sil_due = 0.0
+        self.silhouette_paced_skips = 0
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -767,6 +775,20 @@ class AsyncPoseWorker:
         self.total_frames: int = 0
         self.measured_track_fps: float = 0.0
         self.last_error: Optional[Exception] = None
+
+    def _take_silhouette_slot(self, now: float) -> bool:
+        """True when this frame takes the next slot on the silhouette grid (then advances the grid).
+
+        The grid keeps a steady rate: a slot taken a few ms late does not push the next one, and after
+        a stall the grid re-anchors to now instead of bursting to catch up.
+        """
+        # A pose a few ms early still takes the slot: otherwise it waits for the next pose and leaves a gap
+        if now < self._next_sil_due - 0.25 * self._sil_period:
+            return False
+        self._next_sil_due += self._sil_period
+        if self._next_sil_due <= now:
+            self._next_sil_due = now + self._sil_period
+        return True
 
     def get_frame_pool_stats(self) -> Tuple[int, int]:
         """Returns `(allocations, reuses)` of the zero-copy display frame pool."""
@@ -946,14 +968,20 @@ class AsyncPoseWorker:
                 preview_fg = self._preview_fg
                 need_bg_thumb = self._need_bg_thumb
 
-            skip_bgra_tick = (
-                (not preview_fg)
-                and (not need_bg_thumb)
-                and (preview_resize_buf is not None)
-                and is_tracked
-                and (multi_res.tracked_mask > 0)
-                and (self.total_frames % 2 == 1)
-            )
+            paced = self._sil_period > 0.0 and is_tracked and multi_res.tracked_mask > 0
+            sil_due = (not paced) or self._take_silhouette_slot(time.perf_counter())
+            if paced:
+                # Every paced frame carries the camera image; frames between slots build nothing
+                skip_bgra_tick = not sil_due
+            else:
+                skip_bgra_tick = (
+                    (not preview_fg)
+                    and (not need_bg_thumb)
+                    and (preview_resize_buf is not None)
+                    and is_tracked
+                    and (multi_res.tracked_mask > 0)
+                    and (self.total_frames % 2 == 1)
+                )
 
             fh, fw = frame.shape[:2]
             # Claim GPU-precomputed BGRA ONCE up front (only when split-IPC image worker is active)
@@ -1078,17 +1106,20 @@ class AsyncPoseWorker:
                             players_body25=players_body25,
                             head_uv=head_uv,
                         )
-                    self._image_worker.submit(
-                        display_frame,
-                        display_mask if pending_mask_jobs is None else None,
-                        tracked=True,
-                        tracked_mask=multi_res.tracked_mask,
-                        skip_bgra=skip_bgra_tick,
-                        mask_jobs=pending_mask_jobs,
-                        managed_frame=display_slot,
-                        src_aspect=float(fw) / float(max(1, fh)),
-                        precomp_bgra=claimed_gpu_bgra,
-                    )
+                    if sil_due:
+                        self._image_worker.submit(
+                            display_frame,
+                            display_mask if pending_mask_jobs is None else None,
+                            tracked=True,
+                            tracked_mask=multi_res.tracked_mask,
+                            skip_bgra=skip_bgra_tick,
+                            mask_jobs=pending_mask_jobs,
+                            managed_frame=display_slot,
+                            src_aspect=float(fw) / float(max(1, fh)),
+                            precomp_bgra=claimed_gpu_bgra,
+                        )
+                    else:
+                        self.silhouette_paced_skips += 1
                 else:
                     self._bridge.write_multi(
                         players_3d,

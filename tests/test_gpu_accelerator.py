@@ -47,9 +47,9 @@ class TestGPUAccelerator(unittest.TestCase):
         acc.caps.device_name = "Mock Integrated GPU"
         acc.caps.device_type = "iGPU"
         acc.caps.bench_ran = True
-        acc.caps.bench_cpu_ms = 2.0
+        acc.caps.bench_cpu_ms = 3.52
         acc.caps.bench_gpu_ms = 3.5
-        acc.caps.bench_speedup = 0.57
+        acc.caps.bench_speedup = 1.006
         acc.configure(True, run_benchmark=False)
         self.assertEqual(acc.active_backend, "opencl_aux")
         self.assertFalse(acc.is_opencl_active)  # sync pose path stays on fast CPU
@@ -59,6 +59,14 @@ class TestGPUAccelerator(unittest.TestCase):
         self.assertEqual(tone, "ok")
         self.assertIn("Active", txt)
         self.assertIn("Eco Mode", txt)
+
+        # A GPU slower than the CPU never runs the assist, even inside the time budget
+        acc.caps.bench_cpu_ms = 0.80
+        acc.caps.bench_gpu_ms = 1.17
+        acc.caps.bench_speedup = 0.69
+        acc.configure(True, run_benchmark=False)
+        self.assertEqual(acc.active_backend, "cpu_fallback")
+        self.assertFalse(acc.is_opencl_aux_active)
 
         # Auto-Benchmark Guard: when GPU exceeds safe aux budget (> 8.0 ms on iGPU), must select cpu_fallback
         acc.caps.bench_gpu_ms = 14.5
