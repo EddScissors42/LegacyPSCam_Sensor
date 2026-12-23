@@ -1070,7 +1070,6 @@ class LegacySensorQtGUI(
                         icon = QApplication.windowIcon()
                     tray = BackgroundTray(icon, self)
                 tray.open_requested.connect(self._show_main_window)
-                tray.start_requested.connect(self._on_tray_start)
                 tray.stop_requested.connect(self._on_tray_stop)
                 tray.quit_requested.connect(self._on_tray_quit)
                 self._tray = tray

@@ -441,7 +441,8 @@ class UITrackingHandlersMixin:
             self._set_tray_status("Idle")
             self._tray_notify(
                 f"{self._device_label(mode)} not found",
-                f"Connect your {self._device_label(mode)}, then choose Start Tracking Now in the tray menu.",
+                f"Connect your {self._device_label(mode)}. Tracking starts the next time Just Dance opens, "
+                "or open Legacy PSCam from the tray to start it.",
                 warning=True,
             )
             return False
@@ -462,15 +463,6 @@ class UITrackingHandlersMixin:
         self._bg_poll_armed = False
         self._try_background_wake()
 
-    def _on_tray_start(self) -> None:
-        if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
-            return
-        mode = str(self.cfg.get("camera_mode", "pscam")).strip().lower()
-        if mode not in self.BACKGROUND_WAKE_MODES:
-            self._show_main_window()
-            return
-        self._begin_background_wake()
-
     def _on_tray_stop(self) -> None:
         self._bg_wake_pending = False
         if getattr(self, "is_tracking_active", False):
@@ -490,7 +482,7 @@ class UITrackingHandlersMixin:
         """
         Background Mode idle in the tray: everything off. Closes any pre-warmed or staged camera (PS4 Camera
         LED off), drops the DualShock 4 link and pauses the menu's 150 ms device readout. Only a wake
-        (Just Dance opening, or Start Tracking Now) turns a device on again.
+        (Just Dance opening) or a session started from the menu turns a device on again.
         """
         if not getattr(self, "_background_mode", False) or getattr(self, "_is_closing", False):
             return

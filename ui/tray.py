@@ -44,10 +44,9 @@ QMenu::separator {
 
 
 class BackgroundTray(QObject):
-    """Tray icon with a status line and the Open / Start / Stop / Quit actions."""
+    """Tray icon with a status line and the Open / Stop / Quit actions (tracking starts with Just Dance)."""
 
     open_requested = Signal()
-    start_requested = Signal()
     stop_requested = Signal()
     quit_requested = Signal()
 
@@ -59,20 +58,17 @@ class BackgroundTray(QObject):
         self.act_status = QAction("Idle", self._menu)
         self.act_status.setEnabled(False)
         self.act_open = QAction(f"Open {APP_LABEL}", self._menu)
-        self.act_start = QAction("Start Tracking Now", self._menu)
         self.act_stop = QAction("Stop Tracking", self._menu)
         self.act_quit = QAction("Quit", self._menu)
         self._menu.addAction(self.act_status)
         self._menu.addSeparator()
         self._menu.addAction(self.act_open)
-        self._menu.addAction(self.act_start)
         self._menu.addAction(self.act_stop)
         self._menu.addSeparator()
         self._menu.addAction(self.act_quit)
         self._tray.setContextMenu(self._menu)
 
         self.act_open.triggered.connect(self.open_requested.emit)
-        self.act_start.triggered.connect(self.start_requested.emit)
         self.act_stop.triggered.connect(self.stop_requested.emit)
         self.act_quit.triggered.connect(self.quit_requested.emit)
         self._tray.activated.connect(self._on_activated)
@@ -93,7 +89,6 @@ class BackgroundTray(QObject):
         self.status_text = str(text)
         self._tray.setToolTip(f"{APP_LABEL} — {self.status_text}")
         self.act_status.setText(self.status_text)
-        self.act_start.setEnabled(not tracking)
         self.act_stop.setEnabled(bool(tracking))
 
     def notify(self, title: str, message: str, warning: bool = False) -> None:
@@ -102,7 +97,7 @@ class BackgroundTray(QObject):
 
     def set_starting(self, starting: bool) -> None:
         """While the app is still loading the menu only shows the status line ("Starting...")."""
-        for act in (self.act_open, self.act_start, self.act_stop, self.act_quit):
+        for act in (self.act_open, self.act_stop, self.act_quit):
             act.setEnabled(not starting)
         if starting:
             self.status_text = "Starting..."
