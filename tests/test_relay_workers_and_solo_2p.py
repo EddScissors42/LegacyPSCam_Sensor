@@ -23,8 +23,8 @@ from skalitz.engine.tracker import LEFT_SHOULDER, RIGHT_SHOULDER, SkalitzTracker
 REPO = Path(__file__).resolve().parents[1]
 
 
-def _dancer(cx: float, vis: float = 0.95):
-    lms = [SimpleNamespace(x=cx, y=0.5, z=0.0, visibility=vis, presence=vis) for _ in range(33)]
+def _dancer(cx: float, vis: float = 0.95, h: float = 0.75):
+    lms = [SimpleNamespace(x=cx, y=0.15 + h * i / 32.0, z=0.0, visibility=vis, presence=vis) for i in range(33)]
     lms[LEFT_SHOULDER] = SimpleNamespace(x=cx + 0.06, y=0.35, z=0.0, visibility=vis, presence=vis)
     lms[RIGHT_SHOULDER] = SimpleNamespace(x=cx - 0.06, y=0.35, z=0.0, visibility=vis, presence=vis)
     return SimpleNamespace(norm_landmarks=lms, world_landmarks=lms, segmentation_mask=None)
@@ -197,7 +197,13 @@ class TestSolo2PRelay(unittest.TestCase):
             job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
             self.assertIsNotNone(job)
             tracker.finalize_relay_job(job)
-            # the next frame reads the probe result: a second dancer -> full 2P path for a while
+            # one probe seeing a second dancer is not enough: it must repeat in the next probe
+            tracker._solo_probe_next_ts = 0.0
+            job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
+            self.assertIsNotNone(job, "a single probe hit keeps the fast path")
+            tracker.finalize_relay_job(job)
+            self.assertEqual(backend.probe_calls, 2)
+            # the second hit in a row -> full 2P path for a while
             self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
             self.assertGreater(tracker._duo_hold_until, time.perf_counter() + 1.0)
         finally:
@@ -229,6 +235,7 @@ class TestSolo2PRelay(unittest.TestCase):
             self.assertIn("P1: stale 0.8s", diag)
             self.assertIn("P2: detected", diag)
             tracker.finalize_relay_job(job)
+            self.assertRegex(tracker.path_diagnostics(), r"relay_wait=\d+\.\dms post=\d+\.\dms")
         finally:
             tracker.close()
 
@@ -244,6 +251,10 @@ class TestSolo2PRelay(unittest.TestCase):
             tracker.slots[0].last_norm_landmarks = _dancer(0.30).norm_landmarks
             self.assertTrue(tracker._probe_sees_second_dancer([_dancer(0.75)]))
             self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.33)]))
+            # a small partial body (the in-game ghost was 22% of the image tall) is not a dancer
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.25), _dancer(0.75, h=0.22)]))
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.75, h=0.22)]))
+            self.assertTrue(tracker._probe_sees_second_dancer([_dancer(0.75, h=0.55)]))
         finally:
             tracker.close()
 

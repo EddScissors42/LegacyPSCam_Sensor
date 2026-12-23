@@ -68,6 +68,14 @@ from skalitz.vision.player_reid import StaticBackgroundRejector, extract_detecti
 from skalitz.engine.gpu_accelerator import get_gpu_accelerator, wants_mediapipe_gpu_delegate
 
 
+
+def _landmark_height(lms: Any) -> float:
+    """Vertical span of a pose's landmarks in normalised image units (0 when empty)."""
+    if not lms:
+        return 0.0
+    ys = [float(p.y) for p in lms]
+    return max(ys) - min(ys)
+
 class _RemappedLandmark:
     """Lightweight normalized landmark remapped from Dynamic Body ROI crop back to full-frame [0..1]."""
     __slots__ = ("x", "y", "z", "visibility", "presence")
@@ -136,6 +144,8 @@ class SkalitzTracker:
     # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
     # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
     SOLO_2P_FRESH_S = 0.30
+    SOLO_2P_PROBE_CONFIRM = 2          # probes in a row that must see the second dancer
+    SOLO_2P_MIN_HEIGHT_RATIO = 0.60    # second dancer's height vs the tallest body seen
     # Low pose rate (1P): below LOW_FPS_ON poses/s for LOW_FPS_ON_HOLD_S the backend keeps following the
     # dancer through bigger frame-to-frame jumps; above LOW_FPS_OFF for LOW_FPS_OFF_HOLD_S it goes back.
     LOW_FPS_ON = 15.0
@@ -247,6 +257,12 @@ class SkalitzTracker:
         self._solo_probe_next_ts: float = 0.0
         # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
         self._path_counts: Dict[str, int] = {"relay": 0, "sync": 0, "probe_hits": 0}
+        self._probe_streak = 0
+        # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
+        # and time spent after it (filters, stereo, kinematics, IPC) per frame.
+        self._relay_wait_ms_sum = 0.0
+        self._relay_post_ms_sum = 0.0
+        self._relay_timed = 0
         self._solo_block_reason: str = ""
         # Average CPU time of one tracked frame (MediaPipe + filters + IPC), read by the player slots
         self._infer_ms_ema: Optional[float] = None
@@ -1669,7 +1685,11 @@ class SkalitzTracker:
                 dets = fut.result()
             except Exception:
                 dets = []
-            if self._probe_sees_second_dancer(dets):
+            # A second dancer must show up in two probes in a row: one-off ghosts (a poster,
+            # a reflection, part of the dancer) no longer switch the whole song to the slow path.
+            self._probe_streak = self._probe_streak + 1 if self._probe_sees_second_dancer(dets) else 0
+            if self._probe_streak >= self.SOLO_2P_PROBE_CONFIRM:
+                self._probe_streak = 0
                 self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
                 self._path_counts["probe_hits"] += 1
                 self._solo_block_reason = "probe saw a second dancer"
@@ -1689,6 +1709,11 @@ class SkalitzTracker:
         """One log line: frames per path since the last call, why the fast path was refused, slot states."""
         c = self._path_counts
         parts = [f"relay={c['relay']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}"]
+        if self._relay_timed:
+            n = float(self._relay_timed)
+            parts.append(
+                f"relay_wait={self._relay_wait_ms_sum / n:.1f}ms post={self._relay_post_ms_sum / n:.1f}ms"
+            )
         if self._solo_block_reason:
             parts.append(f"last_block='{self._solo_block_reason}'")
         for idx, s in enumerate(self.slots[: self.max_players]):
@@ -1708,6 +1733,8 @@ class SkalitzTracker:
             parts.append(f"P{idx + 1}: {state}")
         self._path_counts = {"relay": 0, "sync": 0, "probe_hits": 0}
         self._solo_block_reason = ""
+        self._relay_wait_ms_sum = self._relay_post_ms_sum = 0.0
+        self._relay_timed = 0
         return ", ".join(parts)
 
     def _maybe_probe_second_player(self, rgb: np.ndarray, timestamp_ms: int, now_perf: float) -> None:
@@ -1721,8 +1748,14 @@ class SkalitzTracker:
             self._solo_probe_future = None
 
     def _probe_sees_second_dancer(self, dets: Any) -> bool:
-        """True if the probe found a dancer apart from the one already followed (by shoulder centre)."""
-        centres: List[float] = []
+        """True if the probe found a dancer apart from the one already followed (by shoulder centre).
+
+        A candidate must also be person-sized: at least SOLO_2P_MIN_HEIGHT_RATIO of the tallest body
+        in the probe or of the dancer already followed, so small partial detections do not count.
+        """
+        s0 = self.slots[0]
+        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
+        cands: List[Tuple[float, float]] = []
         for det in dets or []:
             lms = getattr(det, "norm_landmarks", None)
             if lms is None or len(lms) <= max(LEFT_SHOULDER, RIGHT_SHOULDER):
@@ -1730,11 +1763,12 @@ class SkalitzTracker:
             ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
             if min(float(getattr(ls, "visibility", 1.0)), float(getattr(rs, "visibility", 1.0))) < 0.5:
                 continue
-            centres.append(0.5 * (float(ls.x) + float(rs.x)))
+            cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms)))
+        ref_h = max([h for _, h in cands] + [_landmark_height(known) if known is not None else 0.0])
+        min_h = self.SOLO_2P_MIN_HEIGHT_RATIO * ref_h
+        centres = [c for c, h in cands if h >= min_h]
         if len(centres) >= 2 and abs(centres[0] - centres[1]) >= 0.12:
             return True
-        s0 = self.slots[0]
-        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
         if centres and known is not None and len(known) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
             cx0 = 0.5 * (float(known[LEFT_SHOULDER].x) + float(known[RIGHT_SHOULDER].x))
             return any(abs(c - cx0) >= 0.20 for c in centres)
@@ -1750,32 +1784,40 @@ class SkalitzTracker:
         Phase 2 of 1P 2-Worker Pipelined Relay: awaits the worker's Future in strict FIFO order
         and completes candidate filtering, stereo depth, kinematics, and pose-first IPC.
         """
+        t_wait = time.perf_counter()
         try:
             result, infer_ms = job.future.result()
         except Exception:
             result, infer_ms = [], 0.0
+        t_post = time.perf_counter()
         get_gpu_accelerator().record_inference_time(float(infer_ms))
 
         self.frames_relay_1p += 1
         self.frames_fullframe += 1
 
-        return self._finalize_detections(
-            result=result,
-            frame_bgr=job.frame_bgr,
-            frame_left=job.frame_left,
-            sample_bgr=job.sample_bgr,
-            primary_eye=job.primary_eye,
-            w=job.w,
-            h=job.h,
-            roi_box=job.roi_box,
-            dt_infer=job.dt_infer,
-            now_perf=job.now_perf,
-            capture_ts=job.capture_ts,
-            t_infer_start=job.t_infer_start,
-            is_acquiring_empty_room=job.is_acquiring_empty_room,
-            on_pose_ready=on_pose_ready,
-            offload_mask=offload_mask,
-        )
+        try:
+            return self._finalize_detections(
+                result=result,
+                frame_bgr=job.frame_bgr,
+                frame_left=job.frame_left,
+                sample_bgr=job.sample_bgr,
+                primary_eye=job.primary_eye,
+                w=job.w,
+                h=job.h,
+                roi_box=job.roi_box,
+                dt_infer=job.dt_infer,
+                now_perf=job.now_perf,
+                capture_ts=job.capture_ts,
+                t_infer_start=job.t_infer_start,
+                is_acquiring_empty_room=job.is_acquiring_empty_room,
+                on_pose_ready=on_pose_ready,
+                offload_mask=offload_mask,
+            )
+        finally:
+            now_t = time.perf_counter()
+            self._relay_wait_ms_sum += (t_post - t_wait) * 1000.0
+            self._relay_post_ms_sum += (now_t - t_post) * 1000.0
+            self._relay_timed += 1
 
     def _finalize_detections(
         self,

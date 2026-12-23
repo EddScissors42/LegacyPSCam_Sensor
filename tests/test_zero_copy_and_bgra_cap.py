@@ -117,6 +117,9 @@ class TestZeroCopyAndBgraCap(unittest.TestCase):
         self.assertEqual(worker.bgra_writes, 2)
         self.assertEqual(worker.mask_only_writes, 1)
         self.assertEqual(worker.writes_completed, worker.bgra_writes + worker.mask_only_writes)
+        diag = worker.diagnostics()
+        self.assertRegex(diag, r"img_writes=3 img_dropped=0 img_lag=\d+\.\dms img_job=\d+\.\dms")
+        self.assertIn("img_writes=0", worker.diagnostics(), "the window resets after each report")
 
     def test_compose_player_index_mask_reuses_out_buf(self):
         m = np.zeros((240, 320), dtype=np.uint8)

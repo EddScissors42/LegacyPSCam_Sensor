@@ -401,11 +401,27 @@ class AsyncBridgeImageWorker:
         self.bgra_writes: int = 0
         self.mask_only_writes: int = 0
         self.dropped_stale: int = 0
+        # Window counters for diagnostics(): how long a frame waits before this thread picks it up.
+        self._win_writes = 0
+        self._win_dropped = 0
+        self._win_lag_ms = 0.0
+        self._win_job_ms = 0.0
         self.last_write_ms: float = 0.0
         self.write_ms_ema: float = 0.0
         self.mask_build_ms_ema: float = 0.0
         self._mask_out_lock = threading.Lock()
         self._latest_display_mask_buf: Optional[ManagedFrameBuffer] = None
+
+    def diagnostics(self) -> str:
+        """Silhouette writes and drops since the last call, the wait before pickup and the job time."""
+        n = max(1, self._win_writes)
+        text = (
+            f"img_writes={self._win_writes} img_dropped={self._win_dropped} "
+            f"img_lag={self._win_lag_ms / n:.1f}ms img_job={self._win_job_ms / n:.1f}ms"
+        )
+        self._win_writes = self._win_dropped = 0
+        self._win_lag_ms = self._win_job_ms = 0.0
+        return text
 
     def get_latest_display_mask(self) -> Optional[np.ndarray]:
         """Returns a safe copy of the most recent mirrored 320x240 player index mask built off-thread."""
@@ -482,6 +498,7 @@ class AsyncBridgeImageWorker:
                 return
             if self._pending is not None:
                 self.dropped_stale += 1
+                self._win_dropped += 1
                 stale_managed = self._pending[7]
             self._pending = (
                 frame_payload,
@@ -493,6 +510,7 @@ class AsyncBridgeImageWorker:
                 mask_jobs,
                 held_managed,
                 float(src_aspect),
+                time.perf_counter(),
             )
             self._cond.notify()
         if stale_managed is not None:
@@ -518,8 +536,10 @@ class AsyncBridgeImageWorker:
             if job is None:
                 continue
 
-            frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed, src_aspect = job
+            (frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed,
+             src_aspect, t_submit) = job
             t0 = time.perf_counter()
+            self._win_lag_ms += (t0 - t_submit) * 1000.0
             local_mask_buf: Optional[ManagedFrameBuffer] = None
             try:
                 if mask is None and mask_jobs is not None:
@@ -603,6 +623,8 @@ class AsyncBridgeImageWorker:
                 self.last_write_ms = elapsed_ms
                 self.write_ms_ema = elapsed_ms if self.write_ms_ema <= 0.0 else (0.9 * self.write_ms_ema + 0.1 * elapsed_ms)
                 self.writes_completed += 1
+                self._win_writes += 1
+                self._win_job_ms += elapsed_ms
                 if skip_bgra:
                     self.mask_only_writes += 1
                 else:
@@ -1155,7 +1177,10 @@ class AsyncPoseWorker:
                     and now_diag - self._last_path_log >= 15.0
                 ):
                     self._last_path_log = now_diag
-                    self._logger.log_event("INFO", "TRACK-PATH", self._tracker.path_diagnostics())
+                    diag = self._tracker.path_diagnostics()
+                    if self._image_worker is not None and hasattr(self._image_worker, "diagnostics"):
+                        diag += ", " + self._image_worker.diagnostics()
+                    self._logger.log_event("INFO", "TRACK-PATH", diag)
             except Exception as e:
                 try:
                     self._logger.log_throttled(
