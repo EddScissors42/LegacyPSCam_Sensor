@@ -342,7 +342,8 @@ class SkalitzTracker:
         """
         Resolves the active segmentation mode.
         - In 3P/4P with `auto_geometric_3p4p=True`, uses `'geometric'` (`output_segmentation_masks=False`)
-          to keep multi-player CPU load low.
+          to keep multi-player CPU load low, whatever `segmentation_mode` says: the neural silhouette
+          costs ~3.4-5.5 ms of Python per player against ~0.6 ms for the anatomical one.
         - In Low-End PC / Eco Mode (1P/2P), uses `'fast'` (lightweight neural silhouette at
           160x120) so the player keeps a real body contour instead of a stick-figure mask.
         """
@@ -350,7 +351,6 @@ class SkalitzTracker:
         if (
             self.max_players >= 3
             and bool(self.cfg.get("auto_geometric_3p4p", True))
-            and seg_m != "accurate"
         ):
             return "geometric"
         if getattr(self, "low_end_mode", False):

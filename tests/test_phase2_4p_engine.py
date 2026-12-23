@@ -236,3 +236,18 @@ class TestPhase2FourPlayerEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGeometricSilhouetteIn3P4P(unittest.TestCase):
+    def test_3p_4p_use_the_geometric_silhouette_even_with_accurate(self):
+        for players, cfg, expected in (
+            (4, {"segmentation_mode": "accurate"}, "geometric"),
+            (3, {"segmentation_mode": "accurate"}, "geometric"),
+            (2, {"segmentation_mode": "accurate"}, "accurate"),
+            (4, {"segmentation_mode": "accurate", "auto_geometric_3p4p": False}, "accurate"),
+        ):
+            tracker = SkalitzTracker(max_players=players, backend=_Mock4PBackend([0.2, 0.4, 0.6, 0.8]), cfg=dict(cfg, _target_fps=60.0))
+            try:
+                self.assertEqual(tracker._effective_segmentation_mode(), expected, (players, cfg))
+            finally:
+                tracker.close()
