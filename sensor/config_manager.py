@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
     "phone_ctrl_sync_feedback": True,
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
     "pose_model": "full",
+    "pose_backend": "mediapipe",  # "mediapipe" or "rtmpose" (Experimental; models downloaded on demand)
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
     "segmentation_mode": "fast",  # "fast" (geometric, zero neural seg overhead) or "accurate" (MediaPipe neural mask)
     "smoothing_alpha": 0.75,
@@ -258,6 +259,7 @@ class ConfigManager:
     _VALID_PS4_BACKENDS = frozenset({"native", "pscam4win"})
     _VALID_PS4_EYES = frozenset({"right", "left"})
     _VALID_POSE_MODELS = frozenset({"full"})
+    _VALID_POSE_BACKENDS = frozenset({"mediapipe", "rtmpose"})
     _VALID_INFER_QUALITY = frozenset({"low", "auto", "high"})
     _VALID_SEG_MODES = frozenset({"fast", "accurate"})
     _VALID_DS4_HANDS = frozenset({"left", "right"})
@@ -342,6 +344,7 @@ class ConfigManager:
         _enum_str("ps4_camera_backend", cls._VALID_PS4_BACKENDS)
         _enum_str("ps4_eye", cls._VALID_PS4_EYES)
         _enum_str("pose_model", cls._VALID_POSE_MODELS)
+        _enum_str("pose_backend", cls._VALID_POSE_BACKENDS)
         _enum_str("infer_quality_mode", cls._VALID_INFER_QUALITY)
         _enum_str("segmentation_mode", cls._VALID_SEG_MODES)
         _enum_str("ds4_hand", cls._VALID_DS4_HANDS)

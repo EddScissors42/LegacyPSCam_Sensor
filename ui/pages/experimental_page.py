@@ -221,6 +221,46 @@ class ExperimentalPage(QWidget):
 
         col.addWidget(self.perf_card)
 
+        # Card — Pose Model (experimental RTMPose backend)
+        self.pose_model_card = QFrame(col_widget)
+        self.pose_model_card.setProperty("class", "card")
+        pm_layout = QVBoxLayout(self.pose_model_card)
+        pm_layout.setContentsMargins(0, 0, 0, 12)
+        pm_layout.setSpacing(0)
+        hdr_pm = CardSectionHeader(
+            "Pose Model",
+            "The neural network that finds your body in the camera image",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.pose_model_card,
+        )
+        self._exp_theme_widgets.append(hdr_pm)
+        pm_layout.addWidget(hdr_pm)
+        row_pm = SettingRow(
+            "RTMPose",
+            "Use RTMPose instead of MediaPipe (faster on many PCs, no 3D depth from the model). Applies on the next Start Tracking",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.pose_model_card,
+        )
+        self.chk_rtmpose = ToggleSwitch("", row_pm)
+        self.chk_rtmpose.toggled.connect(self._handle_rtmpose_toggled)
+        row_pm.control_layout.addWidget(self.chk_rtmpose)
+        self.rtmpose_block = row_pm
+        self._exp_theme_widgets.extend([row_pm, self.chk_rtmpose])
+        pm_layout.addWidget(row_pm)
+        pm_status_wrap = QWidget(self.pose_model_card)
+        pm_status_lay = QHBoxLayout(pm_status_wrap)
+        pm_status_lay.setContentsMargins(16, 2, 16, 0)
+        self.lbl_rtmpose_status = QLabel("MediaPipe in use.", pm_status_wrap)
+        self.lbl_rtmpose_status.setWordWrap(True)
+        pm_status_lay.addWidget(self.lbl_rtmpose_status, stretch=1)
+        pm_layout.addWidget(pm_status_wrap)
+        self._rtmpose_status_tone = "neutral"
+        self._on_rtmpose_toggled: Optional[Callable[[bool], None]] = None
+        col.addWidget(self.pose_model_card)
+
         # Card 3 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
         self.phone_telem_card = QFrame(col_widget)
         self.phone_telem_card.setProperty("class", "card")
@@ -359,6 +399,25 @@ class ExperimentalPage(QWidget):
         self.chk_gpu_accel.setChecked(bool(checked))
         self.chk_gpu_accel.blockSignals(prev)
 
+    def bind_rtmpose(self, checked: bool, on_toggled: Callable[[bool], None]) -> None:
+        """Sets the RTMPose toggle state (without emitting) and the callback run when the user flips it."""
+        self.set_rtmpose_checked(checked)
+        self._on_rtmpose_toggled = on_toggled
+
+    def _handle_rtmpose_toggled(self, checked: bool) -> None:
+        if self._on_rtmpose_toggled is not None:
+            self._on_rtmpose_toggled(bool(checked))
+
+    def set_rtmpose_checked(self, checked: bool) -> None:
+        prev = self.chk_rtmpose.blockSignals(True)
+        self.chk_rtmpose.setChecked(bool(checked))
+        self.chk_rtmpose.blockSignals(prev)
+
+    def set_rtmpose_status(self, tone: str, text: str) -> None:
+        self._rtmpose_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
+        self.lbl_rtmpose_status.setText(str(text))
+        self._style_status_pill(self.lbl_rtmpose_status, self._rtmpose_status_tone)
+
     def set_gpu_status(self, tone: str, text: str) -> None:
         """Updates the live GPU hardware & backend status pill inside the GPU Assist card."""
         self._gpu_status_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
@@ -366,14 +425,16 @@ class ExperimentalPage(QWidget):
         self._style_gpu_status_pill()
 
     def _style_gpu_status_pill(self) -> None:
-        tone = getattr(self, "_gpu_status_tone", "neutral")
+        self._style_status_pill(self.lbl_gpu_status, getattr(self, "_gpu_status_tone", "neutral"))
+
+    def _style_status_pill(self, label: QLabel, tone: str) -> None:
         if tone == "ok":
             bg, fg, bdr = PALETTE["status_ok_bg"], PALETTE["status_ok"], PALETTE["status_ok_border"]
         elif tone == "warn":
             bg, fg, bdr = PALETTE["status_warn_bg"], PALETTE["status_warn"], PALETTE["status_warn_border"]
         else:
             bg, fg, bdr = PALETTE["input_bg"], PALETTE["text_muted"], PALETTE["border_subtle"]
-        self.lbl_gpu_status.setStyleSheet(
+        label.setStyleSheet(
             f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
             f"color: {fg}; background-color: {bg}; border: 1px solid {bdr}; "
             f"border-radius: 8px; padding: 6px 10px;"
@@ -424,6 +485,8 @@ class ExperimentalPage(QWidget):
         for widget in getattr(self, "_exp_theme_widgets", []):
             widget.refresh_theme()
         self._style_gpu_status_pill()
+        if hasattr(self, "lbl_rtmpose_status"):
+            self._style_status_pill(self.lbl_rtmpose_status, getattr(self, "_rtmpose_status_tone", "neutral"))
         self._style_phone_telem_status_pill()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"

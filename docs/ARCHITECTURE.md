@@ -349,6 +349,14 @@ flowchart TD
 
 ---
 
+### 16.1 `pose_backends/rtmpose/` — Backend de Pose Alternativo (Experimental)
+- **O que é:** um segundo `PoseBackend`, escolhido com `pose_backend: "rtmpose"` (Settings → Experimental → **Pose Model**). Roda o **RTMPose-s Halpe26** (26 pontos, pés incluídos) e o detector **YOLOX-tiny** em ONNX pelo `cv2.dnn`, sem dependência nova. Os modelos (≈ 40 MB) são baixados na primeira vez em `<pasta de dados>/models/rtmpose/`, com hash SHA-256 fixado; ninguém que fica no MediaPipe baixa nada.
+- **Fluxo:** top-down. O detector roda numa thread própria só enquanto falta gente (a cada frame com a sala vazia, a cada 15 frames com alguém faltando no 2P); depois, a caixa de cada pessoa segue os próprios pontos do frame anterior, e cada frame custa uma rede pequena por jogador.
+- **Saída:** o mesmo layout de 33 pontos do MediaPipe. Os 26 pontos Halpe preenchem corpo, rosto e pés; cantos dos olhos, boca e os três pontos de cada mão são derivados. O modelo é 2D: o 3D métrico (origem entre os quadris) vem da escala dos próprios ossos, e a profundidade só aparece quando um membro está bem mais curto que o seu comprimento conhecido (aponta para a câmera). Na PS4 Camera a fusão estéreo do motor continua valendo. Sem máscara neural: o motor usa a máscara anatômica.
+- **Threads:** como a rede roda no OpenCV, a sessão dá ao OpenCV a fatia que seria do pool do MediaPipe (`compute_optimal_opencv_threads(pose_on_opencv=True)`: 8 threads num PC de 12). O número é fixado uma vez por sessão; trocá-lo durante a captura derruba as outras threads do OpenCV.
+- **Detector:** o NMS embutido no ONNX do YOLOX muda o tamanho da saída a cada frame, e o `cv2.dnn` fixa os tamanhos na primeira execução. Por isso o grafo é cortado no download (`onnx_graph.cut_graph`, só biblioteca padrão) nas caixas e scores antes do NMS, e o NMS roda em Python (`cv2.dnn.NMSBoxes`).
+- **Falhas:** sem os modelos, ou se a rede não carregar, a factory usa o MediaPipe e registra o motivo no log.
+
 ### 17. `platform_support.py` — Camada de Plataforma (Windows / macOS)
 - **Responsabilidade:** é o único lugar que decide o que existe em cada sistema. Fornece `IS_WINDOWS` / `IS_MACOS`, a tabela `CAPABILITIES` (`PlatformCapabilities`), a pasta de dados (`user_data_root()`), a pasta dos canais em arquivo (`ipc_dir()`) e `open_in_shell()` (Explorer / Finder).
 - **Capacidades:**

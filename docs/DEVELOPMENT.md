@@ -214,6 +214,10 @@ A profundidade usa a calibração estéreo do app (`skalitz/vision/stereo_matche
 
 ---
 
+### Backend de Pose Alternativo (RTMPose)
+- `tests/test_rtmpose_backend.py` cobre o mapeamento Halpe26 → 33 pontos, o corte do grafo ONNX, a segurança do download (só `download.openmmlab.com`, hash fixado, nada parcial em disco), o fallback para o MediaPipe e o toggle. O teste que roda as redes de verdade é pulado quando os modelos não estão baixados (no CI eles não estão).
+- Um backend novo implementa `skalitz.types.PoseBackend` (`detect_video`, `reconfigure`, `close`) e entrega os 33 pontos no layout do MediaPipe; `detect_video_crops` e `submit_video_relay` são opcionais (o tracker testa com `hasattr`). Só a factory em `pose_backends/__init__.py` escolhe o backend.
+
 ## 🖥️ Código Multiplataforma (Windows / macOS)
 
 Quase ninguém do projeto tem Mac à mão, então o macOS é mantido por regras fixas e pelo CI (que roda a suíte inteira num runner Apple Silicon), não por testes manuais:

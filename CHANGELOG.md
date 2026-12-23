@@ -7,6 +7,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Experimental: RTMPose pose model
+- **Settings → Experimental → Pose Model:** switches the pose network from MediaPipe to RTMPose-s Halpe26 with a YOLOX-tiny person detector (OpenMMLab, Apache-2.0), run as ONNX on the OpenCV the app already uses, so no new dependency. The models (about 40 MB) are downloaded on first use with pinned SHA-256 hashes; nothing is bundled. Applies from the next Start Tracking.
+- On the test PC (i5-1334U) one pose takes 28 ms, against 44–50 ms for MediaPipe in real sessions. The detector runs on its own thread, only while someone is missing, so an empty room still outputs 60 fps.
+- RTMPose is 2D: depth comes only from strong limb foreshortening (plus stereo on the PS4 Camera), and there is no neural silhouette mask (the anatomical one is used). If the models are missing or fail to load, MediaPipe is used and the reason logged.
+
 ### macOS groundwork
 - **Platform layer (`sensor/platform_support.py`):** one table says what each system has (`CAPABILITIES`), plus the data folder (`~/Library/Application Support/LegacyPSCam_Sensor` on macOS, `LEGACYPSCAM_DATA_DIR` to override) and Explorer/Finder opening. Windows behaves exactly as before.
 - **IPC channels through one opener (`open_shared_channel`):** named `Local\` mappings on Windows as before; on macOS, files of the same size and layout in `ipc/` (the macOS test kit's `filemap` format).

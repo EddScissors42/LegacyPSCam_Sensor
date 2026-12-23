@@ -337,7 +337,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         compute_optimal_opencv_threads,
     )
     _prev_cv2_threads = None
-    _active_cv2_threads = compute_optimal_opencv_threads()
+    _active_cv2_threads = compute_optimal_opencv_threads(
+        pose_on_opencv=str(config.get("pose_backend", "mediapipe")).strip().lower() == "rtmpose"
+    )
     try:
         _prev_cv2_threads = int(cv2.getNumThreads())
         cv2.setNumThreads(_active_cv2_threads)
