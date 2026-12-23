@@ -5,7 +5,18 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
-## Unreleased
+## v0.15.1 (Alpha)
+
+### Not in this release: guided Play Space Calibration
+- **Off until it is finished (`skalitz/kinematics/play_space_calibrator.py`):** the Skalitz Tuner work on `main` (Calibration tab with the 0–100 Play Space Score, the 4-step Play Space Calibration wizard and the engine using the saved profile) ships switched off with `PLAY_SPACE_CALIBRATION_ENABLED = False`. The tab is hidden, the wizard cannot open, and the engine ignores profiles saved by the wizard (baseline distance, back wall, lateral center and width); the passive room memory from 0.15.0 (camera pitch and floor height) still applies. Developers turn it on with `LEGACYPSCAM_DEV_PLAY_SPACE=1`.
+
+### Skalitz Engine
+- **Phase-lead against the Kinect v2 timing (`skalitz/engine/player_slot.py`, `skalitz/kinematics/skeleton_estimator.py`):** the estimated end-to-end latency now includes half a frame of exposure, and only the part above the game's native ~30 ms window is compensated (`kinect_target_latency_ms`, default 30).
+- **Three arm and hand corrections (`skalitz/kinematics/arm_guards.py`, `skalitz/kinematics/durango_body25.py`, `skalitz/kinematics/skeleton_estimator.py`):** wrists keep their side through crossed arms (Cross-Arm X continuity), forward punches get their depth back (Z-Thrust), and hand orientations are blended smoothly (quaternion SLERP) with forearm twist limited to ±85°.
+
+### Capture & IPC
+- **Lighter image channel (`sensor/tracking_session.py`, `sensor/ps4_backend/frame_streamer.py`, `skalitz/overlay.py`):** the 640x480 BGRA frame for the game's HUD is written at most 30 times per second (`ipc_bgra_fps_cap`; 12 in Eco Mode), while the player mask keeps every frame; the PS4 Camera streamer, mask compositor and overlay reuse buffers instead of copying each frame.
+- **Stage Focus leftovers removed (`skalitz/engine/tracker.py`, `sensor/config_manager.py`):** its remaining telemetry and old config keys are gone.
 
 ### Tracking quality cards
 - **Only Balanced keeps a badge (`ui/theme.py`):** the Performance and High cards on the Tracking page no longer show the "LIGHTWEIGHT" and "MAX DETAIL" badges; Balanced still shows "RECOMMENDED".
