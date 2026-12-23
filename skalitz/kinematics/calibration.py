@@ -73,6 +73,14 @@ def resolve_room_calibration_entry(cfg: Optional[dict], *, require_wizard: bool 
     return entry
 
 
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    """Scalar `float(np.clip(v, lo, hi))` without NumPy's per-call overhead; NaN stays NaN."""
+    v = float(v)
+    if v != v:
+        return v
+    return lo if v < lo else (hi if v > hi else v)
+
 class SkeletonCalibrator:
     """
     Calibrates skeleton height and coordinate frame to match Just Dance Kinect expectations.
@@ -406,7 +414,7 @@ class SkeletonCalibrator:
             (head[2] - ank_mid[2]) ** 2
         )
         if 1.25 <= raw_height <= 2.35:
-            target_scale = float(np.clip(self.target_height_m / raw_height, 0.82, 1.42))
+            target_scale = _clamp(self.target_height_m / raw_height, 0.82, 1.42)
             self.scale = 0.90 * self.scale + 0.10 * target_scale
             self._scale_samples += 1
             return True
@@ -427,7 +435,7 @@ class SkeletonCalibrator:
         ratio = max(0.88, min(1.12, self.target_height_m / ch))
         if abs(ratio - 1.0) < 0.015:
             return False
-        target_scale = float(np.clip(self.scale * ratio, 0.82, 1.42))
+        target_scale = _clamp(self.scale * ratio, 0.82, 1.42)
         self.scale = 0.994 * self.scale + 0.006 * target_scale
         return True
 
@@ -452,7 +460,7 @@ class SkeletonCalibrator:
         def _clamp_scale(raw_h: float, partial: bool = False) -> float:
             hi = 1.30 if partial else 1.42
             lo = 0.85 if partial else 0.82
-            return float(np.clip(self.target_height_m / max(0.1, raw_h), lo, hi))
+            return _clamp(self.target_height_m / max(0.1, raw_h), lo, hi)
 
         # Tier 1: Full-body (Ankles visible & detected)
         if legs_visible and head[3] >= 0.25 and ank_l[3] >= 0.25 and ank_r[3] >= 0.25:
@@ -524,14 +532,14 @@ class SkeletonCalibrator:
         out = []
         hip = joints[0]
         if self.is_calibrated:
-            scale = float(np.clip(self.scale, 0.82, 1.42))
+            scale = _clamp(self.scale, 0.82, 1.42)
             if hip[3] >= 0.25:
                 origin_x, origin_y, origin_z = hip[0], hip[1], hip[2]
             else:
                 origin_x, origin_y, origin_z = self.origin
         else:
             origin_x, origin_y, origin_z = hip[0], hip[1], hip[2]
-            scale = float(np.clip(self.target_height_m / 1.55, 0.82, 1.42))
+            scale = _clamp(self.target_height_m / 1.55, 0.82, 1.42)
 
         hip_h = float(self.cfg.get('hip_height_m', 1.0))
         baseline_z = float(self.cfg.get('baseline_z_m', 2.0))
@@ -564,7 +572,7 @@ class SkeletonCalibrator:
             if torso_zs:
                 raw_torso_z = float(np.median(torso_zs))
                 self._last_raw_torso_z = raw_torso_z
-                ref_z = float(np.clip(raw_torso_z, 1.75, 3.40))
+                ref_z = _clamp(raw_torso_z, 1.75, 3.40)
                 if self.uncertainty_fusion:
                     self._track_room_depth(stereo_depths, self._room_dt)
                     self._room_dt = 0.0
@@ -578,7 +586,7 @@ class SkeletonCalibrator:
                         self.stereo_baseline_z = self.stereo_baseline_z + 0.12 * dz
 
                 if upper_zs and lower_zs:
-                    raw_lean = float(np.clip(float(np.median(upper_zs)) - float(np.median(lower_zs)), -0.22, 0.22))
+                    raw_lean = _clamp(float(np.median(upper_zs)) - float(np.median(lower_zs)), -0.22, 0.22)
                     d_lean = max(-0.025, min(0.025, raw_lean - self._stereo_lean_z_ema))
                     self._stereo_lean_z_ema = self._stereo_lean_z_ema + 0.18 * d_lean
                 else:
@@ -626,7 +634,7 @@ class SkeletonCalibrator:
                                     max_corr = 0.16
                                     step_lim = 0.024
                                     alpha_c = 0.35
-                                target_corr = float(np.clip(diff_z * gain_corr, -max_corr, max_corr))
+                                target_corr = _clamp(diff_z * gain_corr, -max_corr, max_corr)
                                 prev_c = self._stereo_limb_corr[j_limb]
                                 step_c = max(-step_lim, min(step_lim, target_corr - prev_c))
                                 self._stereo_limb_corr[j_limb] = prev_c + alpha_c * step_c
@@ -653,7 +661,7 @@ class SkeletonCalibrator:
         if self.stereo_baseline_z is not None:
             baseline_z = self.stereo_baseline_z
         elif monocular_baseline_z is not None:
-            baseline_z = float(np.clip(float(monocular_baseline_z), 1.75, 3.40))
+            baseline_z = _clamp(float(monocular_baseline_z), 1.75, 3.40)
 
         lean_corr = self._stereo_lean_z_ema * 0.30
 
@@ -690,7 +698,7 @@ class SkeletonCalibrator:
                 k_z = baseline_z + (-rel_y * sin_p + rel_z * cos_p)
 
             if idx == 3:
-                raw_head_dz = float(np.clip((z - origin_z) * scale * (depth_gain * 0.15), -0.08, 0.08))
+                raw_head_dz = _clamp((z - origin_z) * scale * (depth_gain * 0.15), -0.08, 0.08)
                 target_head_z = baseline_z + raw_head_dz
                 if self._head_z_ema is None:
                     self._head_z_ema = target_head_z

@@ -7,7 +7,7 @@ for the PlayStation 4 Camera (dual OmniVision OV9713 sensors + OV580 ISP bridge)
 import math
 import time
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
@@ -50,6 +50,11 @@ def geometric_stereo_eye(eye_label: str, orientation: int = 0) -> Optional[str]:
     if rot == 180:
         is_left = not is_left
     return "left" if is_left else "right"
+
+
+def _patch_std(patch: np.ndarray) -> float:
+    """Population standard deviation of a small patch (same value as `patch.std()`, ~50x faster on 13x13)."""
+    return float(cv2.meanStdDev(patch)[1][0, 0])
 
 
 class StereoCalibrator:
@@ -213,6 +218,13 @@ class StereoDepthEngine:
       2. Legacy Dense Disparity helpers (preserved for API compatibility).
     """
 
+    # A joint matched in the last NARROW_PRIOR_MAX_AGE_S is first searched only within
+    # +-NARROW_SEARCH_HALF_PX of its predicted disparity; a peak below NARROW_ACCEPT_NCC or on the
+    # narrow band's edge sends it to the whole band as before.
+    NARROW_PRIOR_MAX_AGE_S = 0.12
+    NARROW_SEARCH_HALF_PX = 16
+    NARROW_ACCEPT_NCC = 0.60
+
     def __init__(
         self,
         baseline_m: float = PS4_STEREO_BASELINE_M,
@@ -231,6 +243,8 @@ class StereoDepthEngine:
         self._morph_kernel = np.ones((5, 5), np.uint8)
         self._morph_kernel_3x3 = np.ones((3, 3), np.uint8)
         self._lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.03)
+        self.narrow_hits = 0
+        self.narrow_misses = 0
         # Cadenced confirmed-background depth mask cache (10 Hz async worker -> < 0.1 ms on 60 FPS main loop)
         self._bg_mask_cache: Optional[np.ndarray] = None
         self._bg_depth_cache: Optional[np.ndarray] = None
@@ -448,12 +462,12 @@ class StereoDepthEngine:
             patch = mono_pri[v_p - eff_p_sz : v_p + eff_p_sz + 1, u_p - eff_p_sz : u_p + eff_p_sz + 1]
             # Texture / contrast gate: reject flat untextured surfaces (plain walls / solid shirts).
             # For elbows & wrists, fall back to a wider 19x19 patch to capture the skin<->shirt/edge border.
-            if float(patch.std()) < 8.0:
+            if _patch_std(patch) < 8.0:
                 if is_arm_joint:
                     wide_p_sz = max(eff_p_sz + 3, 9)
                     if u_p >= wide_p_sz and u_p < w - wide_p_sz and v_p >= wide_p_sz and v_p < h - wide_p_sz:
                         wide_patch = mono_pri[v_p - wide_p_sz : v_p + wide_p_sz + 1, u_p - wide_p_sz : u_p + wide_p_sz + 1]
-                        if float(wide_patch.std()) >= 6.5:
+                        if _patch_std(wide_patch) >= 6.5:
                             patch = wide_patch
                             eff_p_sz = wide_p_sz
                         else:
@@ -467,31 +481,53 @@ class StereoDepthEngine:
             # Right primary -> match in Left eye at u_l >= u_r, v_l = v_r + v_off
             # Left primary  -> match in Right eye at u_r <= u_l, v_r = v_l - v_off
             if is_left_primary:
-                u_s_start = max(0, u_p - max_d - eff_p_sz)
-                u_s_end = min(w, u_p + eff_p_sz + 1)
                 v_s_center = v_p - v_off_int
             else:
-                u_s_start = max(0, u_p - eff_p_sz)
-                u_s_end = min(w, u_p + max_d + eff_p_sz + 1)
                 v_s_center = v_p + v_off_int
-
             v_s_start = max(0, v_s_center - eff_p_sz - v_tol)
             v_s_end = min(h, v_s_center + eff_p_sz + v_tol + 1)
 
-            if (u_s_end - u_s_start) < patch.shape[1] or (v_s_end - v_s_start) < patch.shape[0]:
+            prior_key = (int(slot_index), j_id)
+            now_tri = time.perf_counter()
+            # Disparity range: the whole band, or only around this joint's recent disparity (narrow
+            # band first, the whole one again if the match there is weak)
+            d_ranges: List[Tuple[int, int]] = []
+            prior = self._disp_prior_cache.get(prior_key)
+            if prior is not None and 0.0 <= now_tri - prior[2] <= self.NARROW_PRIOR_MAX_AGE_S:
+                pred = prior[0] + max(-40.0, min(40.0, prior[1] * (now_tri - prior[2])))
+                lo = max(0, int(pred) - self.NARROW_SEARCH_HALF_PX)
+                hi = min(max_d, int(pred) + self.NARROW_SEARCH_HALF_PX + 1)
+                if hi - lo >= 4 and hi - lo < max_d:
+                    d_ranges.append((lo, hi))
+            d_ranges.append((0, max_d))
+
+            corr = None
+            for r_i, (d_lo, d_hi) in enumerate(d_ranges):
+                if is_left_primary:
+                    u_s_start = max(0, u_p - d_hi - eff_p_sz)
+                    u_s_end = min(w, u_p - d_lo + eff_p_sz + 1)
+                else:
+                    u_s_start = max(0, u_p + d_lo - eff_p_sz)
+                    u_s_end = min(w, u_p + d_hi + eff_p_sz + 1)
+                if (u_s_end - u_s_start) < patch.shape[1] or (v_s_end - v_s_start) < patch.shape[0]:
+                    corr = None
+                    continue
+                search_strip = mono_sec[v_s_start:v_s_end, u_s_start:u_s_end]
+                # Normalized Cross-Correlation matching across the 2D epipolar band
+                corr = cv2.matchTemplate(search_strip, patch, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = cv2.minMaxLoc(corr)
+                # A narrow-band peak must be clear and away from the band's ends, else search the whole band
+                if r_i < len(d_ranges) - 1:
+                    if max_val >= self.NARROW_ACCEPT_NCC and 0 < max_loc[0] < corr.shape[1] - 1:
+                        self.narrow_hits += 1
+                        break
+                    self.narrow_misses += 1
+            if corr is None:
                 continue
-
-            search_strip = mono_sec[v_s_start:v_s_end, u_s_start:u_s_end]
-
-            # Normalized Cross-Correlation matching across the 2D epipolar band
-            corr = cv2.matchTemplate(search_strip, patch, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(corr)
 
             # Velocity-Guided Disparity Prior (PS4 stereo enhancement):
             # During fast arm punches where motion blur lowers NCC slightly (0.38..0.50),
             # verify consistency against the velocity-extrapolated disparity before dropping to mono Z.
-            prior_key = (int(slot_index), j_id)
-            now_tri = time.perf_counter()
             if max_val < 0.50:
                 prior_ok = False
                 if is_arm_joint and max_val >= 0.38 and prior_key in self._disp_prior_cache:
@@ -623,7 +659,7 @@ class StereoDepthEngine:
                 and conf >= 0.72
                 and max_val >= 0.62
                 and patch.shape == (p_sz * 2 + 1, p_sz * 2 + 1)
-                and float(patch.std()) >= 10.0
+                and _patch_std(patch) >= 10.0
             ):
                 self._arm_patch_cache[(int(slot_index), j_id)] = (patch.copy(), time.perf_counter())
 
@@ -1072,7 +1108,7 @@ class StereoDepthEngine:
                 using_cached_template = True
             else:
                 patch = mono_pri[v_p - p_sz : v_p + p_sz + 1, u_p - p_sz : u_p + p_sz + 1]
-                if float(patch.std()) < 8.5:
+                if _patch_std(patch) < 8.5:
                     continue
 
             if is_left_primary:

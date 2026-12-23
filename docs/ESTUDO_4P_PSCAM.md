@@ -97,6 +97,9 @@ Estimativa por segundo, com 4 jogadores:
 - **Revezamento com dois dançarinos:** os recortes do quadro seguinte inferem enquanto o atual é finalizado. Em 2P real foi de 9-11 para 16-18 quadros/s sem carga e de 14 para 20 com carga.
 - **Silhueta num processo filho:** o pós-processamento da pose com 2 jogadores e silhuetas a 30 Hz foi de 13,3-14,0 para 10,8-12,2 ms por quadro. Em 4P, o mesmo processo pode receber as 4 silhuetas.
 
+- **Sonda mais barata:** esconde o dançarino seguido e procura 1 pose (33 ms contra 81 ms), só quando algo se mexe fora dele ou a cada 2 s.
+- **Pós-processamento mais leve:** estéreo com busca estreita e `meanStdDev`, e clamps sem NumPy. De 10,5-11,0 para 8,9-9,1 ms por quadro com 1 dançarino, e de 25,0 para 20,6-21,9 ms com 2.
+
 ## 4. O que falta medir (precisa de gente na frente da câmera)
 
 - Qualidade do Lite contra o Full na dança, em 3P/4P.

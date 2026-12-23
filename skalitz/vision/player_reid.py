@@ -58,6 +58,14 @@ class AppearanceSignature:
         )
 
 
+def _clamp(v: float, lo: float, hi: float) -> float:
+    """Scalar `float(np.clip(v, lo, hi))` without NumPy's per-call overhead (~8 us -> ~0.2 us); NaN stays NaN."""
+    v = float(v)
+    if v != v:
+        return v
+    return lo if v < lo else (hi if v > hi else v)
+
+
 def _compare_hist_01(h1: Optional[np.ndarray], h2: Optional[np.ndarray]) -> Optional[float]:
     """Compares two normalized histograms and maps correlation [-1..1] to similarity [0..1]."""
     if h1 is None or h2 is None:
@@ -66,7 +74,7 @@ def _compare_hist_01(h1: Optional[np.ndarray], h2: Optional[np.ndarray]) -> Opti
         corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
         if math.isnan(corr):
             return None
-        return float(np.clip((corr + 1.0) * 0.5, 0.0, 1.0))
+        return _clamp((corr + 1.0) * 0.5, 0.0, 1.0)
     except Exception:
         return None
 
@@ -117,7 +125,7 @@ def compute_signature_similarity(sig_a: Optional[AppearanceSignature], sig_b: Op
 
     if total_w <= 1e-5:
         return 0.5
-    return float(np.clip(score / total_w, 0.0, 1.0))
+    return _clamp(score / total_w, 0.0, 1.0)
 
 
 _HEAD_FACE_INDICES = (0, 2, 5, 7, 8)  # NOSE, LEFT_EYE, RIGHT_EYE, LEFT_EAR, RIGHT_EAR
@@ -562,7 +570,7 @@ def extract_detection_features(
     cx = 0.5 * (sh_cx + hip_cx)
     cy = 0.5 * (sh_cy + hip_cy)
     torso_h = max(0.05, abs(hip_cy - sh_cy))
-    torso_aspect = float(np.clip(torso_h / max(0.04, sh_w), 0.5, 3.0))
+    torso_aspect = _clamp(torso_h / max(0.04, sh_w), 0.5, 3.0)
 
     xs = [sh_cx, hip_cx]
     ys = [sh_cy, hip_cy]
@@ -577,10 +585,10 @@ def extract_detection_features(
                 ys.append(float(lm.y))
 
     bbox = (
-        float(np.clip(min(xs), 0.0, 1.0)),
-        float(np.clip(min(ys), 0.0, 1.0)),
-        float(np.clip(max(xs), 0.0, 1.0)),
-        float(np.clip(max(ys), 0.0, 1.0)),
+        _clamp(min(xs), 0.0, 1.0),
+        _clamp(min(ys), 0.0, 1.0),
+        _clamp(max(xs), 0.0, 1.0),
+        _clamp(max(ys), 0.0, 1.0),
     )
 
     torso_hs_hist = None
@@ -642,7 +650,7 @@ def extract_detection_features(
 
         torso_mean_v = float(np.mean(t_hsv[:, :, 2])) if t_hsv is not None and t_hsv.size > 0 else 128.0
         lower_mean_v = float(np.mean(l_hsv[:, :, 2])) if l_hsv is not None and l_hsv.size > 0 else 128.0
-        contrast_ratio = float(np.clip(torso_mean_v / max(10.0, lower_mean_v), 0.1, 10.0))
+        contrast_ratio = _clamp(torso_mean_v / max(10.0, lower_mean_v), 0.1, 10.0)
 
     sig = AppearanceSignature(
         torso_hs_hist=torso_hs_hist,
@@ -696,8 +704,8 @@ class LongTermIdentityProfile:
         if not self.active:
             return self.cx, self.cy
         dt_s = min(0.10, max(0.0, float(dt))) if dt is not None else (1.0 / 30.0)
-        px = float(np.clip(self.cx + self.vx * dt_s, 0.0, 1.0))
-        py = float(np.clip(self.cy + self.vy * dt_s, 0.0, 1.0))
+        px = _clamp(self.cx + self.vx * dt_s, 0.0, 1.0)
+        py = _clamp(self.cy + self.vy * dt_s, 0.0, 1.0)
         return px, py
 
     def update(

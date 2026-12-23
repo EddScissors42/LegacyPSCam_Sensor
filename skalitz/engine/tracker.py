@@ -148,6 +148,13 @@ class SkalitzTracker:
     SOLO_2P_FRESH_S = 0.30
     SOLO_2P_PROBE_CONFIRM = 2          # probes in a row that must see the second dancer
     SOLO_2P_MIN_HEIGHT_RATIO = 0.60    # second dancer's height vs the tallest body seen
+    # The probe hides the followed dancer and runs num_poses=1 on the rest of the picture, and only
+    # when something moved there since the last probe, or at least every SOLO_2P_PROBE_FORCE_S.
+    SOLO_2P_PROBE_FORCE_S = 2.0
+    SOLO_2P_PROBE_THUMB_W = 64
+    SOLO_2P_PROBE_MOTION_LEVEL = 18     # grey levels a thumbnail pixel must change by
+    SOLO_2P_PROBE_MOTION_FRAC = 0.004   # share of the thumbnail outside the dancer that must change
+    SOLO_2P_PROBE_MAX_HIDE = 0.70       # never hide more than this share of the width
     # Low pose rate (1P): below LOW_FPS_ON poses/s for LOW_FPS_ON_HOLD_S the backend keeps following the
     # dancer through bigger frame-to-frame jumps; above LOW_FPS_OFF for LOW_FPS_OFF_HOLD_S it goes back.
     LOW_FPS_ON = 15.0
@@ -258,8 +265,10 @@ class SkalitzTracker:
         self._duo_hold_until: float = 0.0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
+        self._probe_last_run: float = 0.0
+        self._probe_thumb: Optional[np.ndarray] = None
         # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
-        self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0}
+        self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0}
         self._probe_streak = 0
         # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
         # and time spent after it (filters, stereo, kinematics, IPC) per frame.
@@ -1781,7 +1790,10 @@ class SkalitzTracker:
     def path_diagnostics(self) -> str:
         """One log line: frames per path since the last call, why the fast path was refused, slot states."""
         c = self._path_counts
-        parts = [f"relay={c['relay']}", f"duo={c['duo']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}"]
+        parts = [
+            f"relay={c['relay']}", f"duo={c['duo']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}",
+            f"probes={c['probe_runs']}/{c['probe_runs'] + c['probe_skips']}",
+        ]
         if self._relay_timed:
             n = float(self._relay_timed)
             parts.append(
@@ -1804,21 +1816,75 @@ class SkalitzTracker:
                 ys = [float(p.y) for p in lms]
                 state += f" x={cx:.2f} h={max(ys) - min(ys):.2f}"
             parts.append(f"P{idx + 1}: {state}")
-        self._path_counts = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0}
+        self._path_counts = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0}
         self._solo_block_reason = ""
         self._relay_wait_ms_sum = self._relay_post_ms_sum = 0.0
         self._relay_timed = 0
         return ", ".join(parts)
 
     def _maybe_probe_second_player(self, rgb: np.ndarray, timestamp_ms: int, now_perf: float) -> None:
+        """
+        Every SOLO_2P_PROBE_INTERVAL_S, looks for a second dancer next to the one followed:
+          - nobody followed: no probe, the relay frame itself is already searching the whole picture;
+          - the followed dancer's column of the picture is painted grey and a num_poses=1 probe runs on
+            the copy, so whoever it finds is someone else (about half the cost of num_poses=2);
+          - it runs only if a 64 px thumbnail outside that column changed since the last probe, while a
+            hit is waiting for its confirmation, or at least every SOLO_2P_PROBE_FORCE_S.
+        """
         probe = getattr(self.backend, "submit_second_player_probe", None)
         if probe is None or self._solo_probe_future is not None or now_perf < self._solo_probe_next_ts:
             return
         self._solo_probe_next_ts = now_perf + self.SOLO_2P_PROBE_INTERVAL_S
+        s0 = self.slots[0]
+        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
+        if known is None or rgb is None or getattr(rgb, "ndim", 0) != 3:
+            self._probe_thumb = None
+            return
+        ih, iw = rgb.shape[:2]
+        band = self._probe_hide_band(known)
+        x0 = x1 = 0
+        if band is not None:
+            x0, x1 = int(band[0] * iw), int(np.ceil(band[1] * iw))
+
+        tw = self.SOLO_2P_PROBE_THUMB_W
+        th = max(8, int(round(ih * tw / float(max(1, iw)))))
+        thumb = cv2.cvtColor(cv2.resize(rgb, (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+        if band is not None:
+            thumb[:, int(band[0] * tw): int(np.ceil(band[1] * tw))] = 0
+        prev = self._probe_thumb
+        self._probe_thumb = thumb
+        forced = self._probe_streak > 0 or (now_perf - self._probe_last_run) >= self.SOLO_2P_PROBE_FORCE_S
+        if not forced and prev is not None and prev.shape == thumb.shape:
+            outside = thumb.size - (th * (int(np.ceil(band[1] * tw)) - int(band[0] * tw)) if band is not None else 0)
+            changed = int(np.count_nonzero(cv2.absdiff(thumb, prev) > self.SOLO_2P_PROBE_MOTION_LEVEL))
+            if changed < self.SOLO_2P_PROBE_MOTION_FRAC * max(1, outside):
+                self._path_counts["probe_skips"] += 1
+                return
+        img = np.ascontiguousarray(rgb).copy()
+        if band is not None:
+            img[:, x0:x1] = 114
         try:
-            self._solo_probe_future = probe(np.ascontiguousarray(rgb).copy(), int(timestamp_ms))
+            self._solo_probe_future = probe(img, int(timestamp_ms))
         except Exception:
             self._solo_probe_future = None
+        if self._solo_probe_future is not None:
+            self._probe_last_run = now_perf
+            self._path_counts["probe_runs"] += 1
+
+    def _probe_hide_band(self, lms: Any) -> Optional[Tuple[float, float]]:
+        """Horizontal span `(x0, x1)` (0-1) covering the followed dancer, or None when too wide to hide."""
+        xs = [
+            float(lm.x) for lm in lms
+            if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.30
+        ]
+        if len(xs) < 6:
+            return None
+        lo, hi = max(0.0, min(xs)), min(1.0, max(xs))
+        pad = max(0.04, 0.15 * (hi - lo))
+        lo, hi = max(0.0, lo - pad), min(1.0, hi + pad)
+        if hi - lo > self.SOLO_2P_PROBE_MAX_HIDE:
+            return None
+        return lo, hi
 
     def _probe_sees_second_dancer(self, dets: Any) -> bool:
         """True if the probe found a dancer apart from the one already followed (by shoulder centre).

@@ -179,9 +179,15 @@ class TestSolo2PRelay(unittest.TestCase):
         tracker = SkalitzTracker(max_players=2, backend=backend, cfg={"_target_fps": 60.0})
         return tracker, backend
 
+    @staticmethod
+    def _follow(tracker, cx=0.30):
+        tracker.slots[0].last_norm_landmarks = _dancer(cx).norm_landmarks
+        tracker.slots[0]._dt_since_detection = 0.0
+
     def test_one_dancer_in_2p_uses_the_relay_and_probes(self):
         tracker, backend = self._tracker()
         try:
+            self._follow(tracker)
             job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
             self.assertIsNotNone(job, "2P with nobody / one dancer tracked takes the fast relay path")
             self.assertEqual(backend.probe_calls, 1)
@@ -194,18 +200,22 @@ class TestSolo2PRelay(unittest.TestCase):
             tracker.close()
 
     def test_probe_seeing_a_second_dancer_switches_to_full_2p(self):
-        tracker, backend = self._tracker(probe_result=[_dancer(0.30), _dancer(0.70)])
+        tracker, backend = self._tracker(probe_result=[_dancer(0.70)])
         try:
+            self._follow(tracker)
             job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
             self.assertIsNotNone(job)
             tracker.finalize_relay_job(job)
             # one probe seeing a second dancer is not enough: it must repeat in the next probe
+            # (still-picture frames, but a pending hit is never skipped for lack of motion)
+            self._follow(tracker)
             tracker._solo_probe_next_ts = 0.0
             job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
             self.assertIsNotNone(job, "a single probe hit keeps the fast path")
             tracker.finalize_relay_job(job)
             self.assertEqual(backend.probe_calls, 2)
             # the second hit in a row -> full 2P path for a while
+            self._follow(tracker)
             self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
             self.assertGreater(tracker._duo_hold_until, time.perf_counter() + 1.0)
         finally:
@@ -400,6 +410,66 @@ class TestSchedulerAndGpuAssist(unittest.TestCase):
         from sensor.cpu_scheduler import CpuScheduler
         self.assertNotIn("ipc_image", CpuScheduler.AUX_AFFINITY_ROLES)
         self.assertIn("preview", CpuScheduler.AUX_AFFINITY_ROLES)
+
+
+class _ProbeBackend(_RelayBackend):
+    """Keeps a copy of each probe image."""
+
+    def __init__(self) -> None:
+        super().__init__(workers=2)
+        self.probe_images = []
+
+    def submit_second_player_probe(self, image_rgb, timestamp_ms):
+        self.probe_images.append(image_rgb.copy())
+        return super().submit_second_player_probe(image_rgb, timestamp_ms)
+
+
+class TestCheaperProbe(unittest.TestCase):
+    def setUp(self):
+        self.backend = _ProbeBackend()
+        self.tracker = SkalitzTracker(max_players=2, backend=self.backend, cfg={"_target_fps": 60.0})
+
+    def tearDown(self):
+        self.tracker.close()
+
+    def _probe(self, frame, now):
+        self.tracker._solo_probe_future = None
+        self.tracker._maybe_probe_second_player(frame, int(now * 1000), now)
+
+    def test_no_probe_while_nobody_is_followed(self):
+        self._probe(np.zeros((300, 480, 3), np.uint8), 10.0)
+        self.assertEqual(self.backend.probe_calls, 0)
+
+    def test_the_followed_dancer_is_hidden_from_the_probe(self):
+        self.tracker.slots[0].last_norm_landmarks = _dancer(0.30).norm_landmarks
+        frame = np.full((300, 480, 3), 200, np.uint8)
+        self._probe(frame, 10.0)
+        self.assertEqual(self.backend.probe_calls, 1)
+        img = self.backend.probe_images[0]
+        x = int(0.30 * 480)
+        self.assertTrue((img[:, x] == 114).all(), "the dancer's column is grey")
+        self.assertTrue((img[:, int(0.8 * 480)] == 200).all(), "the rest is untouched")
+        self.assertTrue((frame == 200).all(), "the relay frame itself is not changed")
+
+    def test_probe_runs_only_on_motion_or_every_2_s(self):
+        self.tracker.slots[0].last_norm_landmarks = _dancer(0.30).norm_landmarks
+        still = np.full((300, 480, 3), 90, np.uint8)
+        self._probe(still, 10.0)
+        self._probe(still, 10.4)
+        self._probe(still, 10.8)
+        self.assertEqual(self.backend.probe_calls, 1, "nothing moved: probes skipped")
+        moved = still.copy()
+        moved[60:260, 340:400] = 230  # someone walks in on the right
+        self._probe(moved, 11.2)
+        self.assertEqual(self.backend.probe_calls, 2)
+        changed_only_inside = moved.copy()
+        changed_only_inside[:, 120:170] = 10  # the followed dancer moving inside their own column
+        self._probe(changed_only_inside, 11.6)
+        self.assertEqual(self.backend.probe_calls, 2)
+        self._probe(changed_only_inside, 13.7)
+        self.assertEqual(self.backend.probe_calls, 3, "forced after SOLO_2P_PROBE_FORCE_S")
+        diag = self.tracker.path_diagnostics()
+        self.assertIn("probes=3/6", diag)
 
 
 class _DuoBackend(_RelayBackend):

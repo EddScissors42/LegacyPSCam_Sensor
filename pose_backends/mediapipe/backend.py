@@ -447,16 +447,17 @@ class MediaPipePoseBackend:
 
     def submit_second_player_probe(self, image_rgb: np.ndarray, timestamp_ms: int) -> Optional[Future]:
         """
-        Runs the 2P `num_poses=2` search once, on its own thread, over a full RGB frame the caller
-        no longer touches. Returns a `Future` resolving to `List[RawPoseDetection]`, or `None` if
-        this is not a 2P backend or the probe cannot start.
+        Runs the 2P second-dancer search once, on its own thread, over a full RGB frame the caller
+        no longer touches (the tracker paints the dancer it already follows grey, so one pose is
+        enough). Returns a `Future` resolving to `List[RawPoseDetection]`, or `None` if this is not
+        a 2P backend or the probe cannot start.
         """
         if self.max_players != 2:
             return None
         try:
             if self._probe_detector is None:
                 self._probe_detector, _ = self._create_single_landmarker(
-                    num_poses=2,
+                    num_poses=1,
                     det_c=self._det_c,
                     pres_c=self._pres_c,
                     track_c=self._track_c,
