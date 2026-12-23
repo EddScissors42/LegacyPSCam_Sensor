@@ -86,27 +86,36 @@ class TestZeroCopyAndBgraCap(unittest.TestCase):
         self.assertIs(mono3, mono1)
 
     def test_async_bridge_image_worker_30hz_bgra_cap(self):
+        # A wide cap window (5 Hz = 200 ms) and waiting for each write keep this deterministic on slow
+        # CI runners; the 30 Hz default uses the same code path.
         bridge = _DummyBridge()
-        worker = AsyncBridgeImageWorker(bridge, bgra_fps_cap=30.0)
+        worker = AsyncBridgeImageWorker(bridge, bgra_fps_cap=5.0)
         worker.start()
+
+        def _wait_writes(n: int, timeout: float = 2.0) -> None:
+            deadline = time.perf_counter() + timeout
+            while worker.writes_completed < n and time.perf_counter() < deadline:
+                time.sleep(0.002)
+
         try:
             frame = np.zeros((64, 64, 3), dtype=np.uint8)
             mask = np.full((240, 320), 1, dtype=np.uint8)
 
             # 1st frame must write full BGRA
             worker.submit(frame, mask, tracked=True, tracked_mask=1)
-            time.sleep(0.010)
-            # Immediate 2nd frame within <33ms must skip BGRA (mask-only update)
+            _wait_writes(1)
+            # 2nd frame inside the cap window must skip BGRA (mask-only update)
             worker.submit(frame, mask, tracked=True, tracked_mask=1)
-            time.sleep(0.040)
-            # 3rd frame after >33ms must write full BGRA again
+            _wait_writes(2)
+            # 3rd frame after the window must write full BGRA again
+            time.sleep(0.25)
             worker.submit(frame, mask, tracked=True, tracked_mask=1)
-            time.sleep(0.030)
+            _wait_writes(3)
         finally:
             worker.stop()
 
-        self.assertGreaterEqual(worker.bgra_writes, 2)
-        self.assertGreaterEqual(worker.mask_only_writes, 1)
+        self.assertEqual(worker.bgra_writes, 2)
+        self.assertEqual(worker.mask_only_writes, 1)
         self.assertEqual(worker.writes_completed, worker.bgra_writes + worker.mask_only_writes)
 
     def test_compose_player_index_mask_reuses_out_buf(self):
