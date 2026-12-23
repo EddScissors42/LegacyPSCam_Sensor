@@ -15,7 +15,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -272,6 +272,7 @@ class LegacySensorQtGUI(
         auto_discover: bool = True,
         controller: Optional[SensorAppController] = None,
         cli_overrides: Optional[dict] = None,
+        early_tray: Any = None,
         **kwargs,
     ):
         if parent is not None and not isinstance(parent, QWidget):
@@ -329,12 +330,15 @@ class LegacySensorQtGUI(
             self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
             self.cfg["adaptive_infer_scale"] = (self.cfg["infer_quality_mode"] == "auto")
             self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
+            if p.get("low_end_mode"):
+                self.cfg["low_end_mode"] = True
         self.is_adv_calib_open = False
         self._is_closing = False
         self._is_preparing_tracking = False
         # Background Mode: live in the system tray, wake tracking (no preview window) when Just Dance opens
         self._background_mode = False
         self._tray = None
+        self._early_tray = early_tray  # shown by launch_app while this window was being built
         self._tray_hint_shown = False
         self._quit_requested = False
         self._bg_session = False       # the running session was started by a wake (or the tray menu)
@@ -396,6 +400,7 @@ class LegacySensorQtGUI(
 
             if bool(self.cfg.get("background_mode_enabled", False)):
                 self._enable_background_mode(announce=False)
+            self._drop_early_tray()
 
             # Background MediaPipe pre-warming after the GUI window is already painted on screen
             # (a full warm-up run in Background Mode, so a wake costs nothing)
@@ -1034,18 +1039,36 @@ class LegacySensorQtGUI(
         else:
             self._disable_background_mode()
 
+    def _drop_early_tray(self) -> None:
+        """Removes the launch-time tray icon if Background Mode did not take it over."""
+        tray = getattr(self, "_early_tray", None)
+        self._early_tray = None
+        if tray is not None:
+            try:
+                tray.hide()
+                tray.deleteLater()
+            except Exception:
+                pass
+
     def _enable_background_mode(self, announce: bool = True) -> bool:
         """Shows the tray icon; closing the window then keeps the app running there."""
         if self._tray is None:
             try:
                 from ui.tray import BackgroundTray
-                if not BackgroundTray.is_available():
-                    return False
-                icon = self.windowIcon()
-                if icon.isNull():
-                    from PySide6.QtWidgets import QApplication
-                    icon = QApplication.windowIcon()
-                tray = BackgroundTray(icon, self)
+                tray = getattr(self, "_early_tray", None)
+                if tray is not None:
+                    # The icon already in the tray since launch: keep it (no flicker), now fully working
+                    self._early_tray = None
+                    tray.setParent(self)
+                    tray.set_starting(False)
+                else:
+                    if not BackgroundTray.is_available():
+                        return False
+                    icon = self.windowIcon()
+                    if icon.isNull():
+                        from PySide6.QtWidgets import QApplication
+                        icon = QApplication.windowIcon()
+                    tray = BackgroundTray(icon, self)
                 tray.open_requested.connect(self._show_main_window)
                 tray.start_requested.connect(self._on_tray_start)
                 tray.stop_requested.connect(self._on_tray_stop)
@@ -1169,6 +1192,11 @@ class LegacySensorQtGUI(
     def _on_low_end_mode_toggled(self, enabled: bool) -> None:
         """Persists Low-End PC / Eco Mode (Lite AI 256p + 12 Hz BGRA IPC + 10 FPS preview)."""
         self.cfg["low_end_mode"] = bool(enabled)
+        if not enabled and self.current_calib_preset == "performance":
+            # Performance means Eco Mode on: without it the settings are no longer that preset
+            self.current_calib_preset = "custom"
+            self.cfg["tracking_preset"] = "custom"
+            self._update_calib_cards_ui()
         self._save_settings()
 
     def _on_small_space_toggled(self, enabled: bool) -> None:

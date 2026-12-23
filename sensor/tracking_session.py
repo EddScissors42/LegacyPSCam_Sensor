@@ -1022,7 +1022,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}, "
                 f"gpu_aux_jobs={gpu_aux_worker.jobs_completed if gpu_aux_worker else 0}, "
                 f"gpu_aux_hits={gpu_aux_worker.cache_hits if gpu_aux_worker else 0}, "
-                f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms",
+                f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms, "
+                f"warm_reacquires={getattr(tracker, 'warm_reacquires', 0)}, "
+                f"low_fps_tracking={bool(getattr(getattr(tracker, 'backend', None), 'low_fps_tracking', False))}",
             )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
             turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}

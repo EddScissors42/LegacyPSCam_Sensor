@@ -51,6 +51,8 @@
     "dancer_lock_color_thresh": 0.35,
     "dancer_lock_roi_focus": true,
     "relay_1p_enabled": true,
+    "low_fps_tracking_assist": true,
+    "warm_reacquire_enabled": true,
     "arm_raise_gesture_enabled": true,
     "arm_raise_hold_seconds": 2.0,
     "ds4_hand": "right",

@@ -65,6 +65,10 @@ DEFAULT_CONFIG = {
     "dancer_lock_color_thresh": 0.35,
     "dancer_lock_roi_focus": True,
     "relay_1p_enabled": True,
+    # 1P on slow PCs: MediaPipe keeps following through bigger frame-to-frame jumps below 15 poses/s
+    "low_fps_tracking_assist": True,
+    # 1P: for 6 s after a loss, a dancer reappearing near the same place uses the tracking gate
+    "warm_reacquire_enabled": True,
     "arm_raise_gesture_enabled": True,
     "arm_raise_hold_seconds": 2.0,
     "ds4_hand": "right",

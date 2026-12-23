@@ -199,6 +199,10 @@ class UITrackingHandlersMixin:
             self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
             self.cfg["smoothing_alpha"] = p["smoothing_alpha"]
             self.cfg["detection_confidence"] = p["detection_confidence"]
+            if p.get("low_end_mode"):
+                # Performance turns Eco Mode on (Lite AI 256p); the other presets leave it as it was
+                self.cfg["low_end_mode"] = True
+                self._sync_low_end_toggle()
 
             if hasattr(self, "slider_smooth"):
                 self.slider_smooth.blockSignals(True)
@@ -218,6 +222,15 @@ class UITrackingHandlersMixin:
         self._update_2p_warning_ui()
         self._save_settings()
         self._ensure_pose_model_async("full")
+
+    def _sync_low_end_toggle(self) -> None:
+        """Shows the stored Eco Mode state on the Tracking page switch without re-triggering it."""
+        chk = getattr(self, "chk_low_end_mode", None)
+        if chk is None:
+            return
+        chk.blockSignals(True)
+        chk.setChecked(bool(self.cfg.get("low_end_mode", False)))
+        chk.blockSignals(False)
 
     def _on_custom_tracking_option_changed(self, _idx: int = 0):
         """Applies any manual dropdown change and automatically switches the active preset to Custom."""

@@ -51,8 +51,12 @@ class MediaPipePoseBackend:
         gpu_acceleration_enabled: bool = False,
         gpu_accelerator: Any = None,
         use_lite_model: bool = False,
+        low_fps_tracking: bool = False,
     ) -> None:
         self.model_variant = ModelManager.normalize_variant(model_variant or "full")
+        # 1P on a slow PC: keep following the dancer from the previous frame instead of dropping
+        # the pose and searching the whole picture again (see `set_low_fps_tracking`)
+        self.low_fps_tracking = bool(low_fps_tracking)
         self.use_lite_model = bool(use_lite_model)
         if model_path:
             self.model_path = Path(model_path)
@@ -165,6 +169,14 @@ class MediaPipePoseBackend:
             det_c = max(0.50, min(0.72, float(self.detection_confidence)))
             pres_c = max(0.50, min(0.68, det_c))
             track_c = max(0.50, min(0.65, det_c))
+            if self.low_fps_tracking:
+                # At ~5-15 poses/s the body moves a lot between frames, so the region MediaPipe carries
+                # over from the previous frame lags behind it and the pose's presence score dips. With the
+                # usual 0.50 the pose is dropped and the next frame has to find the dancer from scratch
+                # (pose_detector over the whole picture), which is what fails. Finding a new person keeps
+                # the normal detection threshold; only an already followed pose is kept alive longer.
+                pres_c = 0.38
+                track_c = 0.30
             detector_num_poses = 1
 
         self._det_c = det_c
@@ -184,8 +196,29 @@ class MediaPipePoseBackend:
             f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
             f"(model={self.model_path.name}, num_poses={detector_num_poses}, det={det_c:.2f}, "
             f"pres={pres_c:.2f}, track={track_c:.2f}, infer={self.infer_quality_mode}, "
-            f"seg={self.segmentation_mode})."
+            f"seg={self.segmentation_mode}, low_fps_tracking={self.low_fps_tracking})."
         )
+
+    def set_low_fps_tracking(self, enabled: bool) -> bool:
+        """Switches the 1P landmarker's thresholds for a low pose rate; returns True if it was rebuilt.
+
+        Only the main full-frame landmarker is recreated (its VIDEO state restarts, as after a lost
+        pose); the 2P/4P crop slots and the 1P relay workers keep running untouched.
+        """
+        enabled = bool(enabled)
+        if enabled == self.low_fps_tracking:
+            return False
+        self.low_fps_tracking = enabled
+        if self.max_players != 1 or self.detector is None:
+            return False
+        try:
+            self.detector.close()
+        except Exception:
+            pass
+        self.detector = None
+        self._main_last_ts = 0
+        self._init_detector()
+        return True
 
     def _ensure_slot_detectors(self) -> bool:
         """

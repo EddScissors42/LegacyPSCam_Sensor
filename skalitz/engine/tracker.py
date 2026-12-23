@@ -135,6 +135,20 @@ class SkalitzTracker:
     ADAPTIVE_MIN_GAIN_RATIO = 0.08   # ... and this share of the cost, or it is undone
     ADAPTIVE_NO_GAIN_HOLD_MIN_S = 60.0
     ADAPTIVE_NO_GAIN_HOLD_MAX_S = 300.0
+    # Low pose rate (1P): below LOW_FPS_ON poses/s for LOW_FPS_ON_HOLD_S the backend keeps following the
+    # dancer through bigger frame-to-frame jumps; above LOW_FPS_OFF for LOW_FPS_OFF_HOLD_S it goes back.
+    LOW_FPS_ON = 15.0
+    LOW_FPS_OFF = 22.0
+    LOW_FPS_ON_HOLD_S = 3.0
+    LOW_FPS_OFF_HOLD_S = 10.0
+    LOW_FPS_MIN_SWITCH_S = 20.0      # each switch rebuilds the landmarker, so never flap
+    # Warm re-acquisition (1P): for WARM_REACQUIRE_S after the last real pose, a pose whose shoulders
+    # appear within the radius (normalized picture units, growing with the time lost) of where they were
+    # passes the tracking gate instead of the strict empty-room one.
+    WARM_REACQUIRE_S = 6.0
+    WARM_RADIUS_BASE = 0.20
+    WARM_RADIUS_PER_S = 0.20
+    WARM_RADIUS_MAX = 0.45
     _MORPH_KERNEL_SMALL = MORPH_KERNEL_SMALL
     _MORPH_KERNEL_LARGE = MORPH_KERNEL_LARGE
 
@@ -210,6 +224,13 @@ class SkalitzTracker:
         self._slot_roi_oversize: List[int] = [0] * 4
         self._parallel_2p_miss_cooldown: int = 0
         self._parallel_2p_partial_streak: int = 0
+        # Low pose rate assist and warm re-acquisition (1P)
+        self._pose_rate_ema: Optional[float] = None
+        self._low_fps_since: Optional[float] = None
+        self._high_fps_since: Optional[float] = None
+        self._low_fps_last_switch: float = -1e9
+        self._warm_anchor_1p: Optional[Tuple[float, float, float]] = None
+        self.warm_reacquires: int = 0
         # Turbo pipeline telemetry counters
         self.frames_parallel_2p: int = 0
         self.frames_checkerboard_4p: int = 0
@@ -410,6 +431,7 @@ class SkalitzTracker:
                 self._init_detector()
 
     def recalibrate(self):
+        self._warm_anchor_1p = None
         for slot in self.slots:
             slot.reset(reset_identity=True)
         self.associator.reset()
@@ -1089,8 +1111,13 @@ class SkalitzTracker:
         h: int,
         roi_box: Optional[Tuple[float, float, float, float]] = None,
         acquiring: bool = False,
+        warm_anchor: Optional[Tuple[float, float, float]] = None,
     ):
-        """Filters backend pose detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame)."""
+        """Filters backend pose detections through plausibility gate and 2P Pose NMS (remapping ROI crops to full-frame).
+
+        `warm_anchor` `(x, y, radius)`: while re-acquiring a 1P dancer lost moments ago, a pose whose
+        shoulders lie within `radius` of `(x, y)` is judged by the tracking gate, not the empty-room one.
+        """
         if isinstance(result, list):
             world_list = [d.world_landmarks for d in result]
             norm_list = [d.norm_landmarks for d in result]
@@ -1114,8 +1141,11 @@ class SkalitzTracker:
                     norm_list[idx] = n_lm
                     if idx < len(seg_list):
                         seg_list[idx] = seg_obj
+                eff_acquiring = acquiring
+                if acquiring and warm_anchor is not None and self._is_near_warm_anchor(n_lm, warm_anchor):
+                    eff_acquiring = False
                 is_plausible, score = is_plausible_human_dancer(
-                    n_lm, w, h, acquiring=acquiring, seg_mask_obj=seg_obj
+                    n_lm, w, h, acquiring=eff_acquiring, seg_mask_obj=seg_obj
                 )
                 if is_plausible:
                     candidates.append((score, (w_lm, n_lm, seg_obj)))
@@ -1148,6 +1178,118 @@ class SkalitzTracker:
         # In 1P mode take top 1; in 2P mode pass ALL NMS-filtered candidates to MultiPlayerAssociator
         valid_dets = [c[1] for c in (candidates[:1] if self.max_players == 1 else candidates)]
         return valid_dets, raw_pose_count, norm_list, seg_list
+
+    # -------------------------------------------------------------------------
+    # Low pose rate assist & warm re-acquisition (1P)
+    # -------------------------------------------------------------------------
+    def _update_low_fps_assist(self, dt_infer: Optional[float], now_perf: float) -> None:
+        """Follows the 1P pose rate and switches the backend's low-FPS thresholds with hysteresis."""
+        backend = self.backend
+        if backend is None or not hasattr(backend, "set_low_fps_tracking"):
+            return
+        if not bool(self.cfg.get("low_fps_tracking_assist", True)):
+            if getattr(backend, "low_fps_tracking", False):
+                backend.set_low_fps_tracking(False)
+                self.detector = getattr(backend, "detector", backend)
+            return
+        if dt_infer is None or not (0.004 <= float(dt_infer) <= 1.0):
+            return
+        rate = 1.0 / float(dt_infer)
+        ema = getattr(self, "_pose_rate_ema", None)
+        ema = rate if ema is None else (0.92 * ema + 0.08 * rate)
+        self._pose_rate_ema = ema
+        active = bool(getattr(backend, "low_fps_tracking", False))
+        if not active:
+            self._high_fps_since = None
+            if ema < self.LOW_FPS_ON:
+                if self._low_fps_since is None:
+                    self._low_fps_since = now_perf
+            else:
+                self._low_fps_since = None
+            want_switch = (
+                self._low_fps_since is not None and (now_perf - self._low_fps_since) >= self.LOW_FPS_ON_HOLD_S
+            )
+        else:
+            self._low_fps_since = None
+            if ema > self.LOW_FPS_OFF:
+                if self._high_fps_since is None:
+                    self._high_fps_since = now_perf
+            else:
+                self._high_fps_since = None
+            want_switch = (
+                self._high_fps_since is not None and (now_perf - self._high_fps_since) >= self.LOW_FPS_OFF_HOLD_S
+            )
+        if not want_switch or (now_perf - self._low_fps_last_switch) < self.LOW_FPS_MIN_SWITCH_S:
+            return
+        self._low_fps_last_switch = now_perf
+        self._low_fps_since = None
+        self._high_fps_since = None
+        if backend.set_low_fps_tracking(not active):
+            self.detector = getattr(backend, "detector", backend)
+            log_throttled(
+                "1p_low_fps_assist",
+                "INFO",
+                "TRACKING_1P",
+                (
+                    f"Low pose rate ({ema:.1f} poses/s): following the dancer through bigger jumps between frames."
+                    if not active
+                    else f"Pose rate recovered ({ema:.1f} poses/s): normal tracking thresholds restored."
+                ),
+                interval_s=1.0,
+            )
+
+    @staticmethod
+    def _shoulder_center(norm_lm) -> Optional[Tuple[float, float]]:
+        """Midpoint of the shoulders (or hips) in normalized picture coordinates, if visible."""
+        for a, b in ((11, 12), (23, 24)):
+            if norm_lm is None or len(norm_lm) <= b:
+                return None
+            la, lb = norm_lm[a], norm_lm[b]
+            if min(float(getattr(la, "visibility", 1.0)), float(getattr(lb, "visibility", 1.0))) >= 0.30:
+                return ((float(la.x) + float(lb.x)) * 0.5, (float(la.y) + float(lb.y)) * 0.5)
+        return None
+
+    def _remember_warm_anchor(self, norm_lm, now_perf: float) -> None:
+        c = self._shoulder_center(norm_lm)
+        if c is not None:
+            self._warm_anchor_1p = (c[0], c[1], float(now_perf))
+
+    def _warm_reacquire_anchor(self, now_perf: float) -> Optional[Tuple[float, float, float]]:
+        """`(x, y, radius)` around where the 1P dancer was last seen, while that is recent enough."""
+        anchor = getattr(self, "_warm_anchor_1p", None)
+        if anchor is None or not bool(self.cfg.get("warm_reacquire_enabled", True)):
+            return None
+        gap = float(now_perf) - anchor[2]
+        if gap < 0.0 or gap > self.WARM_REACQUIRE_S:
+            if gap > self.WARM_REACQUIRE_S:
+                self._warm_anchor_1p = None
+            return None
+        radius = min(self.WARM_RADIUS_MAX, self.WARM_RADIUS_BASE + self.WARM_RADIUS_PER_S * gap)
+        return (anchor[0], anchor[1], radius)
+
+    def _is_near_warm_anchor(self, norm_lm, warm_anchor: Tuple[float, float, float]) -> bool:
+        c = self._shoulder_center(norm_lm)
+        if c is None:
+            return False
+        return math.hypot(c[0] - warm_anchor[0], c[1] - warm_anchor[1]) <= warm_anchor[2]
+
+    def _note_warm_reacquire(self, norm_lm, w: int, h: int, seg_obj, now_perf: float) -> None:
+        """Counts and logs a re-acquisition that the strict empty-room gate would have refused."""
+        anchor = getattr(self, "_warm_anchor_1p", None)
+        if anchor is None:
+            return
+        strict_ok, _ = is_plausible_human_dancer(norm_lm, w, h, acquiring=True, seg_mask_obj=seg_obj)
+        if strict_ok:
+            return
+        self.warm_reacquires += 1
+        log_throttled(
+            "1p_warm_reacquire",
+            "INFO",
+            "TRACKING_1P",
+            f"Dancer picked up again near where they were lost {float(now_perf) - anchor[2]:.1f}s ago "
+            f"(warm re-acquisitions: {self.warm_reacquires}).",
+            interval_s=3.0,
+        )
 
     def _handle_no_detections(
         self,
@@ -1685,6 +1827,12 @@ class SkalitzTracker:
             else:
                 self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
 
+        warm_anchor = None
+        if self.max_players == 1:
+            self._update_low_fps_assist(dt_infer, now_perf)
+            if is_acquiring_empty_room:
+                warm_anchor = self._warm_reacquire_anchor(now_perf)
+
         if direct_slot_dets is not None:
             valid_dets = list(direct_slot_dets.values())
             raw_pose_count = len(valid_dets)
@@ -1697,6 +1845,7 @@ class SkalitzTracker:
                 h,
                 roi_box=roi_box,
                 acquiring=is_acquiring_empty_room,
+                warm_anchor=warm_anchor,
             )
 
         # Rectify stereo pair ONCE per frame (shared across 1P/2P/4P slots instead of rectifying per slot)
@@ -1759,6 +1908,10 @@ class SkalitzTracker:
                 segmentation_mode=self._effective_segmentation_mode(),
             )
             players_out = [pf0]
+            if pf0 is not None and not pf0.coasting:
+                if warm_anchor is not None:
+                    self._note_warm_reacquire(n_lm, w, h, seg_obj, now_perf)
+                self._remember_warm_anchor(n_lm, now_perf)
             if pf0 is None or pf0.coasting:
                 log_throttled(
                     "1p_impostor_gate",

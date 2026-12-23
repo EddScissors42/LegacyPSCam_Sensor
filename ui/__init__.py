@@ -59,6 +59,28 @@ except ImportError:
 LegacySensorGUI = LegacySensorQtGUI
 
 
+def _show_early_tray(app):
+    """Shows the Background Mode tray icon as "Starting..." while the window is still being built.
+
+    Building every page takes a few seconds on a slow PC; with Background Mode the window stays hidden,
+    so without this nothing would show that the app opened. The window adopts this icon once it is ready.
+    """
+    try:
+        from sensor.config_manager import ConfigManager
+        if not bool(ConfigManager().config.get("background_mode_enabled", False)):
+            return None
+        from ui.tray import BackgroundTray
+        if not BackgroundTray.is_available():
+            return None
+        tray = BackgroundTray(app.windowIcon(), None)
+        tray.set_starting(True)
+        tray.show()
+        app.processEvents()
+        return tray
+    except Exception:
+        return None
+
+
 def launch_app(cli_overrides=None) -> int:
     """
     Launches the primary graphical interface using PySide6 (Qt 6).
@@ -89,7 +111,9 @@ def launch_app(cli_overrides=None) -> int:
     from ui.theme import apply_light_palette
     apply_light_palette(app)
 
-    window = LegacySensorQtGUI(cli_overrides=cli_overrides)
+    # Background Mode: the tray icon appears right away, before the (hidden) window is built
+    early_tray = _show_early_tray(app)
+    window = LegacySensorQtGUI(cli_overrides=cli_overrides, early_tray=early_tray)
     if not getattr(window, "starts_hidden", False):
         window.show()
     # Dismiss PyInstaller native boot splash screen as soon as the window (or the tray icon) is up

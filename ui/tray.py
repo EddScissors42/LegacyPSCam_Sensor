@@ -100,6 +100,15 @@ class BackgroundTray(QObject):
         icon = QSystemTrayIcon.MessageIcon.Warning if warning else QSystemTrayIcon.MessageIcon.Information
         self._tray.showMessage(str(title), str(message), icon, 5000)
 
+    def set_starting(self, starting: bool) -> None:
+        """While the app is still loading the menu only shows the status line ("Starting...")."""
+        for act in (self.act_open, self.act_start, self.act_stop, self.act_quit):
+            act.setEnabled(not starting)
+        if starting:
+            self.status_text = "Starting..."
+            self._tray.setToolTip(f"{APP_LABEL} — {self.status_text}")
+            self.act_status.setText(self.status_text)
+
     def show(self) -> None:
         self._tray.show()
 

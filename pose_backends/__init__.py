@@ -43,6 +43,8 @@ def create_pose_backend(
         gpu_acceleration_enabled=bool(cfg_dict.get("gpu_acceleration_enabled", False)),
         gpu_accelerator=gpu_accelerator,
         use_lite_model=bool(use_lite_model or cfg_dict.get("low_end_mode", False)),
+        # Eco Mode runs at a low pose rate from the first frame
+        low_fps_tracking=bool(cfg_dict.get("low_end_mode", False)) and bool(cfg_dict.get("low_fps_tracking_assist", True)),
     )
 
 
