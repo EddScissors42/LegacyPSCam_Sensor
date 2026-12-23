@@ -43,8 +43,6 @@ DEFAULT_CONFIG = {
     "auto_calibrate": True,
     "launch_pscam_tray": True,
     "show_hud": True,
-    "anti_motion_blur_enabled": True,
-    "shutter_exposure_ev": -7,
     "ballistic_jump_physics": True,
     "camera_x_slot_tracking": True,
     "camera_x_reverse_for_coach_selection": True,
@@ -290,6 +288,9 @@ class ConfigManager:
             "dynamic_body_roi_enabled",
             "face_follow_zoom",
             "face_follow_adaptive_zoom",
+            # Anti-Motion-Blur setting was removed: webcams always run their own auto-exposure
+            "anti_motion_blur_enabled",
+            "shutter_exposure_ev",
         ):
             clean.pop(obsolete_key, None)
 
@@ -350,7 +351,6 @@ class ConfigManager:
         _int_range("phone_cam_port", 0, 65535)
         _int_range("phone_ctrl_port", 0, 65535)
         _int_range("max_players", 1, 4)
-        _int_range("shutter_exposure_ev", -11, -2)
         _int_range("infer_max_w_2p", 256, 1280)
         _int_range("inertial_coasting_max_ms", 0, 2000)
 

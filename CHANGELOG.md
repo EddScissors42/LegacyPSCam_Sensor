@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Anti-Motion-Blur removed
+- **Webcams always use auto-exposure (`ui/pages/video_page.py`, `ui/mixins/camera_handlers.py`, `sensor/config_manager.py`, `sensor/tracking_session.py`, `ui/controllers/camera_controller.py`, `ui/play_space_wizard.py`):** the Anti-Motion-Blur toggle is gone from the Video page, and webcams and Phone Camera are never opened with a locked fast shutter. `anti_motion_blur_enabled` and `shutter_exposure_ev` are dropped from older `config.json` files when they load. `LatestFrameCamera` still accepts `anti_motion_blur=True`, now off by default. The PS4 Camera keeps its own fast-shutter setup, which never read this setting.
+
 ### Slow PCs (1P)
 Checked against a session log from a 2-core / 4-thread laptop with 4 GB of RAM: with Legacy Lab open, MediaPipe went from 47 to 126 ms per frame (about 7 poses/s). Tracking was lost 23 times for 111 s in 11 minutes; almost every loss lasted 3–27 s while the dancer was being found again. Several came right after the dancer had been close to the camera or at the side of the picture.
 - **Keep following at a low pose rate (`pose_backends/mediapipe/backend.py`, `skalitz/engine/tracker.py`):** below 15 poses/s for 3 s, or from the start in Eco Mode, the 1P landmarker accepts presence 0.38 and tracking 0.30 instead of 0.50+. It keeps the pose it is following through the bigger jumps between frames instead of dropping it and searching the whole picture; finding a new person keeps the usual threshold. Back to normal above 22 poses/s for 10 s, at most one switch every 20 s; only the main landmarker is rebuilt. Off with `low_fps_tracking_assist: false`.

@@ -97,7 +97,7 @@ class LatestFrameCamera:
         is_phone_cam=False,
         phone_cam_server=None,
         is_prewarming: bool = False,
-        anti_motion_blur: bool = True,
+        anti_motion_blur: bool = False,
         shutter_exposure_ev: int = -7,
     ):
         self.camera_index = camera_index

@@ -181,21 +181,26 @@ class TestKinectKillerSurgeries(unittest.TestCase):
             tr_ballistic.update(norm_land, dt=dt, room_z_m=2.2, floor_y_norm=floor_y)
         self.assertFalse(tr_ballistic._was_airborne)
 
-    def test_anti_motion_blur_default_on_config_ui_and_ps4_safe_fallback(self):
+    def test_anti_motion_blur_setting_removed_and_ps4_safe_fallback(self):
+        import json
+
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
+            # An older config.json that still has the removed setting turned on
+            cfg_path.write_text(json.dumps({"anti_motion_blur_enabled": True, "shutter_exposure_ev": -7}), encoding="utf-8")
             cm = ConfigManager(config_path=str(cfg_path))
-            self.assertTrue(cm.config["anti_motion_blur_enabled"])
-            cm.config["anti_motion_blur_enabled"] = False
+            self.assertNotIn("anti_motion_blur_enabled", cm.config)
+            self.assertNotIn("shutter_exposure_ev", cm.config)
             cm.save()
-            cm2 = ConfigManager(config_path=str(cfg_path))
-            self.assertFalse(cm2.config["anti_motion_blur_enabled"])
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertNotIn("anti_motion_blur_enabled", saved)
+            self.assertNotIn("shutter_exposure_ev", saved)
 
         # PS4UsbDevice.set_anti_motion_blur must fail cleanly (False) when device is closed
         dev = PS4UsbDevice()
         self.assertFalse(dev.set_anti_motion_blur(True))
 
-        # Qt 6 Video page toggle defaults to True and persists toggles
+        # Qt 6 Video page no longer has the Anti-Motion-Blur toggle
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
@@ -203,19 +208,9 @@ class TestKinectKillerSurgeries(unittest.TestCase):
         _ = QApplication.instance() or QApplication([])
         win = LegacySensorGUI()
         try:
-            self.assertTrue(hasattr(win, "chk_anti_motion_blur"))
-            win.chk_anti_motion_blur.setChecked(False)
-            self.assertFalse(win.cfg["anti_motion_blur_enabled"])
-            win.chk_anti_motion_blur.setChecked(True)
-            self.assertTrue(win.cfg["anti_motion_blur_enabled"])
-
-            # Hidden on PlayStation Camera mode, visible on Webcam mode
-            win.cfg["camera_mode"] = "pscam"
-            win._update_video_view_visibility()
-            self.assertTrue(win.row_shutter.isHidden())
-            win.cfg["camera_mode"] = "webcam"
-            win._update_video_view_visibility()
-            self.assertFalse(win.row_shutter.isHidden())
+            self.assertFalse(hasattr(win, "chk_anti_motion_blur"))
+            self.assertFalse(hasattr(win, "row_shutter"))
+            self.assertEqual(win.lbl_disp_sub.text(), "Preview orientation")
         finally:
             win.close()
 

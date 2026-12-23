@@ -478,18 +478,6 @@ class UICameraHandlersMixin:
                 self.webcam_card.setVisible(True)
                 self.display_card.setVisible(True)
 
-        show_shutter = (mode != "pscam")
-        if hasattr(self, "row_shutter"):
-            self.row_shutter.setVisible(show_shutter)
-        if hasattr(self, "row_orient") and getattr(self.row_orient, "_divider", None) is not None:
-            self.row_orient._divider.setVisible(show_shutter)
-        if hasattr(self, "lbl_disp_sub") and self.lbl_disp_sub is not None:
-            self.lbl_disp_sub.setText(
-                "Preview orientation and fast-shutter exposure"
-                if show_shutter
-                else "Preview orientation"
-            )
-
         self._update_tab_availability()
         self._update_start_button_state()
         if hasattr(self, "_refresh_play_space_calib_ui"):
@@ -763,12 +751,6 @@ class UICameraHandlersMixin:
         orientations = [0, 90, 180, 270]
         angle = orientations[index] if 0 <= index < len(orientations) else 0
         self.cfg["camera_orientation"] = angle
-        self._save_settings()
-        self._schedule_camera_warmup(300)
-
-    def _on_anti_motion_blur_toggled(self, enabled: bool):
-        """Persists Anti-Motion-Blur Fast Shutter toggle (enabled by default; disable in dim rooms)."""
-        self.cfg["anti_motion_blur_enabled"] = bool(enabled)
         self._save_settings()
         self._schedule_camera_warmup(300)
 

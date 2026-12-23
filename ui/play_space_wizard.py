@@ -714,8 +714,6 @@ class _WizardCameraWorker:
             orient = int(self.cfg.get("camera_orientation", 0) or 0)
             ps4_eye = str(self.cfg.get("ps4_eye", "right") or "right").strip().lower()
             ps4_backend_mode = str(self.cfg.get("ps4_camera_backend", "native") or "native").strip().lower()
-            anti_blur = bool(self.cfg.get("anti_motion_blur_enabled", True))
-            shutter_ev = int(self.cfg.get("shutter_exposure_ev", -7))
 
             pre = self._prewarmed
             self._prewarmed = None
@@ -732,8 +730,6 @@ class _WizardCameraWorker:
                     ps4_eye=ps4_eye,
                     ps4_backend_mode=ps4_backend_mode,
                     is_phone_cam=False,
-                    anti_motion_blur=anti_blur,
-                    shutter_exposure_ev=shutter_ev,
                 )
             ):
                 camera = pre
@@ -756,8 +752,6 @@ class _WizardCameraWorker:
                     ps4_eye=ps4_eye,
                     ps4_backend_mode=ps4_backend_mode,
                     is_phone_cam=False,
-                    anti_motion_blur=anti_blur,
-                    shutter_exposure_ev=shutter_ev,
                 )
 
             wiz_cfg = dict(self.cfg)

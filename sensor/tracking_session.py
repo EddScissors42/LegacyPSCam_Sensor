@@ -403,8 +403,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             ps4_eye=ps4_eye,
             ps4_backend_mode=ps4_backend_mode,
             is_phone_cam=(mode == "phone_cam"),
-            anti_motion_blur=bool(config.get("anti_motion_blur_enabled", True)),
-            shutter_exposure_ev=int(config.get("shutter_exposure_ev", -7)),
         )
     ):
         camera = prewarmed_camera
@@ -427,8 +425,6 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                 ps4_eye=ps4_eye,
                 ps4_backend_mode=ps4_backend_mode,
                 is_phone_cam=(mode == "phone_cam"),
-                anti_motion_blur=bool(config.get("anti_motion_blur_enabled", True)),
-                shutter_exposure_ev=int(config.get("shutter_exposure_ev", -7)),
             )
         except Exception as e:
             print(f"[ERROR] Failed to start camera: {e}")

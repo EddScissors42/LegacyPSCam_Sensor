@@ -72,7 +72,8 @@ class TestWebcamExposure(unittest.TestCase):
         with mock.patch.object(cc.cv2, "VideoCapture", _FakeCap), mock.patch.object(
             cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda *_a: None)
         ):
-            cam = _open_fake_camera()
+            # Shutter locked (the capture class still supports it, off by default)
+            cam = _open_fake_camera(anti_motion_blur=True)
             if recover:
                 cam._recover_webcam_stream(reason="test")
             self.assertEqual(_FakeCap.device[cv2.CAP_PROP_EXPOSURE], -7.0)
@@ -88,13 +89,14 @@ class TestWebcamExposure(unittest.TestCase):
                     dev = self._run(auto, recover)
                     self.assertGreaterEqual(dev[cv2.CAP_PROP_AUTO_EXPOSURE], 0.75)
 
-    def test_auto_exposure_is_requested_when_anti_motion_blur_is_off(self):
-        # Left alone, some drivers keep an auto mode that drops to 1-6 FPS
+    def test_auto_exposure_is_requested_by_default(self):
+        # Anti-Motion-Blur is off by default. Left alone, some drivers keep an auto mode that drops to 1-6 FPS
         _FakeCap.device = {cv2.CAP_PROP_AUTO_EXPOSURE: 0.0, cv2.CAP_PROP_EXPOSURE: -6.0}
         with mock.patch.object(cc.cv2, "VideoCapture", _FakeCap), mock.patch.object(
             cc.LatestFrameCamera, "_log_camera_event", staticmethod(lambda *_a: None)
         ):
-            cam = _open_fake_camera(anti_motion_blur=False)
+            cam = _open_fake_camera()
+            self.assertFalse(cam.anti_motion_blur)
             self.assertGreaterEqual(_FakeCap.device[cv2.CAP_PROP_AUTO_EXPOSURE], 0.75)
             self.assertFalse(cam._exp_tuning)
             cam.release()
@@ -204,11 +206,12 @@ class TestWebcamExposure(unittest.TestCase):
         self.assertFalse(cam.is_compatible(**base, anti_motion_blur=False, shutter_exposure_ev=-7))
         self.assertFalse(cam.is_compatible(**base, anti_motion_blur=True, shutter_exposure_ev=-5))
 
-    def test_warmup_honours_shutter_options(self):
+    def test_warmup_never_locks_the_shutter(self):
         from ui.controllers import camera_controller as mod
 
         ctl = mod.CameraController.__new__(mod.CameraController)
-        ctl.cfg = {"camera_mode": "webcam", "anti_motion_blur_enabled": False, "shutter_exposure_ev": -5}
+        # Even an old in-memory config with the removed setting on leaves the webcam on auto-exposure
+        ctl.cfg = {"camera_mode": "webcam", "anti_motion_blur_enabled": True, "shutter_exposure_ev": -5}
         ctl.camera_list = []
         ctl._is_closing = ctl._is_tracking_active = False
         ctl._warmup_lock = threading.RLock()
@@ -219,8 +222,8 @@ class TestWebcamExposure(unittest.TestCase):
             if thread is not None:
                 thread.join(timeout=5.0)
             cam_cls.assert_called_once()
-        self.assertIs(cam_cls.call_args.kwargs["anti_motion_blur"], False)
-        self.assertEqual(cam_cls.call_args.kwargs["shutter_exposure_ev"], -5)
+        self.assertIs(cam_cls.call_args.kwargs.get("anti_motion_blur", False), False)
+        self.assertNotIn("shutter_exposure_ev", cam_cls.call_args.kwargs)
 
 
 class TestCameraWake(unittest.TestCase):

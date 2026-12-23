@@ -304,8 +304,6 @@ class CameraController(QObject):
                 camera_orientation = int(self.cfg.get("camera_orientation", 0))
                 ps4_eye = "right"
                 ps4_backend_mode = str(self.cfg.get("ps4_camera_backend", "native")).strip().lower()
-                anti_motion_blur = bool(self.cfg.get("anti_motion_blur_enabled", True))
-                shutter_exposure_ev = int(self.cfg.get("shutter_exposure_ev", -7))
 
                 with self._warmup_lock:
                     if self._is_closing or self._is_tracking_active or my_gen != getattr(self, "_warmup_gen", 0):
@@ -325,8 +323,6 @@ class CameraController(QObject):
                             ps4_eye=ps4_eye,
                             ps4_backend_mode=ps4_backend_mode,
                             is_phone_cam=False,
-                            anti_motion_blur=anti_motion_blur,
-                            shutter_exposure_ev=shutter_exposure_ev,
                         )
                     ):
                         return
@@ -363,8 +359,6 @@ class CameraController(QObject):
                         ps4_backend_mode=ps4_backend_mode,
                         is_phone_cam=False,
                         is_prewarming=True,
-                        anti_motion_blur=anti_motion_blur,
-                        shutter_exposure_ev=shutter_exposure_ev,
                     )
                     with self._warmup_lock:
                         # A session that started meanwhile adopts this camera (take_prewarmed_camera waits for it):
