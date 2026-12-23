@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Tracking quality cards
+- **Only Balanced keeps a badge (`ui/theme.py`):** the Performance and High cards on the Tracking page no longer show the "LIGHTWEIGHT" and "MAX DETAIL" badges; Balanced still shows "RECOMMENDED".
+
 ### Anti-Motion-Blur removed
 - **Webcams always use auto-exposure (`ui/pages/video_page.py`, `ui/mixins/camera_handlers.py`, `sensor/config_manager.py`, `sensor/tracking_session.py`, `ui/controllers/camera_controller.py`, `ui/play_space_wizard.py`):** the Anti-Motion-Blur toggle is gone from the Video page, and webcams and Phone Camera are never opened with a locked fast shutter. `anti_motion_blur_enabled` and `shutter_exposure_ev` are dropped from older `config.json` files when they load. `LatestFrameCamera` still accepts `anti_motion_blur=True`, now off by default. The PS4 Camera keeps its own fast-shutter setup, which never read this setting.
 
