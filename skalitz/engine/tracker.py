@@ -133,6 +133,9 @@ class SkalitzTracker:
     SOLO_2P_PROBE_INTERVAL_S = 0.30
     SOLO_2P_JOIN_HOLD_S = 3.0
     SOLO_2P_LEAVE_HOLD_S = 1.5
+    # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
+    # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
+    SOLO_2P_FRESH_S = 0.30
     # Low pose rate (1P): below LOW_FPS_ON poses/s for LOW_FPS_ON_HOLD_S the backend keeps following the
     # dancer through bigger frame-to-frame jumps; above LOW_FPS_OFF for LOW_FPS_OFF_HOLD_S it goes back.
     LOW_FPS_ON = 15.0
@@ -242,6 +245,9 @@ class SkalitzTracker:
         self._duo_hold_until: float = 0.0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
+        # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
+        self._path_counts: Dict[str, int] = {"relay": 0, "sync": 0, "probe_hits": 0}
+        self._solo_block_reason: str = ""
         # Average CPU time of one tracked frame (MediaPipe + filters + IPC), read by the player slots
         self._infer_ms_ema: Optional[float] = None
         self._external_loop_timing = False
@@ -1419,6 +1425,8 @@ class SkalitzTracker:
 
         t_infer_start = time.perf_counter()
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
+        if self.max_players == 2:
+            self._path_counts["sync"] += 1
 
         active_slots = self.slots[: self.max_players]
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
@@ -1623,6 +1631,7 @@ class SkalitzTracker:
         if fut is None:
             return None
         if self.max_players == 2:
+            self._path_counts["relay"] += 1
             self._maybe_probe_second_player(ring_buf, timestamp_ms, now_perf)
 
         active_slots = self.slots[: self.max_players]
@@ -1648,8 +1657,10 @@ class SkalitzTracker:
         if not bool(self.cfg.get("solo_relay_2p_enabled", True)) or len(self.slots) < 2:
             return False
         now = time.perf_counter()
-        if self.slots[1].is_currently_tracked:
+        fresh = [self._slot_freshly_detected(s) for s in self.slots[:2]]
+        if all(fresh):
             self._duo_hold_until = now + self.SOLO_2P_LEAVE_HOLD_S
+            self._solo_block_reason = "two dancers detected"
             return False
         fut = self._solo_probe_future
         if fut is not None and fut.done():
@@ -1660,12 +1671,44 @@ class SkalitzTracker:
                 dets = []
             if self._probe_sees_second_dancer(dets):
                 self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
+                self._path_counts["probe_hits"] += 1
+                self._solo_block_reason = "probe saw a second dancer"
                 log_throttled(
                     "solo_2p_join", "INFO", "TRACKING_2P",
                     "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
                     interval_s=10.0,
                 )
         return now >= self._duo_hold_until
+
+    def _slot_freshly_detected(self, slot: Any) -> bool:
+        if getattr(slot, "last_norm_landmarks", None) is None:
+            return False
+        return float(getattr(slot, "_dt_since_detection", 0.0) or 0.0) < self.SOLO_2P_FRESH_S
+
+    def path_diagnostics(self) -> str:
+        """One log line: frames per path since the last call, why the fast path was refused, slot states."""
+        c = self._path_counts
+        parts = [f"relay={c['relay']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}"]
+        if self._solo_block_reason:
+            parts.append(f"last_block='{self._solo_block_reason}'")
+        for idx, s in enumerate(self.slots[: self.max_players]):
+            lms = getattr(s, "last_norm_landmarks", None)
+            if lms is None:
+                state = "empty"
+            elif self._slot_freshly_detected(s):
+                state = "detected"
+            else:
+                state = f"stale {float(getattr(s, '_dt_since_detection', 0.0)):.1f}s"
+            if getattr(s.person_lock.identity, "is_locked", False):
+                state += "+locked"
+            if lms is not None and len(lms) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
+                cx = 0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x))
+                ys = [float(p.y) for p in lms]
+                state += f" x={cx:.2f} h={max(ys) - min(ys):.2f}"
+            parts.append(f"P{idx + 1}: {state}")
+        self._path_counts = {"relay": 0, "sync": 0, "probe_hits": 0}
+        self._solo_block_reason = ""
+        return ", ".join(parts)
 
     def _maybe_probe_second_player(self, rgb: np.ndarray, timestamp_ms: int, now_perf: float) -> None:
         probe = getattr(self.backend, "submit_second_player_probe", None)

@@ -718,6 +718,7 @@ class AsyncPoseWorker:
         self._thread_init_cb = thread_init_cb
         # Relay jobs kept in flight at once (one per relay worker)
         self._relay_workers = max(2, min(4, int(relay_workers)))
+        self._last_path_log = time.perf_counter()
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -1147,6 +1148,14 @@ class AsyncPoseWorker:
                     f"fallbacks={self._gpu_accel.fallback_count}",
                     interval_s=15.0,
                 )
+                now_diag = time.perf_counter()
+                if (
+                    self._max_players == 2
+                    and hasattr(self._tracker, "path_diagnostics")
+                    and now_diag - self._last_path_log >= 15.0
+                ):
+                    self._last_path_log = now_diag
+                    self._logger.log_event("INFO", "TRACK-PATH", self._tracker.path_diagnostics())
             except Exception as e:
                 try:
                     self._logger.log_throttled(

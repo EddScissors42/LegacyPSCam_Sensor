@@ -203,11 +203,32 @@ class TestSolo2PRelay(unittest.TestCase):
         finally:
             tracker.close()
 
-    def test_second_slot_tracked_keeps_the_full_2p_path(self):
+    def test_two_freshly_detected_slots_keep_the_full_2p_path(self):
         tracker, _ = self._tracker()
         try:
-            tracker.slots[1].last_norm_landmarks = _dancer(0.7).norm_landmarks  # slot 2 holds a dancer
+            tracker.slots[0].last_norm_landmarks = _dancer(0.3).norm_landmarks
+            tracker.slots[1].last_norm_landmarks = _dancer(0.7).norm_landmarks
             self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+            self.assertIn("two dancers detected", tracker.path_diagnostics())
+        finally:
+            tracker.close()
+
+    def test_one_dancer_refound_in_slot_2_stays_on_the_fast_path(self):
+        # The in-game bug: the dancer was re-found in slot 2 while slot 1 still held their old pose
+        # (coasting / identity lock), so the tracker believed two dancers were in view forever.
+        tracker, _ = self._tracker()
+        try:
+            tracker.slots[0].last_norm_landmarks = _dancer(0.3).norm_landmarks
+            tracker.slots[0]._dt_since_detection = 0.8  # no real detection for 0.8 s
+            tracker.slots[1].last_norm_landmarks = _dancer(0.35).norm_landmarks
+            self.assertTrue(tracker.slots[0].is_currently_tracked and tracker.slots[1].is_currently_tracked)
+            job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
+            self.assertIsNotNone(job, "one fresh dancer -> fast relay path")
+            diag = tracker.path_diagnostics()
+            self.assertIn("relay=1", diag)
+            self.assertIn("P1: stale 0.8s", diag)
+            self.assertIn("P2: detected", diag)
+            tracker.finalize_relay_job(job)
         finally:
             tracker.close()
 
