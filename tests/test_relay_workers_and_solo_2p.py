@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -309,3 +310,57 @@ class TestRealMediaPipeRelay(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSilhouetteAndStereoFixes(unittest.TestCase):
+    """The silhouette writer keeps the camera image, and 2P stereo arm rescue no longer errors."""
+
+    def test_mask_only_frame_keeps_the_pending_camera_image(self):
+        worker = AsyncBridgeImageWorker(SimpleNamespace(write_image_only=lambda *a, **k: None), bgra_fps_cap=30.0)
+        worker._running = True  # no thread: inspect the pending slot directly
+        frame = np.full((8, 8, 3), 7, np.uint8)
+        mask = np.ones((240, 320), np.uint8)
+        worker.submit(frame, mask, tracked=True, tracked_mask=1)
+        worker.submit(frame * 0, mask, tracked=True, tracked_mask=1)  # inside the 30 Hz window: mask only
+        pending = worker._pending
+        self.assertFalse(pending[5], "the replaced frame's camera image must still be written")
+        self.assertEqual(int(pending[0][0, 0, 0]), 7)
+        self.assertEqual(worker.dropped_stale, 1)
+        worker._running = False
+
+    def test_2p_arm_rescue_gets_only_the_arguments_it_accepts(self):
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.vision.body_mask import build_body_mask, extract_joints_2d
+
+        calls = []
+
+        class _StrictStereo:
+            _supports_slot_index = True
+            _supports_skip_non_arm_lk = True
+            calibrator = SimpleNamespace(rectify=lambda a, b: (a, b))
+
+            def triangulate_sparse_joints(self, l, r, joints, primary_eye="right", slot_index=0, skip_non_arm_lk=False):
+                calls.append(("tri", skip_non_arm_lk))
+                return {j: (0.0, 0.0, 2.0, 0.9) for j in joints}
+
+            def rescue_occluded_arm_depth(self, l, r, joints, existing, parent_z_m, primary_eye="right", slot_index=0):
+                calls.append(("rescue", slot_index))
+                return {}
+
+            def __getattr__(self, name):
+                raise AttributeError(name)
+
+        slot = PlayerSlotState(0)
+        lm = _dancer(0.5).norm_landmarks
+        for i in (13, 14, 15, 16):  # elbows and wrists half visible -> arm rescue runs
+            lm[i] = SimpleNamespace(x=lm[i].x, y=lm[i].y, z=0.0, visibility=0.4, presence=0.9)
+        frame = np.zeros((240, 320, 3), np.uint8)
+        left = np.zeros((240, 320), np.uint8)
+        with mock.patch("builtins.print") as printed:
+            slot.process_detection(
+                lm, lm, None, frame, left, _StrictStereo(), "auto", extract_joints_2d, build_body_mask,
+                1 / 60, 320, 240, multi_player_mode=True,
+            )
+        self.assertIn(("tri", True), calls)
+        self.assertIn(("rescue", 0), calls)
+        self.assertFalse(any("fallback to mono" in str(c) for c in printed.call_args_list))

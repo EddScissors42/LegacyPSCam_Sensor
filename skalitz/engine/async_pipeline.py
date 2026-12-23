@@ -499,7 +499,13 @@ class AsyncBridgeImageWorker:
             if self._pending is not None:
                 self.dropped_stale += 1
                 self._win_dropped += 1
-                stale_managed = self._pending[7]
+                prev = self._pending
+                if skip_bgra and not prev[5]:
+                    # The frame being replaced carried the camera image and this one only a mask:
+                    # keep that image (the BGRA cap already counted it as sent) instead of losing it.
+                    frame_payload, precomp_bgra, held_managed, skip_bgra = prev[0], prev[1], prev[7], False
+                else:
+                    stale_managed = prev[7]
             self._pending = (
                 frame_payload,
                 precomp_bgra,

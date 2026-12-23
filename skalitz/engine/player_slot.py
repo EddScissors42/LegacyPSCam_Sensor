@@ -787,7 +787,9 @@ class PlayerSlotState:
                                 stereo_depths or {},
                                 parent_z_m=est_player_z,
                                 primary_eye=primary_eye,
-                                **slot_kw,
+                                # skip_non_arm_lk is for triangulate_sparse_joints only: passing it here
+                                # raised TypeError and dropped every 2P frame with a half-hidden arm to mono.
+                                **{k: v for k, v in slot_kw.items() if k == "slot_index"},
                             )
                             if rescued_arms:
                                 if stereo_depths is None:
@@ -1195,6 +1197,8 @@ class PlayerSlotState:
 
     _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    # (dy, dx) offsets of the 9x9 patch searched around each landmark for its silhouette component
+    _PATCH_OFFS = np.stack(np.meshgrid(np.arange(-4, 5), np.arange(-4, 5), indexing="ij"), axis=-1).reshape(-1, 2)
     FAST_MASK_W = 80
     FAST_MASK_H = 60
 
@@ -1354,8 +1358,11 @@ class PlayerSlotState:
 
                 num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw_bin, connectivity=8)
                 if num_labels > 1:
-                    anchor_labels = set()
+                    # Components touching a 9x9 patch around any visible landmark, gathered in one
+                    # vectorised lookup (was one np.unique per landmark) and painted through a LUT.
+                    anchor = np.zeros(num_labels, dtype=bool)
                     if norm_lm is not None:
+                        ctr = []
                         for lm in norm_lm:
                             vis = float(getattr(lm, "visibility", 1.0))
                             pres = float(getattr(lm, "presence", 1.0))
@@ -1364,18 +1371,18 @@ class PlayerSlotState:
                             lx = int(round(float(lm.x) * (mw - 1)))
                             ly = int(round(float(lm.y) * (mh - 1)))
                             if 0 <= lx < mw and 0 <= ly < mh:
-                                y0, y1 = max(0, ly - 4), min(mh, ly + 5)
-                                x0, x1 = max(0, lx - 4), min(mw, lx + 5)
-                                patch = labels[y0:y1, x0:x1]
-                                for lbl in np.unique(patch):
-                                    if lbl > 0 and stats[lbl, cv2.CC_STAT_AREA] >= 12:
-                                        anchor_labels.add(int(lbl))
+                                ctr.append((ly, lx))
+                        if ctr:
+                            c = np.asarray(ctr, dtype=np.int32)
+                            ys = np.clip(c[:, 0:1] + self._PATCH_OFFS[None, :, 0], 0, mh - 1)
+                            xs = np.clip(c[:, 1:2] + self._PATCH_OFFS[None, :, 1], 0, mw - 1)
+                            anchor[labels[ys, xs].ravel()] = True
+                            anchor[0] = False
+                            anchor &= stats[:, cv2.CC_STAT_AREA] >= 12
 
-                    if anchor_labels:
-                        filtered = np.zeros((mh, mw), dtype=np.uint8)
-                        for lbl in anchor_labels:
-                            filtered[labels == lbl] = 255
-                        neural_mask = filtered
+                    if anchor.any():
+                        lut = np.where(anchor, np.uint8(255), np.uint8(0))
+                        neural_mask = lut[labels]
                     else:
                         areas = stats[1:, cv2.CC_STAT_AREA]
                         best_lbl = int(np.argmax(areas)) + 1
