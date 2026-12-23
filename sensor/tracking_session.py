@@ -261,6 +261,15 @@ def set_high_resolution_timer(enable=True):
         pass
 
 
+def relay_worker_count(logical_cores: int) -> int:
+    """
+    Relay workers for a 60 FPS session: 3 on CPUs with 10+ threads, else 2. Each MediaPipe call keeps
+    its own latency, so more workers raise the poses per second, not the delay; each extra worker uses
+    roughly one more core, which a 6-8 thread CPU needs for the game itself.
+    """
+    return 3 if int(logical_cores or 0) >= 10 else 2
+
+
 def run_tracking_session(config, on_close_callback=None, stop_event=None, prewarmed_camera=None, headless=False):
     """
     Starts the live tracking loop (supports 1 Player Solo and 2 Players Duo).
@@ -641,24 +650,29 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
     logical_cores = os.cpu_count() or 4
+    # The relay pipelines 1-pose MediaPipe calls on parallel workers: always for 1P, and for 2P while
+    # only one dancer is in view (the tracker switches to the full 2P path when a second one joins)
     enable_1p_relay = (
         (not low_end_mode)
         and bool(config.get("relay_1p_enabled", True))
-        and max_players == 1
+        and max_players in (1, 2)
         and float(target_fps) >= 50.0
         and logical_cores >= 6
     )
+    relay_workers = relay_worker_count(logical_cores)
     if enable_1p_relay and getattr(tracker, "backend", None) is not None:
+        if hasattr(tracker.backend, "set_relay_worker_count"):
+            tracker.backend.set_relay_worker_count(relay_workers)
         if hasattr(tracker.backend, "set_relay_thread_init"):
             tracker.backend.set_relay_thread_init(
-                lambda w_idx: cpu_scheduler.configure_current_thread("relay_a" if w_idx == 0 else "relay_b")
+                lambda w_idx: cpu_scheduler.configure_current_thread("relay_a" if w_idx % 2 == 0 else "relay_b")
             )
     try:
         session_logger.log_event(
             "INFO",
             "SCHEDULER",
             f"CPU anti-contention scheduler active: {cpu_scheduler.get_topology_summary()} | "
-            f"relay_1p={'ON' if enable_1p_relay else 'OFF'}",
+            f"relay_1p={'ON x' + str(relay_workers) if enable_1p_relay else 'OFF'}",
         )
     except Exception:
         pass
@@ -709,6 +723,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         gpu_aux_worker=gpu_aux_worker,
         enable_1p_relay=enable_1p_relay,
         thread_init_cb=cpu_scheduler.configure_current_thread,
+        relay_workers=relay_workers,
     )
     pose_worker.start()
 

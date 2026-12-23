@@ -13,6 +13,7 @@ execute in parallel on separate CPU cores (OpenCV, NumPy, and MediaPipe release 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import deque
 import math
 import os
 import threading
@@ -700,6 +701,7 @@ class AsyncPoseWorker:
         gpu_aux_worker: Optional[AsyncGPUCameraWorker] = None,
         enable_1p_relay: bool = False,
         thread_init_cb: Optional[Any] = None,
+        relay_workers: int = 2,
     ) -> None:
         self._camera = camera
         self._tracker = tracker
@@ -714,6 +716,8 @@ class AsyncPoseWorker:
         self._gpu_aux_worker = gpu_aux_worker
         self._enable_1p_relay = bool(enable_1p_relay)
         self._thread_init_cb = thread_init_cb
+        # Relay jobs kept in flight at once (one per relay worker)
+        self._relay_workers = max(2, min(4, int(relay_workers)))
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -812,11 +816,12 @@ class AsyncPoseWorker:
         use_mask_offload = bool(use_split_ipc and self._image_worker is not None)
         relay_active = bool(
             self._enable_1p_relay
-            and self._max_players == 1
+            and self._max_players in (1, 2)
             and hasattr(self._tracker, "prepare_relay_job")
             and hasattr(self._tracker, "finalize_relay_job")
         )
-        in_flight: Optional[Tuple[Any, np.ndarray, float]] = None
+        # Relay jobs submitted but not yet published, oldest first (finalized in strict FIFO order)
+        in_flight: "deque[Tuple[Any, np.ndarray, float]]" = deque()
         last_frame_perf = time.perf_counter()
         stall_published = True  # Nothing has been published yet
         wake_camera = getattr(self._camera, "wake_waiters", None)
@@ -1216,12 +1221,12 @@ class AsyncPoseWorker:
             while not self._is_stopping():
                 if self._recalibrate_event.is_set():
                     self._recalibrate_event.clear()
-                    if in_flight is not None:
+                    for job_entry in in_flight:
                         try:
-                            in_flight[0].future.result(timeout=0.5)
+                            job_entry[0].future.result(timeout=0.5)
                         except Exception:
                             pass
-                        in_flight = None
+                    in_flight.clear()
                     try:
                         self._tracker.recalibrate()
                     except Exception:
@@ -1233,9 +1238,8 @@ class AsyncPoseWorker:
                 else:
                     ret, frame, cam_fps = self._camera.read(only_new=True)
                 if not ret or frame is None:
-                    if in_flight is not None and getattr(in_flight[0].future, "done", lambda: False)():
-                        prev_job, prev_frame, prev_cam_fps = in_flight
-                        in_flight = None
+                    if in_flight and getattr(in_flight[0][0].future, "done", lambda: False)():
+                        prev_job, prev_frame, prev_cam_fps = in_flight.popleft()
                         t_fin = time.perf_counter()
                         pub_flag = [False]
                         pfh, pfw = prev_frame.shape[:2]
@@ -1248,7 +1252,7 @@ class AsyncPoseWorker:
                         continue
                     if (
                         not stall_published
-                        and in_flight is None
+                        and not in_flight
                         and (time.perf_counter() - last_frame_perf) >= self.CAMERA_STALL_S
                     ):
                         stall_published = True
@@ -1299,9 +1303,9 @@ class AsyncPoseWorker:
                     if new_job is not None:
                         if wake_camera is not None and hasattr(new_job.future, "add_done_callback"):
                             new_job.future.add_done_callback(lambda _fut: wake_camera())
-                        if in_flight is not None:
-                            prev_job, prev_frame, prev_cam_fps = in_flight
-                            in_flight = (new_job, frame, cam_fps)
+                        in_flight.append((new_job, frame, cam_fps))
+                        if len(in_flight) >= self._relay_workers:
+                            prev_job, prev_frame, prev_cam_fps = in_flight.popleft()
                             pub_flag = [False]
                             pfh, pfw = prev_frame.shape[:2]
                             multi_res = self._tracker.finalize_relay_job(
@@ -1310,13 +1314,10 @@ class AsyncPoseWorker:
                                 offload_mask=use_mask_offload,
                             )
                             _publish_result(prev_frame, prev_cam_fps, multi_res, pub_flag[0], t_loop_cpu_start)
-                        else:
-                            in_flight = (new_job, frame, cam_fps)
                         continue
-                    elif in_flight is not None:
-                        # Drain previous relay job before falling back to sync path
-                        prev_job, prev_frame, prev_cam_fps = in_flight
-                        in_flight = None
+                    while in_flight:
+                        # Drain the relay jobs in order before falling back to the sync path
+                        prev_job, prev_frame, prev_cam_fps = in_flight.popleft()
                         pub_flag = [False]
                         pfh, pfw = prev_frame.shape[:2]
                         multi_res = self._tracker.finalize_relay_job(
@@ -1356,12 +1357,12 @@ class AsyncPoseWorker:
         except Exception as exc:
             self.last_error = exc
         finally:
-            if in_flight is not None:
+            for job_entry in in_flight:
                 try:
-                    in_flight[0].future.result(timeout=0.5)
+                    job_entry[0].future.result(timeout=0.5)
                 except Exception:
                     pass
-                in_flight = None
+            in_flight.clear()
 
 
 __all__ = [

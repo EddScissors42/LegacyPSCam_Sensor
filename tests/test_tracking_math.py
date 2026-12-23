@@ -247,38 +247,6 @@ class TestTrackingMath(unittest.TestCase):
         ok_flat, _ = player_reid.is_plausible_human_dancer(lms_flat, w=640, h=480)
         self.assertFalse(ok_flat)
 
-    def test_pose_tracker_adaptive_infer_width_hysteresis(self):
-        from skalitz.engine.tracker import PoseTracker
-
-        pt = PoseTracker.__new__(PoseTracker)
-        pt.max_players = 1
-        pt._adaptive_infer_enabled = True
-        pt._adaptive_tier_idx = 0
-        pt._infer_ms_ema = None
-        pt._slow_streak = 0
-        pt._fast_streak = 0
-
-        # Load that scales with the inference width (the cost is quoted at 640px)
-        # Fast PC (15ms = 66 FPS) stays locked at 640px
-        for _ in range(30):
-            w = pt._update_adaptive_infer_width(15.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
-        self.assertEqual(w, 640)
-
-        # Sub-30 FPS CPU (38ms = 26 FPS, like Full AI under game load) steps down gently 640 -> 480
-        for _ in range(25):
-            w = pt._update_adaptive_infer_width(38.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
-        self.assertEqual(w, 480)
-
-        # Overloaded CPU (110ms = ~9 FPS) steps down 480 -> 384 -> 320
-        for _ in range(45):
-            w = pt._update_adaptive_infer_width(110.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
-        self.assertEqual(w, 320)
-
-        # Recovered CPU (14ms) steps back up 320 -> 384 -> 480 -> 640 cleanly with hysteresis
-        for _ in range(160):
-            w = pt._update_adaptive_infer_width(14.0 * pt._ADAPTIVE_WIDTH_TIERS[pt._adaptive_tier_idx] / 640)
-        self.assertEqual(w, 640)
-
     def test_pose_tracker_quality_settings_modes(self):
         from skalitz.engine.tracker import PoseTracker
 
@@ -290,20 +258,17 @@ class TestTrackingMath(unittest.TestCase):
         self.assertTrue(reinit)
         self.assertEqual(pt.segmentation_mode, "fast")
         self.assertEqual(pt.infer_quality_mode, "low")
-        self.assertFalse(pt._adaptive_infer_enabled)
         self.assertEqual(pt._fixed_infer_max_w, 320)
 
-        # Balanced: Auto adaptive + Accurate (AI neural mask)
+        # Balanced: Auto (fixed 480p) + Accurate (AI neural mask)
         reinit2 = pt._apply_quality_settings({"infer_quality_mode": "auto", "segmentation_mode": "accurate"})
         self.assertTrue(reinit2)
         self.assertEqual(pt.segmentation_mode, "accurate")
-        self.assertTrue(pt._adaptive_infer_enabled)
-        self.assertEqual(pt._fixed_infer_max_w, 640)
+        self.assertEqual(pt._fixed_infer_max_w, 480)
 
         # High: 640p fixed + Accurate (no detector reinit needed when seg unchanged)
         reinit3 = pt._apply_quality_settings({"infer_quality_mode": "high", "segmentation_mode": "accurate"})
         self.assertFalse(reinit3)
-        self.assertFalse(pt._adaptive_infer_enabled)
         self.assertEqual(pt._fixed_infer_max_w, 640)
 
     def test_fast_pixelated_neural_silhouette_and_mode_switch(self):
@@ -2011,7 +1976,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreater(int(out.sum()), 0, "Spatial debug overlay must still draw framing & HUD guides")
 
     def test_buscando_tracking_fixes_xy_ceiling_adaptive_roi_and_sgbm_backoff(self):
-        """Verifies Buscando diagnosis fixes: physical XY accel ceiling, adaptive 320->384->480 recovery + Auto-ROI, and SGBM CPU backoff."""
+        """Verifies Buscando diagnosis fixes: physical XY accel ceiling, no 1P Stage Focus crop, and SGBM CPU backoff."""
         from types import SimpleNamespace
         import numpy as np
         from skalitz.engine.tracker import PoseTracker
@@ -2047,49 +2012,19 @@ class TestTrackingMath(unittest.TestCase):
             f"Physical XY coherent accel ceiling must cap impossible bursts <= ~17.8g, got {acc_xy_g:.1f}g",
         )
 
-        # 2) Adaptive 1P width recovers 320 -> 384 -> 480 under realistic 26ms / 23ms load + auto-enables Dynamic Body ROI
+        # 2) The 1P Stage Focus crop was removed: 1P always infers the static full frame
         tr = PoseTracker.__new__(PoseTracker)
         tr.max_players = 1
-        tr.INFER_MAX_W = 640
         tr.cfg = {"dynamic_body_roi_enabled": False}
-        tr._adaptive_infer_enabled = True
-        tr._ADAPTIVE_WIDTH_TIERS = (640, 480, 384, 320)
-        tr._adaptive_tier_idx = 3  # Trapped at 320px
         tr._infer_ms_ema = 26.0
-        tr._slow_streak = 0
-        tr._fast_streak = 0
         tr._roi_miss_streak = 0
         tr._roi_box = None
-
-        # Create realistic centered dancer landmarks for ROI test
         lm_mock = [SimpleNamespace(x=0.50, y=0.50, visibility=0.95, presence=0.95) for _ in range(33)]
-        lm_mock[0] = SimpleNamespace(x=0.50, y=0.22, visibility=0.95, presence=0.95)
-        lm_mock[11] = SimpleNamespace(x=0.42, y=0.35, visibility=0.95, presence=0.95)
-        lm_mock[12] = SimpleNamespace(x=0.58, y=0.35, visibility=0.95, presence=0.95)
-        lm_mock[27] = SimpleNamespace(x=0.45, y=0.82, visibility=0.95, presence=0.95)
-        lm_mock[28] = SimpleNamespace(x=0.55, y=0.82, visibility=0.95, presence=0.95)
         tr.slots = [SimpleNamespace(last_norm_landmarks=lm_mock)]
-
-        # 1P Stage Focus crop was removed: always preserves static full-frame in 1P
         self.assertIsNone(tr._compute_dynamic_body_roi())
         tr.cfg["dynamic_body_roi_enabled"] = True
         self.assertIsNone(tr._compute_dynamic_body_roi())
         tr.cfg["dynamic_body_roi_enabled"] = False
-
-        # Under 23.0ms CPU load (< 24.5ms threshold), 320px must recover to 384px in 30 frames
-        tr._infer_ms_ema = 23.0
-        for _ in range(32):
-            w_cur = tr._update_adaptive_infer_width(23.0)
-        self.assertEqual(w_cur, 384, f"320px must recover to 384px at 23ms CPU, got {w_cur}")
-
-        # Under 19.0ms CPU load (< 20.5ms threshold), 384px must recover to 480px once EMA settles + 30 streak frames
-        for _ in range(42):
-            w_cur = tr._update_adaptive_infer_width(19.0)
-        self.assertEqual(w_cur, 480, f"384px must recover to 480px at 19ms CPU, got {w_cur}")
-
-        # At tier 0 (640px) with dynamic_body_roi_enabled=False, ROI stays off (full frame)
-        tr._adaptive_tier_idx = 0
-        self.assertIsNone(tr._compute_dynamic_body_roi())
 
         # 3) SGBM Depth-Gate CPU backoff: cadence stretches at >26ms and pauses at >30ms
         recorded_cadences = []

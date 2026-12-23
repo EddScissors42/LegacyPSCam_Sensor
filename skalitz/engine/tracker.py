@@ -123,18 +123,16 @@ class SkalitzTracker:
     # Maximum width fed into MediaPipe RGB conversion & segmentation tensor (aspect-preserving)
     INFER_MAX_W = 640
     INFER_MAX_W_2P = 640
-    # Adaptive 1P inference width ladder to sustain >= 30 FPS (above Kinect v1's 33ms pacer)
-    _ADAPTIVE_WIDTH_TIERS = (640, 480, 384, 320)
-    ADAPTIVE_UP_HOLD_MIN_S = 3.0     # after a flap, wait this long before trying the larger width again ...
-    ADAPTIVE_UP_HOLD_MAX_S = 60.0    # ... doubled each time it does not fit, up to this
-    ADAPTIVE_FLAP_WINDOW_S = 15.0    # a step down this soon after a restore counts as "did not fit"
-    # A smaller width only pays off if it lowers the cost. With a dancer tracked, MediaPipe runs its landmark
-    # model on a fixed-size crop, so when a game shares a power-limited laptop the cost often stays the same.
-    ADAPTIVE_PROBE_FRAMES = 40       # frames measured after a step down before judging it
-    ADAPTIVE_MIN_GAIN_MS = 1.5       # a step down must save at least this ...
-    ADAPTIVE_MIN_GAIN_RATIO = 0.08   # ... and this share of the cost, or it is undone
-    ADAPTIVE_NO_GAIN_HOLD_MIN_S = 60.0
-    ADAPTIVE_NO_GAIN_HOLD_MAX_S = 300.0
+    # "auto" quality feeds MediaPipe a fixed 480 px wide picture. A smaller one saves no time: the
+    # pose detector and the landmark model resize their input to 224/256 px themselves, so shrinking
+    # the picture under CPU load only threw detail away (measured on an i5-1334U: 640 px 69.4 ms,
+    # 480 px 69.0 ms, 320 px 68.7 ms per pose).
+    INFER_AUTO_W = 480
+    # 2P, one dancer in view: how often the second-player probe runs, and how long the full 2P path
+    # stays on after the probe sees someone (or after the second dancer was last tracked)
+    SOLO_2P_PROBE_INTERVAL_S = 0.30
+    SOLO_2P_JOIN_HOLD_S = 3.0
+    SOLO_2P_LEAVE_HOLD_S = 1.5
     # Low pose rate (1P): below LOW_FPS_ON poses/s for LOW_FPS_ON_HOLD_S the backend keeps following the
     # dancer through bigger frame-to-frame jumps; above LOW_FPS_OFF for LOW_FPS_OFF_HOLD_S it goes back.
     LOW_FPS_ON = 15.0
@@ -180,8 +178,7 @@ class SkalitzTracker:
         # Resolve quality controls (inference resolution mode + silhouette cutout mode)
         self.infer_quality_mode: str = "auto"
         self.segmentation_mode: str = "accurate"
-        self._adaptive_infer_enabled: bool = True
-        self._fixed_infer_max_w: int = self.INFER_MAX_W
+        self._fixed_infer_max_w: int = self.INFER_AUTO_W
         self._apply_quality_settings(self.cfg)
 
         self._injected_backend = backend is not None
@@ -236,14 +233,17 @@ class SkalitzTracker:
         self.frames_checkerboard_4p: int = 0
         self.frames_fullframe: int = 0
         self.frames_relay_1p: int = 0
+        # One buffer per relay job that can be in flight (= the backend's relay workers, resized on use)
         self._relay_rgb_ring: List[Optional[np.ndarray]] = [None, None]
         self._relay_bgr_ring: List[Optional[np.ndarray]] = [None, None]
         self._relay_ring_idx: int = 0
-        # Adaptive 1P inference downscaler state (steps 640 -> 480 -> 384 -> 320 under CPU load)
-        self._adaptive_tier_idx = 0
+        # 2P with one dancer in view runs the fast relay path; the second-player probe (num_poses=2,
+        # own thread, every SOLO_2P_PROBE_INTERVAL_S) switches to the full 2P path when someone joins
+        self._duo_hold_until: float = 0.0
+        self._solo_probe_future: Any = None
+        self._solo_probe_next_ts: float = 0.0
+        # Average CPU time of one tracked frame (MediaPipe + filters + IPC), read by the player slots
         self._infer_ms_ema: Optional[float] = None
-        self._slow_streak = 0
-        self._fast_streak = 0
         self._external_loop_timing = False
         self._target_fps: float = float(self.cfg.get("_target_fps", 60.0))
         self._source_width: int = int(self.cfg.get("_source_width", 0))
@@ -269,17 +269,13 @@ class SkalitzTracker:
         self.infer_quality_mode = raw_q
 
         if self.low_end_mode:
-            self._adaptive_infer_enabled = False
             self._fixed_infer_max_w = 256
         elif raw_q == "low":
-            self._adaptive_infer_enabled = False
             self._fixed_infer_max_w = 320
         elif raw_q == "high":
-            self._adaptive_infer_enabled = False
             self._fixed_infer_max_w = int(cfg.get("infer_max_w", self.INFER_MAX_W))
         else:
-            self._adaptive_infer_enabled = bool(cfg.get("adaptive_infer_scale", True))
-            self._fixed_infer_max_w = int(cfg.get("infer_max_w", self.INFER_MAX_W))
+            self._fixed_infer_max_w = self.INFER_AUTO_W
 
         return self.segmentation_mode != prev_seg
 
@@ -476,138 +472,19 @@ class SkalitzTracker:
             frame_bgr = frame_bgr[0]
         return frame_bgr, frame_left
 
-    def report_loop_cpu_ms(self, loop_cpu_ms: float) -> int:
+    def report_loop_cpu_ms(self, loop_cpu_ms: float) -> None:
         """
-        Reports pure tracking + IPC active CPU latency from tracking_session (MediaPipe + stereo +
-        Arm Surgery + filters + bridge IPC, strictly excluding camera wait and preview rendering)
-        so adaptive 1P scaling protects >= 30 FPS against Legacy10's 33.33ms pacer without letting
-        foreground preview load starve neural resolution down to 320x200 px.
+        Takes the CPU time of one tracked frame from the pose worker (MediaPipe + stereo + filters +
+        IPC, without camera waits or preview drawing) and keeps its average for the player slots.
         """
         self._external_loop_timing = True
-        return self._update_adaptive_infer_width(loop_cpu_ms)
+        self._record_frame_cpu_ms(loop_cpu_ms)
 
-    def _update_adaptive_infer_width(self, infer_ms: float) -> int:
-        """
-        Adapts 1P MediaPipe input width (640 -> 480 -> 384 -> 320) when active frame CPU latency
-        approaches the 33.33ms Kinect v1 tick budget, preventing below-30-FPS staircasing while
-        using realistic per-tier recovery thresholds so loaded laptops never stay trapped at 320px.
-        """
-        if not self._adaptive_infer_enabled or self.max_players >= 2:
-            return self.INFER_MAX_W
-
+    def _record_frame_cpu_ms(self, frame_ms: float) -> None:
         if self._infer_ms_ema is None:
-            self._infer_ms_ema = float(infer_ms)
+            self._infer_ms_ema = float(frame_ms)
         else:
-            self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(infer_ms)
-
-        max_tier = len(self._ADAPTIVE_WIDTH_TIERS) - 1
-        target_fps = float(getattr(self, "_target_fps", 60.0))
-        source_width = int(getattr(self, "_source_width", 0))
-        if target_fps <= 35.0:
-            # 30 FPS camera mode (33.33ms budget): avoid pointless downscaling while holding 30 FPS,
-            # and keep 640x480 webcams at >= 480px so arms/shoulders never collapse at 320px.
-            _step_down_thresholds = (31.0, 33.5, 38.0)
-            _step_up_thresholds = (0.0, 25.0, 27.5, 31.0)
-            _step_up_streaks = (0, 25, 20, 20)
-            if 0 < source_width <= 640:
-                max_tier = min(max_tier, 1)
-        else:
-            # 60 FPS camera mode (Full AI): protect >= 30 FPS against Legacy20's 33.33ms pacer
-            # without prematurely downscaling from 640/480px at 35-42 FPS, and enforce a 384px
-            # floor on ultra-wide 85-deg PlayStation 4 Camera so hands/wrists never collapse at 320x200.
-            _step_down_thresholds = (28.5, 30.5, 35.0)
-            # Per-tier realistic recovery thresholds with clean hysteresis (1=480->640, 2=384->480, 3=320->384)
-            _step_up_thresholds = (0.0, 23.0, 25.0, 29.0)
-            _step_up_streaks = (0, 30, 25, 20)
-            cam_mode = str((getattr(self, "cfg", None) or {}).get("camera_mode", "")).strip().lower()
-            if cam_mode == "pscam":
-                max_tier = min(max_tier, 2)
-        now = time.perf_counter()
-        probe = getattr(self, "_adaptive_probe", None)
-        if probe is not None:
-            prev_idx, before_ms, frames = probe
-            saved = before_ms - self._infer_ms_ema
-            needed = max(self.ADAPTIVE_MIN_GAIN_MS, self.ADAPTIVE_MIN_GAIN_RATIO * before_ms)
-            if self._adaptive_tier_idx != prev_idx + 1 or saved >= needed:
-                probe = self._adaptive_probe = None   # the step pays off: the next one may follow
-            elif frames + 1 < self.ADAPTIVE_PROBE_FRAMES:
-                self._adaptive_probe = (prev_idx, before_ms, frames + 1)
-            else:
-                probe = self._adaptive_probe = None
-                if saved < needed:
-                    hold = getattr(self, "_adaptive_no_gain_hold_s", 0.0)
-                    hold = min(self.ADAPTIVE_NO_GAIN_HOLD_MAX_S, max(self.ADAPTIVE_NO_GAIN_HOLD_MIN_S, hold * 2.0))
-                    self._adaptive_no_gain_hold_s = hold
-                    self._adaptive_no_gain_cap = (prev_idx, now + hold)
-                    lost_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-                    self._adaptive_tier_idx = prev_idx
-                    self._slow_streak = self._fast_streak = 0
-                    log_throttled(
-                        f"adaptive_infer_nogain_{lost_w}",
-                        "INFO",
-                        "TRACKING_1P",
-                        f"Adaptive 1P inference width: {lost_w}px did not lower the cost "
-                        f"({before_ms:.1f} -> {self._infer_ms_ema:.1f}ms); back to "
-                        f"{self._ADAPTIVE_WIDTH_TIERS[prev_idx]}px for {hold:.0f}s.",
-                        interval_s=10.0,
-                    )
-                    return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-        cap = getattr(self, "_adaptive_no_gain_cap", None)
-        if cap is not None and now < cap[1]:
-            max_tier = min(max_tier, cap[0])
-        step_down_ms = _step_down_thresholds[min(self._adaptive_tier_idx, len(_step_down_thresholds) - 1)]
-        step_up_ms = _step_up_thresholds[min(self._adaptive_tier_idx, len(_step_up_thresholds) - 1)]
-        step_up_req = _step_up_streaks[min(self._adaptive_tier_idx, len(_step_up_streaks) - 1)]
-        if self._infer_ms_ema > step_down_ms and self._adaptive_tier_idx < max_tier and probe is None:
-            self._slow_streak += 1
-            self._fast_streak = 0
-            if self._slow_streak >= 15:
-                # Stepping down soon after a restore means the higher width does not fit (e.g. a game is sharing
-                # the CPU): wait twice as long before the next try instead of flapping every few seconds.
-                last_up = getattr(self, "_adaptive_last_up_ts", None)
-                hold = getattr(self, "_adaptive_up_hold_s", 0.0)
-                if last_up is not None and now - last_up < self.ADAPTIVE_FLAP_WINDOW_S:
-                    hold = min(self.ADAPTIVE_UP_HOLD_MAX_S, max(self.ADAPTIVE_UP_HOLD_MIN_S, hold * 2.0))
-                self._adaptive_up_hold_s = hold
-                self._adaptive_last_down_ts = now
-                self._adaptive_probe = (self._adaptive_tier_idx, self._infer_ms_ema, 0)
-                prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-                self._adaptive_tier_idx += 1
-                new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-                self._slow_streak = 0
-                log_throttled(
-                    f"adaptive_infer_down_{new_w}",
-                    "INFO",
-                    "TRACKING_1P",
-                    f"Adaptive 1P inference width stepped down: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
-                    interval_s=10.0,
-                )
-        elif (
-            self._adaptive_tier_idx > 0
-            and self._infer_ms_ema < step_up_ms
-            and now - getattr(self, "_adaptive_last_down_ts", -1e9)
-            >= getattr(self, "_adaptive_up_hold_s", 0.0)
-        ):
-            self._fast_streak += 1
-            self._slow_streak = 0
-            if self._fast_streak >= step_up_req:
-                self._adaptive_last_up_ts = now
-                prev_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-                self._adaptive_tier_idx -= 1
-                new_w = self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
-                self._fast_streak = 0
-                log_throttled(
-                    f"adaptive_infer_up_{new_w}",
-                    "INFO",
-                    "TRACKING_1P",
-                    f"Adaptive 1P inference width restored: {prev_w}px -> {new_w}px (avg_cpu={self._infer_ms_ema:.1f}ms).",
-                    interval_s=10.0,
-                )
-        else:
-            self._slow_streak = max(0, self._slow_streak - 1)
-            self._fast_streak = max(0, self._fast_streak - 1)
-
-        return self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx]
+            self._infer_ms_ema = 0.85 * self._infer_ms_ema + 0.15 * float(frame_ms)
 
     def _get_active_body_luma_roi(self, ih: int, iw: int) -> Optional[Tuple[int, int, int, int]]:
         """
@@ -1022,8 +899,6 @@ class SkalitzTracker:
                 max_infer_w = min(480, int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P)))
             else:
                 max_infer_w = int(self.cfg.get("infer_max_w_2p", self.INFER_MAX_W_2P))
-        elif self._adaptive_infer_enabled:
-            max_infer_w = int(self._ADAPTIVE_WIDTH_TIERS[self._adaptive_tier_idx])
         else:
             max_infer_w = int(getattr(self, "_fixed_infer_max_w", self.cfg.get("infer_max_w", self.INFER_MAX_W)))
 
@@ -1710,7 +1585,12 @@ class SkalitzTracker:
         ping-pong buffer and immediately dispatches MediaPipe inference to Worker A or B.
         Returns `PendingRelayJob` for FIFO finalization, or `None` if relay is unavailable.
         """
-        if self.max_players != 1 or self.backend is None or not hasattr(self.backend, "submit_video_relay"):
+        if self.backend is None or not hasattr(self.backend, "submit_video_relay"):
+            return None
+        if self.max_players == 2:
+            if not self._solo_2p_relay_allowed():
+                return None
+        elif self.max_players != 1:
             return None
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
@@ -1718,10 +1598,15 @@ class SkalitzTracker:
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
-        # Write directly into the alternating ping-pong ring buffers (zero extra np.copyto!)
-        # so the next frame's `_prepare_inference_buffer` never overwrites Frame N-1 in flight.
-        ring_idx = self._relay_ring_idx
-        self._relay_ring_idx = 1 - ring_idx
+        # Write directly into the rotating ring buffers (zero extra np.copyto!) so the next frame's
+        # `_prepare_inference_buffer` never overwrites a frame still in flight.
+        ring_n = max(2, min(4, int(getattr(self.backend, "relay_worker_count", 2) or 2)))
+        if len(self._relay_rgb_ring) != ring_n:
+            self._relay_rgb_ring = [None] * ring_n
+            self._relay_bgr_ring = [None] * ring_n
+            self._relay_ring_idx = 0
+        ring_idx = self._relay_ring_idx % ring_n
+        self._relay_ring_idx = (ring_idx + 1) % ring_n
         sample_bgr = self._prepare_inference_buffer(
             frame_bgr,
             dst_rgb=self._relay_rgb_ring[ring_idx],
@@ -1737,6 +1622,8 @@ class SkalitzTracker:
         fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
             return None
+        if self.max_players == 2:
+            self._maybe_probe_second_player(ring_buf, timestamp_ms, now_perf)
 
         active_slots = self.slots[: self.max_players]
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
@@ -1755,6 +1642,60 @@ class SkalitzTracker:
             t_infer_start=t_infer_start,
             is_acquiring_empty_room=is_acquiring_empty_room,
         )
+
+    def _solo_2p_relay_allowed(self) -> bool:
+        """2P: True while only one dancer is tracked, so that frame can take the fast 1-pose relay path."""
+        if not bool(self.cfg.get("solo_relay_2p_enabled", True)) or len(self.slots) < 2:
+            return False
+        now = time.perf_counter()
+        if self.slots[1].is_currently_tracked:
+            self._duo_hold_until = now + self.SOLO_2P_LEAVE_HOLD_S
+            return False
+        fut = self._solo_probe_future
+        if fut is not None and fut.done():
+            self._solo_probe_future = None
+            try:
+                dets = fut.result()
+            except Exception:
+                dets = []
+            if self._probe_sees_second_dancer(dets):
+                self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
+                log_throttled(
+                    "solo_2p_join", "INFO", "TRACKING_2P",
+                    "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
+                    interval_s=10.0,
+                )
+        return now >= self._duo_hold_until
+
+    def _maybe_probe_second_player(self, rgb: np.ndarray, timestamp_ms: int, now_perf: float) -> None:
+        probe = getattr(self.backend, "submit_second_player_probe", None)
+        if probe is None or self._solo_probe_future is not None or now_perf < self._solo_probe_next_ts:
+            return
+        self._solo_probe_next_ts = now_perf + self.SOLO_2P_PROBE_INTERVAL_S
+        try:
+            self._solo_probe_future = probe(np.ascontiguousarray(rgb).copy(), int(timestamp_ms))
+        except Exception:
+            self._solo_probe_future = None
+
+    def _probe_sees_second_dancer(self, dets: Any) -> bool:
+        """True if the probe found a dancer apart from the one already followed (by shoulder centre)."""
+        centres: List[float] = []
+        for det in dets or []:
+            lms = getattr(det, "norm_landmarks", None)
+            if lms is None or len(lms) <= max(LEFT_SHOULDER, RIGHT_SHOULDER):
+                continue
+            ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
+            if min(float(getattr(ls, "visibility", 1.0)), float(getattr(rs, "visibility", 1.0))) < 0.5:
+                continue
+            centres.append(0.5 * (float(ls.x) + float(rs.x)))
+        if len(centres) >= 2 and abs(centres[0] - centres[1]) >= 0.12:
+            return True
+        s0 = self.slots[0]
+        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
+        if centres and known is not None and len(known) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
+            cx0 = 0.5 * (float(known[LEFT_SHOULDER].x) + float(known[RIGHT_SHOULDER].x))
+            return any(abs(c - cx0) >= 0.20 for c in centres)
+        return False
 
     def finalize_relay_job(
         self,
@@ -1968,11 +1909,10 @@ class SkalitzTracker:
                 players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
             )
 
-        if self._adaptive_infer_enabled and self.max_players == 1 and not getattr(self, "_external_loop_timing", False):
-            # Fallback CPU timing when process_frame_multi is called directly (tests/headless).
-            # In live sessions, tracking_session.py reports full end-to-end loop CPU via report_loop_cpu_ms().
-            total_cpu_ms = (time.perf_counter() - t_infer_start) * 1000.0
-            self._update_adaptive_infer_width(total_cpu_ms)
+        if not getattr(self, "_external_loop_timing", False):
+            # Frame timing when process_frame_multi is called directly (tests / headless); a live session
+            # reports the whole pose-worker loop through report_loop_cpu_ms().
+            self._record_frame_cpu_ms((time.perf_counter() - t_infer_start) * 1000.0)
 
         return MultiPoseFrame(
             players=players_out,

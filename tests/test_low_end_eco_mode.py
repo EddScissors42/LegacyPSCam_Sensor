@@ -79,7 +79,7 @@ class TestLowEndEcoMode(unittest.TestCase):
         try:
             self.assertTrue(tracker.low_end_mode)
             self.assertEqual(tracker._fixed_infer_max_w, 256)
-            self.assertFalse(tracker._adaptive_infer_enabled)
+            self.assertEqual(tracker._fixed_infer_max_w, 256)
             # 1P/2P Low-End uses lightweight neural 'fast' silhouette (real contour, not stick-figure)
             self.assertEqual(tracker._effective_segmentation_mode(), "fast")
             if lite_path is not None and lite_path.is_file():

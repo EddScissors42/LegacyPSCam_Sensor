@@ -10,7 +10,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 import time
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
@@ -93,6 +93,12 @@ class MediaPipePoseBackend:
         self._relay_last_ts: List[int] = [0, 0]
         self._relay_next_idx: int = 0
         self._relay_thread_init: Optional[Callable[[int], None]] = None
+        self.relay_worker_count: int = 2
+        # 2P with one dancer: a num_poses=2 landmarker on its own thread looks for the second dancer
+        # a few times a second while the relay workers follow the first one
+        self._probe_detector: Any = None
+        self._probe_pool: Optional[ThreadPoolExecutor] = None
+        self._probe_last_ts: int = 0
         self._det_c: float = 0.50
         self._pres_c: float = 0.50
         self._track_c: float = 0.50
@@ -292,21 +298,32 @@ class MediaPipePoseBackend:
         """Registers an optional thread-initializer `cb(worker_idx)` for 1P relay worker threads."""
         self._relay_thread_init = callback
 
+    def set_relay_worker_count(self, count: int) -> None:
+        """Sets how many relay workers run side by side (2-4); takes effect before the first relay job."""
+        count = max(2, min(4, int(count)))
+        if count != self.relay_worker_count and self._relay_detectors:
+            self._close_relay_detectors()
+        self.relay_worker_count = count
+
     def _ensure_relay_detectors(self) -> bool:
         """
-        Lazily initializes 2 independent `num_poses=1` MediaPipe PoseLandmarkers, each pinned
-        to its own single-thread executor (`MP1PRelayA` / `MP1PRelayB`) so 60 FPS cameras can
-        pipeline even/odd frames in parallel (~1.68x throughput) while preserving strict per-worker
-        monotonic timestamps and XNNPACK thread-local cache affinity.
+        Lazily initializes `relay_worker_count` independent `num_poses=1` MediaPipe PoseLandmarkers,
+        each pinned to its own single-thread executor (`MP1PRelay0..3`), so 60 FPS cameras can
+        pipeline consecutive frames in parallel while preserving strict per-worker monotonic
+        timestamps and XNNPACK thread-local cache affinity. One MediaPipe call uses little of a
+        multi-core CPU, so N workers give close to N times the poses per second (measured on an
+        i5-1334U: 1/2/3/4 workers -> 14/27/41/53 poses/s, each pose 68-73 ms).
+        Used by 1P, and by 2P while only one dancer is in view.
         """
-        if len(self._relay_detectors) == 2 and len(self._relay_pools) == 2:
+        n = self.relay_worker_count
+        if len(self._relay_detectors) == n and len(self._relay_pools) == n:
             return True
-        if self.max_players != 1:
+        if self.max_players > 2:
             return False
         try:
             dets = []
             pools: List[ThreadPoolExecutor] = []
-            for idx in range(2):
+            for idx in range(n):
                 d, _ = self._create_single_landmarker(
                     num_poses=1,
                     det_c=self._det_c,
@@ -332,12 +349,12 @@ class MediaPipePoseBackend:
                 pools.append(pool)
             self._relay_detectors = dets
             self._relay_pools = pools
-            self._relay_last_ts = [0, 0]
+            self._relay_last_ts = [0] * n
             self._relay_next_idx = 0
             log_event(
                 "INFO",
                 "TRACKING_1P",
-                "2-Worker Pipelined MediaPipe Relay initialized (2x num_poses=1 ping-pong workers).",
+                f"{n}-Worker Pipelined MediaPipe Relay initialized ({n}x num_poses=1 workers, max_players={self.max_players}).",
             )
             return True
         except Exception as exc:
@@ -358,7 +375,7 @@ class MediaPipePoseBackend:
             except Exception:
                 pass
         self._relay_detectors = []
-        self._relay_last_ts = [0, 0]
+        self._relay_last_ts = [0] * max(2, int(getattr(self, "relay_worker_count", 2)))
         self._relay_next_idx = 0
 
     def submit_video_relay(
@@ -374,7 +391,7 @@ class MediaPipePoseBackend:
         if not self._ensure_relay_detectors():
             return None
         w_idx = self._relay_next_idx
-        self._relay_next_idx = 1 - w_idx
+        self._relay_next_idx = (w_idx + 1) % len(self._relay_detectors)
         ts = max(int(timestamp_ms), self._relay_last_ts[w_idx] + 1)
         self._relay_last_ts[w_idx] = ts
         det = self._relay_detectors[w_idx]
@@ -388,6 +405,60 @@ class MediaPipePoseBackend:
             return dets, (time.perf_counter() - t0) * 1000.0
 
         return pool.submit(_run_relay, image_rgb, ts)
+
+    def submit_second_player_probe(self, image_rgb: np.ndarray, timestamp_ms: int) -> Optional[Future]:
+        """
+        Runs the 2P `num_poses=2` search once, on its own thread, over a full RGB frame the caller
+        no longer touches. Returns a `Future` resolving to `List[RawPoseDetection]`, or `None` if
+        this is not a 2P backend or the probe cannot start.
+        """
+        if self.max_players != 2:
+            return None
+        try:
+            if self._probe_detector is None:
+                self._probe_detector, _ = self._create_single_landmarker(
+                    num_poses=2,
+                    det_c=self._det_c,
+                    pres_c=self._pres_c,
+                    track_c=self._track_c,
+                    use_neural_seg=False,
+                    allow_gpu_probe=False,
+                )
+                init_cb = self._relay_thread_init
+                kwargs: Dict[str, Any] = {"max_workers": 1, "thread_name_prefix": "MP2PProbe"}
+                if init_cb is not None:
+                    kwargs.update(initializer=init_cb, initargs=(len(self._relay_detectors),))
+                self._probe_pool = ThreadPoolExecutor(**kwargs)
+        except Exception as exc:
+            self._close_probe()
+            log_event("WARN", "TRACKING_2P", f"Second-player probe unavailable: {exc}")
+            return None
+        ts = max(int(timestamp_ms), self._probe_last_ts + 1)
+        self._probe_last_ts = ts
+        det = self._probe_detector
+
+        def _run_probe(img: np.ndarray, ts_val: int) -> List[RawPoseDetection]:
+            return self._extract_detections(
+                det.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=img), ts_val)
+            )
+
+        assert self._probe_pool is not None
+        return self._probe_pool.submit(_run_probe, image_rgb, ts)
+
+    def _close_probe(self) -> None:
+        if getattr(self, "_probe_pool", None) is not None:
+            try:
+                self._probe_pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+        self._probe_pool = None
+        if getattr(self, "_probe_detector", None) is not None:
+            try:
+                self._probe_detector.close()
+            except Exception:
+                pass
+        self._probe_detector = None
+        self._probe_last_ts = 0
 
     @staticmethod
     def _extract_detections(result: Any) -> List[RawPoseDetection]:
@@ -556,6 +627,7 @@ class MediaPipePoseBackend:
     def close(self) -> None:
         self._close_slot_detectors()
         self._close_relay_detectors()
+        self._close_probe()
         if self.detector is not None:
             try:
                 self.detector.close()

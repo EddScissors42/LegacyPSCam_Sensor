@@ -523,14 +523,14 @@ def test_pose_tracker():
         assert tracked is False
         assert body_mask is None
 
-    # Also test high-resolution 1280x800 frame pre-downscaling path (640x400 aspect-preserved inference buffer)
+    # Also test high-resolution 1280x800 frame pre-downscaling path ("auto" quality: fixed 480x300 aspect-preserved buffer)
     dummy_hd = np.zeros((800, 1280, 3), dtype=np.uint8)
     for _ in range(3):
         tracked, kinect_joints, px_joints, body_mask = tracker.process_frame(dummy_hd)
         assert tracked is False
         assert body_mask is None
-    assert tracker._infer_bgr is not None and tracker._infer_bgr.shape == (400, 640, 3)
-    assert tracker._infer_rgb is not None and tracker._infer_rgb.shape == (400, 640, 3)
+    assert tracker._infer_bgr is not None and tracker._infer_bgr.shape == (300, 480, 3)
+    assert tracker._infer_rgb is not None and tracker._infer_rgb.shape == (300, 480, 3)
 
     tracker.close()
 

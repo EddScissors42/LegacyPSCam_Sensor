@@ -328,7 +328,6 @@ class LegacySensorQtGUI(
             self.cfg["pose_model"] = "full"
             self.cfg["infer_quality_mode"] = p.get("infer_quality_mode", "auto")
             self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
-            self.cfg["adaptive_infer_scale"] = (self.cfg["infer_quality_mode"] == "auto")
             self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
             if p.get("low_end_mode"):
                 self.cfg["low_end_mode"] = True

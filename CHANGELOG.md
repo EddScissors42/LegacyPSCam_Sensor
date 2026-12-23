@@ -10,6 +10,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 ### Player count follows the camera
 - **No more 1P/2P selector:** the PlayStation 4 Camera always tracks up to 2 dancers and the webcam and Phone Camera track 1 (`players_for_camera_mode`). The saved `max_players` setting is no longer used. The 2-player tip in the Tracking tab shows only while the PlayStation Camera is selected.
 
+### MediaPipe speed-ups
+- **2P with one dancer is as fast as 1P:** while only one dancer is tracked on the PlayStation Camera, frames go through the 1-pose relay instead of the 2-pose search on the whole picture (about 125 ms per frame before, 69 ms now on an i5-1334U). A 2-pose probe on its own thread looks for a second dancer every 0.3 s and switches to the full 2P path when one joins. Live test with one dancer: 59 output frames/s and 99.9 % tracked, against 30 frames/s and 39 % with the old path. `solo_relay_2p_enabled: false` turns it off.
+- **More relay workers on bigger CPUs:** the relay runs 3 MediaPipe workers on CPUs with 10 or more threads (2 before). Each pose takes as long as before; more poses come out per second.
+- **Fixed inference width:** "auto" quality always feeds MediaPipe 480 px. The adaptive 640 → 320 px ladder is gone: MediaPipe resizes its input to 224/256 px itself, so a smaller picture saved no time and only lost detail.
+
 ### macOS groundwork
 - **Platform layer (`sensor/platform_support.py`):** one table says what each system has (`CAPABILITIES`), plus the data folder (`~/Library/Application Support/LegacyPSCam_Sensor` on macOS, `LEGACYPSCAM_DATA_DIR` to override) and Explorer/Finder opening. Windows behaves exactly as before.
 - **IPC channels through one opener (`open_shared_channel`):** named `Local\` mappings on Windows as before; on macOS, files of the same size and layout in `ipc/` (the macOS test kit's `filemap` format).

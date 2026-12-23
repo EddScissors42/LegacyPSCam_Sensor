@@ -1,0 +1,260 @@
+"""
+Unit tests for the MediaPipe relay changes:
+  1. N relay workers (`relay_worker_count`, ring buffers sized to the workers, `AsyncPoseWorker` FIFO of N).
+  2. 2P with one dancer in view takes the fast 1-pose relay path; the second-player probe
+     (num_poses=2 on its own thread) switches to the full 2P path when someone joins.
+  3. Fixed "auto" inference width (no adaptive ladder).
+"""
+from __future__ import annotations
+
+from concurrent.futures import Future
+from pathlib import Path
+from types import SimpleNamespace
+import threading
+import time
+import unittest
+
+import numpy as np
+
+from sensor.tracking_session import relay_worker_count
+from skalitz.engine.async_pipeline import AsyncBridgeImageWorker, AsyncPoseWorker
+from skalitz.engine.tracker import LEFT_SHOULDER, RIGHT_SHOULDER, SkalitzTracker
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _dancer(cx: float, vis: float = 0.95):
+    lms = [SimpleNamespace(x=cx, y=0.5, z=0.0, visibility=vis, presence=vis) for _ in range(33)]
+    lms[LEFT_SHOULDER] = SimpleNamespace(x=cx + 0.06, y=0.35, z=0.0, visibility=vis, presence=vis)
+    lms[RIGHT_SHOULDER] = SimpleNamespace(x=cx - 0.06, y=0.35, z=0.0, visibility=vis, presence=vis)
+    return SimpleNamespace(norm_landmarks=lms, world_landmarks=lms, segmentation_mask=None)
+
+
+class _RelayBackend:
+    name = "mock_relay_n"
+
+    def __init__(self, workers: int = 3, probe_result=None) -> None:
+        self.relay_worker_count = workers
+        self.relay_ids = []
+        self.full_frame_calls = 0
+        self.probe_calls = 0
+        self.probe_result = probe_result if probe_result is not None else []
+
+    def detect_video(self, image_rgb, timestamp_ms):
+        self.full_frame_calls += 1
+        return []
+
+    def submit_video_relay(self, image_rgb, timestamp_ms):
+        self.relay_ids.append(id(image_rgb))
+        fut: Future = Future()
+        fut.set_result(([], 10.0))
+        return fut
+
+    def submit_second_player_probe(self, image_rgb, timestamp_ms):
+        self.probe_calls += 1
+        fut: Future = Future()
+        fut.set_result(list(self.probe_result))
+        return fut
+
+    def close(self) -> None:
+        pass
+
+
+class _Camera:
+    def __init__(self, frames: int) -> None:
+        self._left = frames
+        self.last_read_capture_ts = time.perf_counter()
+
+    def read_synced(self, only_new: bool = True):
+        if self._left <= 0:
+            return False, None, None, 60.0
+        self._left -= 1
+        self.last_read_capture_ts = time.perf_counter()
+        return True, np.full((240, 320, 3), 50 + self._left, np.uint8), None, 60.0
+
+    def wait_for_new_frame(self, timeout: float = 0.01) -> bool:
+        time.sleep(timeout)
+        return False
+
+
+class _Bridge:
+    def __init__(self) -> None:
+        self.writes = 0
+
+    def write_pose_only(self, *args, **kwargs) -> None:
+        self.writes += 1
+
+    def write_image_and_mask(self, *args, **kwargs) -> None:
+        pass
+
+    def write(self, *args, **kwargs) -> None:
+        self.writes += 1
+
+
+class _Null:
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+class _Gpu:
+    fallback_count = 0
+
+    class caps:
+        neural_backend = "mediapipe_cpu"
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+class TestRelayWorkers(unittest.TestCase):
+    def test_worker_count_follows_the_cpu(self):
+        self.assertEqual(relay_worker_count(6), 2)
+        self.assertEqual(relay_worker_count(8), 2)
+        self.assertEqual(relay_worker_count(10), 3)
+        self.assertEqual(relay_worker_count(12), 3)
+        self.assertEqual(relay_worker_count(0), 2)
+
+    def test_ring_buffers_match_the_worker_count(self):
+        backend = _RelayBackend(workers=3)
+        tracker = SkalitzTracker(max_players=1, backend=backend, cfg={"_target_fps": 60.0})
+        try:
+            jobs = [tracker.prepare_relay_job(np.full((240, 320, 3), v, np.uint8)) for v in (10, 90, 170, 250)]
+            self.assertTrue(all(j is not None for j in jobs))
+            ids = backend.relay_ids
+            self.assertEqual(len(set(ids[:3])), 3, "3 jobs in flight need 3 distinct buffers")
+            self.assertEqual(ids[3], ids[0], "the 4th frame reuses the 1st buffer")
+            for j in jobs:
+                tracker.finalize_relay_job(j)
+        finally:
+            tracker.close()
+
+    def test_pose_worker_keeps_n_jobs_in_flight_and_publishes_all(self):
+        backend = _RelayBackend(workers=3)
+        tracker = SkalitzTracker(max_players=1, backend=backend, cfg={"_target_fps": 60.0})
+        bridge = _Bridge()
+        img = AsyncBridgeImageWorker(bridge)
+        worker = AsyncPoseWorker(
+            camera=_Camera(frames=7), tracker=tracker, bridge=bridge, image_worker=img,
+            gesture_detector=_Null(), session_logger=_Null(), gpu_accel=_Gpu(),
+            max_players=1, enable_1p_relay=True, relay_workers=3,
+        )
+        img.start()
+        worker.start()
+        try:
+            deadline = time.perf_counter() + 3.0
+            while time.perf_counter() < deadline and worker.total_frames < 7:
+                time.sleep(0.01)
+            self.assertIsNone(worker.last_error)
+            self.assertEqual(worker.total_frames, 7, "every relay job is published, the last ones drained")
+            self.assertEqual(tracker.frames_relay_1p, 7)
+        finally:
+            worker.stop(timeout=2.0)
+            img.stop(timeout=1.5)
+            tracker.close()
+
+
+class TestSolo2PRelay(unittest.TestCase):
+    def _tracker(self, probe_result=None):
+        backend = _RelayBackend(workers=2, probe_result=probe_result)
+        tracker = SkalitzTracker(max_players=2, backend=backend, cfg={"_target_fps": 60.0})
+        return tracker, backend
+
+    def test_one_dancer_in_2p_uses_the_relay_and_probes(self):
+        tracker, backend = self._tracker()
+        try:
+            job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
+            self.assertIsNotNone(job, "2P with nobody / one dancer tracked takes the fast relay path")
+            self.assertEqual(backend.probe_calls, 1)
+            tracker.finalize_relay_job(job)
+            # the probe runs at most every SOLO_2P_PROBE_INTERVAL_S
+            job2 = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
+            self.assertEqual(backend.probe_calls, 1)
+            tracker.finalize_relay_job(job2)
+        finally:
+            tracker.close()
+
+    def test_probe_seeing_a_second_dancer_switches_to_full_2p(self):
+        tracker, backend = self._tracker(probe_result=[_dancer(0.30), _dancer(0.70)])
+        try:
+            job = tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8))
+            self.assertIsNotNone(job)
+            tracker.finalize_relay_job(job)
+            # the next frame reads the probe result: a second dancer -> full 2P path for a while
+            self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+            self.assertGreater(tracker._duo_hold_until, time.perf_counter() + 1.0)
+        finally:
+            tracker.close()
+
+    def test_second_slot_tracked_keeps_the_full_2p_path(self):
+        tracker, _ = self._tracker()
+        try:
+            tracker.slots[1].last_norm_landmarks = _dancer(0.7).norm_landmarks  # slot 2 holds a dancer
+            self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+        finally:
+            tracker.close()
+
+    def test_probe_ignores_the_same_dancer_and_weak_poses(self):
+        tracker, _ = self._tracker()
+        try:
+            self.assertFalse(tracker._probe_sees_second_dancer([]))
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.5)]))
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.50), _dancer(0.55)]))
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.2), _dancer(0.8, vis=0.2)]))
+            self.assertTrue(tracker._probe_sees_second_dancer([_dancer(0.25), _dancer(0.75)]))
+            # one pose, far from the dancer already followed
+            tracker.slots[0].last_norm_landmarks = _dancer(0.30).norm_landmarks
+            self.assertTrue(tracker._probe_sees_second_dancer([_dancer(0.75)]))
+            self.assertFalse(tracker._probe_sees_second_dancer([_dancer(0.33)]))
+        finally:
+            tracker.close()
+
+    def test_switch_can_be_turned_off(self):
+        backend = _RelayBackend(workers=2)
+        tracker = SkalitzTracker(max_players=2, backend=backend, cfg={"_target_fps": 60.0, "solo_relay_2p_enabled": False})
+        try:
+            self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+        finally:
+            tracker.close()
+
+    def test_auto_quality_uses_a_fixed_480px_width(self):
+        tracker, _ = self._tracker()
+        try:
+            tracker._apply_quality_settings({"infer_quality_mode": "auto"})
+            self.assertEqual(tracker._fixed_infer_max_w, 480)
+            self.assertFalse(hasattr(tracker, "_update_adaptive_infer_width"))
+        finally:
+            tracker.close()
+
+
+class TestRealMediaPipeRelay(unittest.TestCase):
+    """The real backend: 3 relay workers round-robin and the 2P probe (skipped without the model)."""
+
+    def test_backend_round_robin_and_probe(self):
+        model = REPO / "models" / "pose_landmarker_full.task"
+        if not model.is_file():
+            self.skipTest("MediaPipe model not available")
+        from pose_backends.mediapipe.backend import MediaPipePoseBackend
+
+        be = MediaPipePoseBackend(model_path=model, max_players=2, use_segmentation=False)
+        try:
+            be.set_relay_worker_count(3)
+            rgb = np.zeros((240, 320, 3), np.uint8)
+            futs = [be.submit_video_relay(rgb, 10 + i) for i in range(4)]
+            self.assertTrue(all(f is not None for f in futs))
+            for f in futs:
+                dets, ms = f.result(timeout=30)
+                self.assertEqual(dets, [])
+            self.assertEqual(len(be._relay_detectors), 3)
+            self.assertEqual(be._relay_next_idx, 1, "4 jobs over 3 workers wrap to worker 1")
+            probe = be.submit_second_player_probe(rgb.copy(), 100)
+            self.assertIsNotNone(probe)
+            self.assertEqual(probe.result(timeout=30), [])
+            names = [t.name for t in threading.enumerate()]
+            self.assertTrue(any(n.startswith("MP2PProbe") for n in names))
+        finally:
+            be.close()
+        self.assertIsNone(be._probe_detector)
+
+
+if __name__ == "__main__":
+    unittest.main()

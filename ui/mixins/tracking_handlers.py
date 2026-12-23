@@ -195,7 +195,6 @@ class UITrackingHandlersMixin:
             lock_on = bool(p.get("person_lock_enabled", True))
             self.cfg["person_lock_enabled"] = lock_on
             self.cfg["dancer_lock_enabled"] = lock_on
-            self.cfg["adaptive_infer_scale"] = (self.cfg["infer_quality_mode"] == "auto")
             self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
             self.cfg["smoothing_alpha"] = p["smoothing_alpha"]
             self.cfg["detection_confidence"] = p["detection_confidence"]
@@ -240,7 +239,6 @@ class UITrackingHandlersMixin:
             q_map = {0: "low", 1: "auto", 2: "high"}
             q_mode = q_map.get(self.cb_infer_quality.currentIndex(), "auto")
             self.cfg["infer_quality_mode"] = q_mode
-            self.cfg["adaptive_infer_scale"] = (q_mode == "auto")
             self.cfg["infer_max_w"] = 320 if q_mode == "low" else 640
 
         if hasattr(self, "cb_silhouette_mode"):
