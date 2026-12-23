@@ -222,25 +222,64 @@ class TestPerformancePresetEco(_QtCase):
             win.close()
 
 
+def _fake_tray_class():
+    """A QObject standing in for ui.tray.BackgroundTray (offscreen Qt has no system tray)."""
+    from PySide6.QtCore import QObject, Signal
+
+    class _FakeTray(QObject):
+        open_requested = Signal()
+        start_requested = Signal()
+        stop_requested = Signal()
+        quit_requested = Signal()
+        instances = []
+
+        def __init__(self, icon=None, parent=None):
+            super().__init__(parent)
+            self.starting = None
+            self.visible = False
+            self.status = None
+            _FakeTray.instances.append(self)
+
+        @staticmethod
+        def is_available():
+            return True
+
+        def set_starting(self, starting):
+            self.starting = bool(starting)
+
+        def set_status(self, text, tracking=False):
+            self.status = (text, bool(tracking))
+
+        def notify(self, *a, **k):
+            pass
+
+        def show(self):
+            self.visible = True
+
+        def hide(self):
+            self.visible = False
+
+        def is_visible(self):
+            return self.visible
+
+    return _FakeTray
+
+
 class TestEarlyTray(_QtCase):
     def test_window_adopts_the_launch_time_tray(self):
-        from PySide6.QtGui import QIcon
         from ui import LegacySensorGUI
-        from ui.tray import BackgroundTray
 
-        early = BackgroundTray(QIcon(), None)
+        early = _fake_tray_class()(None, None)
         early.set_starting(True)
-        self.assertEqual(early.status_text, "Starting...")
-        self.assertFalse(early.act_quit.isEnabled())
         win = LegacySensorGUI(auto_discover=False, early_tray=early)
         try:
-            with mock.patch.object(early, "show"):
-                self.assertTrue(win._enable_background_mode(announce=False))
+            self.assertTrue(win._enable_background_mode(announce=False))
             self.assertIs(win._tray, early)
             self.assertIsNone(win._early_tray)
             self.assertIs(early.parent(), win)
-            self.assertTrue(early.act_quit.isEnabled())
-            self.assertTrue(early.act_open.isEnabled())
+            self.assertFalse(early.starting, "the adopted icon's menu is enabled again")
+            self.assertTrue(early.visible)
+            self.assertEqual(early.status[0], "Idle")
             with mock.patch.object(win, "_show_main_window") as m_open:
                 early.open_requested.emit()
                 m_open.assert_called_once()
@@ -250,17 +289,15 @@ class TestEarlyTray(_QtCase):
             win.controller.cleanup()
             win.close()
 
-    def test_unused_launch_tray_is_removed(self):
-        from PySide6.QtGui import QIcon
+    def test_unused_launch_tray_is_hidden(self):
         from ui import LegacySensorGUI
-        from ui.tray import BackgroundTray
 
-        early = BackgroundTray(QIcon(), None)
+        early = _fake_tray_class()(None, None)
+        early.show()
         win = LegacySensorGUI(auto_discover=False, early_tray=early)
         try:
-            with mock.patch.object(early, "hide") as m_hide:
-                win._drop_early_tray()
-                m_hide.assert_called_once()
+            win._drop_early_tray()
+            self.assertFalse(early.visible)
             self.assertIsNone(win._early_tray)
         finally:
             win._quit_requested = True
@@ -268,22 +305,24 @@ class TestEarlyTray(_QtCase):
             win.close()
 
     def test_launch_tray_only_with_background_mode(self):
+        from types import SimpleNamespace
         from ui import _show_early_tray
+
+        fake_cls = _fake_tray_class()
+        app = SimpleNamespace(windowIcon=lambda: None, processEvents=lambda: None)
 
         class _Cfg:
             def __init__(self, on):
                 self.config = {"background_mode_enabled": on}
 
-        with mock.patch("sensor.config_manager.ConfigManager", lambda: _Cfg(False)):
-            self.assertIsNone(_show_early_tray(self.app))
-        with mock.patch("sensor.config_manager.ConfigManager", lambda: _Cfg(True)), \
-                mock.patch("ui.tray.BackgroundTray.is_available", return_value=True), \
-                mock.patch("ui.tray.BackgroundTray.show") as m_show:
-            tray = _show_early_tray(self.app)
-            self.assertIsNotNone(tray)
-            m_show.assert_called_once()
-            self.assertEqual(tray.status_text, "Starting...")
-            tray.deleteLater()
+        with mock.patch("ui.tray.BackgroundTray", fake_cls):
+            with mock.patch("sensor.config_manager.ConfigManager", lambda: _Cfg(False)):
+                self.assertIsNone(_show_early_tray(app))
+            with mock.patch("sensor.config_manager.ConfigManager", lambda: _Cfg(True)):
+                tray = _show_early_tray(app)
+        self.assertIsInstance(tray, fake_cls)
+        self.assertTrue(tray.visible)
+        self.assertTrue(tray.starting)
 
 
 if __name__ == "__main__":

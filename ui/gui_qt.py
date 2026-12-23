@@ -1044,9 +1044,11 @@ class LegacySensorQtGUI(
         tray = getattr(self, "_early_tray", None)
         self._early_tray = None
         if tray is not None:
+            # Created by Python without a parent, so Python owns it: hide it and let the reference go.
+            # deleteLater() here would make Qt free it too, and the later garbage collection of the
+            # wrapper would free it a second time (a crash at a random point).
             try:
                 tray.hide()
-                tray.deleteLater()
             except Exception:
                 pass
 
