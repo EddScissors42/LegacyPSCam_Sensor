@@ -52,7 +52,7 @@ jobs:
     # Nobody on the team has a Mac at hand: this job is the Mac. It runs the same suite on Apple Silicon
     # (Windows-only tests are skipped with their reason) and builds and smoke-tests LegacyPSCam.app.
     name: Test Suite & App Bundle (macOS, Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
 
     env:
       QT_QPA_PLATFORM: offscreen

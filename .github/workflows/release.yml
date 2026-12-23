@@ -171,7 +171,7 @@ jobs:
     # GitHub Release only when the repository variable PUBLISH_MACOS is "true" (Settings > Secrets and
     # variables > Actions > Variables), so an untested Mac build is never offered by default.
     name: Build macOS App Bundle (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     needs: build-windows
     timeout-minutes: 25
 
