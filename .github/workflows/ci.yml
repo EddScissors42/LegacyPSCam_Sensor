@@ -47,3 +47,52 @@ jobs:
         run: |
           python main.py --version
           python main.py --help
+
+  test-macos:
+    # Nobody on the team has a Mac at hand: this job is the Mac. It runs the same suite on Apple Silicon
+    # (Windows-only tests are skipped with their reason) and builds and smoke-tests LegacyPSCam.app.
+    name: Test Suite & App Bundle (macOS, Apple Silicon)
+    runs-on: macos-14
+
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff pyinstaller==6.22.3
+
+      - name: Static Analysis & Bytecode Check
+        run: |
+          ruff check .
+          python -m compileall -q main.py version.py assets skalitz pose_backends sensor ui packaging
+
+      - name: Run Integrated Test Suite (19/19 + Modular Suites)
+        run: |
+          python -u test_suite.py
+
+      - name: CLI Smoke Test (--version & --help)
+        run: |
+          python main.py --version
+          python main.py --help
+
+      - name: Build and Smoke-Test LegacyPSCam.app
+        run: |
+          pyinstaller --clean --noconfirm --distpath dist --workpath build packaging/legacy_pscam_sensor.spec
+          APP=dist/LegacyPSCam.app
+          "$APP/Contents/MacOS/LegacyPSCam" --version
+          "$APP/Contents/MacOS/LegacyPSCam" --help > /dev/null
+          /usr/libexec/PlistBuddy -c "Print NSCameraUsageDescription" "$APP/Contents/Info.plist"
+          for f in models/pose_landmarker_full.task assets/webapp/phone_controller.html assets/webapp/mobile_webapp.html tools/Legacy20_x64.dll; do
+            find "$APP/Contents" -path "*$f" | grep -q . || { echo "Missing in the app bundle: $f"; exit 1; }
+          done

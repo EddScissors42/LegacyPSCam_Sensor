@@ -61,6 +61,7 @@
     "emulate_kinect_enabled": true,
     "dark_mode": false,
     "gpu_acceleration_enabled": false,
+    "macos_gpu_delegate": true,
     "low_end_mode": false,
     "small_space_assist_enabled": false,
     "small_space_lateral_boost": 1.4,

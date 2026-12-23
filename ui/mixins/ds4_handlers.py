@@ -5,8 +5,6 @@ settings, PlayStation Move Light Bar sync, and opening the diagnostic logs folde
 """
 from __future__ import annotations
 
-import os
-import sys
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, Slot
@@ -24,11 +22,9 @@ class UIDS4HandlersMixin:
             get_session_logger().log_event("INFO", "GUI", f"User opened logs directory: {logs_dir}")
         except Exception:
             pass
-        if sys.platform == "win32":
-            os.startfile(str(logs_dir))
-        else:
-            import subprocess
-            subprocess.Popen(["xdg-open", str(logs_dir)])
+        from sensor.platform_support import open_in_shell
+
+        open_in_shell(logs_dir)
 
     # =========================================================================
     # DUALSHOCK 4 HANDLERS

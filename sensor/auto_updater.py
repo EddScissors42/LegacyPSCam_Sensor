@@ -79,9 +79,15 @@ def detect_install_mode(
     frozen: Optional[bool] = None,
     executable_path: Optional[Path] = None,
 ) -> InstallMode:
-    """Detects whether the app is running as `--onefile`, `--onedir` portable, or Python source."""
+    """
+    Detects whether the app is running as `--onefile`, `--onedir` portable, or Python source.
+
+    In-app install exists only for the Windows builds (the release assets are the Windows .exe / zip and
+    the swap helper is PowerShell). Elsewhere, macOS included, this reports "source": the update dialog
+    then offers the GitHub release page instead of downloading a Windows build.
+    """
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
-    if not is_frozen:
+    if not is_frozen or sys.platform != "win32":
         return "source"
     exe_p = Path(executable_path) if executable_path is not None else Path(sys.executable)
     if (exe_p.parent / "_internal").is_dir():

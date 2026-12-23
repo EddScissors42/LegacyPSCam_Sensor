@@ -107,6 +107,10 @@ class MacTransport:
         shim = types.SimpleNamespace(**{k: getattr(_real_mmap, k) for k in dir(_real_mmap) if not k.startswith("__")})
         shim.mmap = _mmap
         module.mmap = shim
+        # After v0.15.1 the app opens every channel through sensor.ipc_names.open_shared_channel(name, size);
+        # the patch above still covers older checkouts that call mmap(..., tagname=) directly.
+        if hasattr(module, "open_shared_channel"):
+            module.open_shared_channel = lambda name, size: transport.open_channel(channel_name(name), size)
 
     # -- relay ----------------------------------------------------------------------------------------
     def _connect(self) -> None:

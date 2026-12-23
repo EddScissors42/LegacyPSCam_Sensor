@@ -19,6 +19,7 @@ from sensor.config_manager import (
     PRESETS_WEBCAM,
     PRESETS_PHONE_CAM,
 )
+from sensor.platform_support import CAPABILITIES as _PLATFORM_CAPS
 from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled as _play_space_enabled
 from ui.theme import PALETTE
 
@@ -70,6 +71,13 @@ class UICameraHandlersMixin:
             return
 
         if getattr(self, "is_tracking_active", False):
+            if not _PLATFORM_CAPS.opencv_window_thread:
+                # No OpenCV preview window to press Q in (macOS): the menu button stops the session.
+                self.btn_start.setText("STOP TRACKING")
+                self.btn_start.setEnabled(True)
+                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.btn_start.setToolTip("Stop the dance tracking session.")
+                return
             self.btn_start.setText("TRACKING IN PROGRESS...")
             self.btn_start.setEnabled(False)
             self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)

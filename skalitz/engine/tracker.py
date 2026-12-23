@@ -65,7 +65,7 @@ from skalitz.engine.player_slot import (
     suppress_duplicate_poses,
 )
 from skalitz.vision.player_reid import StaticBackgroundRejector, extract_detection_features
-from skalitz.engine.gpu_accelerator import get_gpu_accelerator
+from skalitz.engine.gpu_accelerator import get_gpu_accelerator, wants_mediapipe_gpu_delegate
 
 
 class _RemappedLandmark:
@@ -350,7 +350,7 @@ class SkalitzTracker:
                     use_segmentation=use_neural_seg,
                     infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
                     segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
-                    gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+                    gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(self.cfg),
                 )
             self.detector = getattr(self.backend, "detector", self.backend)
             return
@@ -424,7 +424,7 @@ class SkalitzTracker:
                     use_segmentation=use_neural_seg,
                     infer_quality_mode=getattr(self, "infer_quality_mode", "auto"),
                     segmentation_mode=eff_seg,
-                    gpu_acceleration_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
+                    gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(self.cfg),
                 )
                 self.detector = getattr(self.backend, "detector", self.backend)
             else:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import importlib.util
+import sys
 import threading
 import time
 from typing import Any, Dict, Optional, Protocol, Tuple, runtime_checkable
@@ -659,7 +660,22 @@ def get_gpu_accelerator() -> GPUAccelerator:
         return _GPU_SINGLETON
 
 
+def wants_mediapipe_gpu_delegate(cfg: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the MediaPipe pose model should try its GPU delegate (it falls back to CPU on failure).
+
+    Windows / Linux: only with Settings -> Experimental -> GPU Assist (`gpu_acceleration_enabled`).
+    macOS: also on by default (`macos_gpu_delegate`): Apple Silicon runs the full model about 2x faster
+    on Metal with the same landmarks. This does not turn on the OpenCL auxiliary path.
+    """
+    c = cfg or {}
+    if bool(c.get("gpu_acceleration_enabled", False)):
+        return True
+    return sys.platform == "darwin" and bool(c.get("macos_gpu_delegate", True))
+
+
 __all__ = [
+    "wants_mediapipe_gpu_delegate",
     "GPUPoseBackend",
     "GPUCapabilities",
     "GPUAccelerator",

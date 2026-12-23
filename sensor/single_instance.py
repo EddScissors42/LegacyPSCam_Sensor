@@ -7,6 +7,10 @@ also try to hook Just Dance. So the first copy holds a named Windows mutex for i
 later copy refuses to start: it tells the user, asks the running copy to show its window (it may be
 hidden in the tray), and exits.
 
+On macOS / Linux the lock is an exclusive `flock` on a file in the app data folder: the system drops it
+when the process ends, so a crash never locks the user out. Bringing the open copy to the front is
+Windows-only for now.
+
 Under `LEGACYPSCAM_IPC_NAMESPACE` (the test suite) the names get the test suffix, so tests never collide
 with a copy the user has open.
 """
@@ -40,6 +44,42 @@ _mutex_handle = None
 _event_handle = None
 _listener: Optional[threading.Thread] = None
 _listener_stop = threading.Event()
+_posix_lock_file = None
+
+
+def _posix_lock_path():
+    from sensor.platform_support import user_data_root
+
+    safe = ipc_name(MUTEX_NAME).replace("Local\\", "").replace("\\", "_")
+    return user_data_root() / f"{safe}.lock"
+
+
+def _acquire_posix_lock(wait_s: float) -> bool:
+    global _posix_lock_file
+    if _posix_lock_file is not None:
+        return True
+    try:
+        import fcntl
+
+        path = _posix_lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(path, "a+")
+    except Exception:
+        return True  # no lock possible: do not lock the user out
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while True:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _posix_lock_file = f
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                f.close()
+                return False
+            time.sleep(0.25)
+        except Exception:
+            f.close()
+            return True
 
 
 def _kernel32():
@@ -71,7 +111,8 @@ def acquire_single_instance(wait_s: float = 3.0) -> bool:
     """
     global _mutex_handle, _event_handle
     if sys.platform != "win32":
-        return True
+        with _lock:
+            return _acquire_posix_lock(wait_s)
     with _lock:
         if _mutex_handle is not None:
             return True
@@ -99,10 +140,16 @@ def acquire_single_instance(wait_s: float = 3.0) -> bool:
 
 def release_single_instance() -> None:
     """Gives the lock back (normally the process exit does this)."""
-    global _mutex_handle, _event_handle, _listener
+    global _mutex_handle, _event_handle, _listener, _posix_lock_file
     _listener_stop.set()
     with _lock:
         if sys.platform != "win32":
+            if _posix_lock_file is not None:
+                try:
+                    _posix_lock_file.close()  # closing the descriptor releases the flock
+                except Exception:
+                    pass
+                _posix_lock_file = None
             return
         try:
             _, k32 = _kernel32()

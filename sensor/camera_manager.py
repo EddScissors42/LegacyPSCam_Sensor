@@ -9,12 +9,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 import cv2
 
-from .camera_capture import LatestFrameCamera, _CAMERA_HW_LOCK
+from .camera_capture import LatestFrameCamera, _CAMERA_HW_LOCK, open_non_windows_capture
 from .camera_win32 import (
     get_hardware_snapshot,
     get_windows_camera_names_win32,
@@ -276,15 +277,43 @@ class CameraManager:
         return launch_elevated_win32(PSCAM_TRAY_PATH)
 
     @staticmethod
+    def get_macos_camera_names():
+        """
+        Camera names in OpenCV's AVFoundation index order, without opening any camera (no LED, no
+        permission prompt). OpenCV sorts AVFoundation devices by uniqueID (cap_avfoundation_mac.mm), and
+        `system_profiler SPCameraDataType` reports the same uniqueID. Returns None if the list is unavailable.
+        """
+        try:
+            out = subprocess.run(
+                ["system_profiler", "SPCameraDataType", "-json"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout
+            entries = json.loads(out or "{}").get("SPCameraDataType") or []
+        except Exception:
+            return None
+        cams = [
+            (str(e.get("spcamera_unique-id") or ""), str(e.get("_name") or "Camera"))
+            for e in entries
+            if isinstance(e, dict)
+        ]
+        cams.sort(key=lambda c: c[0])
+        return [name for _uid, name in cams]
+
+    @staticmethod
     def get_windows_camera_names():
         """
         Retrieves camera friendly names using fast native Win32 SetupAPI (~3ms),
         falling back to WinRT get_cameras.ps1 or PnP PowerShell only if needed.
+        On macOS the names come from get_macos_camera_names(); elsewhere there is no name source.
         """
         if os.name == "nt":
             win32_names = get_windows_camera_names_win32()
             if win32_names is not None:
                 return win32_names
+        elif sys.platform == "darwin":
+            return CameraManager.get_macos_camera_names() or []
+        else:
+            return []
 
         names = []
         sys_root = os.environ.get("SystemRoot", r"C:\Windows")
@@ -358,7 +387,7 @@ class CameraManager:
         cameras = []
         pnp_names = CameraManager.get_windows_camera_names()
 
-        if os.name == "nt" and pnp_names and not probe_hardware:
+        if (os.name == "nt" or sys.platform == "darwin") and pnp_names and not probe_hardware:
             limit = min(len(pnp_names), max_probe) if max_probe is not None else len(pnp_names)
             for idx in range(limit):
                 name = re.sub(r"[\s\xa0]+", " ", pnp_names[idx]).strip()
@@ -371,9 +400,10 @@ class CameraManager:
             limit = max_probe if max_probe is not None else max(len(pnp_names), 2)
             with _CAMERA_HW_LOCK:
                 for idx in range(limit):
-                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(idx)
-                    if not cap.isOpened() and os.name != "nt":
-                        cap = cv2.VideoCapture(idx)
+                    if os.name == "nt":
+                        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                    else:
+                        cap, _backend = open_non_windows_capture(idx)
 
                     if cap.isOpened():
                         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))

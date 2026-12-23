@@ -3,15 +3,21 @@ import os
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
-from PyInstaller.utils.win32.versioninfo import (
-    VSVersionInfo,
-    FixedFileInfo,
-    StringFileInfo,
-    StringTable,
-    StringStruct,
-    VarFileInfo,
-    VarStruct,
-)
+
+# One spec for every platform, so the module list below never drifts between builds:
+# - Windows: LegacyPSCam.exe (onefile, splash) or the onedir portable folder (LEGACY_BUILD_MODE=onedir)
+# - macOS:   LegacyPSCam.app bundle (always onedir inside the bundle)
+IS_MACOS = sys.platform == "darwin"
+if not IS_MACOS:
+    from PyInstaller.utils.win32.versioninfo import (
+        VSVersionInfo,
+        FixedFileInfo,
+        StringFileInfo,
+        StringTable,
+        StringStruct,
+        VarFileInfo,
+        VarStruct,
+    )
 
 BASE_DIR = Path(SPECPATH).resolve().parent
 if str(BASE_DIR) not in sys.path:
@@ -24,7 +30,7 @@ IS_ONEDIR = BUILD_MODE == "onedir"
 _ver_parts = [int(p) if p.isdigit() else 0 for p in (__version__.split(".") + ["0", "0", "0"])[:4]]
 _ver_tuple = (_ver_parts[0], _ver_parts[1], _ver_parts[2], _ver_parts[3])
 
-pe_version_info = VSVersionInfo(
+pe_version_info = None if IS_MACOS else VSVersionInfo(
     ffi=FixedFileInfo(
         filevers=_ver_tuple,
         prodvers=_ver_tuple,
@@ -138,6 +144,7 @@ a = Analysis(
         'sensor.phone_camera',
         'sensor.phone_controller',
         'sensor.phone_webapp',
+        'sensor.platform_support',
         'sensor.qr_encoder',
         'sensor.tls_manager',
         'sensor.ps4_backend',
@@ -268,7 +275,64 @@ try:
 except Exception as _splash_err:
     print(f"[WARN] Could not regenerate splash screen automatically: {_splash_err}")
 
-if IS_ONEDIR:
+if IS_MACOS:
+    # macOS .app bundle. Camera and local-network prompts need their usage strings, or macOS ends the app
+    # the first time it asks for the camera.
+    _icns = BASE_DIR / 'build' / 'app_icon.icns'
+    mac_icon = None
+    try:
+        from PIL import Image
+
+        _icns.parent.mkdir(parents=True, exist_ok=True)
+        Image.open(_icon_file).save(_icns)
+        mac_icon = str(_icns)
+    except Exception as _icns_err:
+        print(f"[WARN] Could not build the macOS icon: {_icns_err}")
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name='LegacyPSCam',
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=True,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name='LegacyPSCam',
+    )
+    app = BUNDLE(
+        coll,
+        name='LegacyPSCam.app',
+        icon=mac_icon,
+        bundle_identifier='io.github.eddscissors42.legacypscam',
+        version=__version__,
+        info_plist={
+            'CFBundleDisplayName': APP_NAME,
+            'CFBundleName': 'LegacyPSCam',
+            'CFBundleShortVersionString': __version__,
+            'CFBundleVersion': __version__,
+            'LSMinimumSystemVersion': '12.0',
+            'NSHighResolutionCapable': True,
+            'NSCameraUsageDescription': 'Legacy PSCam Sensor uses the camera to track your body for Just Dance.',
+            'NSLocalNetworkUsageDescription': 'Legacy PSCam Sensor connects to your phone over Wi-Fi (Phone Camera / Phone Controller).',
+        },
+    )
+elif IS_ONEDIR:
     # Fast-launch Portable Folder build (< 1s startup, zero %TEMP% re-extraction)
     exe = EXE(
         pyz,

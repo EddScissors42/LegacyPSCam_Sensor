@@ -329,6 +329,10 @@ class UITrackingHandlersMixin:
     @staticmethod
     def _dismiss_pyi_splash() -> None:
         try:
+            import os as _os
+
+            if "_PYI_SPLASH_IPC" not in _os.environ:
+                raise ImportError("no boot splash in this build")  # macOS builds have none
             import pyi_splash  # type: ignore[import-not-found]
             if pyi_splash.is_alive():
                 pyi_splash.close()
@@ -524,6 +528,13 @@ class UITrackingHandlersMixin:
         return getattr(self, "_tracking_session_mode", None) or self.cfg.get("camera_mode", "pscam")
 
     def _start_tracking(self, headless: bool = False):
+        if self.is_tracking_active and not headless:
+            from sensor.platform_support import CAPABILITIES
+
+            if not CAPABILITIES.opencv_window_thread:
+                # The button reads STOP TRACKING here (no preview window to close on macOS)
+                self.controller.stop_tracking()
+                return
         if self.is_tracking_active or getattr(self, "_is_preparing_tracking", False):
             return
         if hasattr(self, "btn_start") and not self.btn_start.isEnabled():
@@ -588,10 +599,12 @@ class UITrackingHandlersMixin:
                 self._show_main_window()
             return
 
-        self.btn_start.setText("TRACKING IN PROGRESS...")
-        self.btn_start.setEnabled(False)
+        self._update_start_button_state()
         self._set_tray_status(f"Tracking ({self._device_label(mode)})", tracking=True)
-        if self.isVisible() and not headless:
+        from sensor.platform_support import CAPABILITIES
+
+        # Minimize only where the OpenCV preview window takes over (on macOS the menu is the only window)
+        if self.isVisible() and not headless and CAPABILITIES.opencv_window_thread:
             self.showMinimized()
 
     @Slot(bool, str)

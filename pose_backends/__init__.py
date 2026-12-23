@@ -31,6 +31,7 @@ def create_pose_backend(
     """
     cfg_dict = cfg or {}
     from pose_backends.mediapipe.backend import MediaPipePoseBackend
+    from skalitz.engine.gpu_accelerator import wants_mediapipe_gpu_delegate
 
     return MediaPipePoseBackend(
         model_path=model_path,
@@ -40,7 +41,7 @@ def create_pose_backend(
         use_segmentation=use_segmentation,
         infer_quality_mode=infer_quality_mode,
         segmentation_mode=segmentation_mode,
-        gpu_acceleration_enabled=bool(cfg_dict.get("gpu_acceleration_enabled", False)),
+        gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(cfg_dict),
         gpu_accelerator=gpu_accelerator,
         use_lite_model=bool(use_lite_model or cfg_dict.get("low_end_mode", False)),
         # Eco Mode runs at a low pose rate from the first frame

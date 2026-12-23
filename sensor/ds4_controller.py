@@ -427,7 +427,10 @@ def find_ds4_devices(permissive: bool = True) -> List[str]:
     Scans Windows PnP device interfaces for connected Sony DualShock 4 controllers,
     compatible third-party controllers (Nacon, Razer, Hori, Astro, Scuf) or clone chips.
     Returns a list of device interface paths prioritized with Gamepad interfaces first.
+    Returns [] where Windows HID is unavailable (macOS / Linux).
     """
+    if _hid is None or _setupapi is None:
+        return []
     hid_guid = GUID()
     _hid.HidD_GetHidGuid(ctypes.byref(hid_guid))
 
@@ -707,7 +710,10 @@ class DS4Controller:
         """
         Connects to the DualShock 4 or compatible controller (via USB or Bluetooth),
         performs handshake, and starts high-frequency HID polling.
+        Returns False where Windows HID is unavailable (macOS / Linux).
         """
+        if _kernel32 is None:
+            return False
         with self._lock:
             if self.is_connected:
                 return True

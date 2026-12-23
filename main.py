@@ -36,6 +36,8 @@ from version import WINDOW_TITLE, VERSION_STRING, APP_NAME
 def _close_pyi_splash() -> None:
     """Closes the PyInstaller native boot splash if active (prevents --version/--help hangs)."""
     try:
+        if "_PYI_SPLASH_IPC" not in os.environ:
+            raise ImportError("no boot splash in this build")  # macOS builds have none
         import pyi_splash  # type: ignore[import-not-found]
         if pyi_splash.is_alive():
             pyi_splash.close()

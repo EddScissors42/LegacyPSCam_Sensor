@@ -19,6 +19,8 @@ import numpy as np
 from sensor import camera_capture as cc
 from skalitz.engine.async_pipeline import AsyncPoseWorker
 
+from tests._platform import windows_only
+
 
 class _FakeCap:
     """Webcam whose exposure state outlives the handle, like a real UVC driver."""
@@ -101,6 +103,7 @@ class TestWebcamExposure(unittest.TestCase):
             self.assertFalse(cam._exp_tuning)
             cam.release()
 
+    @windows_only("MSMF / DirectShow exposure conventions")
     def test_auto_exposure_uses_backend_specific_value_on_open_and_dshow_fallback(self):
         # MSMF requires 1.0 and DSHOW requires 0.75; passing MSMF's 1.0 to DSHOW stalls UVC drivers at ~1 FPS.
         calls = []

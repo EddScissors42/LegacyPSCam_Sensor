@@ -19,6 +19,8 @@ from unittest import mock
 import cv2
 import numpy as np
 
+from tests._platform import windows_only
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -406,6 +408,7 @@ class TestWebcamCaptureResilience(unittest.TestCase):
         out_hard = sm.apply(pose_a, dt=1.0 / 30.0)
         self.assertAlmostEqual(out_hard[11][0], 0.0, places=3)
 
+    @windows_only("Media Foundation -> DirectShow fallback")
     def test_msmf_no_first_frame_falls_back_to_dshow_and_stall_recovers(self):
         from sensor.camera_capture import LatestFrameCamera
 

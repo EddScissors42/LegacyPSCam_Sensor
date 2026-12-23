@@ -40,7 +40,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from .ipc_names import ipc_name
+from .ipc_names import open_shared_channel
 
 PSMOVE_SHARED_NAME = "Local\\LegacyPSMoveState"
 PSMOVE_SHARED_SIZE = 128
@@ -275,7 +275,7 @@ class PSMoveSharedMemory:
         self.name = name
         self.seq = 0
         self._lock = threading.Lock()
-        self.shm: Optional[mmap.mmap] = mmap.mmap(-1, PSMOVE_SHARED_SIZE, tagname=ipc_name(self.name))
+        self.shm: Optional[mmap.mmap] = open_shared_channel(self.name, PSMOVE_SHARED_SIZE)
         # Initialize clean inactive header while preserving any existing zeroed memory
         self.write_inactive()
 

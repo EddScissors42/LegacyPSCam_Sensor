@@ -116,15 +116,22 @@ class TestAutoUpdater(unittest.TestCase):
     def test_detect_install_mode_and_sha256_helpers(self):
         from sensor.auto_updater import detect_install_mode, parse_sha256sums, verify_file_sha256
 
+        from unittest import mock
+
         self.assertEqual(detect_install_mode(frozen=False), "source")
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             exe = t / "LegacyPSCam.exe"
             exe.write_bytes(b"MZhello")
-            self.assertEqual(detect_install_mode(frozen=True, executable_path=exe), "onefile")
+            with mock.patch("sensor.auto_updater.sys.platform", "win32"):
+                self.assertEqual(detect_install_mode(frozen=True, executable_path=exe), "onefile")
+            # In-app install is Windows-only: a macOS build is sent to the GitHub release instead
+            with mock.patch("sensor.auto_updater.sys.platform", "darwin"):
+                self.assertEqual(detect_install_mode(frozen=True, executable_path=exe), "source")
 
             (t / "_internal").mkdir()
-            self.assertEqual(detect_install_mode(frozen=True, executable_path=exe), "onedir")
+            with mock.patch("sensor.auto_updater.sys.platform", "win32"):
+                self.assertEqual(detect_install_mode(frozen=True, executable_path=exe), "onedir")
 
             h_exe = hashlib.sha256(b"MZhello").hexdigest()
             parsed = parse_sha256sums(f"{h_exe}  LegacyPSCam.exe\n{'a' * 64} *LegacyPSCam-Portable-Windows.zip\n")

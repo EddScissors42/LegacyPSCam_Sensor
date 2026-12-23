@@ -6,7 +6,7 @@ Este documento apresenta o passo a passo completo para preparar o ambiente, inst
 
 ## 📋 Pré-Requisitos do Sistema
 
-- **Sistema Operacional:** Windows 10 ou Windows 11 (64-bit).
+- **Sistema Operacional:** Windows 10 ou Windows 11 (64-bit). macOS 12+ em Apple Silicon roda o sensor em modo preparatório, sem integração com o jogo (seção 10).
 - **Python:** Python 3.10 ou superior (recomendado Python 3.11 ou 3.12 de 64-bit).
 - **Portas USB:**
   - Para Webcams comuns: Porta USB 2.0 ou superior.
@@ -173,3 +173,23 @@ O **Legacy PSCam Sensor** armazena todas as configurações e arquivos de log no
 - **Área de Trabalho Limpa:** Executar o `.exe` diretamente da Área de Trabalho ou pasta de Downloads nunca mais criará arquivos soltos no Desktop.
 - **Botão "Open Logs Folder":** Em **Settings → General**, clique em *"Open Logs Folder"* para abrir instantaneamente o diretório de logs no Windows Explorer.
 - **Modo Portátil (Opcional para Pendrives):** Para manter tudo junto ao executável sem tocar no AppData, crie um arquivo vazio chamado `portable.txt` ao lado do `.exe` ou execute com `--portable`.
+- **Pasta de dados em outro lugar:** a variável `LEGACYPSCAM_DATA_DIR` substitui a pasta de dados (útil em testes e em máquinas emprestadas).
+
+---
+
+## 10. macOS (Apple Silicon) — Estado Atual
+
+O código roda no macOS, mas o Just Dance ainda não recebe os dados lá: a injeção de DLL é do Windows, e a ponte para o Legacy Lab (que roda num Wine) está no kit `tools/macos_test_kit/`, ainda não testado num Mac.
+
+- **O que funciona:** a interface, a webcam (AVFoundation), o Phone Camera, o Phone Controller, o MediaPipe no delegate GPU (Metal) e a gravação dos canais em arquivo. Num MacBook Air M1 o MediaPipe Full levou 7,9 ms por frame no Metal e 16,1 ms na CPU; o tracker completo em 1P, 17,8 ms na CPU.
+- **O que fica desligado:** PlayStation 4 Camera, DualShock 4, FrameBus, gesto de braço levantado (ENTER) e a injeção no jogo. Sem janela de prévia durante o tracking: o botão do menu passa a **STOP TRACKING**.
+- **Rodando pelo código:**
+  ```bash
+  python3.11 -m venv venv && . venv/bin/activate
+  pip install -r requirements.txt
+  python main.py
+  ```
+  Na primeira abertura da webcam o macOS pede permissão de câmera para o Terminal (ou para o app).
+- **Pastas:** dados em `~/Library/Application Support/LegacyPSCam_Sensor/` (`config.json`, `logs/`), canais em `ipc/` dentro dela (ou em `LEGACYPSCAM_IPC_DIR`).
+- **Build:** a release gera `LegacyPSCam-macOS-arm64.zip` (`LegacyPSCam.app` com assinatura ad-hoc, sem notarização). Ele só é anexado à release quando a variável de repositório `PUBLISH_MACOS` vale `true`; sem ela, o zip fica só como artefato do workflow. Por ser ad-hoc, o macOS pede para abrir com botão direito → **Abrir** na primeira vez. O atualizador interno não instala sozinho no macOS: ele abre a página da release.
+

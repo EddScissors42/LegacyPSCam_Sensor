@@ -921,10 +921,10 @@ class LegacySensorQtGUI(
                 "No installed PlayStation 4 Camera driver folder was found on this PC.",
             )
             return
-        try:
-            os.startfile(target)
-        except Exception as exc:
-            QMessageBox.warning(self, "Open Folder", f"Could not open folder:\n{exc}")
+        from sensor.platform_support import open_in_shell
+
+        if not open_in_shell(target):
+            QMessageBox.warning(self, "Open Folder", f"Could not open folder:\n{target}")
 
     def _on_settings_repair_ps4_driver(self) -> None:
         import threading

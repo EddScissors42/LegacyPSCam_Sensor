@@ -18,6 +18,8 @@ from unittest import mock
 
 import numpy as np
 
+from tests._platform import windows_only
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -75,6 +77,7 @@ class TestPriority1CoreFixes(unittest.TestCase):
         got = cam.read_left_mono()
         self.assertIs(got, expected)
 
+    @windows_only("Windows firewall rules")
     def test_phone_controller_firewall_rule_isolated_from_phone_camera(self):
         from sensor.phone_camera import PhoneCameraServer, _FIREWALL_RULE_NAME
         from sensor.phone_controller import (

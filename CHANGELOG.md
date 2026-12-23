@@ -5,6 +5,15 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### macOS groundwork
+- **Platform layer (`sensor/platform_support.py`):** one table says what each system has (`CAPABILITIES`), plus the data folder (`~/Library/Application Support/LegacyPSCam_Sensor` on macOS, `LEGACYPSCAM_DATA_DIR` to override) and Explorer/Finder opening. Windows behaves exactly as before.
+- **IPC channels through one opener (`open_shared_channel`):** named `Local\` mappings on Windows as before; on macOS, files of the same size and layout in `ipc/` (the macOS test kit's `filemap` format).
+- **Runs on macOS without the Windows-only parts:** the Just Dance hook stays inert and says why, DualShock 4 and PS4 Camera report nothing found, one-instance lock via `flock`, the webcam opens through AVFoundation only (OpenCV's FFmpeg fallback crashed the process when camera access was refused), camera names come from `system_profiler`, MediaPipe uses the Metal GPU delegate by default (`macos_gpu_delegate`), and tracking runs without the preview window with a **STOP TRACKING** button. The in-app updater sends macOS users to the release page.
+- **CI and release:** a macOS (Apple Silicon) CI job runs the whole suite and builds `LegacyPSCam.app`; the release workflow builds `LegacyPSCam-macOS-arm64.zip` and attaches it only when the repository variable `PUBLISH_MACOS` is `true`. Windows-only tests are marked `@windows_only`, and `tests/test_platform_support.py` checks the macOS paths on any system.
+- **Not yet:** the game does not receive the data on macOS; that needs the Wine-side bridge of `tools/macos_test_kit/`, not yet tried on a Mac.
+
 ## v0.15.1 (Alpha)
 
 ### Not in this release: guided Play Space Calibration

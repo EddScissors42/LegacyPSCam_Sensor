@@ -269,15 +269,22 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     stop_event: optional threading.Event to signal loop termination.
     prewarmed_camera: optional running LatestFrameCamera instance to adopt with 0s latency.
     headless: run without the preview window (Background Mode): the game still gets the body and
-        silhouette, and the session ends only through `stop_event`.
+        silhouette, and the session ends only through `stop_event`. Forced on platforms whose OpenCV
+        windows cannot run on the tracking thread (macOS).
     """
+    from sensor.platform_support import CAPABILITIES
+
+    if not CAPABILITIES.opencv_window_thread:
+        headless = True
     mode = config.get("camera_mode", "pscam")
     if mode == "ds4":
         return run_ds4_tracking_session(
             config, on_close_callback=on_close_callback, stop_event=stop_event, headless=headless
         )
     if mode == "phone_ctrl":
-        return run_phone_controller_session(config, on_close_callback=on_close_callback, stop_event=stop_event)
+        return run_phone_controller_session(
+            config, on_close_callback=on_close_callback, stop_event=stop_event, headless=headless
+        )
 
     cam_idx = config.get("camera_index", 0)
     if cam_idx < 0 and mode != "phone_cam":
@@ -1415,7 +1422,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None, he
     return True
 
 
-def run_phone_controller_session(config, on_close_callback=None, stop_event=None):
+def run_phone_controller_session(config, on_close_callback=None, stop_event=None, headless=False):
     """
     Dedicated motion controller session for iPhone (Safari) / Android (Chrome) Phone Controller.
     Streams 6-axis smartphone IMU + virtual buttons over HTTPS/WSS directly into Just Dance PC
@@ -1447,9 +1454,10 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
     set_realtime_process_qos(True)
 
     window_name = "Legacy PSCam Sensor — Phone Controller (PS Move)"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
-    cv2.resizeWindow(window_name, 720, 480)
-    apply_window_icon(window_name)
+    if not headless:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+        cv2.resizeWindow(window_name, 720, 480)
+        apply_window_icon(window_name)
 
     canvas_w, canvas_h = 640, 480
     dark_bg = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
@@ -1583,6 +1591,9 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             cv2.putText(canvas, f"Game Link: {psmove_status}", (175, 315), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (200, 212, 228), 1, cv2.LINE_AA)
             cv2.putText(canvas, "Press [Q] or [ESC] to stop controller session", (150, 440), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (140, 154, 175), 1, cv2.LINE_AA)
 
+            if headless:
+                time.sleep(0.016)  # no window: the session ends through stop_event
+                continue
             cv2.imshow(window_name, canvas)
             key = cv2.waitKey(16) & 0xFF
             if key in (ord("q"), ord("Q"), 27):
@@ -1609,7 +1620,8 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             pass
         if local_emulator is not None and started_emulator_locally:
             local_emulator.stop()
-        _safe_destroy_window(window_name)
+        if not headless:
+            _safe_destroy_window(window_name)
         print("[INFO] Phone Controller session ended.")
         if on_close_callback:
             on_close_callback()

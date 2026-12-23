@@ -214,6 +214,18 @@ A profundidade usa a calibração estéreo do app (`skalitz/vision/stereo_matche
 
 ---
 
+## 🖥️ Código Multiplataforma (Windows / macOS)
+
+Quase ninguém do projeto tem Mac à mão, então o macOS é mantido por regras fixas e pelo CI (que roda a suíte inteira num runner Apple Silicon), não por testes manuais:
+
+1. **Pergunte à camada de plataforma, nunca ao sistema direto.** Para saber se algo existe, use `sensor.platform_support.CAPABILITIES` (`game_hook`, `ps4_camera`, `ds4_hid`, `opencv_window_thread`, ...). `sys.platform` e `os.name` só aparecem em código que já é de um sistema só (Win32, AVFoundation).
+2. **Canais IPC só por `open_shared_channel(nome, tamanho)`** (`sensor/ipc_names.py`), nunca `mmap.mmap(-1, ..., tagname=...)`: no macOS o canal vira arquivo, com o mesmo contrato binário.
+3. **Pastas só por `user_data_root()` / `ipc_dir()`**, nunca `%APPDATA%` direto. Para abrir uma pasta no Explorer / Finder, `open_in_shell()`.
+4. **Recurso só de Windows não quebra o import:** `ctypes.windll` / `ctypes.WinDLL` ficam atrás de `sys.platform == "win32"` (ou num `try`), e a função devolve "indisponível" (`[]`, `False`) em vez de lançar. Um recurso novo assim ganha um campo em `PlatformCapabilities`.
+5. **Janela OpenCV só onde `opencv_window_thread` é verdadeiro.** No macOS o HighGUI exige a thread principal, e a sessão roda em thread própria: sem `cv2.imshow` / `waitKey` lá.
+6. **Testes:** um teste que usa API do Windows recebe `@windows_only("motivo")` (`tests/_platform.py`) e aparece como pulado no macOS. O comportamento do macOS é testado em qualquer sistema em `tests/test_platform_support.py`, trocando `CAPABILITIES` por `dataclasses.replace(...)`; código novo para o Mac ganha um teste lá.
+7. **Build:** o mesmo `packaging/legacy_pscam_sensor.spec` gera o `.exe` no Windows e o `LegacyPSCam.app` no macOS; módulo novo entra nos `hiddenimports` uma vez só.
+
 ## 🍎 Kit de Teste macOS (`tools/macos_test_kit/`)
 
 Kit para uma pessoa com Mac (e o agente de IA dela) descobrir se o app pode funcionar com o Legacy Lab para Mac, que embrulha um Wine. Fica fora do build e do app; as instruções e a ordem dos testes estão em `tools/macos_test_kit/README.md`, e o relatório de volta segue `tools/macos_test_kit/REPORT_TEMPLATE.md`.
@@ -233,9 +245,11 @@ O projeto conta com dois workflows dedicados no GitHub Actions:
 
 1. **CI Contínuo ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
    - Disparado automaticamente em todo `push` (`main`/`master`) e `pull_request` no runner Windows (`QT_QPA_PLATFORM=offscreen`), executando análise estática (`ruff check` configurado em `pyproject.toml`), validação de bytecode (`compileall`), compilação e verificação de exports C++ (`python tools/build_dlls.py --check`), `python -u test_suite.py` (incluindo todos os módulos em `tests/`) e smoke test CLI (`--version` / `--help`).
+   - O job `test-macos` (runner `macos-14`, Apple Silicon) roda `ruff`, a mesma suíte (testes `@windows_only` aparecem como pulados), o smoke test CLI e gera e testa o `LegacyPSCam.app`.
 2. **Build & Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml) + [`packaging/legacy_pscam_sensor.spec`](../packaging/legacy_pscam_sensor.spec)):**
    - Valida automaticamente que a tag git coincide com `__version__` em `version.py` e lê `STAGE` dinamicamente (publicando `prerelease: true` quando `STAGE != 'Stable'`).
    - Utiliza `pyinstaller==6.22.3` fixado para builds reprodutíveis, executa toda a suíte de testes (`test_suite.py` + `tests/`), gera o splash temporário em `build/splash.png` (sem sujar o repositório), compila os pacotes com `--clean` em `--onefile` (`LegacyPSCam.exe`) e `--onedir` (`LegacyPSCam-Portable-Windows.zip`), executa smoke test (`--version`, `--help` e verificação de `Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll`, `LegacyMove_x64.dll` e modelos embutidos) e publica `SHA256SUMS.txt` junto aos artefatos com release notes geradas automaticamente.
+   - O job `build-macos` (depois do Windows) roda a suíte no macOS, gera o `LegacyPSCam.app` pelo mesmo spec, assina ad-hoc, testa (`--version`, `--help`, `Info.plist` e arquivos embutidos) e gera `LegacyPSCam-macOS-arm64.zip` + `SHA256SUMS-macOS.txt`. Ficam sempre como artefato do workflow; só vão para a release quando a variável de repositório `PUBLISH_MACOS` vale `true`.
 
 ### Como disparar uma nova Release:
 1. **Sincronizar a branch `release` com a `main` e criar a Git Tag (Obrigatório):**

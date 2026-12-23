@@ -134,6 +134,19 @@ class KinectEmulatorDaemon:
         self._status_callbacks: List[Callable[[bool, str, int], None]] = []
         self._warned_pids: Set[Tuple[int, str]] = set()
 
+        # The game hook (DLL injection into Just Dance) exists only where the platform supports it (Windows).
+        # Elsewhere the daemon is inert: start() does nothing and get_status() reports why.
+        from sensor.platform_support import CAPABILITIES, PLATFORM_NAME
+
+        self.available: bool = bool(CAPABILITIES.game_hook)
+        if not self.available:
+            self.last_error_code = "platform_unsupported"
+            self.last_error_message = f"Just Dance hook is not available on {PLATFORM_NAME}"
+            self._se_debug_enabled = False
+            self.proxy_dll_path = self.proxy_dll_x64_path = self.proxy_dll_v2_x64_path = None
+            self.psmove_dll_path = self.psmove_dll_x64_path = None
+            return
+
         # Windows API bindings with explicit 64-bit pointer/handle signatures
         self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -510,7 +523,9 @@ class KinectEmulatorDaemon:
                 pass
 
     def start(self) -> None:
-        """Starts the background monitoring thread."""
+        """Starts the background monitoring thread (no-op where the game hook is unavailable)."""
+        if not self.available:
+            return
         with self._lock:
             if self._running:
                 return
@@ -538,6 +553,7 @@ class KinectEmulatorDaemon:
         """Returns current status snapshot."""
         with self._lock:
             return {
+                "available": self.available,
                 "enabled": self.enabled,
                 "running": self._running,
                 "connected": self.attached_pid is not None,

@@ -84,6 +84,7 @@ DEFAULT_CONFIG = {
     "room_calibration_cache": {},
     "dark_mode": False,
     "gpu_acceleration_enabled": False,
+    "macos_gpu_delegate": True,  # macOS only: MediaPipe on Metal (see skalitz.engine.gpu_accelerator)
     "low_end_mode": False,
     "small_space_assist_enabled": False,
     "small_space_lateral_boost": 1.40,
@@ -161,7 +162,9 @@ def get_app_data_dir(portable: Optional[bool] = None) -> Path:
     Returns the dedicated application directory for user configuration and logs.
     In standard mode (default):
       - Windows: %APPDATA%/LegacyPSCam_Sensor (e.g. C:/Users/<User>/AppData/Roaming/LegacyPSCam_Sensor)
-      - Non-Windows / Fallback: ~/.config/LegacyPSCam_Sensor
+      - macOS: ~/Library/Application Support/LegacyPSCam_Sensor
+      - Other: ~/.config/LegacyPSCam_Sensor
+      (`LEGACYPSCAM_DATA_DIR` overrides all of them; see sensor/platform_support.py)
     In portable mode:
       - Next to the executable (frozen) or project root (dev).
     Ensures the directory exists.
@@ -176,11 +179,9 @@ def get_app_data_dir(portable: Optional[bool] = None) -> Path:
             base = Path(__file__).resolve().parent.parent
         return base
 
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        base = Path(appdata) / "LegacyPSCam_Sensor"
-    else:
-        base = Path.home() / ".config" / "LegacyPSCam_Sensor"
+    from sensor.platform_support import user_data_root
+
+    base = user_data_root()
 
     try:
         base.mkdir(parents=True, exist_ok=True)

@@ -349,6 +349,22 @@ flowchart TD
 
 ---
 
+### 17. `platform_support.py` — Camada de Plataforma (Windows / macOS)
+- **Responsabilidade:** é o único lugar que decide o que existe em cada sistema. Fornece `IS_WINDOWS` / `IS_MACOS`, a tabela `CAPABILITIES` (`PlatformCapabilities`), a pasta de dados (`user_data_root()`), a pasta dos canais em arquivo (`ipc_dir()`) e `open_in_shell()` (Explorer / Finder).
+- **Capacidades:**
+
+  | Capacidade | Windows | macOS |
+  |---|---|---|
+  | `game_hook` (injeção no Just Dance) | sim | não: o `KinectEmulatorDaemon` fica inerte (`available=False`, `last_error_code="platform_unsupported"`) |
+  | `named_shared_memory` (`mmap` com `tagname`) | sim | não: os canais viram arquivos (abaixo) |
+  | `ps4_camera`, `ds4_hid`, `framebus`, `gesture_input` | sim | não |
+  | `webcam`, `phone`, `system_tray` | sim | sim |
+  | `opencv_window_thread` (janela OpenCV fora da thread principal) | sim | não: a sessão roda sem janela de prévia e o botão do menu vira **STOP TRACKING** |
+
+- **Canais IPC:** todo canal é aberto por `sensor.ipc_names.open_shared_channel(nome, tamanho)`. No Windows é o mesmo `mmap(-1, tamanho, tagname=...)` de sempre. Fora dele é um arquivo de mesmo tamanho em `ipc_dir()`, com o nome do canal sem `Local\` (`LegacyWebcamKinectBody25.bin`), o formato `filemap` do kit macOS, para um processo dentro do Wine mapear os mesmos bytes. O contrato binário e o seqlock não mudam.
+- **Câmera e inferência no macOS:** webcam só por AVFoundation (`open_non_windows_capture`; o fallback FFmpeg do OpenCV derruba o processo quando a permissão de câmera é negada), nomes pelo `system_profiler SPCameraDataType` na mesma ordem do OpenCV, e MediaPipe no delegate GPU (Metal) por padrão (`wants_mediapipe_gpu_delegate`, chave `macos_gpu_delegate`).
+- **Estado:** no macOS o app abre, rastreia e grava os canais em arquivo; o jogo só os recebe com a ponte do lado Wine do kit (`tools/macos_test_kit/`), ainda não testada num Mac.
+
 ## 🎮 Integração de Hardware: PlayStation 4 Camera (OV580 — Backend Nativo WinUSB)
 
 A PlayStation 4 Camera (incluindo a versão **PlayStation 4 Camera Slim** CUH-ZEY2 e CUH-ZEY1) utiliza o controlador **OmniVision OV580** acoplado a dois sensores estéreo **OmniVision OV9713**.

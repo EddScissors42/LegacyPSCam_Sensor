@@ -7,6 +7,7 @@ Always delivers pristine, un-mirrored frames to the pose tracker.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from typing import Optional
@@ -22,6 +23,21 @@ from .ps4_backend import (
 
 # Global lock to serialize DirectShow / Camera hardware access across warmup and tracking threads
 _CAMERA_HW_LOCK = threading.RLock()
+
+
+def open_non_windows_capture(index: int):
+    """
+    Opens camera `index` outside Windows. Returns (cv2.VideoCapture, backend name).
+
+    macOS uses AVFoundation only. OpenCV's fallback (no backend given) picks FFmpeg there, and FFmpeg's
+    camera open crashes the whole process when AVFoundation was refused (no camera permission).
+    A refused camera simply comes back closed.
+    """
+    if sys.platform == "darwin":
+        if hasattr(cv2, "CAP_AVFOUNDATION"):
+            return cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION), "AVFOUNDATION"
+        return cv2.VideoCapture(), "AVFOUNDATION"
+    return cv2.VideoCapture(index), "AUTO"
 
 
 class TimestampPLL:
@@ -278,7 +294,7 @@ class LatestFrameCamera:
                         pass
                     cap = cv2.VideoCapture(self.camera_index)
                     backend_name = "AUTO"
-            else:
+            elif os.name == "nt":
                 cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
                 backend_name = "DSHOW"
                 if not cap.isOpened():
@@ -288,6 +304,9 @@ class LatestFrameCamera:
                         pass
                     cap = cv2.VideoCapture(self.camera_index)
                     backend_name = "AUTO"
+            else:
+                # macOS: AVFoundation only (asks for camera permission on first use); others: OpenCV default
+                cap, backend_name = open_non_windows_capture(self.camera_index)
 
             if not cap.isOpened():
                 self.cap = cap

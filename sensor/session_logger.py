@@ -275,12 +275,16 @@ class SessionLogger:
             # Memory info via Win32 GlobalMemoryStatusEx
             ram_info = "Unknown"
             try:
-                stat = MEMORYSTATUSEX()
-                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                    total_gb = stat.ullTotalPhys / (1024 ** 3)
-                    avail_gb = stat.ullAvailPhys / (1024 ** 3)
-                    ram_info = f"{total_gb:.2f} GB total, {avail_gb:.2f} GB available (Load: {stat.dwMemoryLoad}%)"
+                if sys.platform == "win32":
+                    stat = MEMORYSTATUSEX()
+                    stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                        total_gb = stat.ullTotalPhys / (1024 ** 3)
+                        avail_gb = stat.ullAvailPhys / (1024 ** 3)
+                        ram_info = f"{total_gb:.2f} GB total, {avail_gb:.2f} GB available (Load: {stat.dwMemoryLoad}%)"
+                else:
+                    total_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3)
+                    ram_info = f"{total_gb:.2f} GB total"
             except Exception as e:
                 ram_info = f"Error querying RAM: {e}"
 
@@ -297,7 +301,13 @@ class SessionLogger:
             # Windows details
             win_ver = platform.version()
             win_release = platform.release()
-            os_details = f"Windows {win_release} (Build {win_ver}) {cpu_arch}"
+            if sys.platform == "darwin":
+                mac_ver = platform.mac_ver()[0] or win_release
+                os_details = f"macOS {mac_ver} (Darwin {win_release}) {cpu_arch}"
+            elif sys.platform != "win32":
+                os_details = f"{platform.system()} {win_release} ({win_ver}) {cpu_arch}"
+            else:
+                os_details = f"Windows {win_release} (Build {win_ver}) {cpu_arch}"
 
             # Process elevation (Administrator vs Standard User)
             priv_info = "Unknown"

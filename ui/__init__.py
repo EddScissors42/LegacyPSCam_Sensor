@@ -118,6 +118,10 @@ def launch_app(cli_overrides=None) -> int:
         window.show()
     # Dismiss PyInstaller native boot splash screen as soon as the window (or the tray icon) is up
     try:
+        import os as _os
+
+        if "_PYI_SPLASH_IPC" not in _os.environ:
+            raise ImportError("no boot splash in this build")  # macOS builds have none
         import pyi_splash  # type: ignore[import-not-found]
         if pyi_splash.is_alive():
             pyi_splash.close()

@@ -15,6 +15,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._platform import windows_only
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -72,6 +74,7 @@ class TestPriority3Contracts(unittest.TestCase):
         self.assertEqual(len(out2), 20)
         self.assertTrue(smoother._torso_frame_ready)
 
+    @windows_only("Just Dance DLL injection (Win32 process APIs)")
     def test_kinect_emulator_unified_pe_helpers(self):
         import sensor.kinect_emulator as ke
 

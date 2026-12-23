@@ -148,6 +148,14 @@ As proxies `Legacy20.dll` / `Legacy20_x64.dll` buscam primeiro o canal **V2 (`JM
 
 ---
 
+### 1.4 Canais fora do Windows (macOS) — arquivos em vez de nomes `Local\`
+
+O macOS não tem mapeamento nomeado (`mmap` com `tagname`). Lá, `sensor.ipc_names.open_shared_channel(nome, tamanho)` abre cada canal como um arquivo de exatamente `tamanho` bytes, com o mesmo layout, magic e seqlock descritos aqui:
+
+- **Pasta:** `LEGACYPSCAM_IPC_DIR`, se definida; senão `ipc/` dentro da pasta de dados (`~/Library/Application Support/LegacyPSCam_Sensor/ipc/`).
+- **Nome do arquivo:** o nome efetivo do canal sem `Local\`, mais `.bin` (`LegacyWebcamKinectBody25.bin`, `LegacyPSMoveState.bin`; com `LEGACYPSCAM_IPC_NAMESPACE`, `LegacyWebcamKinectBody25_<ns>.bin`). É o formato `filemap` do kit macOS (`tools/macos_test_kit/`), para um processo no Wine mapear os mesmos bytes.
+- No Windows nada muda: os canais continuam sendo os nomes `Local\...` acima.
+
 ### Protocolo de Sincronização Seqlock (Lockless)
 
 Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jogo Just Dance (consumidor dos dados), a comunicação utiliza a técnica de **Seqlock**:
@@ -321,7 +329,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - WebSocket do Phone WebApp (`:8445/ws`): token inválido ou expirado conclui o *upgrade* e fecha com o código `4403`, sem ocupar slot; requisições HTTP recebem `403`, e `429` após 10 falhas por minuto do mesmo IP (um token válido nunca é limitado).
 - `unified_estimator_enabled` (padrão `true`): usa o `UnifiedSkeletonEstimator` e a fusão estéreo por incerteza. Com `false`, volta à cadeia anterior (`AdaptiveSmoother` + `ArmTwoBoneIKSolver`). Vale a partir da próxima sessão de rastreamento.
 - `small_space_assist_enabled` (padrão `false`): liga o Small Space Assist (dança a 1,1–1,6 m da câmera). `small_space_lateral_boost` (padrão `1.40`, de `1.0` a `1.8`): ganho lateral máximo do modo, atingido a 12% da largura da imagem além da zona morta; ignorado se `coach_assist_enabled` estiver ligado. Ambas valem a partir da próxima sessão de rastreamento.
-- Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `webapp_controller_enabled`, `background_mode_enabled` (Background Mode na bandeja; substitui `insta_open_enabled`, migrado uma vez no load), `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `relay_1p_enabled`, `low_fps_tracking_assist` (1P: limites do MediaPipe para poucas poses/s, padrão ligado), `warm_reacquire_enabled` (1P: volta perto da última posição após uma perda, padrão ligado), `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
+- Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `macos_gpu_delegate` (padrão `true`; só no macOS: MediaPipe no delegate GPU/Metal mesmo com `gpu_acceleration_enabled` desligado), `webapp_controller_enabled`, `background_mode_enabled` (Background Mode na bandeja; substitui `insta_open_enabled`, migrado uma vez no load), `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `relay_1p_enabled`, `low_fps_tracking_assist` (1P: limites do MediaPipe para poucas poses/s, padrão ligado), `warm_reacquire_enabled` (1P: volta perto da última posição após uma perda, padrão ligado), `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
 
 ---
 
@@ -338,6 +346,8 @@ python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,pho
 | `--start` | Flag booleana | `False` | Inicia a sessão de rastreamento diretamente sem abrir a interface gráfica. |
 | `--mode` | `pscam`, `webcam`, `phone_cam`, `ds4`, `phone_ctrl` | Configurado em `config.json` | Força o modo de sensor/controle (aplicado em `--start` e na GUI). |
 | `--camera` | Inteiro (`0`, `1`, ...) | Configurado em `config.json` | Força o índice da câmera de captura no OpenCV (aplicado em `--start` e na GUI). |
+
+**Variáveis de ambiente de plataforma (`sensor/platform_support.py`):** `LEGACYPSCAM_DATA_DIR` troca a pasta de dados (prioridade sobre `%APPDATA%`; não vale com `--portable`); `LEGACYPSCAM_IPC_DIR` troca a pasta dos canais em arquivo fora do Windows.
 
 **Instância única (`sensor/single_instance.py`):** duas cópias do Legacy PSCam Sensor são proibidas, na GUI e em `--start`. Depois de ler os argumentos (então `--version`/`--help` sempre funcionam) e antes de iniciar o logger, `main.py` pega o mutex nomeado `Local\LegacyPSCamSensor.SingleInstance` (tenta por até 3 s, para cobrir o relançamento do auto-updater). Se outra cópia o detém, a nova mostra um aviso, sinaliza o evento `Local\LegacyPSCamSensor.Activate` (a cópia aberta mostra a janela, mesmo escondida na bandeja) e sai com código `1`. Sob `LEGACYPSCAM_IPC_NAMESPACE` os dois nomes recebem o sufixo de teste.
 

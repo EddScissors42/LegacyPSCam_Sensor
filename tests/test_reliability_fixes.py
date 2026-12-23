@@ -25,6 +25,8 @@ import numpy as np
 from skalitz.engine.player_slot import PlayerSlotState
 from skalitz.vision.body_mask import extract_joints_2d
 
+from tests._platform import windows_only
+
 _BASE = {
     0: (0, -.62, -.1), 7: (.07, -.62, 0), 8: (-.07, -.62, 0), 11: (.18, -.48, 0), 12: (-.18, -.48, 0),
     13: (.24, -.22, 0), 14: (-.24, -.22, 0), 15: (.30, .02, -.02), 16: (-.30, .02, -.02),
@@ -387,6 +389,7 @@ class TestPhoneConnections(unittest.TestCase):
 
 
 class TestUpdaterAndConfig(unittest.TestCase):
+    @windows_only("auto-updater PowerShell helper")
     def test_helper_script_is_readable_by_windows_powershell_on_accented_paths(self):
         import sensor.auto_updater as au
 

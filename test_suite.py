@@ -5,7 +5,6 @@ hand anchor (3D & 2D), smoother, coordinate calibrator (X & Y inversion),
 high-frequency monotonic timestamps, overlay, and camera manager.
 """
 import math
-import mmap
 import os
 import struct
 import sys
@@ -22,7 +21,8 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from sensor.ipc_names import ipc_name
+from sensor.ipc_names import open_shared_channel
+from sensor.platform_support import CAPABILITIES as PLATFORM_CAPS
 from sensor.config_manager import (
     ConfigManager, DEFAULT_CONFIG, parse_preset, PRESETS_PSCAM, PRESETS_WEBCAM,
     get_app_data_dir, get_config_path, get_logs_dir
@@ -120,7 +120,7 @@ def test_shared_memory():
     assert ksm.write_pose(NEUTRAL_POSE, tracked=True)
 
     # Read directly from shared memory to verify binary compatibility
-    mm = mmap.mmap(-1, SHARED_SIZE, tagname=ipc_name(pose_tag))
+    mm = open_shared_channel(pose_tag, SHARED_SIZE)
     mm.seek(0)
     magic, ver, seq, tracked, ts = struct.unpack(HEADER_FMT, mm.read(24))
     assert magic == MAGIC, f"Expected magic {MAGIC:#x}, got {magic:#x}"
@@ -151,7 +151,7 @@ def test_shared_memory():
     assert kmpsm.is_connected
     assert kmpsm.write_poses(NEUTRAL_POSE, tracked=True)
 
-    mm_p2 = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=ipc_name(multi_pose_tag))
+    mm_p2 = open_shared_channel(multi_pose_tag, MULTI_SHARED_SIZE)
     mm_p2.seek(0)
     magic_p2, ver_p2, seq_p2, mask_p2, ts_p2 = struct.unpack(HEADER_FMT, mm_p2.read(24))
     assert magic_p2 == MULTI_MAGIC, f"Expected JDP2 magic {MULTI_MAGIC:#x}, got {magic_p2:#x}"
@@ -182,7 +182,7 @@ def test_shared_memory():
     assert kism.write_image_and_mask(dummy_frame, dummy_mask, tracked=True)
 
     # 1. Read JMI1 directly from shared memory to verify binary compatibility
-    mm_img = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(img_tag))
+    mm_img = open_shared_channel(img_tag, IMAGE_SHARED_SIZE)
     mm_img.seek(0)
     magic_i, ver_i, seq_i, tracked_i, w_i, h_i, ts_i = struct.unpack(IMAGE_HEADER_FMT, mm_img.read(32))
     assert magic_i == IMAGE_MAGIC, f"Expected image magic {IMAGE_MAGIC:#x}, got {magic_i:#x}"
@@ -199,7 +199,7 @@ def test_shared_memory():
     assert np.any(v1_mask_arr >= 64), "JMI1 mask must have values >= 64 (255)!"
 
     # 2. Read JMI2 directly from shared memory to verify multi-image compatibility
-    mm_img_v2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(img_tag_v2))
+    mm_img_v2 = open_shared_channel(img_tag_v2, IMAGE_SHARED_SIZE)
     mm_img_v2.seek(0)
     magic_i2, ver_i2, seq_i2, tracked_i2, w_i2, h_i2, ts_i2 = struct.unpack(IMAGE_HEADER_FMT, mm_img_v2.read(32))
     assert magic_i2 == MULTI_IMAGE_MAGIC, f"Expected image magic {MULTI_IMAGE_MAGIC:#x}, got {magic_i2:#x}"
@@ -229,7 +229,7 @@ def test_shared_memory():
         assert kism_custom.tagname == custom_tag
         assert kism_custom.tagname_v2 == f"{custom_tag}V2"
         assert kism_custom.write_image_and_mask(dummy_frame, dummy_mask, tracked=True)
-        mm_custom = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(custom_tag))
+        mm_custom = open_shared_channel(custom_tag, IMAGE_SHARED_SIZE)
         try:
             mm_custom.seek(0)
             m_c, _, s_c, tr_c, _, _, _ = struct.unpack(IMAGE_HEADER_FMT, mm_custom.read(32))
@@ -244,7 +244,7 @@ def test_shared_memory():
     kcx = KinectCoachXSharedMemory(tagname=cx_tag)
     assert kcx.is_connected
     assert COACHX_SHARED_SIZE == 28, f"Expected CoachX size 28 bytes, got {COACHX_SHARED_SIZE}"
-    mm_cx = mmap.mmap(-1, COACHX_SHARED_SIZE, tagname=ipc_name(cx_tag))
+    mm_cx = open_shared_channel(cx_tag, COACHX_SHARED_SIZE)
     magic_cx, ver_cx, seq_cx, en_cx, coach_x, ts_cx = struct.unpack(COACHX_HEADER_FMT, mm_cx.read(28))
     assert magic_cx == COACHX_MAGIC
     assert ver_cx == 1
@@ -264,7 +264,7 @@ def test_shared_memory():
         wide_frame = np.full((800, 1280, 3), 180, dtype=np.uint8)
         wide_mask = np.full((240, 320), 255, dtype=np.uint8)
         assert bridge.write(NEUTRAL_POSE, wide_frame, wide_mask, tracked=True)
-        mm_wide = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(IMAGE_SHARED_NAME))
+        mm_wide = open_shared_channel(IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE)
         try:
             mm_wide.seek(32)
             bgra_wide = np.frombuffer(mm_wide.read(640 * 480 * 4), dtype=np.uint8).reshape((480, 640, 4))
@@ -972,9 +972,11 @@ def test_project_structure():
 
             # Verify Emulate Kinect + PS Move daemon stays active in both camera and DS4 modes
             assert win.cfg.get("emulate_kinect_enabled") is True, "Emulate Kinect must always be enabled"
-            assert win.kinect_emulator.enabled is True and win.kinect_emulator._running is True, "KinectEmulatorDaemon must always be running"
+            # The game hook runs only where the platform has it (Windows); elsewhere the daemon stays inert.
+            hook_running = bool(PLATFORM_CAPS.game_hook)
+            assert win.kinect_emulator.enabled is True and win.kinect_emulator._running is hook_running, "KinectEmulatorDaemon must always be running"
             win._set_mode("ds4")
-            assert win.kinect_emulator._running is True, "KinectEmulatorDaemon must stay active in ds4 mode"
+            assert win.kinect_emulator._running is hook_running, "KinectEmulatorDaemon must stay active in ds4 mode"
 
             win._set_mode("webcam")
 
@@ -1667,6 +1669,14 @@ def test_kinect_emulator():
     daemon = KinectEmulatorDaemon({"emulate_kinect_enabled": False, "camera_mode": "pscam"})
     assert not daemon.enabled
     status = daemon.get_status()
+    if not PLATFORM_CAPS.game_hook:
+        # No DLL injection on this platform: the daemon must stay inert and say why.
+        assert status["available"] is False and status["last_error_code"] == "platform_unsupported"
+        daemon.start()
+        assert daemon.get_status()["running"] is False
+        daemon.stop()
+        print("  -> Kinect Emulator PASSED (no game hook on this platform: daemon stays inert)")
+        return
     assert status["enabled"] is False
     assert status["connected"] is False
     assert status["kinect_hooked"] is False and status["psmove_hooked"] is False
@@ -2493,7 +2503,7 @@ def test_multi_player_tracking():
     assert b1.write_multi([pose_p1, pose_p2], dummy_frame, idx_mask, tracked_mask=3)
 
     # Read JDP2 (664 bytes): header (24B) + Player 1 (320B at 0x18) + Player 2 (320B at 0x158)
-    mm_p2 = mmap.mmap(-1, MULTI_SHARED_SIZE, tagname=ipc_name(MULTI_SHARED_NAME))
+    mm_p2 = open_shared_channel(MULTI_SHARED_NAME, MULTI_SHARED_SIZE)
     mm_p2.seek(0)
     magic_p2, ver_p2, seq_p2, mask_p2, _ = struct.unpack(HEADER_FMT, mm_p2.read(24))
     assert magic_p2 == MULTI_MAGIC and ver_p2 == MULTI_VERSION
@@ -2507,7 +2517,7 @@ def test_multi_player_tracking():
     mm_p2.close()
 
     # Read JMI2 & JMI1 masks
-    mm_i2 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(MULTI_IMAGE_SHARED_NAME))
+    mm_i2 = open_shared_channel(MULTI_IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE)
     mm_i2.seek(0)
     magic_i2, ver_i2, seq_i2, tracked_i2, _, _, _ = struct.unpack(IMAGE_HEADER_FMT, mm_i2.read(32))
     assert magic_i2 == MULTI_IMAGE_MAGIC and ver_i2 == MULTI_IMAGE_VERSION
@@ -2517,7 +2527,7 @@ def test_multi_player_tracking():
     assert np.any(jmi2_arr == 1) and np.any(jmi2_arr == 2), "JMI2 must preserve both index 1 (P1) and index 2 (P2)"
     mm_i2.close()
 
-    mm_i1 = mmap.mmap(-1, IMAGE_SHARED_SIZE, tagname=ipc_name(IMAGE_SHARED_NAME))
+    mm_i1 = open_shared_channel(IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE)
     mm_i1.seek(32 + 640 * 480 * 4)
     jmi1_arr = np.frombuffer(mm_i1.read(320 * 240), dtype=np.uint8).reshape((240, 320))
     assert np.all(jmi1_arr[60:180, 50:120] == 255) and np.all(jmi1_arr[60:180, 200:270] == 255)

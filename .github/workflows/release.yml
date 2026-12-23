@@ -165,3 +165,80 @@ jobs:
           make_latest: ${{ env.APP_STAGE == 'Stable' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-macos:
+    # Builds LegacyPSCam.app on every release and keeps it as a workflow artifact. It is attached to the
+    # GitHub Release only when the repository variable PUBLISH_MACOS is "true" (Settings > Secrets and
+    # variables > Actions > Variables), so an untested Mac build is never offered by default.
+    name: Build macOS App Bundle (Apple Silicon)
+    runs-on: macos-14
+    needs: build-windows
+    timeout-minutes: 25
+
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Read Version Metadata
+        run: |
+          echo "APP_VER=v$(python -c 'from version import __version__; print(__version__)')" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.22.3 ruff
+
+      - name: Static Analysis & Test Suite
+        run: |
+          ruff check .
+          python -u test_suite.py
+
+      - name: Build LegacyPSCam.app
+        run: |
+          pyinstaller --clean --noconfirm --distpath dist --workpath build packaging/legacy_pscam_sensor.spec
+          codesign --force --deep --sign - dist/LegacyPSCam.app
+          codesign --verify --deep --strict dist/LegacyPSCam.app
+
+      - name: Smoke Test App Bundle (--version, --help & Bundled Assets)
+        run: |
+          APP=dist/LegacyPSCam.app
+          "$APP/Contents/MacOS/LegacyPSCam" --version
+          "$APP/Contents/MacOS/LegacyPSCam" --help > /dev/null
+          /usr/libexec/PlistBuddy -c "Print NSCameraUsageDescription" "$APP/Contents/Info.plist"
+          for f in models/pose_landmarker_full.task assets/webapp/mobile_webapp.html assets/webapp/phone_controller.html assets/webapp/phone_webapp.html assets/webapp/expired_session.html assets/sfx/gold_move.mp3 assets/icons/dots.png tools/Legacy20_x64.dll; do
+            find "$APP/Contents" -path "*$f" | grep -q . || { echo "Missing in the app bundle: $f"; exit 1; }
+          done
+
+      - name: Package & Checksum
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/LegacyPSCam.app dist/LegacyPSCam-macOS-arm64.zip
+          (cd dist && shasum -a 256 LegacyPSCam-macOS-arm64.zip > SHA256SUMS-macOS.txt && cat SHA256SUMS-macOS.txt)
+
+      - name: Upload Artifact (Accessible on all workflow runs)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegacyPSCam-macOS
+          path: |
+            dist/LegacyPSCam-macOS-arm64.zip
+            dist/SHA256SUMS-macOS.txt
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (only when PUBLISH_MACOS is enabled)
+        if: vars.PUBLISH_MACOS == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == 'true')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.APP_VER }}
+          files: |
+            dist/LegacyPSCam-macOS-arm64.zip
+            dist/SHA256SUMS-macOS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

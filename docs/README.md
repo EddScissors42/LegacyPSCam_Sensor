@@ -54,7 +54,7 @@ All non-essential overhead has been removed while perfecting the core components
 
 ## System Requirements
 
-- Operating System: Windows 10 or Windows 11 (64-bit).
+- Operating System: Windows 10 or Windows 11 (64-bit). macOS 12+ on Apple Silicon runs the sensor (webcam, phone, MediaPipe on Metal) but does not reach the game yet: see `docs/SETUP.md`, section 10.
 - Python: Version 3.10+ (64-bit).
 - Dependencies: `opencv-python`, `mediapipe`, `numpy`, `Pillow`, `PySide6`.
 - Hardware: USB webcam (720p/1080p recommended), PlayStation 4 Camera (with AUX-to-USB3 adapter), Android/iOS smartphone (Wi-Fi WebApp), or DualShock 4.
