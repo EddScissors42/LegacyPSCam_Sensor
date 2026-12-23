@@ -10,6 +10,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 import os
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
@@ -117,6 +118,10 @@ class MediaPipePoseBackend:
         self._slot_resize_bufs: List[Optional[np.ndarray]] = [None] * self.max_players
         self._slot_model_variant: str = "full"
         self.supports_bgr_crops: bool = True
+        # 2P with both dancers, pipelined: lane 0 is the slot detectors above, lanes 1.. are extra
+        # per-slot detector sets, so consecutive frames infer side by side like the 1P relay.
+        # Each entry: (detectors, pool, last_ts, crop_bufs, resize_bufs).
+        self._extra_crop_lanes: List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]] = []
         self._relay_detectors: List[Any] = []
         self._relay_pools: List[ThreadPoolExecutor] = []
         self._relay_last_ts: List[int] = [0, 0]
@@ -313,6 +318,7 @@ class MediaPipePoseBackend:
             return False
 
     def _close_slot_detectors(self) -> None:
+        self._close_extra_crop_lanes()
         if self._slot_pool is not None:
             try:
                 self._slot_pool.shutdown(wait=True, cancel_futures=True)
@@ -575,53 +581,106 @@ class MediaPipePoseBackend:
         if iw < 32 or ih < 32:
             return []
 
-        jobs = []
-        for slot_idx, box in zip(eff_indices, crop_boxes, strict=False):
-            rx0, ry0, rx1, ry1 = box
-            px0 = max(0, min(iw - 8, int(round(rx0 * iw))))
-            py0 = max(0, min(ih - 8, int(round(ry0 * ih))))
-            px1 = max(px0 + 8, min(iw, int(round(rx1 * iw))))
-            py1 = max(py0 + 8, min(ih, int(round(ry1 * ih))))
-            snapped = (px0 / float(iw), py0 / float(ih), px1 / float(iw), py1 / float(ih))
-            crop = image_rgb[py0:py1, px0:px1]
-            cw = px1 - px0
-            ch = py1 - py0
-            if cw > max_crop_w > 0:
-                nw = max_crop_w
-                nh = max(32, (int(round(ch * (max_crop_w / float(cw)))) // 2) * 2)
-                interp = cv2.INTER_LINEAR if (cw / float(nw)) < 1.5 else cv2.INTER_AREA
-                if src_is_bgr:
-                    tmp_buf = self._ensure_slot_buf(self._slot_resize_bufs, slot_idx, (nh, nw, 3))
-                    cv2.resize(crop, (nw, nh), dst=tmp_buf, interpolation=interp)
-                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (nh, nw, 3))
-                    cv2.cvtColor(tmp_buf, cv2.COLOR_BGR2RGB, dst=crop_in)
-                else:
-                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (nh, nw, 3))
-                    cv2.resize(crop, (nw, nh), dst=crop_in, interpolation=interp)
-            elif src_is_bgr:
-                crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (ch, cw, 3))
-                cv2.cvtColor(crop, cv2.COLOR_BGR2RGB, dst=crop_in)
-            else:
-                if crop.flags["C_CONTIGUOUS"]:
-                    crop_in = crop
-                else:
-                    crop_in = self._ensure_slot_buf(self._slot_crop_bufs, slot_idx, (ch, cw, 3))
-                    np.copyto(crop_in, crop)
-            ts = max(int(timestamp_ms), self._slot_last_ts[slot_idx] + 1)
-            self._slot_last_ts[slot_idx] = ts
-            jobs.append((slot_idx, crop_in, ts, snapped))
+        jobs = self._cut_crops(
+            image_rgb, timestamp_ms, crop_boxes, eff_indices, self._slot_last_ts,
+            self._slot_crop_bufs, self._slot_resize_bufs, max_crop_w, src_is_bgr,
+        )
+        dets = self._slot_detectors
 
         def _run_slot(slot_idx: int, crop_img: np.ndarray, ts: int) -> Optional[RawPoseDetection]:
-            det = self._slot_detectors[slot_idx]
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_img)
-            res = det.detect_for_video(mp_img, ts)
-            dets = self._extract_detections(res)
-            return dets[0] if dets else None
+            return self._detect_one_crop(dets[slot_idx], crop_img, ts)
 
         futs = [
             (self._slot_pool.submit(_run_slot, s_idx, c_img, ts), snapped)
             for s_idx, c_img, ts, snapped in jobs
         ]
+        return self._collect_crop_results(futs)
+
+    def _cut_crops(
+        self,
+        image_rgb: np.ndarray,
+        timestamp_ms: int,
+        crop_boxes: List[Tuple[float, float, float, float]],
+        eff_indices: List[int],
+        last_ts: List[int],
+        crop_bufs: List[Optional[np.ndarray]],
+        resize_bufs: List[Optional[np.ndarray]],
+        max_crop_w: int,
+        src_is_bgr: bool,
+    ) -> List[Tuple[int, np.ndarray, int, Tuple[float, float, float, float]]]:
+        """Cuts, resizes and converts each crop into that slot's own buffer: `(slot, crop, ts, snapped_box)`."""
+        jobs = []
+        for slot_idx, box in zip(eff_indices, crop_boxes, strict=False):
+            crop_in, snapped = self._cut_one_crop(
+                image_rgb, box, slot_idx, crop_bufs, resize_bufs, max_crop_w, src_is_bgr
+            )
+            jobs.append((slot_idx, crop_in, self._next_slot_ts(last_ts, slot_idx, timestamp_ms), snapped))
+        return jobs
+
+    @staticmethod
+    def _next_slot_ts(last_ts: List[int], slot_idx: int, timestamp_ms: int) -> int:
+        ts = max(int(timestamp_ms), last_ts[slot_idx] + 1)
+        last_ts[slot_idx] = ts
+        return ts
+
+    @staticmethod
+    def _snap_crop_box(
+        box: Tuple[float, float, float, float], iw: int, ih: int
+    ) -> Tuple[Tuple[int, int, int, int], Tuple[float, float, float, float]]:
+        rx0, ry0, rx1, ry1 = box
+        px0 = max(0, min(iw - 8, int(round(rx0 * iw))))
+        py0 = max(0, min(ih - 8, int(round(ry0 * ih))))
+        px1 = max(px0 + 8, min(iw, int(round(rx1 * iw))))
+        py1 = max(py0 + 8, min(ih, int(round(ry1 * ih))))
+        return (px0, py0, px1, py1), (px0 / float(iw), py0 / float(ih), px1 / float(iw), py1 / float(ih))
+
+    def _cut_one_crop(
+        self,
+        image_rgb: np.ndarray,
+        box: Tuple[float, float, float, float],
+        slot_idx: int,
+        crop_bufs: List[Optional[np.ndarray]],
+        resize_bufs: List[Optional[np.ndarray]],
+        max_crop_w: int,
+        src_is_bgr: bool,
+    ) -> Tuple[np.ndarray, Tuple[float, float, float, float]]:
+        ih, iw = image_rgb.shape[:2]
+        (px0, py0, px1, py1), snapped = self._snap_crop_box(box, iw, ih)
+        crop = image_rgb[py0:py1, px0:px1]
+        cw = px1 - px0
+        ch = py1 - py0
+        if cw > max_crop_w > 0:
+            nw = max_crop_w
+            nh = max(32, (int(round(ch * (max_crop_w / float(cw)))) // 2) * 2)
+            interp = cv2.INTER_LINEAR if (cw / float(nw)) < 1.5 else cv2.INTER_AREA
+            if src_is_bgr:
+                tmp_buf = self._ensure_slot_buf(resize_bufs, slot_idx, (nh, nw, 3))
+                cv2.resize(crop, (nw, nh), dst=tmp_buf, interpolation=interp)
+                crop_in = self._ensure_slot_buf(crop_bufs, slot_idx, (nh, nw, 3))
+                cv2.cvtColor(tmp_buf, cv2.COLOR_BGR2RGB, dst=crop_in)
+            else:
+                crop_in = self._ensure_slot_buf(crop_bufs, slot_idx, (nh, nw, 3))
+                cv2.resize(crop, (nw, nh), dst=crop_in, interpolation=interp)
+        elif src_is_bgr:
+            crop_in = self._ensure_slot_buf(crop_bufs, slot_idx, (ch, cw, 3))
+            cv2.cvtColor(crop, cv2.COLOR_BGR2RGB, dst=crop_in)
+        elif crop.flags["C_CONTIGUOUS"]:
+            crop_in = crop
+        else:
+            crop_in = self._ensure_slot_buf(crop_bufs, slot_idx, (ch, cw, 3))
+            np.copyto(crop_in, crop)
+        return crop_in, snapped
+
+    def _detect_one_crop(self, det: Any, crop_img: np.ndarray, ts: int) -> Optional[RawPoseDetection]:
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_img)
+        res = det.detect_for_video(mp_img, ts)
+        dets = self._extract_detections(res)
+        return dets[0] if dets else None
+
+    @staticmethod
+    def _collect_crop_results(
+        futs: List[Tuple[Future, Tuple[float, float, float, float]]],
+    ) -> List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]]:
         out: List[Tuple[Optional[RawPoseDetection], Tuple[float, float, float, float]]] = []
         for fut, snapped in futs:
             try:
@@ -634,6 +693,107 @@ class MediaPipePoseBackend:
                     pass
                 out.append((None, snapped))
         return out
+
+    def _ensure_crop_lanes(self, lanes: int) -> bool:
+        """2P only: lane 0 is the slot detectors, lanes 1.. get their own per-slot detectors and pool."""
+        if self.max_players != 2 or not self._ensure_slot_detectors() or self._slot_pool is None:
+            return False
+        lanes = max(1, min(4, int(lanes)))
+        if len(self._extra_crop_lanes) == lanes - 1:
+            return True
+        self._close_extra_crop_lanes()
+        try:
+            det_c = max(0.42, min(0.65, float(self.detection_confidence)))
+            pres_c = max(0.38, min(0.58, det_c * 0.85))
+            track_c = max(0.35, min(0.55, det_c * 0.78))
+            for lane in range(1, lanes):
+                dets = []
+                for _ in range(2):
+                    d, _ = self._create_single_landmarker(
+                        num_poses=1, det_c=det_c, pres_c=pres_c, track_c=track_c,
+                        use_neural_seg=bool(self.use_segmentation), allow_gpu_probe=False,
+                    )
+                    dets.append(d)
+                pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"MP2PLane{lane}")
+                self._extra_crop_lanes.append((dets, pool, [0, 0], [None, None], [None, None]))
+            log_event(
+                "INFO", "TRACKING_2P",
+                f"Pipelined 2P crop lanes ready: {lanes} frames in flight, 2 crops each.",
+            )
+            return True
+        except Exception as exc:
+            self._close_extra_crop_lanes()
+            log_event("WARN", "TRACKING_2P", f"Pipelined 2P crop lanes failed; using the synchronous 2P path: {exc}")
+            return False
+
+    def _close_extra_crop_lanes(self) -> None:
+        for dets, pool, _ts, _cb, _rb in getattr(self, "_extra_crop_lanes", []):
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+            for d in dets:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+        self._extra_crop_lanes = []
+
+    def submit_video_crops(
+        self,
+        image_bgr: np.ndarray,
+        timestamp_ms: int,
+        crop_boxes: List[Tuple[float, float, float, float]],
+        lane: int,
+        *,
+        max_crop_w: int = 256,
+    ) -> Optional[Future]:
+        """
+        2P pipelined: cuts both players' crops from a BGR frame now and infers them on `lane` without
+        waiting. Returns a Future resolving to `(crop_results, infer_ms)` where `crop_results` is what
+        `detect_video_crops` returns, or None when the lane is not available. Lane `k` must not be given
+        a new frame before its previous one was collected: the caller keeps at most `lanes` in flight.
+        """
+        if len(crop_boxes) != 2 or image_bgr is None or image_bgr.ndim != 3:
+            return None
+        if lane > len(self._extra_crop_lanes) or not self._ensure_slot_detectors() or self._slot_pool is None:
+            return None
+        ih, iw = image_bgr.shape[:2]
+        if iw < 32 or ih < 32:
+            return None
+        if lane == 0:
+            dets, pool, last_ts = self._slot_detectors, self._slot_pool, self._slot_last_ts
+            crop_bufs, resize_bufs = self._slot_crop_bufs, self._slot_resize_bufs
+        else:
+            dets, pool, last_ts, crop_bufs, resize_bufs = self._extra_crop_lanes[lane - 1]
+        # Only the timestamps are taken here; each lane thread cuts, resizes and converts its own crop,
+        # so the pose thread hands the frame over in microseconds.
+        tss = [self._next_slot_ts(last_ts, s_idx, timestamp_ms) for s_idx in (0, 1)]
+        t0 = time.perf_counter()
+
+        def _cut_and_detect(s_idx: int, box: Tuple[float, float, float, float], ts: int) -> Optional[RawPoseDetection]:
+            crop_in, _snapped = self._cut_one_crop(image_bgr, box, s_idx, crop_bufs, resize_bufs, max_crop_w, True)
+            return self._detect_one_crop(dets[s_idx], crop_in, ts)
+
+        futs = [
+            (pool.submit(_cut_and_detect, s_idx, box, tss[s_idx]), self._snap_crop_box(box, iw, ih)[1])
+            for s_idx, box in enumerate(crop_boxes)
+        ]
+        done: Future = Future()
+        remaining = [len(futs)]
+        lock = threading.Lock()
+
+        def _one_done(_f: Future) -> None:
+            with lock:
+                remaining[0] -= 1
+                last = remaining[0] == 0
+            if last:
+                infer_ms = (time.perf_counter() - t0) * 1000.0
+                done.set_result((self._collect_crop_results(futs), infer_ms))
+
+        for f, _ in futs:
+            f.add_done_callback(_one_done)
+        return done
 
     def reconfigure(
         self,
@@ -658,6 +818,7 @@ class MediaPipePoseBackend:
         self._init_detector()
 
     def close(self) -> None:
+        self._close_extra_crop_lanes()
         self._close_slot_detectors()
         self._close_relay_detectors()
         self._close_probe()

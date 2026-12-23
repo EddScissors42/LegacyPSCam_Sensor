@@ -378,9 +378,16 @@ class AsyncBridgeImageWorker:
         *,
         thread_init_cb: Optional[Any] = None,
         bgra_fps_cap: float = 0.0,
+        silhouette_process: bool = False,
+        max_players: int = 2,
     ) -> None:
         self._bridge = bridge
         self._gpu_aux_worker = gpu_aux_worker
+        # "accurate" silhouettes built in a child process (skalitz/engine/silhouette_process.py)
+        self._sil_proc: Any = None
+        if silhouette_process:
+            from skalitz.engine.silhouette_process import SilhouetteProcess
+            self._sil_proc = SilhouetteProcess(max_slots=max_players)
         self._thread_init_cb = thread_init_cb
         self._bgra_fps_cap: float = max(0.0, float(bgra_fps_cap))
         self._last_bgra_write_ts: float = 0.0
@@ -419,6 +426,10 @@ class AsyncBridgeImageWorker:
             f"img_writes={self._win_writes} img_dropped={self._win_dropped} "
             f"img_lag={self._win_lag_ms / n:.1f}ms img_job={self._win_job_ms / n:.1f}ms"
         )
+        sp = self._sil_proc
+        if sp is not None:
+            state = "ready" if sp.ready else ("failed" if sp._failed else "starting")
+            text += f" sil_proc={state} jobs={sp.jobs_done}"
         self._win_writes = self._win_dropped = 0
         self._win_lag_ms = self._win_job_ms = 0.0
         return text
@@ -446,6 +457,8 @@ class AsyncBridgeImageWorker:
                 name="AsyncBridgeImageWorker",
             )
             self._thread.start()
+        if self._sil_proc is not None:
+            self._sil_proc.start_async()
 
     def submit(
         self,
@@ -552,7 +565,9 @@ class AsyncBridgeImageWorker:
                     t_m0 = time.perf_counter()
                     if self._raw_idx_mask_buf is None or self._raw_idx_mask_buf.shape != (240, 320):
                         self._raw_idx_mask_buf = np.empty((240, 320), dtype=np.uint8)
-                    raw_idx_mask = compose_mask_jobs(mask_jobs, out_buf=self._raw_idx_mask_buf)
+                    raw_idx_mask = compose_mask_jobs(
+                        mask_jobs, out_buf=self._raw_idx_mask_buf, silhouette_process=self._sil_proc
+                    )
                     if raw_idx_mask is not None:
                         local_mask_buf = self._mask_pool.acquire(raw_idx_mask.shape, raw_idx_mask.dtype)
                         cv2.flip(raw_idx_mask, 1, dst=local_mask_buf.array)
@@ -661,6 +676,8 @@ class AsyncBridgeImageWorker:
         if thr is not None and thr.is_alive():
             thr.join(timeout=timeout)
         self._thread = None
+        if self._sil_proc is not None:
+            self._sil_proc.close()
         old_mask_buf: Optional[ManagedFrameBuffer] = None
         with self._mask_out_lock:
             old_mask_buf = self._latest_display_mask_buf

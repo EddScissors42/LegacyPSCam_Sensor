@@ -106,6 +106,7 @@ a = Analysis(
         'skalitz.engine.player_slot',
         'skalitz.engine.async_pipeline',
         'skalitz.engine.gpu_accelerator',
+        'skalitz.engine.silhouette_process',
         'skalitz.kinematics',
         'skalitz.kinematics.arm_guards',
         'skalitz.kinematics.arm_surgery',

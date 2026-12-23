@@ -116,6 +116,8 @@ class PendingRelayJob:
     capture_ts: Optional[float]
     t_infer_start: float
     is_acquiring_empty_room: bool
+    # True for a pipelined 2P job: the future holds both players' crop results, not a frame's detections
+    duo_crops: bool = False
 
 
 class SkalitzTracker:
@@ -246,6 +248,7 @@ class SkalitzTracker:
         self.frames_checkerboard_4p: int = 0
         self.frames_fullframe: int = 0
         self.frames_relay_1p: int = 0
+        self._duo_lane: int = 0
         # One buffer per relay job that can be in flight (= the backend's relay workers, resized on use)
         self._relay_rgb_ring: List[Optional[np.ndarray]] = [None, None]
         self._relay_bgr_ring: List[Optional[np.ndarray]] = [None, None]
@@ -256,7 +259,7 @@ class SkalitzTracker:
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
         # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
-        self._path_counts: Dict[str, int] = {"relay": 0, "sync": 0, "probe_hits": 0}
+        self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0}
         self._probe_streak = 0
         # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
         # and time spent after it (filters, stereo, kinematics, IPC) per frame.
@@ -1611,14 +1614,13 @@ class SkalitzTracker:
         """
         if self.backend is None or not hasattr(self.backend, "submit_video_relay"):
             return None
-        if self.max_players == 2:
-            if not self._solo_2p_relay_allowed():
-                return None
-        elif self.max_players != 1:
+        if self.max_players not in (1, 2):
             return None
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
             return None
+        if self.max_players == 2 and not self._solo_2p_relay_allowed():
+            return self._prepare_duo_crop_job(frame_bgr, frame_left, primary_eye, capture_ts)
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
@@ -1668,6 +1670,77 @@ class SkalitzTracker:
             is_acquiring_empty_room=is_acquiring_empty_room,
         )
 
+    def _prepare_duo_crop_job(
+        self,
+        frame_bgr: np.ndarray,
+        frame_left: Optional[np.ndarray],
+        primary_eye: str,
+        capture_ts: Optional[float],
+    ) -> Optional[PendingRelayJob]:
+        """
+        2P with both dancers tracked apart: sends both crops of this frame to the next crop lane and
+        returns at once, so frame N+1 infers while frame N is post-processed (as the 1P relay does).
+        None sends the frame down the synchronous 2P path: crossovers, acquisition, a recent crop miss.
+        """
+        backend = self.backend
+        submit = getattr(backend, "submit_video_crops", None)
+        if (
+            submit is None
+            or getattr(backend, "supports_bgr_crops", False) is not True
+            or not bool(self.cfg.get("pipelined_2p_enabled", True))
+            or self._parallel_2p_miss_cooldown > 0  # the synchronous path counts it down
+        ):
+            return None
+        lanes = max(2, min(4, int(getattr(backend, "relay_worker_count", 2) or 2)))
+        ensure = getattr(backend, "_ensure_crop_lanes", None)
+        if ensure is not None and not ensure(lanes):
+            return None
+        boxes = self._compute_parallel_2p_crops()
+        if boxes is None:
+            return None
+        h, w = frame_bgr.shape[:2]
+        t_infer_start = time.perf_counter()
+        timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
+        lane = self._duo_lane % lanes
+        try:
+            fut = submit(frame_bgr, timestamp_ms, boxes, lane, max_crop_w=256)
+        except Exception:
+            fut = None
+        if fut is None:
+            return None
+        self._duo_lane = (lane + 1) % lanes
+        self._active_roi_box = None
+        self._path_counts["duo"] += 1
+        return PendingRelayJob(
+            future=fut,
+            frame_bgr=frame_bgr,
+            frame_left=frame_left,
+            sample_bgr=frame_bgr,
+            primary_eye=primary_eye,
+            w=w,
+            h=h,
+            roi_box=None,
+            dt_infer=dt_infer,
+            now_perf=now_perf,
+            capture_ts=capture_ts,
+            t_infer_start=t_infer_start,
+            is_acquiring_empty_room=False,
+            duo_crops=True,
+        )
+
+    def _remap_duo_crops(self, crop_out: Any) -> List[RawPoseDetection]:
+        """Maps a pipelined 2P job's crop results back to the frame; a missed crop sends the next frames full-frame."""
+        valid = [(det, box) for det, box in (crop_out or []) if det is not None]
+        if len(valid) < 2:
+            self._parallel_2p_miss_cooldown = 4
+            self._slot_stage_rois = [None] * 4
+            self._slot_roi_oversize = [0] * 4
+        out: List[RawPoseDetection] = []
+        for det, box in valid:
+            r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, box)
+            out.append(RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
+        return out
+
     def _solo_2p_relay_allowed(self) -> bool:
         """2P: True while only one dancer is tracked, so that frame can take the fast 1-pose relay path."""
         if not bool(self.cfg.get("solo_relay_2p_enabled", True)) or len(self.slots) < 2:
@@ -1708,7 +1781,7 @@ class SkalitzTracker:
     def path_diagnostics(self) -> str:
         """One log line: frames per path since the last call, why the fast path was refused, slot states."""
         c = self._path_counts
-        parts = [f"relay={c['relay']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}"]
+        parts = [f"relay={c['relay']}", f"duo={c['duo']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}"]
         if self._relay_timed:
             n = float(self._relay_timed)
             parts.append(
@@ -1731,7 +1804,7 @@ class SkalitzTracker:
                 ys = [float(p.y) for p in lms]
                 state += f" x={cx:.2f} h={max(ys) - min(ys):.2f}"
             parts.append(f"P{idx + 1}: {state}")
-        self._path_counts = {"relay": 0, "sync": 0, "probe_hits": 0}
+        self._path_counts = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0}
         self._solo_block_reason = ""
         self._relay_wait_ms_sum = self._relay_post_ms_sum = 0.0
         self._relay_timed = 0
@@ -1792,8 +1865,12 @@ class SkalitzTracker:
         t_post = time.perf_counter()
         get_gpu_accelerator().record_inference_time(float(infer_ms))
 
-        self.frames_relay_1p += 1
-        self.frames_fullframe += 1
+        if job.duo_crops:
+            result = self._remap_duo_crops(result)
+            self.frames_parallel_2p += 1
+        else:
+            self.frames_relay_1p += 1
+            self.frames_fullframe += 1
 
         try:
             return self._finalize_detections(

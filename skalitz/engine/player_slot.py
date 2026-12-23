@@ -1581,25 +1581,60 @@ def compose_player_index_mask(
     return combined
 
 
+def _remote_mask_item(slot: "PlayerSlotState", args: Optional[tuple]) -> Optional[tuple]:
+    """The `SilhouetteProcess.build` item for an "accurate" job with a probability map, else None."""
+    if args is None:
+        return None
+    seg_mask_obj, norm_lm, mw, mh, _fn, other_norm_lm, is_crowded, stereo_bg_mask, segmentation_mode = args
+    if str(segmentation_mode).strip().lower() not in ("accurate", "") or seg_mask_obj is None or norm_lm is None:
+        return None
+    if (mw, mh) != (320, 240):
+        return None
+    try:
+        seg_view = seg_mask_obj.numpy_view()
+    except Exception:
+        return None
+    if seg_view.ndim == 3:
+        seg_view = seg_view[:, :, 0]
+    return (slot.slot_index, seg_view, norm_lm, slot._unpack_other_lms(other_norm_lm), bool(is_crowded), stereo_bg_mask)
+
+
 def compose_mask_jobs(
     mask_jobs: Optional[List[tuple]],
     width: int = 320,
     height: int = 240,
     out_buf: Optional[np.ndarray] = None,
+    silhouette_process: Any = None,
 ) -> Optional[np.ndarray]:
     """
     Executes deferred per-slot silhouette build jobs off the pose thread and composes
     the unified 320x240 player_index_mask (0=bg, 1=P1, 2=P2).
+    With a ready `SilhouetteProcess`, the "accurate" silhouettes are built in that child process,
+    off the GIL the pose thread needs; anything it cannot take is built here as before.
     """
     if not mask_jobs:
         return None
-    players: List[Optional[PlayerFrame]] = []
-    for slot, pf, args in mask_jobs:
+    local_jobs = list(mask_jobs)
+    if silhouette_process is not None and getattr(silhouette_process, "ready", False):
+        remote = [(job, _remote_mask_item(job[0], job[2])) for job in mask_jobs]
+        remote = [(job, item) for job, item in remote if item is not None]
+        masks = silhouette_process.build([item for _, item in remote]) if remote else None
+        if masks is not None:
+            built = set()
+            for (slot, pf, _args), mask in zip([job for job, _ in remote], masks, strict=False):
+                if mask is None:
+                    continue
+                with slot._mask_lock:
+                    pf.body_mask = mask
+                    slot.person_lock.coasting.last_mask = mask.copy()
+                built.add(id(pf))
+            local_jobs = [job for job in mask_jobs if id(job[1]) not in built]
+    for slot, pf, args in local_jobs:
         try:
             slot.execute_mask_job(pf, args)
         except Exception:
             pass
-        players.append(pf)
+    players: List[Optional[PlayerFrame]] = [pf for _slot, pf, _args in mask_jobs]
     return compose_player_index_mask(players, width=width, height=height, out_buf=out_buf)
 
 

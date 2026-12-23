@@ -4,6 +4,7 @@ Unit tests for the MediaPipe relay changes:
   2. 2P with one dancer in view takes the fast 1-pose relay path; the second-player probe
      (num_poses=2 on its own thread) switches to the full 2P path when someone joins.
   3. Fixed "auto" inference width (no adaptive ladder).
+  4. 2P with both dancers apart pipelines the two crops of consecutive frames over crop lanes.
 """
 from __future__ import annotations
 
@@ -308,10 +309,6 @@ class TestRealMediaPipeRelay(unittest.TestCase):
         self.assertIsNone(be._probe_detector)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestSilhouetteAndStereoFixes(unittest.TestCase):
     """The silhouette writer keeps the camera image, and 2P stereo arm rescue no longer errors."""
 
@@ -403,3 +400,121 @@ class TestSchedulerAndGpuAssist(unittest.TestCase):
         from sensor.cpu_scheduler import CpuScheduler
         self.assertNotIn("ipc_image", CpuScheduler.AUX_AFFINITY_ROLES)
         self.assertIn("preview", CpuScheduler.AUX_AFFINITY_ROLES)
+
+
+class _DuoBackend(_RelayBackend):
+    """Adds the pipelined 2P crop lanes; `miss` makes the next jobs return no detection for P2."""
+
+    supports_bgr_crops = True
+
+    def __init__(self) -> None:
+        super().__init__(workers=2)
+        self.lanes_seen = []
+        self.lanes_asked = []
+        self.sync_crop_calls = 0
+        self.miss = False
+
+    def _ensure_crop_lanes(self, lanes):
+        self.lanes_asked.append(lanes)
+        return True
+
+    def _crop_result(self, boxes):
+        out = []
+        for idx, box in enumerate(boxes):
+            det = None if (self.miss and idx == 1) else _dancer(0.5)
+            out.append((det, box))
+        return out
+
+    def submit_video_crops(self, image_bgr, timestamp_ms, crop_boxes, lane, *, max_crop_w=256):
+        self.lanes_seen.append(lane)
+        fut: Future = Future()
+        fut.set_result((self._crop_result(crop_boxes), 12.0))
+        return fut
+
+    def detect_video_crops(self, image, timestamp_ms, crop_boxes, **_kw):
+        self.sync_crop_calls += 1
+        return self._crop_result(crop_boxes)
+
+
+class TestPipelined2PCrops(unittest.TestCase):
+    def _tracker(self, cfg=None):
+        backend = _DuoBackend()
+        tracker = SkalitzTracker(max_players=2, backend=backend, cfg=dict({"_target_fps": 60.0}, **(cfg or {})))
+        tracker.slots[0].last_norm_landmarks = _dancer(0.25).norm_landmarks
+        tracker.slots[1].last_norm_landmarks = _dancer(0.75).norm_landmarks
+        return tracker, backend
+
+    def test_two_dancers_apart_alternate_crop_lanes(self):
+        tracker, backend = self._tracker()
+        try:
+            frame = np.zeros((240, 320, 3), np.uint8)
+            jobs = [tracker.prepare_relay_job(frame) for _ in range(3)]
+            self.assertTrue(all(j is not None and j.duo_crops for j in jobs))
+            self.assertEqual(backend.lanes_seen, [0, 1, 0], "consecutive frames go to alternating lanes")
+            self.assertEqual(backend.lanes_asked[-1], 2, "one lane per relay worker")
+            self.assertEqual(backend.relay_ids, [], "the 1-dancer relay is not used")
+            self.assertIn("duo=3", tracker.path_diagnostics())
+            for j in jobs:
+                tracker.finalize_relay_job(j)
+            self.assertEqual(tracker.frames_parallel_2p, 3)
+            self.assertEqual(tracker.frames_relay_1p, 0)
+        finally:
+            tracker.close()
+
+    def test_a_missed_crop_sends_the_next_frames_down_the_sync_path(self):
+        tracker, backend = self._tracker()
+        try:
+            frame = np.zeros((240, 320, 3), np.uint8)
+            backend.miss = True
+            job = tracker.prepare_relay_job(frame)
+            self.assertIsNotNone(job)
+            tracker.finalize_relay_job(job)
+            self.assertEqual(tracker._parallel_2p_miss_cooldown, 4)
+            self.assertIsNone(tracker.prepare_relay_job(frame))
+            self.assertEqual(tracker._parallel_2p_miss_cooldown, 4, "only the sync path counts the cooldown down")
+        finally:
+            tracker.close()
+
+    def test_crossover_and_switch_off_keep_the_sync_path(self):
+        tracker, backend = self._tracker({"pipelined_2p_enabled": False})
+        try:
+            self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+        finally:
+            tracker.close()
+        tracker, backend = self._tracker()
+        try:
+            tracker.slots[1].last_norm_landmarks = _dancer(0.35).norm_landmarks  # too close: crossover
+            self.assertIsNone(tracker.prepare_relay_job(np.zeros((240, 320, 3), np.uint8)))
+            self.assertEqual(backend.lanes_seen, [])
+        finally:
+            tracker.close()
+
+
+class TestRealMediaPipeCropLanes(unittest.TestCase):
+    def test_lanes_infer_both_crops_and_close(self):
+        model = REPO / "models" / "pose_landmarker_full.task"
+        if not model.is_file():
+            self.skipTest("MediaPipe model not available")
+        from pose_backends.mediapipe.backend import MediaPipePoseBackend
+
+        be = MediaPipePoseBackend(model_path=model, max_players=2, use_segmentation=False, cpu_threads=1)
+        try:
+            self.assertTrue(be._ensure_crop_lanes(2))
+            self.assertEqual(len(be._extra_crop_lanes), 1)
+            frame = np.zeros((400, 640, 3), np.uint8)
+            boxes = [(0.0, 0.1, 0.45, 1.0), (0.55, 0.1, 1.0, 1.0)]
+            futs = [be.submit_video_crops(frame, 10 + i, boxes, i % 2) for i in range(4)]
+            for f in futs:
+                out, ms = f.result(timeout=30)
+                self.assertEqual([d for d, _ in out], [None, None])
+                self.assertAlmostEqual(out[1][1][0], 0.55, places=2)
+                self.assertGreaterEqual(ms, 0.0)
+            self.assertIsNone(be.submit_video_crops(frame, 99, boxes, 5), "no such lane")
+            self.assertTrue(any(t.name.startswith("MP2PLane1") for t in threading.enumerate()))
+        finally:
+            be.close()
+        self.assertEqual(be._extra_crop_lanes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -96,4 +96,8 @@ def run():
         sys.exit(launch_app(cli_overrides=cli_overrides or None))
 
 if __name__ == "__main__":
+    # The silhouette builder runs in a spawned child process; in a frozen build the child
+    # starts this same executable, and freeze_support() turns it into that child instead of the app.
+    import multiprocessing
+    multiprocessing.freeze_support()
     run()

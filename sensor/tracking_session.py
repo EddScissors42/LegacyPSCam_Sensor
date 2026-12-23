@@ -712,6 +712,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         gpu_aux_worker=gpu_aux_worker,
         thread_init_cb=cpu_scheduler.configure_current_thread,
         bgra_fps_cap=bgra_fps_cap,
+        silhouette_process=bool(config.get("silhouette_process_enabled", True)),
+        max_players=max_players,
     )
     image_worker.start()
     pose_worker = AsyncPoseWorker(

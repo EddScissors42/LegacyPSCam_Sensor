@@ -92,6 +92,11 @@ Estimativa por segundo, com 4 jogadores:
 5. **Achar quem entra por faixas.** A sonda de novos jogadores varre uma faixa vertical por vez. Na PS4 Camera, as manchas da máscara de profundidade dizem onde há gente, e assim indicam qual faixa olhar primeiro.
 6. **Mais adiante: Python sem GIL** (3.14t/3.15t). O MediaPipe 1.5 é `py3-none` (ctypes) e em tese já funciona nele. O que falta são o OpenCV e o PySide6, que não têm pacotes para Python sem GIL. Quando tiverem, o teto do GIL some.
 
+## 3.1 Feito para o 2P de hoje
+
+- **Revezamento com dois dançarinos:** os recortes do quadro seguinte inferem enquanto o atual é finalizado. Em 2P real foi de 9-11 para 16-18 quadros/s sem carga e de 14 para 20 com carga.
+- **Silhueta num processo filho:** o pós-processamento da pose com 2 jogadores e silhuetas a 30 Hz foi de 13,3-14,0 para 10,8-12,2 ms por quadro. Em 4P, o mesmo processo pode receber as 4 silhuetas.
+
 ## 4. O que falta medir (precisa de gente na frente da câmera)
 
 - Qualidade do Lite contra o Full na dança, em 3P/4P.
