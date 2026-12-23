@@ -228,11 +228,19 @@ class TestCpuSchedulerAndRelay(unittest.TestCase):
         # True H/W in 1280x800 was (120/240 * 800) / (30/320 * 1280) = 400 / 120 = 3.333
         self.assertAlmostEqual(k2_h / float(k2_w), 400.0 / 120.0, delta=0.15)
 
-        # Edge-safe test: off-center dancer near left edge must never be clipped
-        edge_mask = np.zeros((240, 320), dtype=np.uint8)
-        edge_mask[60:180, 8:38] = 1
-        proj_edge = project_mask_to_kinect_v2_aspect(edge_mask, src_aspect=16.0 / 9.0)
-        self.assertGreater(int(np.count_nonzero(proj_edge)), int(np.count_nonzero(edge_mask)))
+        # Fixed crop: the window never follows the dancer or widens with the body, so a still body
+        # part lands on the same output pixels whether the dancer reaches a side or lies wide on the floor.
+        still = np.zeros((240, 320), dtype=np.uint8)
+        still[60:180, 150:170] = 1
+        base = project_mask_to_kinect_v2_aspect(still.copy(), src_aspect=1280.0 / 800.0).copy()
+        to_side = still.copy()
+        to_side[100:120, 280:318] = 1  # an arm reaching the right edge
+        on_floor = still.copy()
+        on_floor[170:200, 10:310] = 1  # a body lying across the whole width
+        for variant in (to_side, on_floor):
+            proj = project_mask_to_kinect_v2_aspect(variant, src_aspect=1280.0 / 800.0)
+            self.assertTrue(np.array_equal(proj[60:180] * (base[60:180] > 0), base[60:180]))
+            self.assertTrue(np.array_equal(proj[:, :] >= base[:, :], np.ones_like(base, dtype=bool)))
 
     def test_process_resource_monitor_returns_valid_cpu_and_ram(self):
         mon = ProcessResourceMonitor(sample_interval_s=0.5)
