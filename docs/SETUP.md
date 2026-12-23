@@ -24,6 +24,8 @@ python -m pip install -r requirements.txt
 ```
 *(Ou manualmente: `python -m pip install opencv-python mediapipe numpy Pillow PySide6`)*
 
+> Use o MediaPipe **1.4 ou mais novo** (`python -m pip install -U mediapipe`; testado na 1.5.0): é a partir dele que cada pose usa 2 threads de CPU e que a aceleração por GPU funciona no Windows. Versões 0.10.x–1.3 continuam funcionando, só que mais lentas.
+
 > [!NOTE]
 > O pacote `PySide6` provê a interface gráfica de alta performance baseada em Qt 6 com transições animadas inspiradas no console PlayStation 5.
 

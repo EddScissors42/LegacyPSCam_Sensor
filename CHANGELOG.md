@@ -12,7 +12,8 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ### MediaPipe speed-ups
 - **2P with one dancer is as fast as 1P:** while only one dancer is tracked on the PlayStation Camera, frames go through the 1-pose relay instead of the 2-pose search on the whole picture (about 125 ms per frame before, 69 ms now on an i5-1334U). A 2-pose probe on its own thread looks for a second dancer every 0.3 s and switches to the full 2P path when one joins. Live test with one dancer: 59 output frames/s and 99.9 % tracked, against 30 frames/s and 39 % with the old path. `solo_relay_2p_enabled: false` turns it off.
-- **More relay workers on bigger CPUs:** the relay runs 3 MediaPipe workers on CPUs with 10 or more threads (2 before). Each pose takes as long as before; more poses come out per second.
+- **2 CPU threads per pose (MediaPipe 1.4+):** each MediaPipe call used one CPU thread; on CPUs with 8 or more threads it now uses 2 (`cpu_num_threads`), 68 → 37 ms per pose on an i5-1334U. The relay keeps 2 workers: 2 workers × 2 threads gave 72 poses/s, against 46 with one thread each. Eco Mode keeps 1 thread; `mediapipe_cpu_threads` (1–4) overrides it.
+- **GPU works on Windows with MediaPipe 1.5:** the GPU setting used to fall back to the CPU on Windows; with MediaPipe 1.5 the main landmarker runs on the GPU (WebGPU, 18 ms per pose on Iris Xe, same result as the CPU). The relay and the 2P probe stay on the CPU.
 - **Fixed inference width:** "auto" quality always feeds MediaPipe 480 px. The adaptive 640 → 320 px ladder is gone: MediaPipe resizes its input to 224/256 px itself, so a smaller picture saved no time and only lost detail.
 
 ### macOS groundwork

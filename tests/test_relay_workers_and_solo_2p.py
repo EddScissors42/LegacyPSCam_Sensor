@@ -107,12 +107,30 @@ class _Gpu:
 
 
 class TestRelayWorkers(unittest.TestCase):
-    def test_worker_count_follows_the_cpu(self):
-        self.assertEqual(relay_worker_count(6), 2)
-        self.assertEqual(relay_worker_count(8), 2)
-        self.assertEqual(relay_worker_count(10), 3)
-        self.assertEqual(relay_worker_count(12), 3)
-        self.assertEqual(relay_worker_count(0), 2)
+    def test_two_workers_with_two_threads_each_on_8_plus_threads(self):
+        from pose_backends.mediapipe.backend import default_pose_cpu_threads
+
+        for cores in (0, 6, 8, 12):
+            self.assertEqual(relay_worker_count(cores), 2)
+        self.assertEqual(default_pose_cpu_threads(4), 1)
+        self.assertEqual(default_pose_cpu_threads(6), 1)
+        self.assertEqual(default_pose_cpu_threads(8), 2)
+        self.assertEqual(default_pose_cpu_threads(12), 2)
+        self.assertEqual(default_pose_cpu_threads(12, {"mediapipe_cpu_threads": 4}), 4)
+        self.assertEqual(default_pose_cpu_threads(12, {"mediapipe_cpu_threads": 9}), 4)
+        self.assertEqual(default_pose_cpu_threads(4, {"mediapipe_cpu_threads": 0}), 1)
+
+    def test_factory_passes_the_threads_and_eco_mode_keeps_one(self):
+        from unittest import mock
+
+        import pose_backends
+        from pose_backends.mediapipe import backend as be_mod
+
+        seen = []
+        with mock.patch.object(be_mod, "MediaPipePoseBackend", lambda **kw: seen.append(kw["cpu_threads"])):
+            pose_backends.create_pose_backend({"mediapipe_cpu_threads": 3})
+            pose_backends.create_pose_backend({"mediapipe_cpu_threads": 3, "low_end_mode": True})
+        self.assertEqual(seen, [3, 1])
 
     def test_ring_buffers_match_the_worker_count(self):
         backend = _RelayBackend(workers=3)
@@ -235,8 +253,9 @@ class TestRealMediaPipeRelay(unittest.TestCase):
             self.skipTest("MediaPipe model not available")
         from pose_backends.mediapipe.backend import MediaPipePoseBackend
 
-        be = MediaPipePoseBackend(model_path=model, max_players=2, use_segmentation=False)
+        be = MediaPipePoseBackend(model_path=model, max_players=2, use_segmentation=False, cpu_threads=2)
         try:
+            self.assertEqual(be.cpu_threads, 2)
             be.set_relay_worker_count(3)
             rgb = np.zeros((240, 320, 3), np.uint8)
             futs = [be.submit_video_relay(rgb, 10 + i) for i in range(4)]

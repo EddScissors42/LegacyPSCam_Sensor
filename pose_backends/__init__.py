@@ -30,7 +30,7 @@ def create_pose_backend(
     Factory creating the configured neural PoseBackend (`MediaPipePoseBackend`).
     """
     cfg_dict = cfg or {}
-    from pose_backends.mediapipe.backend import MediaPipePoseBackend
+    from pose_backends.mediapipe.backend import MediaPipePoseBackend, default_pose_cpu_threads
     from skalitz.engine.gpu_accelerator import wants_mediapipe_gpu_delegate
 
     return MediaPipePoseBackend(
@@ -43,6 +43,7 @@ def create_pose_backend(
         segmentation_mode=segmentation_mode,
         gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(cfg_dict),
         gpu_accelerator=gpu_accelerator,
+        cpu_threads=1 if cfg_dict.get("low_end_mode", False) else default_pose_cpu_threads(cfg=cfg_dict),
         use_lite_model=bool(use_lite_model or cfg_dict.get("low_end_mode", False)),
         # Eco Mode runs at a low pose rate from the first frame
         low_fps_tracking=bool(cfg_dict.get("low_end_mode", False)) and bool(cfg_dict.get("low_fps_tracking_assist", True)),

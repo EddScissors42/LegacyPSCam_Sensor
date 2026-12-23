@@ -263,11 +263,11 @@ def set_high_resolution_timer(enable=True):
 
 def relay_worker_count(logical_cores: int) -> int:
     """
-    Relay workers for a 60 FPS session: 3 on CPUs with 10+ threads, else 2. Each MediaPipe call keeps
-    its own latency, so more workers raise the poses per second, not the delay; each extra worker uses
-    roughly one more core, which a 6-8 thread CPU needs for the game itself.
+    Relay workers for a 60 FPS session: 2. Speed now comes from giving each MediaPipe call 2 CPU threads
+    (`default_pose_cpu_threads`): on an i5-1334U, 2 workers x 2 threads gave 72 poses/s, while a third
+    single-thread worker gave no gain (43 against 46 poses/s).
     """
-    return 3 if int(logical_cores or 0) >= 10 else 2
+    return 2
 
 
 def run_tracking_session(config, on_close_callback=None, stop_event=None, prewarmed_camera=None, headless=False):

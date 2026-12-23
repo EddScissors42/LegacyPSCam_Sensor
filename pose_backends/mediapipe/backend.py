@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
@@ -21,6 +22,32 @@ from mediapipe.tasks.python import vision
 from pose_backends.mediapipe.model_manager import ModelManager
 from skalitz.logging_bridge import log_event
 from skalitz.types import RawPoseDetection
+
+
+def _supports_cpu_num_threads() -> bool:
+    try:
+        import inspect
+
+        return "cpu_num_threads" in inspect.signature(python.BaseOptions).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+# MediaPipe >= 1.4 lets one landmarker use several CPU threads (before, each call ran on one thread)
+SUPPORTS_CPU_NUM_THREADS = _supports_cpu_num_threads()
+
+
+def default_pose_cpu_threads(logical_cores: Optional[int] = None, cfg: Optional[Dict[str, Any]] = None) -> int:
+    """
+    CPU threads per MediaPipe call: 2 on CPUs with 8+ threads, else 1; `mediapipe_cpu_threads` in the
+    config (1-4) overrides it. Measured on an i5-1334U (MediaPipe 1.5): 1 thread 68 ms, 2 threads 37 ms
+    per pose; 2 relay workers x 2 threads gave 72 poses/s against 46 with 1 thread each.
+    """
+    raw = int((cfg or {}).get("mediapipe_cpu_threads", 0) or 0)
+    if raw > 0:
+        return max(1, min(4, raw))
+    cores = int(logical_cores if logical_cores is not None else (os.cpu_count() or 4))
+    return 2 if cores >= 8 else 1
 
 
 def resolve_mediapipe_model_path(model_variant: str = "full", auto_download: bool = True) -> Path:
@@ -52,11 +79,13 @@ class MediaPipePoseBackend:
         gpu_accelerator: Any = None,
         use_lite_model: bool = False,
         low_fps_tracking: bool = False,
+        cpu_threads: int = 1,
     ) -> None:
         self.model_variant = ModelManager.normalize_variant(model_variant or "full")
         # 1P on a slow PC: keep following the dancer from the previous frame instead of dropping
         # the pose and searching the whole picture again (see `set_low_fps_tracking`)
         self.low_fps_tracking = bool(low_fps_tracking)
+        self.cpu_threads = max(1, min(4, int(cpu_threads or 1)))
         self.use_lite_model = bool(use_lite_model)
         if model_path:
             self.model_path = Path(model_path)
@@ -150,7 +179,10 @@ class MediaPipePoseBackend:
                 detector = None
 
         if detector is None:
-            base_options = python.BaseOptions(model_asset_path=str(eff_model_path))
+            base_kwargs: Dict[str, Any] = {"model_asset_path": str(eff_model_path)}
+            if SUPPORTS_CPU_NUM_THREADS and getattr(self, "cpu_threads", 1) > 1:
+                base_kwargs["cpu_num_threads"] = int(self.cpu_threads)
+            base_options = python.BaseOptions(**base_kwargs)
             options = vision.PoseLandmarkerOptions(
                 base_options=base_options,
                 running_mode=vision.RunningMode.VIDEO,
@@ -202,7 +234,8 @@ class MediaPipePoseBackend:
             f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
             f"(model={self.model_path.name}, num_poses={detector_num_poses}, det={det_c:.2f}, "
             f"pres={pres_c:.2f}, track={track_c:.2f}, infer={self.infer_quality_mode}, "
-            f"seg={self.segmentation_mode}, low_fps_tracking={self.low_fps_tracking})."
+            f"seg={self.segmentation_mode}, low_fps_tracking={self.low_fps_tracking}, "
+            f"cpu_threads={self.cpu_threads if SUPPORTS_CPU_NUM_THREADS else 1})."
         )
 
     def set_low_fps_tracking(self, enabled: bool) -> bool:
