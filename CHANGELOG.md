@@ -7,6 +7,20 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Two players far from the camera, or close together, stay tracked
+- **2P crops are split between the dancers:**
+  - The problem: each dancer's crop is padded by half their body width on each side. With two dancers a normal distance apart (arms out), the crops overlapped past the 0.24 limit, so the frame went to the full-picture search.
+  - That search is slow: 13-18 frames/s in the harness, against 22-43 with crops. It also misses dancers far from the camera: MediaPipe found nobody under ~40% of a 1280x800 frame's height.
+  - Now each crop is cut at the line between the two dancers, never into the dancer's own landmarks, and the crossover limit is the 3P/4P one (0.45).
+- **A newcomer joins through crops:**
+  - When the probe confirms a newcomer (1->2, or 2->3/4), the next frames run one crop per followed dancer plus one for the newcomer.
+  - Before, that took the full-picture search. With a second dancer far back (35% of the picture's height), the PS Camera harness lost both dancers. Now both stay tracked, through the pipelined 2P crops.
+  - A newcomer joins in 0.2-0.5 s.
+- **Unchanged:**
+  - Dancers touching each other still go to the full-picture search.
+  - People under ~30% of the picture's height are not found at all (about 4.5 m or more from the PS Camera).
+  - The six engine replays are byte-identical.
+
 ### Webcam stuck at 1 FPS reopens itself
 - **The bug:** sometimes Media Foundation gave no first frame, and the DirectShow fallback then ran at ~1 FPS for the whole session. Re-applying auto exposure every 8 s did not help, and the player was not detected.
 - **The fix:** when an exposure reset does not bring the frame rate back, the webcam is closed and reopened from scratch, through Media Foundation first. Opened again in a fresh process, the same webcam gave 29 FPS on both backends.

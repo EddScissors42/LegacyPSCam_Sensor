@@ -824,6 +824,9 @@ class SkalitzTracker:
             if box is None:
                 return None
             boxes.append(box)
+        boxes = self._split_duo_boxes(boxes, (s0.last_norm_landmarks, s1.last_norm_landmarks))
+        if boxes is None:
+            return None
 
         # Reject parallel crops if the two crop boxes overlap heavily (crossover imminent)
         a, b = boxes[0], boxes[1]
@@ -834,10 +837,39 @@ class SkalitzTracker:
             area_a = max(1e-4, (a[2] - a[0]) * (a[3] - a[1]))
             area_b = max(1e-4, (b[2] - b[0]) * (b[3] - b[1]))
             iou = inter / max(1e-4, area_a + area_b - inter)
-            if iou > 0.24:
+            if iou > self.CB_CROSSOVER_IOU:
                 return None
 
         return boxes
+
+    DUO_SPLIT_MARGIN = 0.03  # each 2P crop may reach this far past the line between the two dancers
+
+    @staticmethod
+    def _split_duo_boxes(boxes: List[Tuple[float, float, float, float]], lms_pair: Tuple[Any, Any]) -> Optional[List[Tuple[float, float, float, float]]]:
+        """
+        Cuts two side-by-side 2P crops at the line halfway between the dancers (plus DUO_SPLIT_MARGIN).
+        The stage box pads each side by half the body width, so two dancers a normal distance apart got
+        crops overlapping past the crossover limit and the frame went to the slow full-picture search,
+        which cannot see dancers far from the camera. A crop never cuts into its own dancer's landmarks.
+        None when the dancers' own extents overlap (a crossover).
+        """
+        ext = []
+        for lms in lms_pair:
+            xs = [float(lm.x) for lm in lms if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.30]
+            if len(xs) < 6:
+                return list(boxes)
+            ext.append((max(0.0, min(xs)), min(1.0, max(xs))))
+        left, right = (0, 1) if ext[0][0] + ext[0][1] <= ext[1][0] + ext[1][1] else (1, 0)
+        gap_lo, gap_hi = ext[left][1], ext[right][0]
+        if gap_hi <= gap_lo:
+            return None
+        mid = round(0.5 * (gap_lo + gap_hi) / 0.02) * 0.02
+        m = SkalitzTracker.DUO_SPLIT_MARGIN
+        out = list(boxes)
+        lb, rb = out[left], out[right]
+        out[left] = (lb[0], lb[1], max(min(lb[2], mid + m), min(1.0, gap_lo + 0.02)), lb[3])
+        out[right] = (min(max(rb[0], mid - m), max(0.0, gap_hi - 0.02)), rb[1], rb[2], rb[3])
+        return out
 
     def _compute_checkerboard_crops(
         self,
@@ -1534,8 +1566,22 @@ class SkalitzTracker:
                 # Squad with room for one more: the probe (followed dancers painted grey) looks for them
                 self._collect_probe(now_perf, n_tracked)
                 self._maybe_probe_second_player(frame_bgr, timestamp_ms, now_perf, is_bgr=True)
+        seed_plan = self._seed_crop_plan() if (self.max_players >= 2 and not idle_skip) else None
         if idle_skip:
             result = []
+        elif seed_plan is not None:
+            seed_boxes, seed_indices = seed_plan
+            self._active_roi_box = None
+            crop_out = self.backend.detect_video_crops(
+                frame_bgr, timestamp_ms, seed_boxes, max_crop_w=256, src_is_bgr=True, slot_indices=seed_indices
+            )
+            result = []
+            for det_slot, snapped_box in crop_out:
+                if det_slot is not None:
+                    r_nlm, r_seg = self._remap_crop_detection(det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box)
+                    result.append(RawPoseDetection(world_landmarks=det_slot.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
+            used_parallel_2p = True
+            self._path_counts["seed"] = self._path_counts.get("seed", 0) + 1
         elif self.backend is not None:
             cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
             if cb_plan is not None:
@@ -1848,9 +1894,9 @@ class SkalitzTracker:
 
     def _collect_probe(self, now: float, n_fresh: int) -> None:
         """
-        Reads a finished probe. Two hits in a row confirm a newcomer: with one dancer in view the next
-        frames take the full 2P path (`_duo_hold_until`); in 3P/4P with 2+ in view the probe's own
-        detection seeds the next frames' candidates (`_squad_seed`).
+        Reads a finished probe. Two hits in a row confirm a newcomer, and the probe's own detection seeds
+        the next frames' candidates (`_squad_seed`). With one dancer in view the next frames also take the
+        full 2P path (`_duo_hold_until`).
         """
         fut = self._solo_probe_future
         if fut is None or not fut.done() or (n_fresh >= 2 and self.max_players < 3):
@@ -1879,6 +1925,10 @@ class SkalitzTracker:
             )
         else:
             self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
+            # The probe's own detection seeds the 2P path too: a dancer far from the camera is too small
+            # for the full-frame search, which would then lose both (the first one tracked by its crop)
+            self._squad_seed = newcomers
+            self._squad_seed_frames = self.SQUAD_SEED_FRAMES
             self._solo_block_reason = "probe saw a second dancer"
             log_throttled(
                 "solo_2p_join", "INFO", "TRACKING_2P",
@@ -1906,6 +1956,55 @@ class SkalitzTracker:
             if all(abs(cx - x) >= 0.15 for x in have):
                 out.append(det)
         return out
+
+    def _seed_crop_plan(self) -> Optional[Tuple[List[Tuple[float, float, float, float]], List[int]]]:
+        """
+        While the probe's newcomer seeds the candidates: one crop per tracked dancer plus one per newcomer
+        not standing on any of them, each on its own slot landmarker. The full-picture search the path
+        took before cannot see dancers far from the camera (MediaPipe found nobody under ~40% of a
+        1280x800 frame's height), so it lost the newcomer and the dancers already followed with it.
+        None when there is nothing left to seed or a body is too large for a crop (then the full
+        picture sees it anyway).
+        """
+        if (
+            self._squad_seed_frames <= 0
+            or not self._squad_seed
+            or getattr(self.backend, "supports_bgr_crops", False) is not True
+            or not hasattr(self.backend, "detect_video_crops")
+        ):
+            return None
+        tracked = self._tracked_slot_indices()
+        centres = []
+        boxes: List[Tuple[float, float, float, float]] = []
+        indices: List[int] = []
+        for idx in tracked:
+            lms = self.slots[idx].last_norm_landmarks
+            sc = self._shoulder_centre(lms)
+            if sc is None or len(lms) < 25:
+                return None
+            box, _ov = self._compute_hysteresis_stage_box(lms, None, 0)
+            if box is None:
+                return None
+            centres.append(sc[0])
+            boxes.append(box)
+            indices.append(idx)
+        empty = [i for i in range(self.max_players) if i not in tracked]
+        added = 0
+        for det in self._squad_seed:
+            sc = self._shoulder_centre(getattr(det, "norm_landmarks", None))
+            if sc is None or added >= len(empty) or any(abs(sc[0] - c) < 0.15 for c in centres):
+                continue
+            box, _ov = self._compute_hysteresis_stage_box(det.norm_landmarks, None, 0)
+            if box is None:
+                return None
+            centres.append(sc[0])
+            boxes.append(box)
+            indices.append(empty[added])
+            added += 1
+        if added == 0:
+            self._squad_seed_frames = 0  # every newcomer is followed now
+            return None
+        return boxes, indices
 
     @staticmethod
     def _shoulder_centre(lms: Any) -> Optional[Tuple[float, float, float]]:
@@ -2122,6 +2221,8 @@ class SkalitzTracker:
             f"relay={c['relay']}", f"duo={c['duo']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}",
             f"probes={c['probe_runs']}/{c['probe_runs'] + c['probe_skips']}",
         ]
+        if c.get("seed"):
+            parts.append(f"seed={c['seed']}")
         if c["idle_runs"] or c["idle_skips"]:
             parts.append(f"idle={c['idle_runs']}/{c['idle_runs'] + c['idle_skips']}")
         if self._relay_timed:
@@ -2334,7 +2435,7 @@ class SkalitzTracker:
             else:
                 self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
 
-        if self.max_players >= 3 and direct_slot_dets is None and self._squad_seed_frames > 0:
+        if self.max_players >= 2 and direct_slot_dets is None and self._squad_seed_frames > 0:
             result = self._take_squad_seed(result)
 
         warm_anchor = None
