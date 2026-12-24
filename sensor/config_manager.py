@@ -35,6 +35,7 @@ DEFAULT_CONFIG = {
     "smoothing_alpha": 0.75,
     "detection_confidence": 0.50,
     "max_players": 1,
+    "webcam_players": 1,  # webcam: 1 or 2 dancers (PS4 Camera always up to 4, phone camera 1)
     "infer_max_w_2p": 640,
     "target_height_m": 1.75,
     "hip_height_m": 1.0,
@@ -205,12 +206,21 @@ def get_logs_dir(portable: Optional[bool] = None) -> Path:
     return logs_dir
 
 
-def players_for_camera_mode(camera_mode: str) -> int:
+def players_for_camera_mode(camera_mode: str, cfg: Optional[Dict[str, Any]] = None) -> int:
     """
-    Dancers tracked by each camera: 2 on the PlayStation 4 Camera (stereo depth tells them apart),
-    1 on everything else (webcam, phone camera). There is no player-count setting.
+    Dancers tracked by each camera: up to 4 on the PlayStation 4 Camera (the engine runs the 1P/2P
+    paths while at most 2 are in view), 1 or 2 on a webcam (`webcam_players`, default 1), 1 on the
+    phone camera.
     """
-    return 2 if str(camera_mode or "").strip().lower() == "pscam" else 1
+    mode = str(camera_mode or "").strip().lower()
+    if mode == "pscam":
+        return 4
+    if mode == "webcam":
+        try:
+            return max(1, min(2, int((cfg or {}).get("webcam_players", 1))))
+        except (TypeError, ValueError):
+            return 1
+    return 1
 
 
 def get_models_dir(portable: Optional[bool] = None) -> Path:
@@ -361,6 +371,7 @@ class ConfigManager:
         _int_range("phone_cam_port", 0, 65535)
         _int_range("phone_ctrl_port", 0, 65535)
         _int_range("max_players", 1, 4)
+        _int_range("webcam_players", 1, 2)
         _int_range("infer_max_w_2p", 256, 1280)
         _int_range("inertial_coasting_max_ms", 0, 2000)
 

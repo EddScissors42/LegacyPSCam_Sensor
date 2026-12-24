@@ -225,7 +225,9 @@ class MediaPipePoseBackend:
         self._det_c = det_c
         self._pres_c = pres_c
         self._track_c = track_c
-        use_neural_seg = bool(self.use_segmentation)
+        # 3P/4P: the whole-picture search (used with 3+ dancers in view) and the squad crops use the
+        # anatomical silhouette; the relay and duo lanes (up to 2 dancers in view) keep the neural one.
+        use_neural_seg = bool(self.use_segmentation) and self.max_players < 3
         self.detector, delegate_label = self._create_single_landmarker(
             num_poses=detector_num_poses,
             det_c=det_c,
@@ -295,7 +297,7 @@ class MediaPipePoseBackend:
                     det_c=det_c,
                     pres_c=pres_c,
                     track_c=track_c,
-                    use_neural_seg=bool(self.use_segmentation),
+                    use_neural_seg=bool(self.use_segmentation) and n_slots < 3,
                     allow_gpu_probe=False,
                     model_path_override=crop_model_path,
                 )
@@ -357,8 +359,6 @@ class MediaPipePoseBackend:
         n = self.relay_worker_count
         if len(self._relay_detectors) == n and len(self._relay_pools) == n:
             return True
-        if self.max_players > 2:
-            return False
         try:
             dets = []
             pools: List[ThreadPoolExecutor] = []
@@ -452,7 +452,7 @@ class MediaPipePoseBackend:
         enough). Returns a `Future` resolving to `List[RawPoseDetection]`, or `None` if this is not
         a 2P backend or the probe cannot start.
         """
-        if self.max_players != 2:
+        if self.max_players < 2:
             return None
         try:
             if self._probe_detector is None:
@@ -696,18 +696,22 @@ class MediaPipePoseBackend:
         return out
 
     def _ensure_crop_lanes(self, lanes: int) -> bool:
-        """2P only: lane 0 is the slot detectors, lanes 1.. get their own per-slot detectors and pool."""
-        if self.max_players != 2 or not self._ensure_slot_detectors() or self._slot_pool is None:
+        """
+        2 dancers apart: in 2P lane 0 is the slot detectors and lanes 1.. get their own detector pair and
+        pool. In 3P/4P the slot detectors are the squad's Lite ones, so every duo lane gets its own Full
+        pair (`duo_lane_offset` = 1).
+        """
+        if self.max_players < 2 or not self._ensure_slot_detectors() or self._slot_pool is None:
             return False
         lanes = max(1, min(4, int(lanes)))
-        if len(self._extra_crop_lanes) == lanes - 1:
+        if len(self._extra_crop_lanes) == lanes - 1 + self.duo_lane_offset:
             return True
         self._close_extra_crop_lanes()
         try:
             det_c = max(0.42, min(0.65, float(self.detection_confidence)))
             pres_c = max(0.38, min(0.58, det_c * 0.85))
             track_c = max(0.35, min(0.55, det_c * 0.78))
-            for lane in range(1, lanes):
+            for lane in range(1, lanes + self.duo_lane_offset):
                 dets = []
                 for _ in range(2):
                     d, _ = self._create_single_landmarker(
@@ -740,6 +744,11 @@ class MediaPipePoseBackend:
                     pass
         self._extra_crop_lanes = []
 
+    @property
+    def duo_lane_offset(self) -> int:
+        """Duo crop lanes skip the slot detectors in 3P/4P (Lite there; the duo keeps the Full model)."""
+        return 1 if self.max_players >= 3 else 0
+
     def submit_video_crops(
         self,
         image_bgr: np.ndarray,
@@ -757,6 +766,7 @@ class MediaPipePoseBackend:
         """
         if len(crop_boxes) != 2 or image_bgr is None or image_bgr.ndim != 3:
             return None
+        lane = int(lane) + self.duo_lane_offset
         if lane > len(self._extra_crop_lanes) or not self._ensure_slot_detectors() or self._slot_pool is None:
             return None
         ih, iw = image_bgr.shape[:2]

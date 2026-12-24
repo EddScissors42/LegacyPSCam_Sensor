@@ -21,6 +21,7 @@
     "smoothing_alpha": 0.75,
     "detection_confidence": 0.50,
     "max_players": 1,
+    "webcam_players": 1,
     "infer_max_w_2p": 640,
     "target_height_m": 1.75,
     "hip_height_m": 1.0,

@@ -1,4 +1,4 @@
-"""Idle mode (empty, still room) and the fair 3P/4P crop scheduler."""
+"""Idle mode (empty, still room), the fair 3P/4P crop scheduler and the elastic 4P join rules."""
 import unittest
 from collections import Counter
 from types import SimpleNamespace
@@ -166,6 +166,54 @@ class TestFairCropSchedule(unittest.TestCase):
     def test_a_crossover_takes_the_full_picture_search(self):
         tr = self._scheduler(3, [0.40, 0.45, 0.83], width=0.37)   # P1 and P2 nearly on top of each other
         self.assertIsNone(tr._compute_checkerboard_crops())
+
+
+
+def _pose_at(cx, sh_w=0.10):
+    lm = [SimpleNamespace(x=cx, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+    lm[11] = SimpleNamespace(x=cx - sh_w / 2, y=0.35, z=0.0, visibility=0.95, presence=0.95)
+    lm[12] = SimpleNamespace(x=cx + sh_w / 2, y=0.35, z=0.0, visibility=0.95, presence=0.95)
+    return lm
+
+
+class TestElastic4P(unittest.TestCase):
+    def _bare(self, tracked_x):
+        tr = SkalitzTracker.__new__(SkalitzTracker)
+        tr.max_players = 4
+        tr.slots = []
+        for cx in tracked_x + [None] * (4 - len(tracked_x)):
+            tr.slots.append(SimpleNamespace(
+                is_currently_tracked=cx is not None,
+                last_norm_landmarks=_pose_at(cx) if cx is not None else None,
+            ))
+        return tr
+
+    def test_a_pose_on_a_tracked_dancer_does_not_open_a_new_slot(self):
+        tr = self._bare([0.20, 0.80])
+        dets = [(None, _pose_at(0.21), None), (None, _pose_at(0.50), None)]
+        # The associator gave the pose standing on P1 to the empty slot 2, P1 got nothing
+        out = tr._keep_newcomers_off_tracked(tr.slots, {2: 0, 3: 1}, dets)
+        self.assertEqual(out.get(0), 0, out)
+        self.assertNotIn(2, out)
+        self.assertEqual(out.get(3), 1, "a real newcomer apart from everyone keeps its new slot")
+
+    def test_the_probe_seed_joins_the_candidates_unless_someone_stands_there(self):
+        tr = self._bare([0.20, 0.80])
+        seed = RawPoseDetection(world_landmarks=None, norm_landmarks=_pose_at(0.50), segmentation_mask=None)
+        tr._squad_seed, tr._squad_seed_frames = [seed], 2
+        got = tr._take_squad_seed([RawPoseDetection(None, _pose_at(0.20), None)])
+        self.assertEqual(len(got), 2)
+        got = tr._take_squad_seed([RawPoseDetection(None, _pose_at(0.52), None)])
+        self.assertEqual(len(got), 1, "a detection already there is not doubled")
+        self.assertEqual(tr._squad_seed_frames, 0)
+        self.assertEqual(len(tr._take_squad_seed([])), 0, "the seed is used for a few frames only")
+
+    def test_ps_camera_tracks_up_to_four_and_the_webcam_follows_its_setting(self):
+        from sensor.config_manager import players_for_camera_mode
+
+        self.assertEqual(players_for_camera_mode("pscam"), 4)
+        self.assertEqual(players_for_camera_mode("webcam", {"webcam_players": 2}), 2)
+        self.assertEqual(players_for_camera_mode("phone_cam", {"webcam_players": 2}), 1)
 
 
 if __name__ == "__main__":

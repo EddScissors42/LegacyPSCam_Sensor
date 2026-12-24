@@ -2823,15 +2823,24 @@ def test_multi_player_tracking():
         win = ui.LegacySensorQtGUI(auto_discover=False)
         try:
             assert win.btn_tab_calib.text().strip() == "Tracking", f"Expected tab text 'Tracking', got '{win.btn_tab_calib.text()}'"
-            # No player-count selector: PS4 Camera tracks 2 dancers, webcam / phone camera 1
+            # Player count: PS4 Camera up to 4, webcam 1P/2P (its selector), phone camera 1
             from sensor.config_manager import players_for_camera_mode
-            assert not hasattr(win, "cb_players_mode"), "the 1P/2P selector was removed"
-            assert [players_for_camera_mode(m) for m in ("pscam", "webcam", "phone_cam")] == [2, 1, 1]
+            assert hasattr(win, "cb_players_mode"), "the webcam 1P/2P selector must exist"
+            assert [players_for_camera_mode(m) for m in ("pscam", "webcam", "phone_cam")] == [4, 1, 1]
+            assert players_for_camera_mode("webcam", {"webcam_players": 2}) == 2
             assert hasattr(win, "two_player_warn_box"), "2-Player tip banner must exist in the Tracking tab"
+            saved_wp = win.cfg.get("webcam_players", 1)
+            win.cfg["webcam_players"] = 1
             win._set_mode("pscam", animate=False, persist=False)
-            assert not win.two_player_warn_box.isHidden(), "2P tip must be visible on the PlayStation Camera"
+            assert not win.two_player_warn_box.isHidden(), "multi-player tip must be visible on the PlayStation Camera"
+            assert win.row_webcam_players.isHidden(), "the webcam selector is hidden on the PlayStation Camera"
             win._set_mode("webcam", animate=False, persist=False)
-            assert win.two_player_warn_box.isHidden(), "2P tip must be hidden on the webcam (1P only)"
+            assert win.two_player_warn_box.isHidden(), "multi-player tip must be hidden on a 1P webcam"
+            assert not win.row_webcam_players.isHidden(), "the webcam selector shows on the webcam"
+            win.cfg["webcam_players"] = 2
+            win._update_2p_warning_ui()
+            assert not win.two_player_warn_box.isHidden(), "multi-player tip shows on a 2P webcam"
+            win.cfg["webcam_players"] = saved_wp
 
             # 7. Verify Reactive Start Button (matches actual hardware connection state)
             win._set_mode("pscam", animate=False)

@@ -256,21 +256,29 @@ class UITrackingHandlersMixin:
         self._save_settings()
         self._ensure_pose_model_async("full")
 
+    def _on_players_mode_changed(self, idx: int):
+        """Webcam 1P / 2P selector (the PS4 Camera always tracks up to 4, the phone camera 1)."""
+        self.cfg["webcam_players"] = max(1, min(2, int(idx) + 1))
+        self._update_2p_warning_ui()
+        self._save_settings()
+
     def _update_2p_warning_ui(self):
         from sensor.config_manager import players_for_camera_mode
 
-        is_multi = players_for_camera_mode(self.cfg.get("camera_mode", "pscam")) >= 2
+        mode = str(self.cfg.get("camera_mode", "pscam"))
+        n_players = players_for_camera_mode(mode, self.cfg)
+        if hasattr(self, "row_webcam_players"):
+            self.row_webcam_players.setVisible(mode == "webcam")
         if hasattr(self, "two_player_warn_box"):
-            self.two_player_warn_box.setVisible(is_multi)
+            self.two_player_warn_box.setVisible(n_players >= 2)
         if hasattr(self, "lbl_2p_model_warning"):
+            who = "PlayStation Camera tracks up to 4 dancers." if mode == "pscam" else "Webcam tracks 2 dancers."
             cur_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
             if cur_preset == "performance":
-                self.lbl_2p_model_warning.setText(
-                    "PlayStation Camera tracks up to 2 dancers. Performance preset is active to keep both smooth and responsive."
-                )
+                self.lbl_2p_model_warning.setText(f"{who} Performance preset is active to keep everyone smooth and responsive.")
             else:
                 self.lbl_2p_model_warning.setText(
-                    "PlayStation Camera tracks up to 2 dancers. Two dancers increase CPU load: switch to 'Performance' above if your framerate drops."
+                    f"{who} More dancers increase CPU load: switch to 'Performance' above if your framerate drops."
                 )
 
     def _update_calib_cards_ui(self):

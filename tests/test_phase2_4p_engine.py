@@ -179,13 +179,15 @@ class TestPhase2FourPlayerEngine(unittest.TestCase):
         )
         try:
             self.assertEqual(tracker.max_players, 4)
-            self.assertEqual(tracker._effective_segmentation_mode(), "geometric")
+            # Elastic 4P: nobody in view yet, so the 1P/2P silhouette mode still applies
+            self.assertEqual(tracker._effective_segmentation_mode(), "fast")
 
             frame = np.full((480, 800, 3), 100, dtype=np.uint8)
             # Frame 1: full-frame acquisition locks all 4 players
             res0 = tracker.process_frame_multi(frame)
             self.assertEqual(res0.tracked_mask, 0b1111)
             self.assertEqual(backend.full_calls, 1)
+            self.assertEqual(tracker._effective_segmentation_mode(), "geometric")
 
             # Next 4 frames: Checkerboard 2+2 alternates [0, 1] and [2, 3] while keeping ALL 4P tracked!
             for _ in range(4):
@@ -248,8 +250,13 @@ class TestGeometricSilhouetteIn3P4P(unittest.TestCase):
             (2, {"segmentation_mode": "accurate"}, "accurate"),
             (4, {"segmentation_mode": "accurate", "auto_geometric_3p4p": False}, "accurate"),
         ):
-            tracker = SkalitzTracker(max_players=players, backend=_Mock4PBackend([0.2, 0.4, 0.6, 0.8]), cfg=dict(cfg, _target_fps=60.0))
+            xs = [0.2, 0.4, 0.6, 0.8][:players]
+            tracker = SkalitzTracker(max_players=players, backend=_Mock4PBackend(xs), cfg=dict(cfg, _target_fps=60.0))
             try:
+                # Elastic: until 3+ dancers are in view the 1P/2P silhouette is kept
+                self.assertEqual(tracker._effective_segmentation_mode(), "accurate", (players, cfg))
+                tracker.process_frame_multi(np.full((480, 640, 3), 120, dtype=np.uint8))
+                self.assertEqual(len(tracker._tracked_slot_indices()), players)
                 self.assertEqual(tracker._effective_segmentation_mode(), expected, (players, cfg))
             finally:
                 tracker.close()

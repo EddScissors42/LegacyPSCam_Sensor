@@ -454,19 +454,21 @@ def compute_bbox_iou(b1: Tuple[float, float, float, float], b2: Tuple[float, flo
 def suppress_duplicate_poses(
     candidates: List[Tuple[float, Tuple[Any, Any, Any]]],
     max_players: int = 2,
+    expected_players: Optional[int] = None,
 ) -> Tuple[List[Tuple[float, Tuple[Any, Any, Any]]], int]:
     """
     Pose-level Non-Maximum Suppression (NMS) using torso geometry & core landmark overlap.
     Prevents MediaPipe from emitting two overlapping detections on the same dancer (e.g., when
     Player 1 places an arm onto Player 2) and stealing the other player's slot.
     Expects `candidates` as `[(score, (world_lm, norm_lm, seg_obj)), ...]` sorted by score desc.
+    More candidates than `expected_players` (default `max_players`) take the stricter same-torso test.
     Returns `(kept_candidates, suppressed_count)`.
     """
     if len(candidates) <= 1:
         return list(candidates), 0
 
     ordered = sorted(candidates, key=lambda c: c[0], reverse=True)
-    extra_candidates = len(ordered) > max_players
+    extra_candidates = len(ordered) > (max_players if expected_players is None else max(1, int(expected_players)))
     kept: List[Tuple[float, Tuple[Any, Any, Any]]] = []
     kept_geoms: List[Optional[Dict[str, Any]]] = []
     suppressed = 0

@@ -89,7 +89,7 @@ LegacyPSCam_Sensor/
 │   ├── logging_bridge.py       # Injectable logging sink (set_logger_sink, log_event, log_throttled)
 │   ├── overlay.py              # Skeleton, HUD, and silhouette renderer
 │   ├── engine/                 # Tracker orchestrator, per-player slots, multi-core async pipeline & GPU assist
-│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (1P/2P) consuming an injected PoseBackend
+│   │   ├── tracker.py          # SkalitzTracker / PoseTracker (1P-4P) consuming an injected PoseBackend
 │   │   ├── player_slot.py      # Per-player slot pipeline (PlayerSlotState) & indexed mask compositor
 │   │   ├── async_pipeline.py   # Multi-core 4/5-thread workers (AsyncPoseWorker, AsyncBridgeImageWorker, AsyncGPUCameraWorker)
 │   │   └── gpu_accelerator.py  # Experimental GPU Camera Assist (OpenCL UMat, Eco Cap, Contention Guard & GPUPoseBackend hook)

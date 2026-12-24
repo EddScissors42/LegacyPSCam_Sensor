@@ -142,6 +142,10 @@ class SkalitzTracker:
     # stays on after the probe sees someone (or after the second dancer was last tracked)
     SOLO_2P_PROBE_INTERVAL_S = 0.30
     SOLO_2P_JOIN_HOLD_S = 3.0
+    # 3P/4P with 2+ dancers in view: the probe (the followed dancers painted grey) is what finds a newcomer;
+    # its detection is added to the next SQUAD_SEED_FRAMES frames' candidates so the newcomer is acquired.
+    # The whole-picture multi-pose search often misses a third or fourth person standing beside the others.
+    SQUAD_SEED_FRAMES = 8
     SOLO_2P_LEAVE_HOLD_S = 1.5
     # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
     # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
@@ -272,6 +276,8 @@ class SkalitzTracker:
         # 2P with one dancer in view runs the fast relay path; the second-player probe (num_poses=2,
         # own thread, every SOLO_2P_PROBE_INTERVAL_S) switches to the full 2P path when someone joins
         self._duo_hold_until: float = 0.0
+        self._squad_seed: List[Any] = []
+        self._squad_seed_frames: int = 0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
         self._probe_last_run: float = 0.0
@@ -372,9 +378,10 @@ class SkalitzTracker:
     def _effective_segmentation_mode(self) -> str:
         """
         Resolves the active segmentation mode.
-        - In 3P/4P with `auto_geometric_3p4p=True`, uses `'geometric'` (`output_segmentation_masks=False`)
-          to keep multi-player CPU load low, whatever `segmentation_mode` says: the neural silhouette
-          costs ~3.4-5.5 ms of Python per player against ~0.6 ms for the anatomical one.
+        - In 3P/4P with `auto_geometric_3p4p=True` and 3+ dancers in view, uses `'geometric'` to keep
+          multi-player CPU load low, whatever `segmentation_mode` says: the neural silhouette costs
+          ~3.4-5.5 ms of Python per player against ~0.6 ms for the anatomical one. With up to 2 in view
+          the 1P/2P paths (and their neural silhouette) are used.
         - In Low-End PC / Eco Mode (1P/2P), uses `'fast'` (lightweight neural silhouette at
           160x120) so the player keeps a real body contour instead of a stick-figure mask.
         """
@@ -382,6 +389,7 @@ class SkalitzTracker:
         if (
             self.max_players >= 3
             and bool(self.cfg.get("auto_geometric_3p4p", True))
+            and len(self._tracked_slot_indices()) >= 3
         ):
             return "geometric"
         if getattr(self, "low_end_mode", False):
@@ -490,8 +498,8 @@ class SkalitzTracker:
         self._active_roi_box = None
         self._roi_miss_streak = 0
         self._roi_oversize_streak = 0
-        self._slot_stage_rois = [None, None]
-        self._slot_roi_oversize = [0, 0]
+        self._slot_stage_rois = [None] * 4
+        self._slot_roi_oversize = [0] * 4
         self._parallel_2p_miss_cooldown = 0
 
     def get_turbo_stats(self) -> dict:
@@ -738,7 +746,7 @@ class SkalitzTracker:
         Returns None to fall back transparently to full-frame `num_poses=2` during acquisition,
         crossovers, or close overlap.
         """
-        if self.max_players != 2 or not bool(self.cfg.get("parallel_2p_enabled", True)):
+        if self.max_players < 2 or not bool(self.cfg.get("parallel_2p_enabled", True)):
             return None
         if not hasattr(self.backend, "detect_video_crops"):
             return None
@@ -748,7 +756,14 @@ class SkalitzTracker:
         if getattr(self.associator, "was_crowded", False):
             return None
 
-        s0, s1 = self.slots[0], self.slots[1]
+        if self.max_players == 2:
+            pair = [0, 1]
+        else:
+            # 3P/4P: this path serves exactly 2 dancers in view, and not while a third is being acquired
+            pair = self._tracked_slot_indices()
+            if len(pair) != 2:
+                return None
+        s0, s1 = self.slots[pair[0]], self.slots[pair[1]]
         if (
             not s0.is_currently_tracked
             or not s1.is_currently_tracked
@@ -757,8 +772,8 @@ class SkalitzTracker:
             or len(s0.last_norm_landmarks) < 25
             or len(s1.last_norm_landmarks) < 25
         ):
-            self._slot_stage_rois = [None, None]
-            self._slot_roi_oversize = [0, 0]
+            self._slot_stage_rois = [None] * 4
+            self._slot_roi_oversize = [0] * 4
             return None
 
         # Check horizontal shoulder separation to stay on full-frame during crossovers/hugs
@@ -768,7 +783,7 @@ class SkalitzTracker:
             return None
 
         boxes: List[Tuple[float, float, float, float]] = []
-        for idx, slot in enumerate((s0, s1)):
+        for idx, slot in zip(pair, (s0, s1), strict=True):
             box, ov = self._compute_hysteresis_stage_box(
                 slot.last_norm_landmarks,
                 self._slot_stage_rois[idx],
@@ -833,7 +848,7 @@ class SkalitzTracker:
             self._slot_stage_rois = [None] * 4
             self._slot_roi_oversize = [0] * 4
             return None
-        if len(tracked_indices) < self.max_players and (self.frame_index % 30 == 0):
+        if len(tracked_indices) < self.max_players and (self.frame_index % 30 == 0 or self._squad_seed_frames > 0):
             return None
 
         # Fair share: every frame each tracked slot earns 2/n of a crop, the two with the most credit are
@@ -1073,7 +1088,14 @@ class SkalitzTracker:
 
         candidates.sort(key=lambda c: c[0], reverse=True)
         if self.max_players >= 2 and len(candidates) > 1:
-            candidates, nms_suppressed = suppress_duplicate_poses(candidates, max_players=self.max_players)
+            # 3P/4P: more candidates than dancers seen just now take the stricter same-torso test, so a
+            # second pose MediaPipe puts on one person is not acquired as a new player
+            expected = None
+            if self.max_players >= 3:
+                expected = sum(self._slot_freshly_detected(s) for s in self.slots[: self.max_players])
+            candidates, nms_suppressed = suppress_duplicate_poses(
+                candidates, max_players=self.max_players, expected_players=expected
+            )
             if nms_suppressed > 0:
                 log_throttled(
                     "2p_nms_dup",
@@ -1361,6 +1383,8 @@ class SkalitzTracker:
             dt=dt_infer,
             now=now_perf,
         )
+        if self.max_players >= 3:
+            assignments = self._keep_newcomers_off_tracked(active_slots, assignments, valid_dets)
         crowded_slots = getattr(self.associator, "last_crowded_slots", [is_crowded] * len(active_slots))
         if self.associator.last_swap_audit_triggered:
             log_throttled(
@@ -1465,7 +1489,7 @@ class SkalitzTracker:
 
         t_infer_start = time.perf_counter()
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
-        if self.max_players == 2:
+        if self.max_players >= 2:
             self._path_counts["sync"] += 1
 
         active_slots = self.slots[: self.max_players]
@@ -1480,6 +1504,12 @@ class SkalitzTracker:
         sample_bgr = frame_bgr
         result: Any = []
         idle_skip = self.backend is not None and is_acquiring_empty_room and self._idle_skip_search(frame_bgr, now_perf)
+        if self.max_players >= 3 and self.backend is not None and not idle_skip:
+            n_tracked = len(self._tracked_slot_indices())
+            if 3 <= n_tracked < self.max_players:
+                # Squad with room for one more: the probe (followed dancers painted grey) looks for them
+                self._collect_probe(now_perf, n_tracked)
+                self._maybe_probe_second_player(frame_bgr, timestamp_ms, now_perf, is_bgr=True)
         if idle_skip:
             result = []
         elif self.backend is not None:
@@ -1525,7 +1555,7 @@ class SkalitzTracker:
                     self._slot_stage_rois = [None] * 4
                     self._slot_roi_oversize = [0] * 4
 
-            p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players == 2) else None
+            p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players >= 2) else None
             if p2_crops is not None:
                 if getattr(self.backend, "supports_bgr_crops", False) is True:
                     # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
@@ -1640,12 +1670,14 @@ class SkalitzTracker:
         """
         if self.backend is None or not hasattr(self.backend, "submit_video_relay"):
             return None
-        if self.max_players not in (1, 2):
-            return None
         frame_bgr, frame_left = self._unpack_frame_input(frame_bgr, frame_left)
         if frame_bgr is None or not hasattr(frame_bgr, "shape"):
             return None
-        if self.max_players == 2 and not self._solo_2p_relay_allowed():
+        # 3P/4P is elastic: up to 2 dancers in view it takes the 1P/2P paths below; with 3+ in view the
+        # synchronous path runs the squad crops.
+        if self.max_players >= 3 and len(self._tracked_slot_indices()) >= 3:
+            return None
+        if self.max_players >= 2 and not self._solo_2p_relay_allowed():
             return self._prepare_duo_crop_job(frame_bgr, frame_left, primary_eye, capture_ts)
         # Idle: a frame that skips its search goes to the sync path (process_frame_multi), which finishes it
         if all(not s.is_currently_tracked for s in self.slots[: self.max_players]) and self._idle_skip_search(
@@ -1679,7 +1711,7 @@ class SkalitzTracker:
         fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
             return None
-        if self.max_players == 2:
+        if self.max_players >= 2:
             self._path_counts["relay"] += 1
             self._maybe_probe_second_player(ring_buf, timestamp_ms, now_perf)
 
@@ -1742,6 +1774,8 @@ class SkalitzTracker:
         self._duo_lane = (lane + 1) % lanes
         self._active_roi_box = None
         self._path_counts["duo"] += 1
+        if self.max_players >= 3:
+            self._maybe_probe_second_player(frame_bgr, timestamp_ms, now_perf, is_bgr=True)
         return PendingRelayJob(
             future=fut,
             frame_bgr=frame_bgr,
@@ -1773,36 +1807,119 @@ class SkalitzTracker:
         return out
 
     def _solo_2p_relay_allowed(self) -> bool:
-        """2P: True while only one dancer is tracked, so that frame can take the fast 1-pose relay path."""
+        """
+        2P+: True while only one dancer is tracked, so that frame can take the fast 1-pose relay path.
+        Also collects the probe: with one dancer it looks for a second, in 3P/4P with two for a third.
+        """
         if not bool(self.cfg.get("solo_relay_2p_enabled", True)) or len(self.slots) < 2:
             return False
         now = time.perf_counter()
-        fresh = [self._slot_freshly_detected(s) for s in self.slots[:2]]
-        if all(fresh):
+        n_fresh = sum(self._slot_freshly_detected(s) for s in self.slots[: self.max_players])
+        self._collect_probe(now, n_fresh)
+        if n_fresh >= 2:
             self._duo_hold_until = now + self.SOLO_2P_LEAVE_HOLD_S
             self._solo_block_reason = "two dancers detected"
             return False
-        fut = self._solo_probe_future
-        if fut is not None and fut.done():
-            self._solo_probe_future = None
-            try:
-                dets = fut.result()
-            except Exception:
-                dets = []
-            # A second dancer must show up in two probes in a row: one-off ghosts (a poster,
-            # a reflection, part of the dancer) no longer switch the whole song to the slow path.
-            self._probe_streak = self._probe_streak + 1 if self._probe_sees_second_dancer(dets) else 0
-            if self._probe_streak >= self.SOLO_2P_PROBE_CONFIRM:
-                self._probe_streak = 0
-                self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
-                self._path_counts["probe_hits"] += 1
-                self._solo_block_reason = "probe saw a second dancer"
-                log_throttled(
-                    "solo_2p_join", "INFO", "TRACKING_2P",
-                    "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
-                    interval_s=10.0,
-                )
         return now >= self._duo_hold_until
+
+    def _collect_probe(self, now: float, n_fresh: int) -> None:
+        """
+        Reads a finished probe. Two hits in a row confirm a newcomer: with one dancer in view the next
+        frames take the full 2P path (`_duo_hold_until`); in 3P/4P with 2+ in view the probe's own
+        detection seeds the next frames' candidates (`_squad_seed`).
+        """
+        fut = self._solo_probe_future
+        if fut is None or not fut.done() or (n_fresh >= 2 and self.max_players < 3):
+            return
+        self._solo_probe_future = None
+        try:
+            dets = fut.result()
+        except Exception:
+            dets = []
+        # A new dancer must show up in two probes in a row: one-off ghosts (a poster,
+        # a reflection, part of the dancer) no longer switch the whole song to the slow path.
+        newcomers = self._probe_newcomers(dets)
+        self._probe_streak = self._probe_streak + 1 if newcomers else 0
+        if self._probe_streak < self.SOLO_2P_PROBE_CONFIRM:
+            return
+        self._probe_streak = 0
+        self._path_counts["probe_hits"] += 1
+        if n_fresh >= 2:
+            self._squad_seed = newcomers
+            self._squad_seed_frames = self.SQUAD_SEED_FRAMES
+            self._solo_block_reason = "probe saw another dancer"
+            log_throttled(
+                "squad_join", "INFO", "TRACKING_4P",
+                "Another dancer seen beside the others: adding them (up to 4).",
+                interval_s=10.0,
+            )
+        else:
+            self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
+            self._solo_block_reason = "probe saw a second dancer"
+            log_throttled(
+                "solo_2p_join", "INFO", "TRACKING_2P",
+                "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
+                interval_s=10.0,
+            )
+
+    def _take_squad_seed(self, result: Any) -> Any:
+        """Adds the probe's newcomer to this frame's candidates unless one already stands there."""
+        if self._squad_seed_frames <= 0 or not self._squad_seed:
+            return result
+        self._squad_seed_frames -= 1
+        if len(self._tracked_slot_indices()) >= self.max_players:
+            self._squad_seed_frames = 0
+            return result
+        out = list(result or [])
+        have = []
+        for det in out:
+            lms = getattr(det, "norm_landmarks", None)
+            if lms is not None and len(lms) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
+                have.append(0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x)))
+        for det in self._squad_seed:
+            lms = det.norm_landmarks
+            cx = 0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x))
+            if all(abs(cx - x) >= 0.15 for x in have):
+                out.append(det)
+        return out
+
+    @staticmethod
+    def _shoulder_centre(lms: Any) -> Optional[Tuple[float, float, float]]:
+        if lms is None or len(lms) <= max(LEFT_SHOULDER, RIGHT_SHOULDER):
+            return None
+        ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
+        sh_w = math.hypot(float(rs.x) - float(ls.x), float(rs.y) - float(ls.y))
+        return 0.5 * (float(ls.x) + float(rs.x)), 0.5 * (float(ls.y) + float(rs.y)), sh_w
+
+    def _keep_newcomers_off_tracked(self, active_slots: List[Any], assignments: Dict[int, int], valid_dets: List[Any]) -> Dict[int, int]:
+        """
+        3P/4P: a detection given to an empty slot while it stands on a tracked dancer who got nothing this
+        frame goes to that dancer instead. Otherwise one person whose pose jitters (or who gets a second
+        pose) ends up in two slots, and the extra slot keeps the path from going back to 1P/2P.
+        """
+        out = dict(assignments)
+        for s_idx, d_idx in list(out.items()):
+            if active_slots[s_idx].is_currently_tracked:
+                continue
+            c = self._shoulder_centre(valid_dets[d_idx][1])
+            if c is None:
+                continue
+            for t_idx, slot in enumerate(active_slots):
+                if t_idx == s_idx or t_idx in out or not slot.is_currently_tracked:
+                    continue
+                k = self._shoulder_centre(slot.last_norm_landmarks)
+                if k is None:
+                    continue
+                reach = max(0.06, 0.6 * max(c[2], k[2]))
+                if math.hypot(c[0] - k[0], c[1] - k[1]) < reach:
+                    del out[s_idx]
+                    out[t_idx] = d_idx
+                    break
+        return out
+
+    def _tracked_slot_indices(self) -> List[int]:
+        """Indices of the slots with a dancer currently tracked."""
+        return [i for i, s in enumerate(getattr(self, "slots", [])[: self.max_players]) if s.is_currently_tracked]
 
     def _slot_freshly_detected(self, slot: Any) -> bool:
         if getattr(slot, "last_norm_landmarks", None) is None:
@@ -1898,7 +2015,9 @@ class SkalitzTracker:
         self._relay_timed = 0
         return ", ".join(parts)
 
-    def _maybe_probe_second_player(self, rgb: np.ndarray, timestamp_ms: int, now_perf: float) -> None:
+    def _maybe_probe_second_player(
+        self, rgb: np.ndarray, timestamp_ms: int, now_perf: float, *, is_bgr: bool = False
+    ) -> None:
         """
         Every SOLO_2P_PROBE_INTERVAL_S, looks for a second dancer next to the one followed:
           - nobody followed: no probe, the relay frame itself is already searching the whole picture;
@@ -1911,34 +2030,36 @@ class SkalitzTracker:
         if probe is None or self._solo_probe_future is not None or now_perf < self._solo_probe_next_ts:
             return
         self._solo_probe_next_ts = now_perf + self.SOLO_2P_PROBE_INTERVAL_S
-        s0 = self.slots[0]
-        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
-        if known is None or rgb is None or getattr(rgb, "ndim", 0) != 3:
+        known_all = [self.slots[i].last_norm_landmarks for i in self._tracked_slot_indices()]
+        known_all = [k for k in known_all if k is not None]
+        if not known_all or rgb is None or getattr(rgb, "ndim", 0) != 3:
             self._probe_thumb = None
             return
         ih, iw = rgb.shape[:2]
-        band = self._probe_hide_band(known)
-        x0 = x1 = 0
-        if band is not None:
-            x0, x1 = int(band[0] * iw), int(np.ceil(band[1] * iw))
+        bands = [bd for bd in (self._probe_hide_band(k) for k in known_all) if bd is not None]
 
         tw = self.SOLO_2P_PROBE_THUMB_W
         th = max(8, int(round(ih * tw / float(max(1, iw)))))
-        thumb = cv2.cvtColor(cv2.resize(rgb, (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
-        if band is not None:
-            thumb[:, int(band[0] * tw): int(np.ceil(band[1] * tw))] = 0
+        to_gray = cv2.COLOR_BGR2GRAY if is_bgr else cv2.COLOR_RGB2GRAY
+        thumb = cv2.cvtColor(cv2.resize(rgb, (tw, th), interpolation=cv2.INTER_AREA), to_gray)
+        hidden = np.zeros(tw, dtype=bool)
+        for bd in bands:
+            hidden[int(bd[0] * tw): int(np.ceil(bd[1] * tw))] = True
+        thumb[:, hidden] = 0
         prev = self._probe_thumb
         self._probe_thumb = thumb
         forced = self._probe_streak > 0 or (now_perf - self._probe_last_run) >= self.SOLO_2P_PROBE_FORCE_S
         if not forced and prev is not None and prev.shape == thumb.shape:
-            outside = thumb.size - (th * (int(np.ceil(band[1] * tw)) - int(band[0] * tw)) if band is not None else 0)
+            outside = th * int(np.count_nonzero(~hidden))
             changed = int(np.count_nonzero(cv2.absdiff(thumb, prev) > self.SOLO_2P_PROBE_MOTION_LEVEL))
             if changed < self.SOLO_2P_PROBE_MOTION_FRAC * max(1, outside):
                 self._path_counts["probe_skips"] += 1
                 return
-        img = np.ascontiguousarray(rgb).copy()
-        if band is not None:
-            img[:, x0:x1] = 114
+        img = cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB) if is_bgr else np.ascontiguousarray(rgb).copy()
+        # The whole column is painted: hiding only the body leaves pieces of the followed dancer, which the
+        # 1-pose probe then finds instead of the newcomer
+        for bd in bands:
+            img[:, int(bd[0] * iw): int(np.ceil(bd[1] * iw))] = 114
         try:
             self._solo_probe_future = probe(img, int(timestamp_ms))
         except Exception:
@@ -1963,14 +2084,18 @@ class SkalitzTracker:
         return lo, hi
 
     def _probe_sees_second_dancer(self, dets: Any) -> bool:
-        """True if the probe found a dancer apart from the one already followed (by shoulder centre).
+        return bool(self._probe_newcomers(dets))
+
+    def _probe_newcomers(self, dets: Any) -> List[Any]:
+        """The probe's detections standing apart from every dancer already followed (by shoulder centre).
 
         A candidate must also be person-sized: at least SOLO_2P_MIN_HEIGHT_RATIO of the tallest body
         in the probe or of the dancer already followed, so small partial detections do not count.
         """
-        s0 = self.slots[0]
-        known = s0.last_norm_landmarks if s0.is_currently_tracked else None
-        cands: List[Tuple[float, float]] = []
+        known_all = [self.slots[i].last_norm_landmarks for i in self._tracked_slot_indices()]
+        known_all = [k for k in known_all if k is not None and len(k) > max(LEFT_SHOULDER, RIGHT_SHOULDER)]
+        known = known_all[0] if known_all else None
+        cands: List[Tuple[float, float, Any]] = []
         for det in dets or []:
             lms = getattr(det, "norm_landmarks", None)
             if lms is None or len(lms) <= max(LEFT_SHOULDER, RIGHT_SHOULDER):
@@ -1978,16 +2103,16 @@ class SkalitzTracker:
             ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
             if min(float(getattr(ls, "visibility", 1.0)), float(getattr(rs, "visibility", 1.0))) < 0.5:
                 continue
-            cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms)))
-        ref_h = max([h for _, h in cands] + [_landmark_height(known) if known is not None else 0.0])
+            cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms), det))
+        ref_h = max([h for _, h, _d in cands] + [_landmark_height(k) for k in known_all] + [0.0])
         min_h = self.SOLO_2P_MIN_HEIGHT_RATIO * ref_h
-        centres = [c for c, h in cands if h >= min_h]
-        if len(centres) >= 2 and abs(centres[0] - centres[1]) >= 0.12:
-            return True
-        if centres and known is not None and len(known) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
-            cx0 = 0.5 * (float(known[LEFT_SHOULDER].x) + float(known[RIGHT_SHOULDER].x))
-            return any(abs(c - cx0) >= 0.20 for c in centres)
-        return False
+        sized = [(c, d) for c, h, d in cands if h >= min_h]
+        if len(known_all) <= 1 and len(sized) >= 2 and abs(sized[0][0] - sized[1][0]) >= 0.12:
+            return [d for _c, d in sized]
+        if sized and known is not None:
+            kx = [0.5 * (float(k[LEFT_SHOULDER].x) + float(k[RIGHT_SHOULDER].x)) for k in known_all]
+            return [d for c, d in sized if all(abs(c - x) >= 0.20 for x in kx)]
+        return []
 
     def finalize_relay_job(
         self,
@@ -2071,6 +2196,9 @@ class SkalitzTracker:
                 self._pipeline_latency_ms_ema = raw_lat_ms
             else:
                 self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
+
+        if self.max_players >= 3 and direct_slot_dets is None and self._squad_seed_frames > 0:
+            result = self._take_squad_seed(result)
 
         warm_anchor = None
         if self.max_players == 1:

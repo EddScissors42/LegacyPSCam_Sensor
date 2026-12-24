@@ -322,7 +322,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
     from sensor.config_manager import players_for_camera_mode
 
-    max_players = players_for_camera_mode(mode)  # PS4 Camera 2P, other cameras 1P (no setting)
+    max_players = players_for_camera_mode(mode, config)  # PS4 Camera 4P, webcam 1P/2P (its setting), phone 1P
 
     mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
     print("\n==========================================")
@@ -650,12 +650,11 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
     logical_cores = os.cpu_count() or 4
-    # The relay pipelines 1-pose MediaPipe calls on parallel workers: always for 1P, and for 2P while
-    # only one dancer is in view (the tracker switches to the full 2P path when a second one joins)
+    # The relay pipelines 1-pose MediaPipe calls on parallel workers: always for 1P, and for 2P-4P while
+    # only one dancer is in view (the tracker switches to the 2P and 3P/4P paths as dancers join)
     enable_1p_relay = (
         (not low_end_mode)
         and bool(config.get("relay_1p_enabled", True))
-        and max_players in (1, 2)
         and float(target_fps) >= 50.0
         and logical_cores >= 6
     )

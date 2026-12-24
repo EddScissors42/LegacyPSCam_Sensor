@@ -884,7 +884,6 @@ class AsyncPoseWorker:
         use_mask_offload = bool(use_split_ipc and self._image_worker is not None)
         relay_active = bool(
             self._enable_1p_relay
-            and self._max_players in (1, 2)
             and hasattr(self._tracker, "prepare_relay_job")
             and hasattr(self._tracker, "finalize_relay_job")
         )
@@ -1226,7 +1225,7 @@ class AsyncPoseWorker:
                 )
                 now_diag = time.perf_counter()
                 if (
-                    self._max_players == 2
+                    self._max_players >= 2
                     and hasattr(self._tracker, "path_diagnostics")
                     and now_diag - self._last_path_log >= 15.0
                 ):

@@ -125,12 +125,16 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
             cm3 = ConfigManager(config_path=str(cfg_path))
             self.assertEqual(cm3.config["max_players"], 4)
 
-        # The UI has no player-count selector: the camera decides (engine/IPC retain 4P support)
+        # The camera decides: PS4 Camera up to 4, webcam 1 or 2 (`webcam_players`), phone camera 1
         from sensor.config_manager import players_for_camera_mode
 
-        self.assertEqual(players_for_camera_mode("pscam"), 2)
+        self.assertEqual(players_for_camera_mode("pscam"), 4)
+        self.assertEqual(players_for_camera_mode("pscam", {"webcam_players": 2}), 4)
         for mode in ("webcam", "phone_cam", "", None):
             self.assertEqual(players_for_camera_mode(mode), 1)
+        self.assertEqual(players_for_camera_mode("webcam", {"webcam_players": 2}), 2)
+        self.assertEqual(players_for_camera_mode("webcam", {"webcam_players": 9}), 2)
+        self.assertEqual(players_for_camera_mode("phone_cam", {"webcam_players": 2}), 1)
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui import LegacySensorGUI
@@ -139,7 +143,8 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
         _ = app
         win = LegacySensorGUI()
         try:
-            self.assertFalse(hasattr(win, "cb_players_mode"))
+            self.assertTrue(hasattr(win, "cb_players_mode"))
+            self.assertEqual(win.cb_players_mode.count(), 2)
         finally:
             win.close()
 

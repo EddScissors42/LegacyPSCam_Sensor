@@ -96,23 +96,56 @@ class UITrackingPageMixin:
         tp_warn_layout.addWidget(self.lbl_tp_icon, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.lbl_2p_model_warning = QLabel(
-            "PlayStation Camera tracks up to 2 dancers. Performance mode is recommended to keep both smooth and responsive.",
+            "PlayStation Camera tracks up to 4 dancers. Performance mode is recommended to keep everyone smooth and responsive.",
             self.two_player_warn_box,
         )
         self.lbl_2p_model_warning.setWordWrap(True)
         tp_warn_layout.addWidget(self.lbl_2p_model_warning, stretch=1)
-        self.two_player_warn_box.setVisible(str(self.cfg.get("camera_mode", "pscam")) == "pscam")
+        from sensor.config_manager import players_for_camera_mode
+
+        self.two_player_warn_box.setVisible(
+            players_for_camera_mode(self.cfg.get("camera_mode", "pscam"), self.cfg) >= 2
+        )
         presets_body_layout.addWidget(self.two_player_warn_box)
 
         card_layout.addWidget(presets_body)
 
-        # Hairline divider above the options rows (the player count follows the camera: PS4 Camera 2P, others 1P)
+        # Hairline divider above the options rows (PS4 Camera up to 4P, webcam 1P/2P below, phone camera 1P)
         div_players_wrap = QHBoxLayout()
         div_players_wrap.setContentsMargins(16, 0, 16, 0)
         self.tracking_players_divider = QFrame(main_card)
         self.tracking_players_divider.setFixedHeight(1)
         div_players_wrap.addWidget(self.tracking_players_divider)
         card_layout.addLayout(div_players_wrap)
+
+        # Webcam Players Row (1P / 2P segmented pill synced with cb_players_mode); shown only for the webcam
+        self.row_webcam_players = SettingRow(
+            "Webcam Players",
+            "Dance solo or with a friend side by side",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=True,
+            parent=main_card,
+        )
+        self.seg_players_mode = SegmentedControl(
+            ["1P", "2P"],
+            tooltips=[
+                "1 Player (Solo)",
+                "2 Players — Track two dancers side by side",
+            ],
+            font_heading=self.font_heading,
+            parent=self.row_webcam_players,
+        )
+        self.cb_players_mode = SyncedHiddenCombo(self.seg_players_mode, parent=main_card)
+        self.cb_players_mode.addItems(["1 Player", "2 Players"])
+        curr_wp = max(1, min(2, int(self.cfg.get("webcam_players", 1) or 1)))
+        self.cb_players_mode.setCurrentIndex(curr_wp - 1)
+        self.cb_players_mode.currentIndexChanged.connect(self._on_players_mode_changed)
+        self.seg_players_mode.indexChanged.connect(self.cb_players_mode.setCurrentIndex)
+        self.row_webcam_players.control_layout.addWidget(self.seg_players_mode)
+        self._tracking_theme_widgets.extend([self.row_webcam_players, self.seg_players_mode])
+        self.row_webcam_players.setVisible(str(self.cfg.get("camera_mode", "pscam")) == "webcam")
+        card_layout.addWidget(self.row_webcam_players)
 
         # Low-End PC / Eco Mode Row (Lite AI 256p, 12 Hz BGRA IPC, 10 FPS Preview, Low-Core Guard)
         low_core_hint = " — Recommended for your CPU" if (os.cpu_count() or 8) <= 4 else ""

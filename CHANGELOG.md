@@ -7,6 +7,16 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### 4P on the PlayStation Camera, 1P/2P selector back for the webcam
+- **The PlayStation 4 Camera tracks up to 4 dancers by default**, and the path follows how many are in view. With 0-1 dancers it takes the 1P relay; with 2, the 2P parallel crops on Full detectors; from 3 on, the 3P/4P crop scheduler with the anatomical silhouette.
+  - **Joining:** with 2 or 3 in view, the probe paints the followed dancers grey and looks for one more. Its own detection is added to the next frames' candidates, because the 4-pose whole-picture search usually misses a third person standing beside the others.
+  - **Duplicates:** a pose put on an empty slot while it stands on a tracked dancer goes back to that dancer, so one person no longer takes two slots.
+  - **Measured on this PC with Legacy Lab playing:** 1 dancer 42-44 poses/s in both 2P and 4P; 2 dancers 30 against 29 poses/s for the old 2P; 3P 24.5 frames/s (16 poses/s each); 4P 25 frames/s (12.5 each).
+  - **Simulated with copies of the sample photo:** 1 → 2 → 3 → 2 → 1 dancers, each newcomer found in 0.4-0.8 s, and back to the 1P relay at the end.
+  - **Not verified:** a fourth dancer joining (four copies of the sample photo do not fit side by side without overlapping).
+  - **Limit:** a newcomer standing more than half inside a neighbour's column (arms included) is found only once they step apart.
+- **Webcam Players selector (1P / 2P)** is back in the Tracking tab, shown only while the webcam is selected (`webcam_players`, default 1). The Phone Camera stays 1P.
+
 ### Idle mode and fair 3P/4P crops
 - **Idle mode when the room is empty:** with nobody in front of the camera, the engine ran the full-picture person search on every frame (on the PlayStation Camera, 2.6 cores with the game playing songs). Six seconds after the last tracked dancer, and while a 64 px thumbnail of the picture does not change, the search now runs 4 times a second; any change since the last search runs it on that very frame, so someone walking in is found at once. The 6 s wait is longer than the warm re-acquisition window, so a dancer lost for a moment is still searched for on every frame. Measured with Legacy Lab playing: 2.6 → 0.6 cores with the room empty. Frames without a search still reach the game as an empty room. `idle_mode_enabled: false` turns it off; `TRACK-PATH` shows `idle=searches/frames`.
 - **3P/4P crops shared fairly:** the 3P/4P scheduler used fixed pairs and sent a pair to the full-picture search whenever its two crops touched (IoU > 0.28). With two players standing close, their pair failed 84 % of the time: they got 10-12 poses/s while the third got 17-22, plus 7-10 full-picture searches per second. Each tracked player now earns 2/n of a crop per frame and the two with the most credit are inferred, so all get the same rate and none waits more than 2 frames; only a real crossover (crops with IoU > 0.45) takes the full-picture search. With the game playing, 3P went from 26-33 to 35-40 frames/s with 23-27 poses/s for each player; 4P is unchanged. The measurements, including why a smaller crop does not help (MediaPipe always works at 256x256), are in `docs/ESTUDO_4P_PSCAM.md`.
