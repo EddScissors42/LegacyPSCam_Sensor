@@ -64,7 +64,7 @@ from skalitz.engine.player_slot import (
     explain_plausibility_rejection,
     suppress_duplicate_poses,
 )
-from skalitz.vision.player_reid import StaticBackgroundRejector, extract_detection_features
+from skalitz.vision.player_reid import StaticBackgroundRejector, compute_bbox_iou, extract_detection_features
 from skalitz.engine.gpu_accelerator import get_gpu_accelerator, wants_mediapipe_gpu_delegate
 
 
@@ -169,6 +169,15 @@ class SkalitzTracker:
     WARM_RADIUS_BASE = 0.20
     WARM_RADIUS_PER_S = 0.20
     WARM_RADIUS_MAX = 0.45
+    # Idle (empty, still room): IDLE_AFTER_S after the last tracked dancer, and while the picture does not
+    # change, the full-picture search runs IDLE_DETECT_HZ times a second instead of on every frame. Any
+    # change in a 64 px thumbnail since the last search runs it on that very frame. The wait is longer than
+    # WARM_REACQUIRE_S, so a dancer lost for a moment is searched for on every frame as before.
+    IDLE_AFTER_S = 6.0
+    IDLE_DETECT_HZ = 4.0
+    # 3P/4P crop scheduling: any two tracked players' crops overlapping more than CB_CROSSOVER_IOU is a
+    # crossover, which takes the full-picture search
+    CB_CROSSOVER_IOU = 0.45
     _MORPH_KERNEL_SMALL = MORPH_KERNEL_SMALL
     _MORPH_KERNEL_LARGE = MORPH_KERNEL_LARGE
 
@@ -268,8 +277,18 @@ class SkalitzTracker:
         self._probe_last_run: float = 0.0
         self._probe_thumb: Optional[np.ndarray] = None
         # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
-        self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0}
+        self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0, "idle_runs": 0, "idle_skips": 0}
         self._probe_streak = 0
+        # Idle mode (empty, still room)
+        self._room_empty_since: Optional[float] = None
+        self._idle_last_run: float = -1e9
+        self._idle_thumb: Optional[np.ndarray] = None
+        self.idle_active: bool = False
+        self._idle_decided_frame: Any = None
+        self._idle_decided_skip: bool = False
+        self._idle_decided_at: float = -1e9
+        # 3P/4P: crop credit per slot (fair-share crop scheduling)
+        self._slot_crop_credit: List[float] = [0.0, 0.0, 0.0, 0.0]
         # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
         # and time spent after it (filters, stereo, kinematics, IPC) per frame.
         self._relay_wait_ms_sum = 0.0
@@ -785,10 +804,9 @@ class SkalitzTracker:
         self,
     ) -> Optional[Tuple[List[int], List[Tuple[float, float, float, float]], List[int]]]:
         """
-        Checkerboard 2+2 staggered crop scheduler for 3P/4P:
-        Selects 2 active slots per frame (round-robin across pairs) so all 3–4 players receive
-        30 Hz real neural updates at 60 FPS using only 2 concurrent MediaPipe workers, while
-        the remaining 1–2 slots hold smoothly for 1 tick (16 ms) via inertial projection.
+        Staggered crop scheduler for 3P/4P: 2 crops per frame on the 2 MediaPipe workers, shared out
+        fairly, so every player gets the same rate of real updates; the others hold for that tick via
+        inertial projection.
         Returns `(infer_slot_indices, infer_boxes, hold_slot_indices)` or `None` for full-frame.
         """
         if self.max_players < 3 or not bool(self.cfg.get("checkerboard_4p_enabled", True)):
@@ -818,27 +836,16 @@ class SkalitzTracker:
         if len(tracked_indices) < self.max_players and (self.frame_index % 30 == 0):
             return None
 
-        # Pick 2 maximally separated slots for this frame (true spatial checkerboard):
-        # 4P alternates [0, 2] and [1, 3] so the two crops inferred simultaneously are half a screen
-        # apart (IoU ~ 0.0!) instead of adjacent neighbors.
-        n_tr = len(tracked_indices)
-        if n_tr == 4:
-            infer_indices = (
-                [tracked_indices[0], tracked_indices[2]]
-                if (self.frame_index % 2 == 0)
-                else [tracked_indices[1], tracked_indices[3]]
-            )
-        else:
-            # 3 tracked players: sliding pair (0,2), (0,1), (1,2)
-            p_start = self.frame_index % 3
-            infer_indices = [tracked_indices[p_start], tracked_indices[(p_start + 1) % 3]]
-        hold_indices = [idx for idx in range(self.max_players) if idx not in infer_indices]
-
-        infer_boxes: List[Tuple[float, float, float, float]] = []
-        for idx in infer_indices:
-            slot = active_slots[idx]
+        # Fair share: every frame each tracked slot earns 2/n of a crop, the two with the most credit are
+        # inferred and pay 1 each, so all get the same rate and none waits more than 2 frames. Each crop
+        # has its own landmarker, so neighbours may share a batch. Two tracked crops overlapping more than
+        # CB_CROSSOVER_IOU is a crossover and takes the full-picture search. The old fixed pairs fell back
+        # to that search whenever a pair's crops touched (IoU > 0.28), which in 3P starved the two players
+        # standing close of crop updates.
+        boxes: Dict[int, Tuple[float, float, float, float]] = {}
+        for idx in tracked_indices:
             box, ov = self._compute_hysteresis_stage_box(
-                slot.last_norm_landmarks,
+                active_slots[idx].last_norm_landmarks,
                 self._slot_stage_rois[idx],
                 self._slot_roi_oversize[idx],
                 min_w=0.26,
@@ -852,20 +859,25 @@ class SkalitzTracker:
             self._slot_roi_oversize[idx] = ov
             if box is None:
                 return None
-            infer_boxes.append(box)
+            boxes[idx] = box
 
-        # Reject if the two selected crops overlap heavily (crossover imminent -> full-frame)
-        if len(infer_boxes) == 2:
-            a, b = infer_boxes[0], infer_boxes[1]
-            ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
-            ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
-            if ix1 > ix0 and iy1 > iy0:
-                inter = (ix1 - ix0) * (iy1 - iy0)
-                area_a = max(1e-4, (a[2] - a[0]) * (a[3] - a[1]))
-                area_b = max(1e-4, (b[2] - b[0]) * (b[3] - b[1]))
-                if inter / max(1e-4, area_a + area_b - inter) > 0.28:
+        for i_pos, ia in enumerate(tracked_indices):
+            for ib in tracked_indices[i_pos + 1:]:
+                if compute_bbox_iou(boxes[ia], boxes[ib]) > self.CB_CROSSOVER_IOU:
                     return None
 
+        credit = self._slot_crop_credit
+        share = 2.0 / float(len(tracked_indices))
+        for idx in range(len(credit)):
+            if idx in boxes:
+                credit[idx] = min(2.0, credit[idx] + share)
+            else:
+                credit[idx] = 1.0   # a player found again gets a crop on the next frame
+        infer_indices = sorted(tracked_indices, key=lambda i: (-credit[i], i))[:2]
+        for idx in infer_indices:
+            credit[idx] -= 1.0
+        hold_indices = [idx for idx in range(self.max_players) if idx not in infer_indices]
+        infer_boxes: List[Tuple[float, float, float, float]] = [boxes[idx] for idx in infer_indices]
         return infer_indices, infer_boxes, hold_indices
 
     def _remap_crop_detection(self, norm_lm, seg_obj, roi_box: Tuple[float, float, float, float]):
@@ -1467,7 +1479,10 @@ class SkalitzTracker:
         prepared_full_buf = False
         sample_bgr = frame_bgr
         result: Any = []
-        if self.backend is not None:
+        idle_skip = self.backend is not None and is_acquiring_empty_room and self._idle_skip_search(frame_bgr, now_perf)
+        if idle_skip:
+            result = []
+        elif self.backend is not None:
             cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
             if cb_plan is not None:
                 infer_indices, infer_boxes, hold_indices = cb_plan
@@ -1582,7 +1597,9 @@ class SkalitzTracker:
             sample_bgr = self._prepare_inference_buffer(frame_bgr)
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
 
-        if used_checkerboard_4p:
+        if idle_skip:
+            pass
+        elif used_checkerboard_4p:
             self.frames_checkerboard_4p += 1
         elif used_parallel_2p:
             self.frames_parallel_2p += 1
@@ -1630,6 +1647,11 @@ class SkalitzTracker:
             return None
         if self.max_players == 2 and not self._solo_2p_relay_allowed():
             return self._prepare_duo_crop_job(frame_bgr, frame_left, primary_eye, capture_ts)
+        # Idle: a frame that skips its search goes to the sync path (process_frame_multi), which finishes it
+        if all(not s.is_currently_tracked for s in self.slots[: self.max_players]) and self._idle_skip_search(
+            frame_bgr, time.perf_counter()
+        ):
+            return None
         h, w = frame_bgr.shape[:2]
 
         t_infer_start = time.perf_counter()
@@ -1787,6 +1809,58 @@ class SkalitzTracker:
             return False
         return float(getattr(slot, "_dt_since_detection", 0.0) or 0.0) < self.SOLO_2P_FRESH_S
 
+    def _idle_skip_search(self, frame_bgr: Any, now_perf: float) -> bool:
+        """
+        True when this frame's full-picture search can be skipped: nobody tracked for IDLE_AFTER_S, the
+        64 px thumbnail has not changed since the last search, and the last search was less than
+        1 / IDLE_DETECT_HZ ago. The frame is then finished as an empty room without calling MediaPipe.
+        """
+        t_now = time.perf_counter()
+        if frame_bgr is not None and frame_bgr is self._idle_decided_frame and t_now - self._idle_decided_at < 0.004:
+            return self._idle_decided_skip   # the relay path decided for this frame a moment ago
+        skip = self._idle_decide(frame_bgr, now_perf)
+        self._idle_decided_frame, self._idle_decided_skip, self._idle_decided_at = frame_bgr, skip, t_now
+        return skip
+
+    def _idle_decide(self, frame_bgr: Any, now_perf: float) -> bool:
+        if not bool(self.cfg.get("idle_mode_enabled", True)):
+            self.idle_active = False
+            return False
+        if any(s.is_currently_tracked for s in self.slots[: self.max_players]):
+            self._room_empty_since = None
+            self._idle_thumb = None
+            self.idle_active = False
+            return False
+        if self._room_empty_since is None:
+            self._room_empty_since = now_perf
+        if now_perf - self._room_empty_since < float(self.cfg.get("idle_after_s", self.IDLE_AFTER_S)):
+            self.idle_active = False
+            return False
+        self.idle_active = True
+        if frame_bgr is None or getattr(frame_bgr, "ndim", 0) != 3:
+            return False
+        ih, iw = frame_bgr.shape[:2]
+        tw = self.SOLO_2P_PROBE_THUMB_W
+        th = max(8, int(round(ih * tw / float(max(1, iw)))))
+        thumb = cv2.cvtColor(cv2.resize(frame_bgr, (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        prev = self._idle_thumb
+        hz = max(0.1, float(self.cfg.get("idle_detect_hz", self.IDLE_DETECT_HZ)))
+        due = (now_perf - self._idle_last_run) >= 1.0 / hz
+        moved = (
+            prev is None
+            or prev.shape != thumb.shape
+            or int(np.count_nonzero(cv2.absdiff(thumb, prev) > self.SOLO_2P_PROBE_MOTION_LEVEL))
+            >= self.SOLO_2P_PROBE_MOTION_FRAC * thumb.size
+        )
+        if due or moved:
+            # The reference is the picture at the last search, so a slow walk-in adds up until it counts
+            self._idle_thumb = thumb
+            self._idle_last_run = now_perf
+            self._path_counts["idle_runs"] += 1
+            return False
+        self._path_counts["idle_skips"] += 1
+        return True
+
     def path_diagnostics(self) -> str:
         """One log line: frames per path since the last call, why the fast path was refused, slot states."""
         c = self._path_counts
@@ -1794,6 +1868,8 @@ class SkalitzTracker:
             f"relay={c['relay']}", f"duo={c['duo']}", f"sync={c['sync']}", f"probe_hits={c['probe_hits']}",
             f"probes={c['probe_runs']}/{c['probe_runs'] + c['probe_skips']}",
         ]
+        if c["idle_runs"] or c["idle_skips"]:
+            parts.append(f"idle={c['idle_runs']}/{c['idle_runs'] + c['idle_skips']}")
         if self._relay_timed:
             n = float(self._relay_timed)
             parts.append(
@@ -1816,7 +1892,7 @@ class SkalitzTracker:
                 ys = [float(p.y) for p in lms]
                 state += f" x={cx:.2f} h={max(ys) - min(ys):.2f}"
             parts.append(f"P{idx + 1}: {state}")
-        self._path_counts = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0}
+        self._path_counts = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0, "idle_runs": 0, "idle_skips": 0}
         self._solo_block_reason = ""
         self._relay_wait_ms_sum = self._relay_post_ms_sum = 0.0
         self._relay_timed = 0

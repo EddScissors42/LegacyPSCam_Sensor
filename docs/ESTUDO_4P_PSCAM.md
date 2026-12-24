@@ -1,7 +1,7 @@
 # Estudo: 4 jogadores na PlayStation Camera com MediaPipe
 
 Estudo de 23/12/2026: medições e um plano. O app usa hoje 2P na PlayStation Camera e 1P nas demais câmeras. O motor (`SkalitzTracker`) já aceita até 4 jogadores, com três peças:
-- o escalonamento Checkerboard 2+2, que alterna os pares `[0, 2]` e `[1, 3]` sobre 2 workers;
+- o escalonamento de recortes sobre 2 workers (divisão justa por crédito desde 24/12/2026; antes, pares fixos `[0, 2]` e `[1, 3]`);
 - o modelo Lite nos recortes de 3P/4P;
 - a silhueta geométrica automática (`auto_geometric_3p4p`).
 
@@ -99,6 +99,27 @@ Estimativa por segundo, com 4 jogadores:
 
 - **Sonda mais barata:** esconde o dançarino seguido e procura 1 pose (33 ms contra 81 ms), só quando algo se mexe fora dele ou a cada 2 s.
 - **Pós-processamento mais leve:** estéreo com busca estreita e `meanStdDev`, e clamps sem NumPy. De 10,5-11,0 para 8,9-9,1 ms por quadro com 1 dançarino, e de 25,0 para 20,6-21,9 ms com 2.
+
+## 3.2 Medido com o jogo aberto (24/12/2026)
+
+Pipeline real do app (`AsyncPoseWorker` + gravador de imagem + processo da silhueta, canais IPC de teste), 3 e 4 cópias de uma pessoa lado a lado, aquisição simulada por faixas no aquecimento.
+
+**Com o Legacy Lab no menu:**
+
+| 4P | Quadros/s | Poses reais por jogador | Os 4 rastreados | CPU do app |
+|---|---|---|---|---|
+| Recortes revezados (padrão) | 44-46 | 22-23 Hz | 100% | ~380-390% |
+| Sem revezamento (`num_poses=4` no quadro inteiro) | 34-36 | — | 0% (acha 2) | ~250% |
+| Recorte de 192 ou 160 px antes do MediaPipe | 42-43 | 21-22 Hz | 100% | ~340-350% |
+| Silhueta para o jogo a 15 Hz | 44-45 | 22 Hz | 100% | ~370% |
+
+- **Recorte menor não acelera:** o MediaPipe sempre leva a entrada a 256×256. O tempo por chamada fica em ~15 ms (Full) e ~11 ms (Lite) com qualquer largura. Só a precisão piora: no Full, as juntas se desviam 4,5 px (recorte 256) e 11,7 px (160), com picos de 63 px. Descartado.
+- **Silhueta a 15 Hz:** ~0,1 núcleo em 4P, nada em 3P. A geométrica já é barata.
+- **Lite treme mais:** na mesma imagem parada, 9,4 px de tremor por quadro contra 2,1 px no Full, por ~25% menos tempo.
+
+**Com o Legacy Lab tocando músicas** (GPU integrada ~40% ocupada, mesmos 15 W): cada lote de 2 recortes leva ~32 ms contra ~13,5 ms no menu. O 4P cai para 18-19 quadros/s (9 Hz por jogador).
+
+**3P:** os pares fixos `[0,1]`, `[1,2]`, `[2,0]` iam para a busca no quadro inteiro sempre que os recortes de um par se tocavam (IoU > 0,28). Com dois jogadores próximos, o par deles caía em 84% dos quadros: esses dois recebiam 10-12 poses/s e o terceiro 17-22, mais 7-10 buscas no quadro inteiro por segundo. A divisão justa (`SkalitzTracker._compute_checkerboard_crops`: cada jogador ganha 2/n de crédito por quadro e os dois com mais crédito são inferidos) deu, com o jogo tocando, 23-27 Hz para os três, nenhuma busca no quadro inteiro e 35-40 quadros/s, contra 26-33.
 
 ## 4. O que falta medir (precisa de gente na frente da câmera)
 

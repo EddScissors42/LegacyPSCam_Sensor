@@ -194,9 +194,11 @@ class TestPhase2FourPlayerEngine(unittest.TestCase):
                 self.assertEqual(len([p for p in res.players if p is not None and p.tracked]), 4)
 
             self.assertGreaterEqual(tracker.frames_checkerboard_4p, 4)
-            # True spatial checkerboard: [0, 2] on even frames, [1, 3] on odd frames (zero crop overlap!)
-            self.assertIn([0, 2], backend.seen_slot_batches)
-            self.assertIn([1, 3], backend.seen_slot_batches)
+            # Fair share: 2 crops per frame and every player inferred equally often (2 of every 4 frames)
+            batches = backend.seen_slot_batches[-4:]
+            self.assertTrue(all(len(b) == 2 for b in batches), batches)
+            per_slot = [sum(s in b for b in batches) for s in range(4)]
+            self.assertEqual(per_slot, [2, 2, 2, 2], batches)
             # No extra full-frame discovery calls needed once all 4P are locked
             self.assertEqual(backend.full_calls, 1)
         finally:
