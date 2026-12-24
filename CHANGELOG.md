@@ -7,6 +7,13 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Coach-select face crop centred again when you play in P2-P4
+- **The bug:** the game centres the face crop on the first slot in the game, but the app sent the face position only from P1. A dancer playing alone in P2 (P1 empty) got no face point, so the game fell back to its default projection and the crop sat above and to the right of the face.
+- **The fix (`skalitz/engine/async_pipeline.py`):** both publish paths now take the face position from the first slot set in the game's tracked mask, the same slot the DLL anchors on. No DLL change.
+
+### Prediction compensates the whole latency again
+- `kinect_target_latency_ms` now defaults to **0**, so the prediction compensates the whole end-to-end delay instead of only the part above 30 ms. The 30 frames/s tracking cap stays.
+
 ### Silhouette no longer blinks when the app moves you to another slot
 - **The bug:** in a session with one dancer, the app sometimes saw them as several poses at once, mostly while they stood very close to the camera, or lost them in P1 and found them again in P2. The game-admission safeguard treated the new slot as a newcomer and kept them out until they danced again. The body and silhouette disappeared from the game for 1.9 s, 5.6 s and 3 s in the middle of a song.
 - **The fix:** a player lost from their slot and found within 3 s at the same place (0.12 of the picture, or 1.5 shoulder widths) keeps playing at once. This also covers a second pose that sat on them and takes over. A watcher standing elsewhere still does not inherit the place.

@@ -944,8 +944,8 @@ class PlayerSlotState:
             if (pipeline_latency_ms is not None and bool(self.cfg.get("adaptive_phase_lead_enabled", True)))
             else None
         )
-        # Kinect v2 reference timing (~30 ms): compensate only excess latency above the game's native window
-        kinect_target_ms = max(0.0, min(60.0, float(self.cfg.get("kinect_target_latency_ms", 30.0))))
+        # Latency the prediction leaves uncompensated (default 0: compensate the whole end-to-end delay)
+        kinect_target_ms = max(0.0, min(60.0, float(self.cfg.get("kinect_target_latency_ms", 0.0))))
         total_lat_ms = self._estimated_end_to_end_latency_ms(eff_measured_lat_ms, dt_infer)
         if self.unified_estimator:
             # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust

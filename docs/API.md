@@ -28,7 +28,7 @@ Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (
   - `tracked_mask` (uint32): Máscara de bits de jogadores ativos (`bit i` = Player `i+1`, até 6 slots)
   - `timestamp_ms` (uint64): Timestamp Unix em milissegundos
   - `floor_y` (float32): Altura do plano de chão (m)
-  - `head_uv_packed` (uint32): Coordenadas UV normalizadas `(v_q16 << 16) | u_q16` da cabeça do primeiro jogador rastreado (`0` = desativado)
+  - `head_uv_packed` (uint32): Coordenadas UV normalizadas `(v_q16 << 16) | u_q16` da cabeça do primeiro slot no jogo (o primeiro bit de `tracked_mask`, o mesmo slot em que a DLL ancora o rosto; `0` = desativado)
 - **Slots de Corpo (6 × 824 bytes):**
   - **25 Articulação (`<ffff`, 400 bytes):** Índices oficiais `JointType` 0..24 do Microsoft Kinect SDK v2.0 (`SpineBase`, `SpineMid`, `Neck`, `Head`, `Shoulder..Hand`, `Hip..Foot`, `SpineShoulder` [20], `HandTipLeft` [21], `ThumbLeft` [22], `HandTipRight` [23], `ThumbRight` [24]).
   - **25 Orientações Ósseas (`<ffff`, 400 bytes):** Quatérnios unitários canônicos `(x, y, z, w)` por osso (`JointOrientations`).

@@ -948,7 +948,9 @@ class AsyncPoseWorker:
                         for pf in players_out
                     ]
                     h_uv = None
-                    p0 = players_out[0] if players_out else None
+                    # Face anchor from the first slot in the game, the slot the DLL anchors on (not always P1)
+                    first_i = next((i for i in range(len(players_out)) if t_mask & (1 << i)), -1)
+                    p0 = players_out[first_i] if first_i >= 0 else None
                     if (
                         p0 is not None
                         and p0.tracked
@@ -1119,14 +1121,18 @@ class AsyncPoseWorker:
                 for pf in multi_res.players
             ]
             head_uv = None
+            # Face anchor from the first slot in the game, the slot the DLL anchors on (not always P1)
+            first_i = next(
+                (i for i in range(len(display_players_px or [])) if multi_res.tracked_mask & (1 << i)), -1
+            )
             if (
-                display_players_px
-                and display_players_px[0] is not None
-                and len(display_players_px[0]) > 3
+                first_i >= 0
+                and display_players_px[first_i] is not None
+                and len(display_players_px[first_i]) > 3
                 and prev_w > 0
                 and prev_h > 0
             ):
-                hx_px, hy_px, h_conf = display_players_px[0][3]
+                hx_px, hy_px, h_conf = display_players_px[first_i][3]
                 if h_conf > 0.05:
                     head_uv = (
                         max(0.0, min(1.0, float(hx_px) / float(prev_w))),

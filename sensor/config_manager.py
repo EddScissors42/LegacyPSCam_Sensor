@@ -77,7 +77,7 @@ DEFAULT_CONFIG = {
     "stereo_mode": "sparse_metric",
     "emulate_kinect_enabled": True,
     "adaptive_phase_lead_enabled": True,
-    "kinect_target_latency_ms": 30.0,
+    "kinect_target_latency_ms": 0.0,
     "unified_estimator_enabled": True,
     "static_ghost_filter_enabled": True,
     "exclusion_zones": [],
