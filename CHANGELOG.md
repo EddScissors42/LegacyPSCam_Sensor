@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Webcam stuck at 1 FPS reopens itself
+- **The bug:** sometimes Media Foundation gave no first frame, and the DirectShow fallback then ran at ~1 FPS for the whole session. Re-applying auto exposure every 8 s did not help, and the player was not detected.
+- **The fix:** when an exposure reset does not bring the frame rate back, the webcam is closed and reopened from scratch, through Media Foundation first. Opened again in a fresh process, the same webcam gave 29 FPS on both backends.
+
 ### Watchers and passers-by stay out of the game
 - **Only people dancing become players (2P-4P):** the first dancer into an empty game plays at once. Anyone else is tracked, but their body, tracked bit and silhouette stay out of the game until they dance. To join, they must:
   - be in view for 1.5 s;

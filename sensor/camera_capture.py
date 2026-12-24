@@ -179,6 +179,7 @@ class LatestFrameCamera:
         self._consecutive_read_failures = 0
         self._slow_dshow_streak = 0
         self._last_slow_ae_kick_ts = 0.0
+        self._slow_ae_kicks = 0
         self._stall_recovery_count = 0
         self._last_recovery_ts = 0.0
         self._tried_dshow_fallback = False
@@ -773,8 +774,26 @@ class LatestFrameCamera:
                 frame_gap_s = cap_ts - prev_good_ts
                 if frame_gap_s >= 0.70:
                     self._slow_dshow_streak += 1
+                    if (
+                        self._slow_dshow_streak >= 4
+                        and self._slow_ae_kicks >= 1
+                        and (cap_ts - self._last_slow_ae_kick_ts) >= 8.0
+                    ):
+                        # Re-applying auto exposure did not help: the driver is stuck (seen after Media
+                        # Foundation gave no first frame and DirectShow then ran at 1 FPS for a whole song).
+                        # Reopen the camera from scratch, through Media Foundation first.
+                        self._slow_dshow_streak = 0
+                        self._slow_ae_kicks = 0
+                        self._last_slow_ae_kick_ts = cap_ts
+                        self._log_camera_event(
+                            "WARN",
+                            f"DirectShow webcam still at ~{1.0 / max(frame_gap_s, 1e-3):.1f} FPS after an exposure reset; reopening the camera.",
+                        )
+                        self._recover_webcam_stream(prefer_dshow=False, reason="dshow_stuck_slow")
+                        continue
                     if self._slow_dshow_streak >= 4 and (cap_ts - self._last_slow_ae_kick_ts) >= 8.0:
                         self._slow_dshow_streak = 0
+                        self._slow_ae_kicks += 1
                         self._last_slow_ae_kick_ts = cap_ts
                         with _CAMERA_HW_LOCK:
                             if self.cap is not None:
@@ -788,6 +807,7 @@ class LatestFrameCamera:
                         )
                 else:
                     self._slow_dshow_streak = 0
+                    self._slow_ae_kicks = 0
             if self._exp_tuning and not self.is_prewarming and self.cap is not None:
                 self._tune_exposure(frame, cap_ts)
             elif (
