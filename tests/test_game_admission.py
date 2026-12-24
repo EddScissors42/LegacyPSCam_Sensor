@@ -87,6 +87,22 @@ class TestGameAdmission(unittest.TestCase):
         self.assertEqual(self._run(0.5, {0: p1, 1: dup}), {0}, "the second pose stays out while the player is followed")
         self.assertEqual(self._run(0.1, {1: dup}), {1})
 
+    def test_a_second_pose_on_the_player_takes_over_after_they_crouch_away(self):
+        # The player crouches: their own pose froze and is lost, the second pose followed them down
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(2.0, {0: p1})
+        dup = (self._still(0.31), lambda t: True, 2.0)
+        self.assertEqual(self._run(0.5, {0: p1, 1: dup}), {0})
+        crouched = (self._still(0.55), lambda t: True, 2.0)
+        self._run(0.3, {0: p1, 1: crouched})  # moved off the frozen pose before it was dropped
+        self.assertEqual(self._run(0.1, {1: crouched}), {1}, "the pose that sat on the player keeps playing")
+
+    def test_a_watcher_who_never_sat_on_the_player_does_not_inherit_it(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        watcher = (self._still(0.75), lambda t: False, 2.3)
+        self._run(3.0, {0: p1, 1: watcher})
+        self.assertEqual(self._run(0.5, {1: watcher}), set())
+
     def test_a_watcher_elsewhere_does_not_inherit_a_lost_place(self):
         p1 = (self._still(0.3), lambda t: True, 2.0)
         self._run(2.0, {0: p1})

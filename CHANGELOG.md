@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### You are no longer dropped from the game when you crouch
+- **The bug:** a second pose of one dancer sat on them in another slot. When they crouched, their own pose froze where it was and was lost, while the second pose followed them down. The slot handover only accepted a pose within 1.5 shoulder widths of where the lost pose froze, so the dancer was out of the game until they danced in again (8.6 s in the session where this happened).
+- **The fix:** a pose kept out of the game that sat on an in-game player within the last 1 s (`ADMIT_SHADOW_S`) inherits the place when that player is lost, wherever it is now. A watcher who never stood on the player still has to dance.
+
 ### Coach-select face crop centred again when you play in P2-P4
 - **The bug:** the game centres the face crop on the first slot in the game, but the app sent the face position only from P1. A dancer playing alone in P2 (P1 empty) got no face point, so the game fell back to its default projection and the crop sat above and to the right of the face.
 - **The fix (`skalitz/engine/async_pipeline.py`):** both publish paths now take the face position from the first slot set in the game's tracked mask, the same slot the DLL anchors on. No DLL change.

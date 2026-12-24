@@ -2044,12 +2044,15 @@ class SkalitzTracker:
     @staticmethod
     def _new_admission() -> Dict[str, Any]:
         return {"in_game": False, "held": False, "since": None, "prev": None, "ema": None, "ema_t": None,
-                "moves": deque(), "drift": deque(), "last_active": 0.0, "pos": None}
+                "moves": deque(), "drift": deque(), "last_active": 0.0, "pos": None, "shadow_t": None}
 
     # A player lost from their slot and found again in another slot (or a second pose that sat on them
     # takes over) within this time and distance keeps their place in the game
     ADMIT_HANDOVER_S = 3.0
     ADMIT_HANDOVER_REACH = 0.12
+    # A pose kept out of the game that sat on an in-game player this recently inherits their place when
+    # they are lost, wherever they went meanwhile (crouching, jumping: the lost pose froze where it was)
+    ADMIT_SHADOW_S = 1.0
 
     def _take_admission_handover(self, i: int, now: float) -> bool:
         """True when slot `i` stands where an in-game player was lost moments ago (that place is used up)."""
@@ -2058,6 +2061,11 @@ class SkalitzTracker:
         self._admit_ghosts = ghosts
         if pos is None:
             return False
+        shadow_t = self._admission[i].get("shadow_t")
+        if ghosts and shadow_t is not None and now - shadow_t <= self.ADMIT_SHADOW_S:
+            ghosts.sort(key=lambda g: math.hypot(pos[0] - g[1], pos[1] - g[2]))
+            ghosts.pop(0)
+            return True
         for g in ghosts:
             reach = max(self.ADMIT_HANDOVER_REACH, 1.5 * max(g[3], pos[2]))
             if math.hypot(pos[0] - g[1], pos[1] - g[2]) <= reach:
@@ -2138,6 +2146,19 @@ class SkalitzTracker:
             return abs(d[-1][1] - d[0][1]) if len(d) >= 2 else 0.0
 
         tracked = [i for i, s in enumerate(active_slots) if s.is_currently_tracked]
+        # Poses kept out of the game that sit on an in-game player (one person seen twice)
+        for i in tracked:
+            pos = adm[i]["pos"]
+            if adm[i]["in_game"] or pos is None:
+                continue
+            for j in tracked:
+                q = adm[j]["pos"]
+                if j == i or not adm[j]["in_game"] or q is None:
+                    continue
+                reach = max(self.ADMIT_HANDOVER_REACH, 1.5 * max(q[2], pos[2]))
+                if math.hypot(pos[0] - q[0], pos[1] - q[1]) <= reach:
+                    adm[i]["shadow_t"] = now
+                    break
         for i in tracked:
             a = adm[i]
             others = [j for j in tracked if j != i and adm[j]["in_game"]]
