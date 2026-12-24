@@ -1841,10 +1841,11 @@ class SkalitzTracker:
     CLOSE_PAD_OFF_H = 0.95
     CLOSE_PAD_FRAMES = 3
     CLOSE_PAD_LOST_S = 1.5
+    CLOSE_PAD_MIN_ON_S = 1.0  # each switch rescales the picture and MediaPipe must find the dancer again
 
     def _close_pad_box(self, now: float) -> Optional[Tuple[float, float, float, float]]:
         """The relay's padded box in frame coordinates (beyond 0-1), or None for the plain picture."""
-        if not bool(self.cfg.get("close_dancer_padding", True)):
+        if not bool(self.cfg.get("close_dancer_padding", False)):
             self._close_pad_on = False
             return None
         heights = [_landmark_height(s.last_norm_landmarks) for s in self.slots[: self.max_players]
@@ -1856,11 +1857,12 @@ class SkalitzTracker:
                 self._close_pad_streak = self._close_pad_streak + 1 if tallest >= self.CLOSE_PAD_ON_H else 0
                 if self._close_pad_streak >= self.CLOSE_PAD_FRAMES:
                     self._close_pad_on = True
+                    self._close_pad_since = now
                     self._close_pad_streak = 0
                     log_throttled("close_pad_on", "INFO", "TRACKING",
                                   "Dancer very close to the camera: showing MediaPipe a zoomed-out picture.",
                                   interval_s=20.0)
-            elif tallest < self.CLOSE_PAD_OFF_H:
+            elif tallest < self.CLOSE_PAD_OFF_H and now - getattr(self, "_close_pad_since", now) >= self.CLOSE_PAD_MIN_ON_S:
                 self._close_pad_on = False
         elif self._close_pad_on:
             if self._close_pad_lost_at is None:
@@ -2346,6 +2348,15 @@ class SkalitzTracker:
                     since_i = (adm[i]["since"] if i < len(adm) else None) or now
                     since_j = (adm[j]["since"] if j < len(adm) else None) or now
                     loser = j if since_i <= since_j else i
+            winner = j if loser == i else i
+            if loser < len(adm) and winner < len(adm) and adm[loser]["in_game"] and not adm[winner]["in_game"]:
+                # The live copy takes the player's place and game slot at once (no wait, no gap in the game)
+                w_adm = adm[winner]
+                w_adm["in_game"], w_adm["held"], w_adm["since"], w_adm["last_active"] = True, False, now, now
+                game_slots = self._game_slots()
+                if loser in game_slots:
+                    game_slots[winner] = game_slots.pop(loser)
+                adm[loser] = self._new_admission()
             active_slots[loser].reset(reset_identity=True)
             out[loser] = None
             released.add(loser)

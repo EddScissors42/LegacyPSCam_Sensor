@@ -14,8 +14,12 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 ### A second pose on one dancer no longer takes a slot
 - When MediaPipe puts two poses on one person and they sit in two slots for 0.3 s, the extra slot is released (`_release_duplicate_slots`). The slot with the live pose stays; with two live poses, the one in the game, else the older one.
 
-### Zoomed-out picture for a dancer too close to the camera
-- In the 1P relay, a dancer taller than 1.15 of the picture for 3 frames makes MediaPipe get the picture shrunk inside a 25% grey border, so the head and feet are back in view. The points are mapped back to the frame, unmirrored. On a synthetic clip walking up to 1.8 of the picture the pose is found in 72% of frames instead of 58% (86% instead of 63% at 1.2). It turns off below 0.95, stays on 1.5 s after a loss, and `close_dancer_padding: false` turns it off. In the session logs the 2 s losses happened with the dancer at 1.3-1.8 of the picture height.
+### Zoomed-out picture for a dancer too close to the camera (off by default, for testing)
+- In the 1P relay, with `close_dancer_padding: true`, a dancer taller than 1.15 of the picture for 3 frames makes MediaPipe get the picture shrunk inside a 25% grey border, so the head and feet are back in view; the points are mapped back to the frame, unmirrored. It stays on at least 1 s (each switch rescales the picture and MediaPipe must find the dancer again), turns off below 0.95 and stays on 1.5 s after a loss.
+- **Why it is off:** on a synthetic clip made from a low-resolution photo, the gain changed from run to run (at 1.6 of the picture: from 55% to 100% in one run, from 100% to 60% in another), and in one real session P1 was lost right after it turned on. It needs a test on the real camera first.
+
+### A released duplicate hands the player's place to the live copy
+- When the duplicate-pose release frees the in-game slot because the copy holds the live pose, the copy now takes the place and the game slot at once. Before, it depended on the position handover, which fails when the frozen slot has drifted away from the dancer: the game got a frozen body for about 0.9 s.
 
 ### You are no longer dropped from the game when you crouch
 - **The bug:** a second pose of one dancer sat on them in another slot. When they crouched, their own pose froze where it was and was lost, while the second pose followed them down. The slot handover only accepted a pose within 1.5 shoulder widths of where the lost pose froze, so the dancer was out of the game until they danced in again (8.6 s in the session where this happened).

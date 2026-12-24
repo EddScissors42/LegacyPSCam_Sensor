@@ -94,6 +94,30 @@ class TestDuplicateSlots(unittest.TestCase):
         self.assertIsNone(res[0])
         self.assertIsNotNone(res[2], "a dancer standing apart is never touched")
 
+    def test_a_released_player_hands_their_place_and_game_slot_to_the_live_copy(self):
+        tr = _tracker()
+        tr.slots = [SimpleNamespace(is_currently_tracked=True, last_norm_landmarks=_pose(x, 0, False))
+                    for x in (0.40, 0.0, 0.41, 0.0)]
+        tr.slots[1].is_currently_tracked = tr.slots[3].is_currently_tracked = False
+
+        def _reset(i):
+            tr.slots[i].is_currently_tracked = False
+            tr.slots[i].last_norm_landmarks = None
+
+        for i, sl in enumerate(tr.slots):
+            sl.reset = (lambda i=i, **_k: _reset(i))
+        tr._admission[0].update(in_game=True, since=1.0, last_active=9.0)
+        tr._game_slot_of = {0: 0}
+        out = [_frame(0, None, coasting=True), None, _frame(2, None), None]
+        for k in range(12):
+            res = tr._release_duplicate_slots(tr.slots, out, 10.0 + k / FPS)
+            out = [r if tr.slots[i].is_currently_tracked else None for i, r in enumerate(res)]
+        self.assertTrue(tr._admission[2]["in_game"], "the live copy is in the game at once")
+        self.assertEqual(tr._game_slot_of, {2: 0}, "and keeps the player's game slot")
+        game, _g2e = tr._to_game_slots(tr.slots, out, 10.5)
+        self.assertIsNotNone(game[0])
+        self.assertFalse(game[0].coasting, "the game gets the live pose, not a frozen one")
+
     def test_a_brief_overlap_releases_nothing(self):
         tr = _tracker()
         tr.slots = [SimpleNamespace(is_currently_tracked=True, last_norm_landmarks=_pose(x, 0, False),
@@ -107,6 +131,7 @@ class TestDuplicateSlots(unittest.TestCase):
 class TestCloseDancerPadding(unittest.TestCase):
     def _tracker_with_height(self, h):
         tr = _tracker()
+        tr.cfg = {"close_dancer_padding": True}
         tr._close_pad_on, tr._close_pad_streak, tr._close_pad_lost_at = False, 0, None
         lms = [SimpleNamespace(x=0.5, y=0.5 + h * (k / 32.0 - 0.5)) for k in range(33)]
         tr.slots[0].is_currently_tracked, tr.slots[0].last_norm_landmarks = True, lms
@@ -128,6 +153,11 @@ class TestCloseDancerPadding(unittest.TestCase):
         self.assertIsNotNone(tr._close_pad_box(10.0))
         self.assertIsNotNone(tr._close_pad_box(11.0))
         self.assertIsNone(tr._close_pad_box(12.0))
+
+    def test_off_unless_turned_on(self):
+        tr = self._tracker_with_height(1.25)
+        tr.cfg = {}
+        self.assertTrue(all(tr._close_pad_box(float(k)) is None for k in range(5)))
 
     def test_a_point_in_the_bordered_picture_maps_back_to_the_frame(self):
         tr = _tracker()
