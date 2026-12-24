@@ -7,6 +7,16 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Each player keeps one game slot; a lone player is P1
+- **The bug:** the game knows a body by its slot (the DLL gives slot N the TrackingId 1001 + N). When the app moved a dancer from one of its slots to another, the game saw one body leave and a new one arrive, and the dancer blinked out. A dancer alone could also play the whole song as P2 with P1 empty.
+- **The fix (`SkalitzTracker._to_game_slots`):** the app now keeps each in-game player in one game slot while it moves them between its own slots. The first player into an empty game gets P1, and the slot handover keeps the game slot too. A player who is lost is still sent, frozen, for 0.8 s (`GAME_HOLD_S`), which rides through a crouch, a spin or a short loss.
+
+### A second pose on one dancer no longer takes a slot
+- When MediaPipe puts two poses on one person and they sit in two slots for 0.3 s, the extra slot is released (`_release_duplicate_slots`). The slot with the live pose stays; with two live poses, the one in the game, else the older one.
+
+### Zoomed-out picture for a dancer too close to the camera
+- In the 1P relay, a dancer taller than 1.15 of the picture for 3 frames makes MediaPipe get the picture shrunk inside a 25% grey border, so the head and feet are back in view. The points are mapped back to the frame, unmirrored. On a synthetic clip walking up to 1.8 of the picture the pose is found in 72% of frames instead of 58% (86% instead of 63% at 1.2). It turns off below 0.95, stays on 1.5 s after a loss, and `close_dancer_padding: false` turns it off. In the session logs the 2 s losses happened with the dancer at 1.3-1.8 of the picture height.
+
 ### You are no longer dropped from the game when you crouch
 - **The bug:** a second pose of one dancer sat on them in another slot. When they crouched, their own pose froze where it was and was lost, while the second pose followed them down. The slot handover only accepted a pose within 1.5 shoulder widths of where the lost pose froze, so the dancer was out of the game until they danced in again (8.6 s in the session where this happened).
 - **The fix:** a pose kept out of the game that sat on an in-game player within the last 1 s (`ADMIT_SHADOW_S`) inherits the place when that player is lost, wherever it is now. A watcher who never stood on the player still has to dance.

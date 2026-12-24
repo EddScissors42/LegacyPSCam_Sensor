@@ -301,7 +301,19 @@ class SkalitzTracker:
         self._duo_hold_until: float = 0.0
         self._squad_seed: List[Any] = []
         self._admission: List[Dict[str, Any]] = [self._new_admission() for _ in range(4)]
-        self._admit_ghosts: List[Tuple[float, float, float, float]] = []  # (time, x, y, shoulder width) of lost players
+        # (time, x, y, shoulder width, game slot) of in-game players lost moments ago
+        self._admit_ghosts: List[Tuple[float, float, float, float, Optional[int]]] = []
+        # Game slots (2P-4P): the game's body id is its slot (TrackingId 1001 + slot), so a player keeps
+        # one game slot while the engine moves them between its own slots
+        self._game_slot_of: Dict[int, int] = {}
+        self._game_hold: Dict[int, Tuple[float, Any]] = {}
+        self._last_game_out: List[Any] = []
+        self._last_live_game_slots: set = set()
+        self._dup_since: Dict[Tuple[int, int], float] = {}
+        # 1P relay: shrinks the picture inside a grey border while the dancer fills it (too close)
+        self._close_pad_on: bool = False
+        self._close_pad_streak: int = 0
+        self._close_pad_lost_at: Optional[float] = None
         self._squad_seed_frames: int = 0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
@@ -982,12 +994,23 @@ class SkalitzTracker:
                 else:
                     mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
                 full_prob = np.zeros((mh, mw), dtype=np.float32)
-                x0 = max(0, min(mw - 1, int(round(rx0 * mw))))
-                x1 = max(x0 + 1, min(mw, int(round(rx1 * mw))))
-                y0 = max(0, min(mh - 1, int(round(ry0 * mh))))
-                y1 = max(y0 + 1, min(mh, int(round(ry1 * mh))))
-                patch = cv2.resize(seg_view, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
-                full_prob[y0:y1, x0:x1] = patch
+                if 0.0 <= rx0 and rx1 <= 1.0 and 0.0 <= ry0 and ry1 <= 1.0:
+                    x0 = max(0, min(mw - 1, int(round(rx0 * mw))))
+                    x1 = max(x0 + 1, min(mw, int(round(rx1 * mw))))
+                    y0 = max(0, min(mh - 1, int(round(ry0 * mh))))
+                    y1 = max(y0 + 1, min(mh, int(round(ry1 * mh))))
+                    patch = cv2.resize(seg_view, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+                    full_prob[y0:y1, x0:x1] = patch
+                else:
+                    # Box reaching past the picture (zoomed-out relay): scale the whole map, keep what lies inside
+                    px0, py0 = int(round(rx0 * mw)), int(round(ry0 * mh))
+                    pw = max(1, int(round((rx1 - rx0) * mw)))
+                    ph = max(1, int(round((ry1 - ry0) * mh)))
+                    patch = cv2.resize(seg_view, (pw, ph), interpolation=cv2.INTER_LINEAR)
+                    fx0, fy0 = max(0, px0), max(0, py0)
+                    fx1, fy1 = min(mw, px0 + pw), min(mh, py0 + ph)
+                    if fx1 > fx0 and fy1 > fy0:
+                        full_prob[fy0:fy1, fx0:fx1] = patch[fy0 - py0:fy1 - py0, fx0 - px0:fx1 - px0]
                 remapped_seg = _RemappedSegMask(full_prob)
             except Exception:
                 remapped_seg = seg_obj
@@ -1778,13 +1801,19 @@ class SkalitzTracker:
         if sample_bgr is not frame_bgr:
             self._relay_bgr_ring[ring_idx] = sample_bgr
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
+        pad_box = self._close_pad_box(now_perf)
+        if pad_box is not None:
+            self._pad_into_border(ring_buf)
 
         fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
             return None
         if self.max_players >= 2:
             self._path_counts["relay"] += 1
-            self._maybe_probe_second_player(ring_buf, timestamp_ms, now_perf)
+            if pad_box is None:  # the probe reads frame coordinates; nobody else fits beside a dancer this close
+                self._maybe_probe_second_player(ring_buf, timestamp_ms, now_perf)
+            else:
+                self._path_counts["close_pad"] = self._path_counts.get("close_pad", 0) + 1
 
         active_slots = self.slots[: self.max_players]
         is_acquiring_empty_room = all(not s.is_currently_tracked for s in active_slots)
@@ -1796,13 +1825,63 @@ class SkalitzTracker:
             primary_eye=primary_eye,
             w=w,
             h=h,
-            roi_box=self._active_roi_box,
+            roi_box=pad_box if pad_box is not None else self._active_roi_box,
             dt_infer=dt_infer,
             now_perf=now_perf,
             capture_ts=capture_ts,
             t_infer_start=t_infer_start,
             is_acquiring_empty_room=is_acquiring_empty_room,
         )
+
+    # Dancer too close (taller than CLOSE_PAD_ON_H of the picture for CLOSE_PAD_FRAMES relay frames): the
+    # relay shrinks the picture inside a grey border of CLOSE_PAD of its size on each side, so head and feet
+    # are back in view for MediaPipe. Off below CLOSE_PAD_OFF_H; after a loss it stays on CLOSE_PAD_LOST_S.
+    CLOSE_PAD = 0.25
+    CLOSE_PAD_ON_H = 1.15
+    CLOSE_PAD_OFF_H = 0.95
+    CLOSE_PAD_FRAMES = 3
+    CLOSE_PAD_LOST_S = 1.5
+
+    def _close_pad_box(self, now: float) -> Optional[Tuple[float, float, float, float]]:
+        """The relay's padded box in frame coordinates (beyond 0-1), or None for the plain picture."""
+        if not bool(self.cfg.get("close_dancer_padding", True)):
+            self._close_pad_on = False
+            return None
+        heights = [_landmark_height(s.last_norm_landmarks) for s in self.slots[: self.max_players]
+                   if s.is_currently_tracked and s.last_norm_landmarks is not None]
+        if heights:
+            self._close_pad_lost_at = None
+            tallest = max(heights)
+            if not self._close_pad_on:
+                self._close_pad_streak = self._close_pad_streak + 1 if tallest >= self.CLOSE_PAD_ON_H else 0
+                if self._close_pad_streak >= self.CLOSE_PAD_FRAMES:
+                    self._close_pad_on = True
+                    self._close_pad_streak = 0
+                    log_throttled("close_pad_on", "INFO", "TRACKING",
+                                  "Dancer very close to the camera: showing MediaPipe a zoomed-out picture.",
+                                  interval_s=20.0)
+            elif tallest < self.CLOSE_PAD_OFF_H:
+                self._close_pad_on = False
+        elif self._close_pad_on:
+            if self._close_pad_lost_at is None:
+                self._close_pad_lost_at = now
+            elif now - self._close_pad_lost_at > self.CLOSE_PAD_LOST_S:
+                self._close_pad_on = False
+                self._close_pad_lost_at = None
+        if not self._close_pad_on:
+            return None
+        p = self.CLOSE_PAD
+        return (-p, -p, 1.0 + p, 1.0 + p)
+
+    def _pad_into_border(self, buf: np.ndarray) -> None:
+        """Shrinks `buf` in place to 1/(1+2*CLOSE_PAD) of its size, centred in a grey border."""
+        bh, bw = buf.shape[:2]
+        k = 1.0 / (1.0 + 2.0 * self.CLOSE_PAD)
+        sw, sh = max(2, int(round(bw * k))), max(2, int(round(bh * k)))
+        small = cv2.resize(buf, (sw, sh), interpolation=cv2.INTER_AREA)
+        x0, y0 = (bw - sw) // 2, (bh - sh) // 2
+        buf[:] = 114
+        buf[y0:y0 + sh, x0:x0 + sw] = small
 
     def _prepare_duo_crop_job(
         self,
@@ -2054,24 +2133,23 @@ class SkalitzTracker:
     # they are lost, wherever they went meanwhile (crouching, jumping: the lost pose froze where it was)
     ADMIT_SHADOW_S = 1.0
 
-    def _take_admission_handover(self, i: int, now: float) -> bool:
-        """True when slot `i` stands where an in-game player was lost moments ago (that place is used up)."""
+    def _take_admission_handover(self, i: int, now: float) -> Optional[Tuple[Any, ...]]:
+        """The place of an in-game player lost moments ago where slot `i` stands now (used up), or None."""
         pos = self._admission[i].get("pos")
         ghosts = [g for g in getattr(self, "_admit_ghosts", []) if now - g[0] <= self.ADMIT_HANDOVER_S]
         self._admit_ghosts = ghosts
         if pos is None:
-            return False
+            return None
         shadow_t = self._admission[i].get("shadow_t")
         if ghosts and shadow_t is not None and now - shadow_t <= self.ADMIT_SHADOW_S:
             ghosts.sort(key=lambda g: math.hypot(pos[0] - g[1], pos[1] - g[2]))
-            ghosts.pop(0)
-            return True
+            return ghosts.pop(0)
         for g in ghosts:
             reach = max(self.ADMIT_HANDOVER_REACH, 1.5 * max(g[3], pos[2]))
             if math.hypot(pos[0] - g[1], pos[1] - g[2]) <= reach:
                 ghosts.remove(g)
-                return True
-        return False
+                return g
+        return None
 
     def _admit_for_game(self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool) -> List[Any]:
         """
@@ -2089,7 +2167,7 @@ class SkalitzTracker:
                 if a["since"] is not None:
                     if a["in_game"] and a["pos"] is not None:
                         self._admit_ghosts = getattr(self, "_admit_ghosts", [])
-                        self._admit_ghosts.append((now, *a["pos"]))
+                        self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
                     adm[i] = self._new_admission()
                 continue
             if a["since"] is None:
@@ -2174,9 +2252,13 @@ class SkalitzTracker:
                                   f"P{i + 1} stood still while others danced: out of the game until they dance.",
                                   interval_s=5.0)
                 continue
-            if self._take_admission_handover(i, now):
+            ghost = self._take_admission_handover(i, now)
+            if ghost is not None:
                 # The same person, lost from their slot and found in this one (or a second pose that sat on
-                # them taking over): keeps playing instead of waiting to dance again
+                # them taking over): keeps playing, in the same game slot, instead of waiting to dance again
+                game_slot = ghost[4] if len(ghost) > 4 else None
+                if game_slot is not None and game_slot not in self._game_slots().values():
+                    self._game_slots()[i] = game_slot
                 a["in_game"] = True
                 a["held"] = False
                 a["since"] = now
@@ -2205,6 +2287,132 @@ class SkalitzTracker:
             if pf is not None and pf.tracked and i < len(adm) and not adm[i]["in_game"]:
                 out[i] = dc_replace(pf, tracked=False)
         return out
+
+    def _game_slots(self) -> Dict[int, int]:
+        if not hasattr(self, "_game_slot_of"):
+            self._game_slot_of = {}
+        return self._game_slot_of
+
+    # Two slots on one person this long: the extra one is released (see _release_duplicate_slots)
+    DUP_RELEASE_S = 0.3
+    DUP_REACH = 0.6  # shoulder centres closer than this many shoulder widths are one person
+
+    def _release_duplicate_slots(self, active_slots: List[Any], players_out: List[Any], now: float) -> List[Any]:
+        """
+        2P-4P: one person followed by two slots (MediaPipe put a second pose on them) for DUP_RELEASE_S
+        frees one of them. It keeps the slot with the live pose; with two live poses, the one in the game,
+        else the older one. The game-admission handover then keeps the person playing.
+        """
+        dup_since = getattr(self, "_dup_since", None)
+        if dup_since is None:
+            dup_since = self._dup_since = {}
+        cents = {}
+        for i, slot in enumerate(active_slots):
+            pf = players_out[i] if i < len(players_out) else None
+            if pf is None or not slot.is_currently_tracked:
+                continue
+            c = self._shoulder_centre(getattr(slot, "last_norm_landmarks", None))
+            if c is not None and c[2] > 1e-3:
+                cents[i] = c
+        close = set()
+        keys = sorted(cents)
+        for a_i, i in enumerate(keys):
+            for j in keys[a_i + 1:]:
+                ci, cj = cents[i], cents[j]
+                reach = max(0.06, self.DUP_REACH * max(ci[2], cj[2]))
+                if math.hypot(ci[0] - cj[0], ci[1] - cj[1]) < reach:
+                    close.add((i, j))
+                    dup_since.setdefault((i, j), now)
+        for k in list(dup_since):
+            if k not in close:
+                del dup_since[k]
+        out = list(players_out)
+        released = set()
+        adm = getattr(self, "_admission", [])
+        for (i, j) in sorted(close):
+            if i in released or j in released or now - dup_since[(i, j)] < self.DUP_RELEASE_S:
+                continue
+            live_i, live_j = not out[i].coasting, not out[j].coasting
+            if not live_i and not live_j:
+                continue
+            if live_i != live_j:
+                loser = j if live_i else i
+            else:
+                in_i = bool(adm[i]["in_game"]) if i < len(adm) else False
+                in_j = bool(adm[j]["in_game"]) if j < len(adm) else False
+                if in_i != in_j:
+                    loser = j if in_i else i
+                else:
+                    since_i = (adm[i]["since"] if i < len(adm) else None) or now
+                    since_j = (adm[j]["since"] if j < len(adm) else None) or now
+                    loser = j if since_i <= since_j else i
+            active_slots[loser].reset(reset_identity=True)
+            out[loser] = None
+            released.add(loser)
+            del dup_since[(i, j)]
+            log_throttled(f"dup_release_{loser}", "INFO", "TRACKING_MP",
+                          f"P{loser + 1} was a second pose on P{(j if loser == i else i) + 1}: slot released.",
+                          interval_s=5.0)
+        return out
+
+    # A player lost from the game is still sent, frozen, for this long (rides through a short loss)
+    GAME_HOLD_S = 0.8
+
+    def _to_game_slots(self, active_slots: List[Any], players_out: List[Any], now: float) -> Tuple[List[Any], Dict[int, int]]:
+        """
+        2P-4P: reorders the in-game players into game slots. A player keeps their game slot while the engine
+        moves them between its own slots, since the game knows a body by its slot (TrackingId 1001 + slot):
+        a new slot is a new body to the game, which drops the player. The first player into an empty game
+        gets P1. A player just lost is held (frozen) in their slot for GAME_HOLD_S. Returns the game-ordered
+        frames and the map game slot -> engine slot.
+        """
+        n = len(players_out)
+        mapping = self._game_slots()
+        hold = getattr(self, "_game_hold", None)
+        if hold is None:
+            hold = self._game_hold = {}
+        last = getattr(self, "_last_game_out", None) or []
+        in_game = [i for i, pf in enumerate(players_out)
+                   if pf is not None and pf.tracked and pf.kinect_joints is not None]
+        for e in list(mapping):
+            if e not in in_game or mapping[e] >= n:
+                mapping.pop(e)
+        # Game slots that had a live player last frame and lost them (here or in the admission) are held
+        for g in getattr(self, "_last_live_game_slots", set()):
+            if g not in mapping.values() and g not in hold and g < len(last) and last[g] is not None:
+                hold[g] = (now, last[g])
+        for g in list(hold):
+            if now - hold[g][0] > self.GAME_HOLD_S or g in mapping.values():
+                del hold[g]
+        reserved = {g[4] for g in getattr(self, "_admit_ghosts", [])
+                    if len(g) > 4 and g[4] is not None and now - g[0] <= self.ADMIT_HANDOVER_S}
+        for e in in_game:
+            if e in mapping:
+                continue
+            used = set(mapping.values())
+            if not used:
+                g = 0   # alone in the game: P1, like a Kinect
+                hold.clear()
+            else:
+                free = [k for k in range(n) if k not in used and k not in hold and k not in reserved]
+                free = free or [k for k in range(n) if k not in used]
+                if not free:
+                    continue
+                g = free[0]
+            hold.pop(g, None)
+            mapping[e] = g
+        game_out: List[Any] = [None] * n
+        game_to_engine: Dict[int, int] = {}
+        for e, g in mapping.items():
+            pf = players_out[e]
+            game_out[g] = pf if pf.slot_index == g else dc_replace(pf, slot_index=g)
+            game_to_engine[g] = e
+        for g, (_t, pf) in hold.items():
+            if game_out[g] is None:
+                game_out[g] = pf
+        self._last_game_out = game_out
+        self._last_live_game_slots = set(mapping.values())
+        return game_out, game_to_engine
 
     def _tracked_slot_indices(self) -> List[int]:
         """Indices of the slots with a dancer currently tracked."""
@@ -2594,8 +2802,12 @@ class SkalitzTracker:
                 staggered_hold_slots=staggered_hold_slots,
             )
 
-        if self.max_players >= 2 and bool(self.cfg.get("game_admission_enabled", True)):
-            players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=frame_left is not None)
+        game_to_engine: Optional[Dict[int, int]] = None
+        if self.max_players >= 2:
+            players_out = self._release_duplicate_slots(active_slots, players_out, now_perf)
+            if bool(self.cfg.get("game_admission_enabled", True)):
+                players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=frame_left is not None)
+            players_out, game_to_engine = self._to_game_slots(active_slots, players_out, now_perf)
 
         tracked_mask = sum(
             (1 << i)
@@ -2615,22 +2827,36 @@ class SkalitzTracker:
             except Exception:
                 pass
 
+        def _engine_slot(g: int) -> Optional[Any]:
+            # Game slot g's engine slot; None for a player held after being lost (their mask is kept)
+            if game_to_engine is None:
+                return active_slots[g] if g < len(active_slots) else None
+            e = game_to_engine.get(g)
+            return active_slots[e] if e is not None else None
+
         pending_mask_jobs = None
         if offload_mask:
             jobs = []
-            for s_idx, slot in enumerate(active_slots):
-                pf = players_out[s_idx] if s_idx < len(players_out) else None
-                if pf is not None and pf.tracked:
+            for g, pf in enumerate(players_out):
+                if pf is None or not pf.tracked:
+                    continue
+                slot = _engine_slot(g)
+                if slot is not None:
                     job = slot.take_deferred_mask_job(pf)
-                    if job is not None:
-                        jobs.append(job)
+                elif pf.body_mask is not None:
+                    job = (active_slots[0], pf, None)
+                else:
+                    job = None
+                if job is not None:
+                    jobs.append(job)
             pending_mask_jobs = jobs
             index_mask = None
         else:
             if defer_mask:
-                for s_idx, slot in enumerate(active_slots):
-                    if s_idx < len(players_out) and players_out[s_idx] is not None:
-                        slot.finalize_deferred_mask(players_out[s_idx])
+                for g, pf in enumerate(players_out):
+                    slot = _engine_slot(g)
+                    if pf is not None and slot is not None:
+                        slot.finalize_deferred_mask(pf)
             index_mask = compose_player_index_mask(
                 players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
             )
