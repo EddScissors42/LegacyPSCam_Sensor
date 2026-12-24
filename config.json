@@ -67,6 +67,8 @@
     "small_space_assist_enabled": false,
     "small_space_lateral_boost": 1.4,
     "webapp_controller_enabled": true,
+    "webapp_skalitz_js": true,
+    "webapp_pose_record": false,
     "adaptive_phase_lead_enabled": true,
     "kinect_target_latency_ms": 0.0,
     "unified_estimator_enabled": true,

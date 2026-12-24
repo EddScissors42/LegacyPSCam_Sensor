@@ -124,6 +124,7 @@ LegacyPSCam_Sensor/
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
 │   ├── sfx/                    # SFX funcional de gameplay (`gold_move.mp3`, servido em Base64 para cue de Gold Move no iOS Safari)
 │   └── webapp/                 # Templates HTML5/CSS/JS estáticos dos WebApps (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html`, `expired_session.html`)
+│       └── skalitz_js/         # Skalitz JS (Lite): core.js, imm.js, body.js, guards.js, engine.js (embutidos na página pelo servidor)
 ├── models/
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full AI (embutido offline para todos os perfis)
 └── tools/
@@ -371,7 +372,18 @@ flowchart TD
 
 ---
 
-### 17. `platform_support.py` — Camada de Plataforma (Windows / macOS)
+### 17. `assets/webapp/skalitz_js/` — Skalitz JS (Lite) no celular
+- **Responsabilidade:** port do núcleo de `skalitz/kinematics/skeleton_estimator.py` (`UnifiedSkeletonEstimator`) para os 33 pontos do BlazePose, rodando no navegador do celular no WebApp novo (`phone_webapp.html`).
+- **Módulos:** scripts clássicos (IIFE que escrevem em `globalThis.SkalitzJS`), sem build. O servidor (`skalitz_js_bundle()` em `sensor/phone_webapp.py`) os embute, em ordem, no lugar de `<!--__SKALITZ_JS__-->`. Os mesmos arquivos rodam no Node para os testes.
+  - `core.js`: índices do BlazePose, ossos, eixos. Internamente y para cima e z para longe da câmera, como no motor Python.
+  - `imm.js`: `IMMFilter` (mistura de modelos, predição com o braço escondido carregado pelo tronco, atualização com outlier confirmado no 2º quadro, ruído pela 3ª diferença, publicação com encolhimento de Wiener e absorção de trancos). Typed arrays, sem alocação por quadro.
+  - `body.js`: `BodyModel` (eixos do tronco, ossos aprendidos, `fitBone`, `limitArm`, `limitKnee`, `zThrust`).
+  - `guards.js`: `SideGuard` (troca esquerda/direita por membro).
+  - `engine.js`: `Engine.process(world99, vis33, frameMs, latencyMs)`.
+- **Ficou de fora:** silhueta, estéreo, multi-jogador/ReID, calibrador do play space, cirurgia de braço com fluxo óptico, conversão para 25 articulações e quatérnios.
+- **Fluxo:** quadro da câmera (`requestVideoFrameCallback`) → MediaPipe → `Engine.process` → `cam_pose` com `sk: 1` → o PC repassa `w` sem o `_WebAppPoseFilter` → `JD_PhoneCameraData`. Com `webapp_pose_record`, o celular manda também o bruto (`wr`) e o PC grava `logs/webapp_pose_*.jsonl` (só pontos) para ajuste offline.
+
+### 18. `platform_support.py` — Camada de Plataforma (Windows / macOS)
 - **Responsabilidade:** é o único lugar que decide o que existe em cada sistema. Fornece `IS_WINDOWS` / `IS_MACOS`, a tabela `CAPABILITIES` (`PlatformCapabilities`), a pasta de dados (`user_data_root()`), a pasta dos canais em arquivo (`ipc_dir()`) e `open_in_shell()` (Explorer / Finder).
 - **Capacidades:**
 

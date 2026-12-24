@@ -90,6 +90,8 @@ DEFAULT_CONFIG = {
     "small_space_assist_enabled": False,
     "small_space_lateral_boost": 1.40,
     "webapp_controller_enabled": True,
+    "webapp_skalitz_js": True,     # Skalitz JS (Lite) refines the camera pose on the phone
+    "webapp_pose_record": False,   # writes the phone's pose points to logs/webapp_pose_*.jsonl (tuning)
     "ipc_bgra_fps_cap": 30.0,
     "ipc_silhouette_hz": 30.0,
     "tracking_fps_cap": 30.0,  # steady tracking rate (the PS4 Camera still captures at 60); 0 = every frame

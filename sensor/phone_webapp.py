@@ -179,6 +179,21 @@ SLOT_DEFAULT_RGB: List[List[int]] = [
 ]
 
 
+SKALITZ_JS_PLACEHOLDER = "<!--__SKALITZ_JS__-->"
+SKALITZ_JS_FILES = ("core.js", "imm.js", "body.js", "guards.js", "engine.js")
+
+
+def skalitz_js_bundle() -> str:
+    """The Skalitz JS (Lite) modules (assets/webapp/skalitz_js/), in order, as one inline <script>."""
+    parts = []
+    for name in SKALITZ_JS_FILES:
+        src = load_webapp_html(f"skalitz_js/{name}")
+        if not src:
+            return ""
+        parts.append(src.replace("</script", "<\\/script"))
+    return "<script>\n" + "\n".join(parts) + "\n</script>"
+
+
 def _ws_encode_server_frame(opcode: int, payload: bytes) -> bytes:
     hdr = bytearray([0x80 | (opcode & 0x0F)])
     n = len(payload)
@@ -271,6 +286,12 @@ class PhoneWebAppServer:
         self._tls_san_ips: List[str] = []
         self.running: bool = False
         self.dark_mode: bool = False
+        # Skalitz JS (Lite) refines the pose on the phone (cfg `webapp_skalitz_js`); `pose_record` writes the
+        # points the phone sends to logs/webapp_pose_<date>.jsonl (cfg `webapp_pose_record`, points only)
+        self.skalitz_js: bool = True
+        self.pose_record: bool = False
+        self._pose_rec_lock = threading.Lock()
+        self._pose_rec_path: Optional[Path] = None
         self._server_sock: Optional[socket.socket] = None
         self._accept_thread: Optional[threading.Thread] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = None
@@ -322,6 +343,22 @@ class PhoneWebAppServer:
         for s in self.slots:
             if s.is_client_connected:
                 s.enqueue_json({"t": "theme", "dark": self.dark_mode})
+
+    def _record_pose(self, slot_idx: int, msg: Dict[str, Any]) -> None:
+        """Appends one `cam_pose` (points only: seq, ts, procMs, w, raw wr, v, sk) to the day's JSONL file."""
+        try:
+            line = json.dumps({
+                "slot": int(slot_idx), "seq": msg.get("seq"), "ts": msg.get("ts"), "procMs": msg.get("procMs"),
+                "sk": 1 if msg.get("sk") else 0, "w": msg.get("w"), "wr": msg.get("wr"), "v": msg.get("v"),
+            }, separators=(",", ":"))
+            with self._pose_rec_lock:
+                if self._pose_rec_path is None:
+                    from sensor.config_manager import get_logs_dir
+                    self._pose_rec_path = Path(get_logs_dir()) / time.strftime("webapp_pose_%Y%m%d_%H%M%S.jsonl")
+                with self._pose_rec_path.open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+        except Exception:
+            pass
 
     @staticmethod
     def check_windows_firewall_rule(port: int) -> Dict[str, Any]:
@@ -721,6 +758,7 @@ class PhoneWebAppServer:
             html = (
                 html.replace("__TOKEN__", expected_token)
                 .replace("__DARK_MODE__", "true" if self.dark_mode else "false")
+                .replace(SKALITZ_JS_PLACEHOLDER, skalitz_js_bundle())
             )
             self._send_http(conn, 200, "OK", "text/html; charset=utf-8", html.encode("utf-8"))
         finally:
@@ -867,6 +905,8 @@ class PhoneWebAppServer:
             "dark": self.dark_mode,
             "default_rgb": list(SLOT_DEFAULT_RGB[slot.slot_idx % len(SLOT_DEFAULT_RGB)]),
             "ll": snap,
+            "skalitz": bool(self.skalitz_js),
+            "rec": bool(self.pose_record),
         })
 
         def _drain_outbox() -> bool:
@@ -1090,8 +1130,12 @@ class PhoneWebAppServer:
             ts_ms = msg.get("ts")
             if isinstance(ts_ms, (int, float)) and math.isfinite(ts_ms):
                 capture_ts = float(ts_ms) / 1000.0
-            w_filtered = slot.pose_filter.apply(w, v, capture_ts)
-            ll.send_camera_pose(seq, proc_ms, w_filtered, v, n)
+            refined = bool(msg.get("sk"))
+            if self.pose_record:
+                self._record_pose(slot.slot_idx, msg)
+            # Skalitz JS already refined the pose on the phone: a second filter would only add lag
+            w_out = w if refined else slot.pose_filter.apply(w, v, capture_ts)
+            ll.send_camera_pose(seq, proc_ms, w_out, v, n)
             return
 
         if mtype == "imu":

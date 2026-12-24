@@ -917,6 +917,7 @@
   </div>
 </div>
 
+<!--__SKALITZ_JS__-->
 <script>
 (() => {
   const TOKEN = "__TOKEN__";
@@ -969,6 +970,21 @@
   let poseLandmarker = null;
   let poseLoadingPromise = null;
   let camRafId = null;
+  let camUsesRvfc = false;   // requestVideoFrameCallback: one call per decoded camera frame, with its capture time
+  let camLastFrameMs = 0;
+  // Skalitz JS (Lite): refines the pose here, before it goes to the PC (the PC turns it on or off)
+  const skEngine = (window.SkalitzJS && window.SkalitzJS.Engine) ? new window.SkalitzJS.Engine() : null;
+  let skalitzOn = !!skEngine;
+  let poseRec = false;
+  // Wi-Fi + PC forwarding + game read, on top of the measured capture->send time
+  const SK_LINK_MS = 15;
+  // Reused per frame (plain arrays: they go through JSON)
+  const camRawW = new Float64Array(99);
+  const camVis = new Float64Array(33);
+  const camOutW = new Array(99).fill(0);
+  const camOutWr = new Array(99).fill(0);
+  const camOutV = new Array(33).fill(0);
+  const camOutN = new Array(66).fill(0);
   let camSession = 0; // Invalidates a camera start still pending when the user leaves
   let camSeq = 0;
   let camLastTs = 0;
@@ -1234,16 +1250,30 @@
     }
   }
 
-  function runCameraPoseLoop() {
+  function stopCamLoop() {
+    if (camRafId === null) return;
+    if (camUsesRvfc && camVideoEl.cancelVideoFrameCallback) camVideoEl.cancelVideoFrameCallback(camRafId);
+    else cancelAnimationFrame(camRafId);
+    camRafId = null;
+  }
+
+  function runCameraPoseLoop(_cbNow, meta) {
     if (!cameraActive) return;
-    camRafId = requestAnimationFrame(runCameraPoseLoop);
+    // One call per new camera frame where the browser supports it; else every vsync, skipping repeated frames
+    camUsesRvfc = typeof camVideoEl.requestVideoFrameCallback === "function";
+    camRafId = camUsesRvfc ? camVideoEl.requestVideoFrameCallback(runCameraPoseLoop) : requestAnimationFrame(runCameraPoseLoop);
     if (!poseLandmarker || !camVideoEl || camVideoEl.readyState < 2 || !camVideoEl.videoWidth) return;
-    // Process every new decoded camera frame immediately without skipping vsyncs
-    const vTime = camVideoEl.currentTime;
-    if (vTime === camLastVideoTime) return;
-    camLastVideoTime = vTime;
+    if (!camUsesRvfc || !meta) {
+      const vTime = camVideoEl.currentTime;
+      if (vTime === camLastVideoTime) return;
+      camLastVideoTime = vTime;
+    }
 
     const now = performance.now();
+    // When the frame was taken (the camera's own time where the browser gives it), for speeds and latency
+    let frameMs = (meta && (meta.captureTime || meta.presentationTime)) || now;
+    if (!(frameMs > camLastFrameMs) || frameMs > now + 5) frameMs = Math.max(now, camLastFrameMs + 1);
+    camLastFrameMs = frameMs;
     const ts = Math.max(Math.round(now), camLastTs + 1);
     camLastTs = ts;
     const t0 = performance.now();
@@ -1269,24 +1299,37 @@
     const nLm = res.landmarks[0];
     if (wLm.length < 33 || nLm.length < 33) return;
 
-    const w = new Array(99);
-    const v = new Array(33);
-    const n = new Array(66);
+    const w = camOutW, v = camOutV, n = camOutN;
     for (let i = 0; i < 33; i++) {
       const wp = wLm[i];
       const np = nLm[i];
-      // Divide (never multiply by 0.001): 697 * 0.001 serializes as 0.6970000000000001
-      w[i * 3] = Math.round((wp.x || 0) * 1000) / 1000;
-      w[i * 3 + 1] = Math.round((wp.y || 0) * 1000) / 1000;
-      w[i * 3 + 2] = Math.round((wp.z || 0) * 1000) / 1000;
-      v[i] = Math.round((wp.visibility ?? np.visibility ?? 0) * 100) / 100;
+      camRawW[i * 3] = wp.x || 0;
+      camRawW[i * 3 + 1] = wp.y || 0;
+      camRawW[i * 3 + 2] = wp.z || 0;
+      camVis[i] = wp.visibility ?? np.visibility ?? 0;
+      v[i] = Math.round(camVis[i] * 100) / 100;
       n[i * 2] = Math.round((np.x || 0) * 1000) / 1000;
       n[i * 2 + 1] = Math.round((np.y || 0) * 1000) / 1000;
     }
+    const useSk = skalitzOn && !!skEngine;
+    let src = camRawW;
+    if (useSk) {
+      // Capture -> now on this phone, plus the link to the game
+      const latencyMs = Math.min(120, Math.max(0, performance.now() - frameMs)) + SK_LINK_MS;
+      src = skEngine.process(camRawW, camVis, frameMs, latencyMs);
+    }
+    // Divide (never multiply by 0.001): 697 * 0.001 serializes as 0.6970000000000001
+    for (let i = 0; i < 99; i++) w[i] = Math.round(src[i] * 1000) / 1000;
+    const pkt = { t: "cam_pose", seq: 0, ts, procMs: Math.round(procMs * 10) / 10, w, v, n, sk: useSk ? 1 : 0 };
+    if (poseRec && useSk) {
+      for (let i = 0; i < 99; i++) camOutWr[i] = Math.round(camRawW[i] * 1000) / 1000;
+      pkt.wr = camOutWr;
+    }
 
     camSeq = (camSeq + 1) >>> 0;
+    pkt.seq = camSeq;
     // Cap the WebSocket send buffer at ~2 frames so stale poses never queue up as lag
-    wsSend({ t: "cam_pose", seq: camSeq, ts, procMs: Math.round(procMs * 10) / 10, w, v, n }, 2048);
+    wsSend(pkt, poseRec ? 4096 : 2048);
     if (!cameraInSong) drawPoseOverlay(nLm);
 
     camFpsCount++;
@@ -1345,6 +1388,7 @@
       // Still opening: the pending start below reports "started" once the camera is ready
       if (forCalibration && camRafId !== null) {
         showCameraPreviewUI(); // The previous song left the preview hidden
+        if (skEngine) skEngine.reset();
         wsSend({ t: "cam_calib", stage: "started" });
         setCamStatus("Step back so your full body is visible", false, 0);
       }
@@ -1372,6 +1416,7 @@
       await ensurePoseLandmarker();
       if (session !== camSession) return;
       if (camCalibActive) {
+        if (skEngine) skEngine.reset();
         wsSend({ t: "cam_calib", stage: "started" });
       }
       setCamStatus("Step back so your full body is visible", false, 0);
@@ -1396,10 +1441,8 @@
     camCalibSteadySince = 0;
     camCalibDoneSent = false;
     camLastVideoTime = -1;
-    if (camRafId !== null) {
-      cancelAnimationFrame(camRafId);
-      camRafId = null;
-    }
+    stopCamLoop();
+    if (skEngine) skEngine.reset();
     cameraViewEl.classList.remove("active");
     cameraViewEl.classList.remove("bg-running");
     setDanceLock(false);
@@ -1475,6 +1518,8 @@
       document.body.classList.toggle("dark", !!msg.dark);
       if (typeof msg.slot === "number") playerBadge.textContent = "P" + (msg.slot + 1);
       if (msg.default_rgb) setPlayerRgb(msg.default_rgb);
+      skalitzOn = !!skEngine && msg.skalitz !== false;
+      poseRec = !!msg.rec;
       applySnapshot(msg.ll);
     } else if (t === "ll_connected") {
       applySnapshot(msg.snapshot);

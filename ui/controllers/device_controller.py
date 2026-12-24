@@ -55,6 +55,8 @@ class DeviceController:
             with self._phone_start_lock:
                 srv = get_phone_webapp_server()
                 srv.dark_mode = bool(self.cfg.get("dark_mode", False))
+                srv.skalitz_js = bool(self.cfg.get("webapp_skalitz_js", True))
+                srv.pose_record = bool(self.cfg.get("webapp_pose_record", False))
                 if not srv.running:
                     srv.start()
                 return srv

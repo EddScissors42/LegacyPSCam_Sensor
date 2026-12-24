@@ -309,6 +309,12 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 
 ---
 
+### WebApp novo (`phone_webapp.html` ↔ `sensor/phone_webapp.py`)
+- `welcome` (PC → celular) leva `skalitz` (bool, liga a Skalitz JS) e `rec` (bool, manda o bruto para gravação).
+- `cam_pose` (celular → PC): `seq`, `ts`, `procMs`, `w` (99), `v` (33), `n` (66), `sk` (`1` = `w` já refinado pela Skalitz JS: o PC não filtra de novo) e, com `rec`, `wr` (99, `w` bruto).
+- `webapp_skalitz_js` (padrão `true`): liga a Skalitz JS (Lite) no celular.
+- `webapp_pose_record` (padrão `false`): grava os pontos de cada `cam_pose` (sem imagem) em `logs/webapp_pose_<data>.jsonl`.
+
 ## 6. Resumo de Argumentos CLI (`main.py`)
 
 ```powershell

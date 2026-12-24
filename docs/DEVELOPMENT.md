@@ -126,6 +126,9 @@ A suíte cobre 19 áreas integradas (`19/19 PASSED`) mais os módulos dedicados 
 | `test_phone_camera_webapp` | `sensor/phone_camera.py` & `tls_manager.py` | Gerador QR Code ISO/IEC 18004 puro em Python, chave RSA-2048 única por instalação + certificado TLS X.509v3 (`TLSv1.2+`, 365 dias), ranking inteligente de interfaces LAN, diagnóstico de Windows Firewall, autenticação de token, fragmentação WebSocket RFC 6455, resiliência a JSON malformado, streaming JPEG, Cool Mode térmico Android e Standby Frio. |
 | `test_multi_player_tracking` | `skalitz/engine/player_slot.py`, `skalitz/vision/player_reid.py` & `skalitz/engine/tracker.py` | Rastreamento de 2 jogadores (2P Duo), contrato binário `JDB2` (slots 0 e 1) e `JMI2` (máscara indexada 1 e 2), singleton `get_kinect_bridge()`, memória de identidade anti-swap em valsas/cruzamentos, gesto `[ENTER]` de P2, cores P1 Azul / P2 Laranja Claro e controles 2P na UI Qt 6. |
 
+### Testes da Skalitz JS (JavaScript)
+A Skalitz JS (Lite) (`assets/webapp/skalitz_js/`) tem testes em `tests/js/skalitz_js.test.js` (`node:test`), rodados com `node --test tests/js/skalitz_js.test.js` (no Windows, passe o arquivo, não a pasta). `tests/test_skalitz_js.py` roda essa suíte dentro do `test_suite.py` quando há Node.js instalado (sem Node, esse teste é pulado). Ele também confere a página servida com os módulos embutidos, cada `<script>` passando no `node --check`, o `sk: 1` pulando o filtro do PC e o gravador `webapp_pose_record`.
+
 ### Rodando os Testes com o App ou o Jogo Abertos
 Os testes usam cópias próprias dos canais de memória compartilhada: `tests/__init__.py` e `test_suite.py` definem `LEGACYPSCAM_IPC_NAMESPACE=Test<pid>`, e todo canal é aberto como `<nome real>_Test<pid>` (`sensor/ipc_names.py`). Nesse modo o `KinectEmulatorDaemon` também nunca procura nem conecta ao jogo. Assim a suíte não escreve um corpo falso no jogo, e os dados do app não quebram os testes.
 

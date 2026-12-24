@@ -7,6 +7,23 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Skalitz JS (Lite): the Skalitz Engine on the phone (new WebApp)
+- **New module `assets/webapp/skalitz_js/`:** a JavaScript port of the core of the Skalitz Engine (`UnifiedSkeletonEstimator`) for the 33 BlazePose points. It refines the camera pose on the phone before it goes to the PC and the game:
+  - Kalman filter with 3 motion models, each point weighted by its visibility, with camera noise learned on the fly;
+  - one-frame glitches ignored, a real move confirmed on the next frame;
+  - a hidden arm rides along with the torso turn;
+  - latency prediction (capture to game, up to 60 ms, only for a clearly real speed);
+  - learned bone lengths (median of 90 good samples, then locked) applied to the pose;
+  - elbow range, torso volume, frontal punch depth and knee direction;
+  - left/right swaps of an arm or leg undone.
+- **Cost:** about 30 us per frame (measured in Node).
+- **Camera loop:** it now uses `requestVideoFrameCallback` (one call per camera frame, with its capture time) and reuses its buffers.
+- **Left out (too heavy or not applicable on the phone):** silhouette, stereo, multi-player and the 25-joint conversion.
+- **PC side:**
+  - A pose already refined (`sk: 1`) skips the PC's One-Euro filter, and older pages still go through it.
+  - `webapp_skalitz_js` (default true) turns the engine on or off.
+  - `webapp_pose_record` (default false) writes the pose points (no image) to `logs/webapp_pose_*.jsonl`, for tuning with a real phone.
+
 ### Each player keeps one game slot; a lone player is P1
 - **The bug:** the game knows a body by its slot (the DLL gives slot N the TrackingId 1001 + N). When the app moved a dancer from one of its slots to another, the game saw one body leave and a new one arrive, and the dancer blinked out. A dancer alone could also play the whole song as P2 with P1 empty.
 - **The fix (`SkalitzTracker._to_game_slots`):** the app now keeps each in-game player in one game slot while it moves them between its own slots. The first player into an empty game gets P1, and the slot handover keeps the game slot too. A player who is lost is still sent, frozen, for 0.8 s (`GAME_HOLD_S`), which rides through a crouch, a spin or a short loss.
