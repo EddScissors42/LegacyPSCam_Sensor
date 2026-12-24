@@ -92,6 +92,7 @@ DEFAULT_CONFIG = {
     "webapp_controller_enabled": True,
     "ipc_bgra_fps_cap": 30.0,
     "ipc_silhouette_hz": 30.0,
+    "tracking_fps_cap": 30.0,  # steady tracking rate (the PS4 Camera still captures at 60); 0 = every frame
     # Background Mode: lives in the system tray and starts tracking (no preview window) when Just Dance opens
     "background_mode_enabled": False,
 }
@@ -383,6 +384,7 @@ class ConfigManager:
         _float_range("arm_raise_hold_seconds", 0.5, 10.0)
         _float_range("ipc_bgra_fps_cap", 0.0, 60.0)
         _float_range("ipc_silhouette_hz", 0.0, 60.0)
+        _float_range("tracking_fps_cap", 0.0, 120.0)
         _float_range("kinect_target_latency_ms", 0.0, 60.0)
 
         for key, default_val in DEFAULT_CONFIG.items():

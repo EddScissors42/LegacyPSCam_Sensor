@@ -748,6 +748,7 @@ class AsyncPoseWorker:
         thread_init_cb: Optional[Any] = None,
         relay_workers: int = 2,
         silhouette_hz: float = 30.0,
+        fps_cap: float = 0.0,
     ) -> None:
         self._camera = camera
         self._tracker = tracker
@@ -772,6 +773,13 @@ class AsyncPoseWorker:
         self._sil_period = (1.0 / hz) if hz > 0.0 else 0.0
         self._next_sil_due = 0.0
         self.silhouette_paced_skips = 0
+        # Tracking rate cap: the camera keeps its own rate (60 Hz PS4 Camera) and the pose loop takes one
+        # frame per slot of an even grid (every second frame at 30 Hz), so the rate holds steady instead of
+        # swinging between 30 and 60 with the number of dancers. 0 = every frame.
+        cap = float(fps_cap or 0.0)
+        self._cap_period = (1.0 / cap) if cap > 0.0 else 0.0
+        self._next_cap_due = 0.0
+        self.fps_cap_skips = 0
 
         self._stop_local = threading.Event()
         self._recalibrate_event = threading.Event()
@@ -805,6 +813,18 @@ class AsyncPoseWorker:
         self._next_sil_due += self._sil_period
         if self._next_sil_due <= now:
             self._next_sil_due = now + self._sil_period
+        return True
+
+    def _take_capped_frame(self, ts: float) -> bool:
+        """True when a camera frame captured at `ts` takes the next slot of the tracking rate cap."""
+        if self._cap_period <= 0.0:
+            return True
+        if ts < self._next_cap_due - 0.25 * self._cap_period:
+            self.fps_cap_skips += 1
+            return False
+        self._next_cap_due += self._cap_period
+        if self._next_cap_due <= ts:
+            self._next_cap_due = ts + self._cap_period
         return True
 
     def get_frame_pool_stats(self) -> Tuple[int, int]:
@@ -1324,6 +1344,12 @@ class AsyncPoseWorker:
                     ret, frame, frame_secondary, cam_fps = self._camera.read_synced(only_new=True)
                 else:
                     ret, frame, cam_fps = self._camera.read(only_new=True)
+                if ret and frame is not None and self._cap_period > 0.0:
+                    cap_ts = getattr(self._camera, "last_read_capture_ts", None)
+                    if not self._take_capped_frame(float(cap_ts) if cap_ts else time.perf_counter()):
+                        # Skipped by the rate cap: finish any pose already done meanwhile, as with no frame
+                        ret, frame = False, None
+                        last_frame_perf = time.perf_counter()
                 if not ret or frame is None:
                     if in_flight and getattr(in_flight[0][0].future, "done", lambda: False)():
                         prev_job, prev_frame, prev_cam_fps = in_flight.popleft()

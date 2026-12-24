@@ -699,6 +699,9 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
 
+    # Tracking runs at a steady 30 frames/s by default; the PS4 Camera still captures at 60 (stereo and
+    # exposure unchanged) and every second frame is used. 0 = every camera frame.
+    tracking_fps_cap = max(0.0, min(120.0, float(config.get("tracking_fps_cap", 30.0) or 0.0)))
     raw_bgra_cap = float(config.get("ipc_bgra_fps_cap", 30.0))
     bgra_fps_cap = 12.0 if low_end_mode else max(0.0, raw_bgra_cap)
     silhouette_hz = max(0.0, min(60.0, float(config.get("ipc_silhouette_hz", 30.0))))
@@ -731,8 +734,18 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         thread_init_cb=cpu_scheduler.configure_current_thread,
         relay_workers=relay_workers,
         silhouette_hz=silhouette_hz,
+        fps_cap=tracking_fps_cap,
     )
     pose_worker.start()
+    try:
+        session_logger.log_event(
+            "INFO",
+            "PIPELINE",
+            (f"Tracking rate capped at {tracking_fps_cap:g} frames/s (camera captures at {target_fps} FPS)."
+             if tracking_fps_cap > 0.0 else "Tracking rate cap off: every camera frame is tracked."),
+        )
+    except Exception:
+        pass
 
     last_rendered_seq = -1
     last_pkt_w, last_pkt_h = int(camera.actual_w or w), int(camera.actual_h or h)

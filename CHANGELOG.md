@@ -7,6 +7,15 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Tracking locked at a steady 30 frames/s
+- **What it does:** `tracking_fps_cap` (default 30) sets the tracking rate. The PS4 Camera still captures at 60, so stereo and exposure are unchanged, and the pose loop takes every second frame on an even grid. The game gets a steady rate instead of 30-60 depending on how many dancers are in view.
+- **No added wait:** a pose finished while a frame is skipped is published at once. A loop slower than 30 is never held back.
+- **Measured** in the pipeline benchmark, on a busy PC:
+  - 1P: exactly 30 every second (before: 51-60). About 27 inferences/s instead of 45, and app CPU 135-290% instead of 440-470%.
+  - 4P: 30 every second once all four were in (uncapped: 20-46).
+  - Webcam (already 30) is unchanged.
+- **To turn it off:** `0` tracks every camera frame.
+
 ### Two players far from the camera, or close together, stay tracked
 - **2P crops are split between the dancers:**
   - The problem: each dancer's crop is padded by half their body width on each side. With two dancers a normal distance apart (arms out), the crops overlapped past the 0.24 limit, so the frame went to the full-picture search.
