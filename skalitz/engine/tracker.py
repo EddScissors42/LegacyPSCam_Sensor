@@ -301,6 +301,7 @@ class SkalitzTracker:
         self._duo_hold_until: float = 0.0
         self._squad_seed: List[Any] = []
         self._admission: List[Dict[str, Any]] = [self._new_admission() for _ in range(4)]
+        self._admit_ghosts: List[Tuple[float, float, float, float]] = []  # (time, x, y, shoulder width) of lost players
         self._squad_seed_frames: int = 0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
@@ -2043,7 +2044,26 @@ class SkalitzTracker:
     @staticmethod
     def _new_admission() -> Dict[str, Any]:
         return {"in_game": False, "held": False, "since": None, "prev": None, "ema": None, "ema_t": None,
-                "moves": deque(), "drift": deque(), "last_active": 0.0}
+                "moves": deque(), "drift": deque(), "last_active": 0.0, "pos": None}
+
+    # A player lost from their slot and found again in another slot (or a second pose that sat on them
+    # takes over) within this time and distance keeps their place in the game
+    ADMIT_HANDOVER_S = 3.0
+    ADMIT_HANDOVER_REACH = 0.12
+
+    def _take_admission_handover(self, i: int, now: float) -> bool:
+        """True when slot `i` stands where an in-game player was lost moments ago (that place is used up)."""
+        pos = self._admission[i].get("pos")
+        ghosts = [g for g in getattr(self, "_admit_ghosts", []) if now - g[0] <= self.ADMIT_HANDOVER_S]
+        self._admit_ghosts = ghosts
+        if pos is None:
+            return False
+        for g in ghosts:
+            reach = max(self.ADMIT_HANDOVER_REACH, 1.5 * max(g[3], pos[2]))
+            if math.hypot(pos[0] - g[1], pos[1] - g[2]) <= reach:
+                ghosts.remove(g)
+                return True
+        return False
 
     def _admit_for_game(self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool) -> List[Any]:
         """
@@ -2059,6 +2079,9 @@ class SkalitzTracker:
             pf = players_out[i] if i < len(players_out) else None
             if not slot.is_currently_tracked:
                 if a["since"] is not None:
+                    if a["in_game"] and a["pos"] is not None:
+                        self._admit_ghosts = getattr(self, "_admit_ghosts", [])
+                        self._admit_ghosts.append((now, *a["pos"]))
                     adm[i] = self._new_admission()
                 continue
             if a["since"] is None:
@@ -2068,6 +2091,7 @@ class SkalitzTracker:
             if c is None or c[2] < 1e-3:
                 continue
             sh_x, sh_y, sh_w = c
+            a["pos"] = (sh_x, sh_y, sh_w)
             unit = max(sh_w, 0.25 * _landmark_height(lms), 1e-3)
             raw = []
             for wi in (LEFT_WRIST, RIGHT_WRIST):
@@ -2128,6 +2152,14 @@ class SkalitzTracker:
                     log_throttled(f"admit_out_{i}", "INFO", "TRACKING_MP",
                                   f"P{i + 1} stood still while others danced: out of the game until they dance.",
                                   interval_s=5.0)
+                continue
+            if self._take_admission_handover(i, now):
+                # The same person, lost from their slot and found in this one (or a second pose that sat on
+                # them taking over): keeps playing instead of waiting to dance again
+                a["in_game"] = True
+                a["held"] = False
+                a["since"] = now
+                a["last_active"] = now
                 continue
             if not others and not a["held"]:
                 a["in_game"] = True   # the first dancer into an empty game plays at once

@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Silhouette no longer blinks when the app moves you to another slot
+- **The bug:** in a session with one dancer, the app sometimes saw them as several poses at once, mostly while they stood very close to the camera, or lost them in P1 and found them again in P2. The game-admission safeguard treated the new slot as a newcomer and kept them out until they danced again. The body and silhouette disappeared from the game for 1.9 s, 5.6 s and 3 s in the middle of a song.
+- **The fix:** a player lost from their slot and found within 3 s at the same place (0.12 of the picture, or 1.5 shoulder widths) keeps playing at once. This also covers a second pose that sat on them and takes over. A watcher standing elsewhere still does not inherit the place.
+
 ### Tracking locked at a steady 30 frames/s
 - **What it does:** `tracking_fps_cap` (default 30) sets the tracking rate. The PS4 Camera still captures at 60, so stereo and exposure are unchanged, and the pose loop takes every second frame on an even grid. The game gets a steady rate instead of 30-60 depending on how many dancers are in view.
 - **No added wait:** a pose finished while a frame is skipped is published at once. A loop slower than 30 is never held back.

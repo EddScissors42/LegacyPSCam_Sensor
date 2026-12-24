@@ -73,6 +73,34 @@ class TestGameAdmission(unittest.TestCase):
         walker = (lambda t: 0.05 + 0.25 * (t - t0), lambda t: True, 2.0)   # crosses the picture in ~4 s
         self.assertEqual(self._run(3.5, {0: p1, 1: walker}), {0})
 
+    def test_a_player_found_again_in_another_slot_keeps_playing(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(2.0, {0: p1})
+        # the same dancer, now in slot 1 (lost from slot 0 and re-acquired), standing still for a moment
+        same = (self._still(0.31), lambda t: False, 2.0)
+        self.assertEqual(self._run(0.1, {1: same}), {1})
+
+    def test_a_second_pose_on_the_player_takes_over_when_the_first_is_lost(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(2.0, {0: p1})
+        dup = (self._still(0.32), lambda t: True, 2.0)
+        self.assertEqual(self._run(0.5, {0: p1, 1: dup}), {0}, "the second pose stays out while the player is followed")
+        self.assertEqual(self._run(0.1, {1: dup}), {1})
+
+    def test_a_watcher_elsewhere_does_not_inherit_a_lost_place(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(2.0, {0: p1})
+        watcher = (self._still(0.75), lambda t: False, 2.3)
+        self._run(1.0, {0: p1, 1: watcher})
+        self.assertEqual(self._run(1.0, {1: watcher}), set())
+
+    def test_a_lost_place_expires(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(2.0, {0: p1})
+        watcher = (self._still(0.32), lambda t: False, 2.3)
+        self._run(SkalitzTracker.ADMIT_HANDOVER_S + 0.5, {})
+        self.assertEqual(self._run(1.0, {1: watcher}), {1}, "an empty game: the first one in plays at once")
+
     def test_stereo_someone_dancing_far_behind_does_not_join(self):
         p1 = (self._still(0.3), lambda t: True, 2.0)
         self._run(1.0, {0: p1}, stereo=True)
