@@ -7,6 +7,19 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Watchers and passers-by stay out of the game
+- **Only people dancing become players (2P-4P):** the first dancer into an empty game plays at once. Anyone else is tracked, but their body, tracked bit and silhouette stay out of the game until they dance. To join, they must:
+  - be in view for 1.5 s;
+  - move their wrists relative to their own shoulders (3.2 body units over 3 s, sampled every 0.4 s, ignoring 0.3 units of jitter per sample);
+  - stand in place (at most 1.5 body units of drift over 1 s), so people walking past never qualify;
+  - on the PlayStation Camera, stand within 1.2 m (stereo depth) of a dancer already playing.
+- **Who leaves:** a player who stands still for 8 s while another dances leaves the game until they dance again. Someone kept out (watching, filming) does not take over when the player leaves: they too must dance.
+- **Measured:**
+  - The replayed 2P dancer, a slow dance with the arms opening and closing about once a second, joins 2.2 s after appearing (before, at once). The slow dance scores 4.0-5.6.
+  - Still people from the sample photo never joined in 15 s, with 2 or 3 in view: they score up to 1.6, and up to 2.5 on the 3P/4P Lite crops.
+  - 1P is unchanged: the five 1P replays are byte-identical.
+- **Preview:** people kept out are not drawn in the preview. `game_admission_enabled: false` turns it off.
+
 ### 4P on the PlayStation Camera, 1P/2P selector back for the webcam
 - **The PlayStation 4 Camera tracks up to 4 dancers by default**, and the path follows how many are in view. With 0-1 dancers it takes the 1P relay; with 2, the 2P parallel crops on Full detectors; from 3 on, the 3P/4P crop scheduler with the anatomical silhouette.
   - **Joining:** with 2 or 3 in view, the probe paints the followed dancers grey and looks for one more. Its own detection is added to the next frames' candidates, because the 4-pose whole-picture search usually misses a third person standing beside the others.

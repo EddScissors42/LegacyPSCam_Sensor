@@ -9,7 +9,8 @@ Kinect v2 (Durango) 25-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re-ID.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace as dc_replace
 import math
 import time
 from pathlib import Path
@@ -146,6 +147,28 @@ class SkalitzTracker:
     # its detection is added to the next SQUAD_SEED_FRAMES frames' candidates so the newcomer is acquired.
     # The whole-picture multi-pose search often misses a third or fourth person standing beside the others.
     SQUAD_SEED_FRAMES = 8
+    # Game admission (2P-4P): the first dancer goes to the game at once; anyone joining while another is
+    # in the game is tracked but kept out of it until they dance: ADMIT_MIN_S in view, wrists moving
+    # ADMIT_ACTIVITY body units (relative to their own shoulders) over ADMIT_WINDOW_S, standing in place
+    # (at most ADMIT_MAX_DRIFT body units over 1 s, so people walking past never qualify) and, on the
+    # stereo PlayStation Camera, within ADMIT_MAX_DZ_M of a dancer already in the game. A dancer standing
+    # still for OUT_STILL_S while another one dances leaves the game until they dance again.
+    ADMIT_MIN_S = 1.5
+    ADMIT_WINDOW_S = 3.0
+    # Measured: a slow dance (arms opening and closing about once a second) scores 4.0-5.6 over the window,
+    # someone standing still 1.6 at most (2.5 on the 3P/4P Lite crops)
+    ADMIT_ACTIVITY = 3.2
+    # Wrist motion is measured in body units (the larger of the shoulder width and a quarter of the body
+    # height, so a bent or side-on body does not inflate it), smoothed over ACTIVITY_SMOOTH_S, sampled every
+    # ACTIVITY_SAMPLE_S (so it does not grow with the frame rate), and each sample ignores the first
+    # ACTIVITY_DEADBAND units (the landmark jitter of someone standing still, larger on the 3P/4P Lite crops)
+    ACTIVITY_SMOOTH_S = 0.1
+    ACTIVITY_SAMPLE_S = 0.4
+    ACTIVITY_DEADBAND = 0.3
+    ADMIT_MAX_DRIFT = 1.5
+    ADMIT_MAX_DZ_M = 1.2
+    ACTIVE_LEVEL = 3.0
+    OUT_STILL_S = 8.0
     SOLO_2P_LEAVE_HOLD_S = 1.5
     # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
     # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
@@ -277,6 +300,7 @@ class SkalitzTracker:
         # own thread, every SOLO_2P_PROBE_INTERVAL_S) switches to the full 2P path when someone joins
         self._duo_hold_until: float = 0.0
         self._squad_seed: List[Any] = []
+        self._admission: List[Dict[str, Any]] = [self._new_admission() for _ in range(4)]
         self._squad_seed_frames: int = 0
         self._solo_probe_future: Any = None
         self._solo_probe_next_ts: float = 0.0
@@ -1917,6 +1941,119 @@ class SkalitzTracker:
                     break
         return out
 
+    @staticmethod
+    def _new_admission() -> Dict[str, Any]:
+        return {"in_game": False, "held": False, "since": None, "prev": None, "ema": None, "ema_t": None,
+                "moves": deque(), "drift": deque(), "last_active": 0.0}
+
+    def _admit_for_game(self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool) -> List[Any]:
+        """
+        2P-4P: keeps out of the game (body, tracked bit and silhouette) any dancer not admitted yet, so a
+        person watching, filming or walking past is never a player. Tracking itself is not touched.
+        """
+        adm = self._admission
+        while len(adm) < len(active_slots):
+            adm.append(self._new_admission())
+        # Per-slot activity: wrist motion relative to the dancer's own shoulders, and how far the body drifts
+        for i, slot in enumerate(active_slots):
+            a = adm[i]
+            pf = players_out[i] if i < len(players_out) else None
+            if not slot.is_currently_tracked:
+                if a["since"] is not None:
+                    adm[i] = self._new_admission()
+                continue
+            if a["since"] is None:
+                a["since"] = now
+            lms = getattr(pf, "norm_landmarks", None) if pf is not None and pf.tracked and not pf.coasting else None
+            c = self._shoulder_centre(lms) if lms is not None else None
+            if c is None or c[2] < 1e-3:
+                continue
+            sh_x, sh_y, sh_w = c
+            unit = max(sh_w, 0.25 * _landmark_height(lms), 1e-3)
+            raw = []
+            for wi in (LEFT_WRIST, RIGHT_WRIST):
+                wl = lms[wi]
+                ok = min(float(getattr(wl, "visibility", 1.0)), float(getattr(wl, "presence", 1.0))) >= 0.5
+                raw.append(((float(wl.x) - sh_x) / unit, (float(wl.y) - sh_y) / unit) if ok else None)
+            # Short smoothing of the wrist positions (time-based, so the same at 30 and 60 FPS)
+            ema = a["ema"]
+            k = 1.0 if ema is None else 1.0 - math.exp(-max(0.0, now - a["ema_t"]) / self.ACTIVITY_SMOOTH_S)
+            rel = []
+            for j, r in enumerate(raw):
+                e = ema[j] if ema is not None else None
+                if r is None:
+                    rel.append(None)
+                elif e is None:
+                    rel.append(r)
+                else:
+                    rel.append((e[0] + k * (r[0] - e[0]), e[1] + k * (r[1] - e[1])))
+            a["ema"], a["ema_t"] = rel, now
+            sh_w = unit
+            prev = a["prev"]
+            if prev is not None and now - prev[0] < self.ACTIVITY_SAMPLE_S:
+                continue
+            step = 0.0
+            if prev is not None:
+                for r0, r1 in zip(prev[1], rel, strict=True):
+                    if r0 is not None and r1 is not None:
+                        step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - self.ACTIVITY_DEADBAND)
+            a["prev"] = (now, rel)
+            a["moves"].append((now, step))
+            a["drift"].append((now, sh_x / sh_w))
+            while a["moves"] and now - a["moves"][0][0] > self.ADMIT_WINDOW_S:
+                a["moves"].popleft()
+            while a["drift"] and now - a["drift"][0][0] > 1.0:
+                a["drift"].popleft()
+            if sum(s for _, s in a["moves"]) >= self.ACTIVE_LEVEL:
+                a["last_active"] = now
+
+        def activity(i: int) -> float:
+            return sum(s for _, s in adm[i]["moves"])
+
+        def drift(i: int) -> float:
+            d = adm[i]["drift"]
+            return abs(d[-1][1] - d[0][1]) if len(d) >= 2 else 0.0
+
+        tracked = [i for i, s in enumerate(active_slots) if s.is_currently_tracked]
+        for i in tracked:
+            a = adm[i]
+            others = [j for j in tracked if j != i and adm[j]["in_game"]]
+            if a["in_game"]:
+                # Standing still while someone else dances: out of the game until they dance again
+                dancing_others = [j for j in others if now - adm[j]["last_active"] < 2.0]
+                if dancing_others and now - max(a["last_active"], a["since"]) > self.OUT_STILL_S:
+                    a["in_game"] = False
+                    a["held"] = True
+                    a["since"] = now
+                    a["moves"].clear()
+                    log_throttled(f"admit_out_{i}", "INFO", "TRACKING_MP",
+                                  f"P{i + 1} stood still while others danced: out of the game until they dance.",
+                                  interval_s=5.0)
+                continue
+            if not others and not a["held"]:
+                a["in_game"] = True   # the first dancer into an empty game plays at once
+                a["last_active"] = now
+                continue
+            # Kept out once (watching, filming, walking past): they join only by dancing, even when alone
+            a["held"] = True
+            if now - a["since"] < self.ADMIT_MIN_S or activity(i) < self.ADMIT_ACTIVITY or drift(i) > self.ADMIT_MAX_DRIFT:
+                continue
+            if stereo:
+                pf = players_out[i] if i < len(players_out) else None
+                zs = [float(players_out[j].center_z) for j in others
+                      if j < len(players_out) and players_out[j] is not None and players_out[j].tracked]
+                if pf is not None and zs and min(abs(float(pf.center_z) - z) for z in zs) > self.ADMIT_MAX_DZ_M:
+                    continue
+            a["in_game"] = True
+            a["last_active"] = now
+            log_throttled(f"admit_in_{i}", "INFO", "TRACKING_MP", f"P{i + 1} is dancing: joins the game.", interval_s=5.0)
+
+        out = list(players_out)
+        for i, pf in enumerate(out):
+            if pf is not None and pf.tracked and i < len(adm) and not adm[i]["in_game"]:
+                out[i] = dc_replace(pf, tracked=False)
+        return out
+
     def _tracked_slot_indices(self) -> List[int]:
         """Indices of the slots with a dancer currently tracked."""
         return [i for i, s in enumerate(getattr(self, "slots", [])[: self.max_players]) if s.is_currently_tracked]
@@ -2302,6 +2439,9 @@ class SkalitzTracker:
                 direct_slot_dets=direct_slot_dets,
                 staggered_hold_slots=staggered_hold_slots,
             )
+
+        if self.max_players >= 2 and bool(self.cfg.get("game_admission_enabled", True)):
+            players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=frame_left is not None)
 
         tracked_mask = sum(
             (1 << i)

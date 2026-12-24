@@ -175,7 +175,9 @@ class TestPhase2FourPlayerEngine(unittest.TestCase):
         tracker = SkalitzTracker(
             max_players=4,
             backend=backend,
-            cfg={"segmentation_mode": "fast", "auto_geometric_3p4p": True, "_target_fps": 60.0},
+            # all 4 appear together on frame 1; game admission (tested in test_game_admission.py) is off here
+            cfg={"segmentation_mode": "fast", "auto_geometric_3p4p": True, "_target_fps": 60.0,
+                 "game_admission_enabled": False},
         )
         try:
             self.assertEqual(tracker.max_players, 4)
