@@ -131,34 +131,12 @@ class TestPriority1SeqlockFixes(unittest.TestCase):
         from sensor.kinect_shared_memory import (
             KinectBody25SharedMemory,
             KinectCoachXSharedMemory,
-            KinectMultiPoseSharedMemory,
-            KinectSharedMemory,
             NEUTRAL_POSE,
         )
 
         pid = os.getpid()
 
-        # 1. Pose V1 (JDP1)
-        p1 = KinectSharedMemory(tagname=rf"Local\TestP1_PoseV1_{pid}")
-        try:
-            proxy = _RecordingMmapProxy(p1.mm)
-            p1.mm = proxy
-            self.assertTrue(p1.write_pose(NEUTRAL_POSE, tracked=True))
-            self._assert_odd_seq_written_first(proxy.ops, p1.seq)
-        finally:
-            p1.close()
-
-        # 2. Multi-Pose V2 (JDP2)
-        p2 = KinectMultiPoseSharedMemory(tagname=rf"Local\TestP1_PoseV2_{pid}")
-        try:
-            proxy = _RecordingMmapProxy(p2.mm)
-            p2.mm = proxy
-            self.assertTrue(p2.write_poses([NEUTRAL_POSE, None], tracked=True))
-            self._assert_odd_seq_written_first(proxy.ops, p2.seq)
-        finally:
-            p2.close()
-
-        # 3. Body25 (JDB2)
+        # 1. Body25 (JDB2)
         b25 = KinectBody25SharedMemory(tagname=rf"Local\TestP1_Body25_{pid}")
         try:
             proxy = _RecordingMmapProxy(b25.mm)
@@ -168,7 +146,7 @@ class TestPriority1SeqlockFixes(unittest.TestCase):
         finally:
             b25.close()
 
-        # 4. CoachX (JXC1)
+        # 2. CoachX (JXC1)
         cx = KinectCoachXSharedMemory(tagname=rf"Local\TestP1_CoachX_{pid}")
         try:
             proxy = _RecordingMmapProxy(cx.mm)

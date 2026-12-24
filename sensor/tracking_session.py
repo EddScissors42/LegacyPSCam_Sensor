@@ -488,7 +488,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # 4. Initialize Overlay
     overlay = TrackingOverlay(show_hud=show_hud)
 
-    # 5. Ensure virtual PS Move channel is inactive during Camera modes (Kinect v1 only)
+    # 5. Ensure virtual PS Move channel is inactive during Camera modes (body tracking only)
     try:
         from sensor.psmove_shared_memory import get_psmove_bridge
         get_psmove_bridge().write_inactive()

@@ -24,11 +24,11 @@ def _make_standing_joints(
     el_l=(-0.28, 1.15, 2.00),
     el_r=(0.28, 1.15, 2.00),
 ):
-    """Builds a clean 20-joint standing Kinect v1 skeleton with custom elbows/wrists."""
-    j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+    """Builds a clean 25-joint standing Kinect v2 skeleton with custom elbows/wrists."""
+    j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
     j[0] = (0.0, 0.95, 2.00, 0.95)       # HIP_CENTER
     j[1] = (0.0, 1.15, 2.00, 0.95)       # SPINE
-    j[2] = (0.0, 1.40, 2.00, 0.95)       # SH_CENTER
+    j[20] = (0.0, 1.40, 2.00, 0.95)       # SH_CENTER
     j[3] = (0.0, 1.62, 2.00, 0.95)       # HEAD
     j[4] = (-0.20, 1.38, 2.00, 0.95)     # SH_L
     j[5] = (el_l[0], el_l[1], el_l[2], 0.95)
@@ -90,7 +90,7 @@ class TestArmSurgeriesV2(unittest.TestCase):
 
     def test_bone_constrained_z_thrust_reconstructs_frontal_punch_and_ignores_backward_arm(self):
         cache = _StubBodyCache(forearm=0.26)
-        hidden = [0.0] * 20
+        hidden = [0.0] * 25
 
         # Foreshortened right forearm pointing toward camera (flat_xy = 0.05m << 0.26m, dz = -0.04m)
         j_punch = _make_standing_joints(
@@ -160,8 +160,8 @@ class TestArmSurgeriesV2(unittest.TestCase):
             return math.degrees(2.0 * math.acos(max(-1.0, min(1.0, d))))
 
         smoother = HandQuaternionSmoother()
-        j20 = _make_standing_joints()
-        b_base = build_durango_body25(j20, hand_quat_smoother=smoother, dt=1.0 / 30.0)
+        j25 = _make_standing_joints()
+        b_base = build_durango_body25(j25, hand_quat_smoother=smoother, dt=1.0 / 30.0)
         q_wr_0 = b_base["orientations"][10]
 
         # Inject a 12-deg 1-frame finger-landmark jitter on WristRight (joint 10) at 60 FPS

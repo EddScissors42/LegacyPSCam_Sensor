@@ -271,7 +271,7 @@ class _Camera:
 class TestPoseWorkerStall(unittest.TestCase):
     def _run(self, relay: bool):
         player = SimpleNamespace(
-            tracked=True, kinect_joints=[(0.0, 0.0, 2.0, 1.0)] * 20, body25=None, pixel_joints=None
+            tracked=True, kinect_joints=[(0.0, 0.0, 2.0, 1.0)] * 25, body25=None, pixel_joints=None
         )
         result = SimpleNamespace(
             any_tracked=True, primary_player=player, player_index_mask=None, players=[player], tracked_mask=1

@@ -71,8 +71,8 @@ SNAPSHOT_DIR = Path(tempfile.gettempdir()) / "lpscam_studio_snapshots"
 TABS = (("overview", "1 Overview"), ("rgb", "2 RGB"), ("depth", "3 Depth"), ("3d", "4 3D"),
         ("radar", "5 Radar"), ("telemetry", "6 Telemetry"))
 
-# Kinect v1 20-joint indices (skalitz/kinematics/landmarks.py KINECT_CONNECTIONS)
-J_HIP_C, J_SPINE, J_SH_C, J_HEAD = 0, 1, 2, 3
+# Kinect v2 25-joint indices (skalitz/kinematics/landmarks.py JointType order)
+J_HIP_C, J_SPINE, J_SH_C, J_HEAD = 0, 1, 20, 3   # SpineBase, SpineMid, SpineShoulder, Head
 J_SH_L, J_WRIST_L, J_SH_R, J_WRIST_R = 4, 6, 8, 10
 J_FOOT_L, J_FOOT_R = 15, 19
 

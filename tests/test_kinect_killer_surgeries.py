@@ -24,11 +24,11 @@ from skalitz.kinematics.calibration import CameraSpaceYTracker
 from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
 
-def _make_kinect20_pose(elbow_r, wrist_r, hand_r, sh_l=(-0.18, 0.42, 2.0), sh_r=(0.18, 0.42, 2.0)):
-    joints = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+def _make_kinect25_pose(elbow_r, wrist_r, hand_r, sh_l=(-0.18, 0.42, 2.0), sh_r=(0.18, 0.42, 2.0)):
+    joints = [(0.0, 0.0, 2.0, 0.95) for _ in range(25)]
     joints[0] = (0.0, 0.0, 2.0, 0.95)
     joints[1] = (0.0, 0.22, 2.0, 0.95)
-    joints[2] = (0.0, 0.42, 2.0, 0.95)
+    joints[20] = (0.0, 0.42, 2.0, 0.95)
     joints[3] = (0.0, 0.62, 2.0, 0.95)
     joints[4] = (*sh_l, 0.95)
     joints[5] = (sh_l[0] - 0.20, sh_l[1] - 0.15, sh_l[2], 0.95)
@@ -66,7 +66,7 @@ class TestKinectKillerSurgeries(unittest.TestCase):
             theta = step * 6.5 * dt
             wr = (el[0] + forearm_len * math.cos(theta), el[1] + forearm_len * math.sin(theta), 2.0)
             hd = (el[0] + (forearm_len + hand_len) * math.cos(theta), el[1] + (forearm_len + hand_len) * math.sin(theta), 2.0)
-            pose = _make_kinect20_pose(el, wr, hd)
+            pose = _make_kinect25_pose(el, wr, hd)
             out = sm.apply(pose, dt=dt, learned_forearm_length=forearm_len, learned_hand_length=hand_len, measured_latency_ms=22.0)
             if step >= 6:
                 d_ef = math.sqrt(
@@ -87,7 +87,7 @@ class TestKinectKillerSurgeries(unittest.TestCase):
             ang = step * 0.08
             sh_l = (-0.18 * math.cos(ang), 0.42, 2.0 - 0.18 * math.sin(ang))
             sh_r = (0.18 * math.cos(ang), 0.42, 2.0 + 0.18 * math.sin(ang))
-            pose = _make_kinect20_pose(
+            pose = _make_kinect25_pose(
                 (sh_r[0] + 0.15, 0.28, sh_r[2]),
                 (sh_r[0] + 0.28, 0.18, sh_r[2]),
                 (sh_r[0] + 0.34, 0.14, sh_r[2]),
@@ -101,7 +101,7 @@ class TestKinectKillerSurgeries(unittest.TestCase):
         sh_l_true = (-0.18 * math.cos(ang_next), 0.42, 2.0 - 0.18 * math.sin(ang_next))
         sh_r_true = (0.18 * math.cos(ang_next), 0.42, 2.0 + 0.18 * math.sin(ang_next))
         # Intentionally pass swapped shoulders (sh_r_true in left slot, sh_l_true in right slot)
-        flipped_pose = _make_kinect20_pose(
+        flipped_pose = _make_kinect25_pose(
             (sh_l_true[0] - 0.15, 0.28, sh_l_true[2]),
             (sh_l_true[0] - 0.28, 0.18, sh_l_true[2]),
             (sh_l_true[0] - 0.34, 0.14, sh_l_true[2]),

@@ -75,7 +75,7 @@ class HandAnchorFilter:
         self.hand_length = float(hand_length)
 
     def apply(self, joints, learned_hand_length=None):
-        # joints is list of 20 elements: (x, y, z, conf)
+        # joints: the 25 Kinect v2 joints (x, y, z, conf)
         out = list(joints)
         sides = [
             (5, 6, 7),   # Left: ElbowLeft, WristLeft, HandLeft
@@ -517,7 +517,7 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         max_alpha_ext_xy = min(0.92, self.alpha_fast)
         max_alpha_ext_z = min(0.88, self.alpha_fast - 0.04)
 
-        # Measure torso (HipCenter) displacement to distinguish genuine whole-body motion
+        # Measure torso (SpineBase) displacement to distinguish genuine whole-body motion
         # from physically impossible 1-frame MediaPipe limb-swap teleport spikes.
         hip_disp = 0.0
         if len(joints) > 0 and len(self.prev_joints) > 0:
@@ -878,7 +878,7 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
                 tvz = (tvel[2] * 0.5) if (i in self._kinematic_spike_z_joints) else (tvel[2] + a_t_z * (inst_vz - tvel[2]))
 
                 # Feedforward Zero-Lag Kinematic Lead (high-FPS gated & slew-smoothed outside feedback state):
-                # neutralizes USB camera + MediaPipe latency delta vs hardware Kinect v1 during coherent
+                # neutralizes USB camera + MediaPipe latency delta vs a hardware Kinect during coherent
                 # high-FPS motion (>= 48 FPS), with slew-rate smoothing so ON/OFF transitions never inject sawtooth spikes.
                 target_lx = target_ly = target_lz = 0.0
                 if lead_sec > 1e-4 and new_conf >= 0.40:

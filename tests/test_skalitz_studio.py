@@ -129,8 +129,8 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         # The PS4 Camera's "right" eye is the LEFT camera of the pair (geometric_stereo_eye)
         primary_bgr = cv2.cvtColor(scene[:, 0:640].copy(), cv2.COLOR_GRAY2BGR)
         secondary_mono = scene[:, 16:656].copy()
-        kj = [(0.01 * i, 0.0, 2.0, 0.9) for i in range(20)]
-        pj = [(300 + 5 * i, 100 + 10 * i, 0.8) for i in range(20)]
+        kj = [(0.01 * i, 0.0, 2.0, 0.9) for i in range(25)]
+        pj = [(300 + 5 * i, 100 + 10 * i, 0.8) for i in range(25)]
         player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=kj, pixel_joints=pj,
                                        body_mask=np.full((240, 320), 255, np.uint8), calibration_tier="stereo")
         slot = types.SimpleNamespace(
@@ -281,8 +281,8 @@ class TestSkalitzStudioSetup(unittest.TestCase):
         # Tracker silhouette deliberately too wide: it also covers wall on both sides of the body
         mask = np.zeros((240, 320), np.uint8)
         mask[int(80 * 0.6):int(340 * 0.6), 100:220] = 255
-        player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 1.6, 0.9)] * 20,
-                                       pixel_joints=[(320, 200, 0.9)] * 20, body_mask=mask, calibration_tier="stereo")
+        player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 1.6, 0.9)] * 25,
+                                       pixel_joints=[(320, 200, 0.9)] * 25, body_mask=mask, calibration_tier="stereo")
         app = self._app_with_pair()
         app.tracker.process_frame_multi = lambda frame, **_kw: types.SimpleNamespace(primary_player=player)
         app.camera.read_synced = lambda only_new=False: (True, cv2.cvtColor(primary, cv2.COLOR_GRAY2BGR), secondary,
@@ -309,8 +309,8 @@ class TestSkalitzStudioSetup(unittest.TestCase):
     def test_person_mask_from_the_skeleton_when_there_is_no_silhouette(self):
         app = self._app_with_pair()
         app.step()
-        pj = [(320, 120 + 10 * i, 0.9) for i in range(20)]
-        app.player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 2.0, 0.9)] * 20,
+        pj = [(320, 120 + 10 * i, 0.9) for i in range(25)]
+        app.player = types.SimpleNamespace(slot_index=0, tracked=True, kinect_joints=[(0, 0, 2.0, 0.9)] * 25,
                                            pixel_joints=pj, body_mask=None, calibration_tier="none")
         z = app.z_live
         self.assertEqual(z.shape[1], studio.CLOUD_GRID_W)

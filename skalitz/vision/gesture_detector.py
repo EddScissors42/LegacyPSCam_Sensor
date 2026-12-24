@@ -14,9 +14,9 @@ from skalitz.logging_bridge import log_event
 def check_arm_raised(px_joints: Optional[List[Tuple[float, float, float]]]) -> bool:
     """
     Detects if either the left or right arm is held raised upwards.
-    px_joints: list of 20 2D pixel tuples (px, py, conf) from PoseTracker.
-               Joint order:
-               2: ShoulderCenter, 3: Head, 4: ShoulderLeft, 6: WristLeft, 7: HandLeft,
+    px_joints: list of 25 2D pixel tuples (px, py, conf) from PoseTracker.
+               Joint order (Kinect v2):
+               3: Head, 4: ShoulderLeft, 6: WristLeft, 7: HandLeft,
                8: ShoulderRight, 10: WristRight, 11: HandRight.
     Note in pixel coordinates: lower Y is higher on screen.
     """

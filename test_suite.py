@@ -28,8 +28,8 @@ from sensor.config_manager import (
     get_app_data_dir, get_config_path, get_logs_dir
 )
 from sensor.kinect_shared_memory import (
-    KinectSharedMemory, SHARED_NAME, SHARED_SIZE, HEADER_FMT, JOINT_FMT, MAGIC, NEUTRAL_POSE,
-    KinectMultiPoseSharedMemory, MULTI_SHARED_NAME, MULTI_SHARED_SIZE, MULTI_MAGIC, MULTI_VERSION,
+    KinectBody25SharedMemory, BODY25_SHARED_NAME, BODY25_SHARED_SIZE, BODY25_HEADER_FMT, BODY25_MAGIC,
+    BODY25_VERSION, BODY25_JOINT_NAMES, NEUTRAL_POSE, body25_from_joints,
     KinectImageSharedMemory, IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE, IMAGE_MAGIC, IMAGE_HEADER_FMT,
     MULTI_IMAGE_SHARED_NAME, MULTI_IMAGE_MAGIC, MULTI_IMAGE_VERSION,
     KinectCoachXSharedMemory, COACHX_SHARED_NAME, COACHX_SHARED_SIZE, COACHX_MAGIC, COACHX_HEADER_FMT,
@@ -102,76 +102,51 @@ def test_config():
 def test_shared_memory():
     print("[TEST] KinectSharedMemory...")
     # Verify immutable production shared-memory contract names without overwriting a live game session
-    assert SHARED_NAME == r"Local\LegacyWebcamKinectPose"
-    assert MULTI_SHARED_NAME == r"Local\LegacyWebcamKinectPoseV2"
+    assert BODY25_SHARED_NAME == r"Local\LegacyWebcamKinectBody25"
     assert IMAGE_SHARED_NAME == r"Local\LegacyWebcamKinectImage"
     assert MULTI_IMAGE_SHARED_NAME == r"Local\LegacyWebcamKinectImageV2"
     assert COACHX_SHARED_NAME == r"Local\LegacyWebcamKinectCoachX"
+    assert BODY25_SHARED_SIZE == 4976
+    assert len(NEUTRAL_POSE) == 25 and len(BODY25_JOINT_NAMES) == 25
 
     pid = os.getpid()
-    pose_tag = rf"Local\TestSuitePose_{pid}"
-    multi_pose_tag = rf"Local\TestSuitePoseV2_{pid}"
+    body_tag = rf"Local\TestSuiteBody25_{pid}"
     img_tag = rf"Local\TestSuiteImg_{pid}"
     img_tag_v2 = f"{img_tag}V2"
     cx_tag = rf"Local\TestSuiteCoachX_{pid}"
 
-    ksm = KinectSharedMemory(tagname=pose_tag)
-    assert ksm.is_connected
-    assert ksm.write_pose(NEUTRAL_POSE, tracked=True)
+    # Body Bridge (4,976 bytes, JDB2): the 25 Kinect v2 joints straight from the engine layout
+    kb = KinectBody25SharedMemory(tagname=body_tag)
+    assert kb.is_connected
+    body = body25_from_joints(NEUTRAL_POSE)
+    assert body is not None and len(body["joints"]) == 25
+    assert kb.write_bodies([body], tracked=True)
 
-    # Read directly from shared memory to verify binary compatibility
-    mm = open_shared_channel(pose_tag, SHARED_SIZE)
+    mm = open_shared_channel(body_tag, BODY25_SHARED_SIZE)
+    hdr_size = struct.calcsize(BODY25_HEADER_FMT)
     mm.seek(0)
-    magic, ver, seq, tracked, ts = struct.unpack(HEADER_FMT, mm.read(24))
-    assert magic == MAGIC, f"Expected magic {MAGIC:#x}, got {magic:#x}"
-    assert ver == 1
-    assert tracked == 1
+    magic, ver, seq, tracked_mask, ts, _floor_y, _uv = struct.unpack(BODY25_HEADER_FMT, mm.read(hdr_size))
+    assert magic == BODY25_MAGIC, f"Expected magic {BODY25_MAGIC:#x}, got {magic:#x}"
+    assert ver == BODY25_VERSION
+    assert tracked_mask == 1
     assert seq % 2 == 0, f"Expected even sequence after flush, got {seq}"
     assert ts > 0
 
-    # Verify joint 0 (HipCenter)
-    j0 = struct.unpack(JOINT_FMT, mm.read(16))
-    assert abs(j0[0] - NEUTRAL_POSE[0][0]) < 1e-4
-    assert abs(j0[1] - NEUTRAL_POSE[0][1]) < 1e-4
-    assert abs(j0[2] - NEUTRAL_POSE[0][2]) < 1e-4
-    assert abs(j0[3] - NEUTRAL_POSE[0][3]) < 1e-4
+    # Joints keep their Kinect v2 index: 0 SpineBase and 20 SpineShoulder are measured, 2 Neck is rebuilt
+    slot0 = struct.unpack("<" + "ffff" * 25, mm.read(400))
+    for idx in (0, 3, 11, 19, 20):
+        for k in range(4):
+            assert abs(slot0[idx * 4 + k] - NEUTRAL_POSE[idx][k]) < 1e-4, (idx, k)
+    neck_y, sh_y, head_y = slot0[2 * 4 + 1], slot0[20 * 4 + 1], slot0[3 * 4 + 1]
+    assert sh_y < neck_y < head_y, f"Neck must sit between SpineShoulder and Head, got {sh_y} {neck_y} {head_y}"
 
-    # Test empty / untracked write
-    assert ksm.write_empty()
+    assert kb.write_empty()
     mm.seek(0)
-    _, _, _, tracked_empty, _ = struct.unpack(HEADER_FMT, mm.read(24))
-    assert tracked_empty == 0
-
+    _, _, _, mask_empty, _, _, _ = struct.unpack(BODY25_HEADER_FMT, mm.read(hdr_size))
+    assert mask_empty == 0
     mm.close()
-    ksm.close()
-    print("  -> KinectSharedMemory (Pose JDP1) PASSED")
-
-    # Test Multi-Pose Bridge (664 bytes, JDP2)
-    kmpsm = KinectMultiPoseSharedMemory(tagname=multi_pose_tag)
-    assert kmpsm.is_connected
-    assert kmpsm.write_poses(NEUTRAL_POSE, tracked=True)
-
-    mm_p2 = open_shared_channel(multi_pose_tag, MULTI_SHARED_SIZE)
-    mm_p2.seek(0)
-    magic_p2, ver_p2, seq_p2, mask_p2, ts_p2 = struct.unpack(HEADER_FMT, mm_p2.read(24))
-    assert magic_p2 == MULTI_MAGIC, f"Expected JDP2 magic {MULTI_MAGIC:#x}, got {magic_p2:#x}"
-    assert ver_p2 == MULTI_VERSION
-    assert mask_p2 == 1, f"Expected Player 1 active in tracked_mask, got {mask_p2}"
-    assert seq_p2 % 2 == 0
-    assert ts_p2 > 0
-
-    # Verify joint 0 (HipCenter) of Player 1
-    j0_p2 = struct.unpack(JOINT_FMT, mm_p2.read(16))
-    assert abs(j0_p2[0] - NEUTRAL_POSE[0][0]) < 1e-4
-
-    assert kmpsm.write_empty()
-    mm_p2.seek(0)
-    _, _, _, mask_p2_empty, _ = struct.unpack(HEADER_FMT, mm_p2.read(24))
-    assert mask_p2_empty == 0
-
-    mm_p2.close()
-    kmpsm.close()
-    print("  -> KinectMultiPoseSharedMemory (Pose JDP2 664-byte contract) PASSED")
+    kb.close()
+    print("  -> KinectBody25SharedMemory (JDB2 25 Kinect v2 joints) PASSED")
 
     # Test Image & Segmentation Mask Bridge (1,305,632 bytes, JMI1 & JMI2)
     kism = KinectImageSharedMemory(tagname=img_tag)
@@ -312,7 +287,7 @@ def test_hand_anchor():
     assert abs(dist - 0.12) < 0.01, f"Extrapolated hand distance was {dist}, expected ~0.12m"
 
     # Test 2D pixel extrapolation
-    px_joints = [(100 + i*10, 200 + i*5, 0.9) for i in range(20)]
+    px_joints = [(100 + i*10, 200 + i*5, 0.9) for i in range(25)]
     # Set right hand (11) confidence low
     px_joints[11] = (0, 0, 0.1)
     px_filtered = haf.apply_pixel(px_joints)
@@ -325,18 +300,18 @@ def test_hand_anchor():
 def test_adaptive_smoother():
     print("[TEST] AdaptiveSmoother (dt-normalized 30/60 FPS consistency)...")
     smoother = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
-    j1 = [(0.0, 0.0, 2.0, 1.0)] * 20
+    j1 = [(0.0, 0.0, 2.0, 1.0)] * 25
     # First frame initializes
     res1 = smoother.apply(j1)
     assert res1[0] == j1[0]
 
     # Small movement (stationary/slow jitter)
-    j2 = [(0.002, 0.002, 2.0, 1.0)] * 20
+    j2 = [(0.002, 0.002, 2.0, 1.0)] * 25
     res2 = smoother.apply(j2, dt=1.0 / 30.0)
     assert res2[0][0] < 0.0016
 
     # Fast movement (dance swing)
-    j3 = [(1.0, 1.0, 2.0, 1.0)] * 20
+    j3 = [(1.0, 1.0, 2.0, 1.0)] * 25
     res3 = smoother.apply(j3, dt=1.0 / 30.0)
     assert res3[0][0] > 0.6
 
@@ -348,7 +323,7 @@ def test_adaptive_smoother():
     s60 = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
     s30.apply(j1)
     s60.apply(j1)
-    step_target = [(0.002, 0.0, 2.0, 1.0)] * 20
+    step_target = [(0.002, 0.0, 2.0, 1.0)] * 25
     out30 = s30.apply(step_target, dt=1.0 / 30.0)
     s60.apply(step_target, dt=1.0 / 60.0)
     out60_2ticks = s60.apply(step_target, dt=1.0 / 60.0)
@@ -367,14 +342,14 @@ def test_adaptive_smoother():
 
     # Verify 2D pixel joints EMA smoothing (eliminates stationary jitter, responds fast to big moves)
     px_s = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
-    px1 = [(320, 240, 0.95)] * 20
+    px1 = [(320, 240, 0.95)] * 25
     out_px1 = px_s.apply_pixel(px1, frame_w=640, frame_h=480, dt=1.0 / 30.0)
     assert out_px1[0][:2] == (320, 240)
     # Stationary micro-jitter (+2 px) is damped to +1 px
-    out_px2 = px_s.apply_pixel([(322, 242, 0.95)] * 20, frame_w=640, frame_h=480, dt=1.0 / 30.0)
+    out_px2 = px_s.apply_pixel([(322, 242, 0.95)] * 25, frame_w=640, frame_h=480, dt=1.0 / 30.0)
     assert out_px2[0][0] <= 321
     # Fast swing (+200 px) snaps quickly towards target
-    out_px3 = px_s.apply_pixel([(520, 440, 0.95)] * 20, frame_w=640, frame_h=480, dt=1.0 / 30.0)
+    out_px3 = px_s.apply_pixel([(520, 440, 0.95)] * 25, frame_w=640, frame_h=480, dt=1.0 / 30.0)
     assert out_px3[0][0] > 480
     print("  -> AdaptiveSmoother PASSED")
 
@@ -388,8 +363,8 @@ def test_calibrator():
     # - Head is at negative Y (upwards), feet at positive Y (downwards)
     # - Right limbs are at negative X, Left limbs are at positive X
     joints = [list(j) for j in NEUTRAL_POSE]
-    joints[0] = (0.0, 0.0, 0.0, 0.9)    # HipCenter
-    joints[2] = (0.0, -0.45, 0.0, 0.9)  # ShoulderCenter
+    joints[0] = (0.0, 0.0, 0.0, 0.9)    # SpineBase
+    joints[20] = (0.0, -0.45, 0.0, 0.9)  # SpineShoulder
     joints[3] = (0.0, -0.75, 0.0, 0.9)  # Head
     joints[8] = (-0.20, -0.45, 0.0, 0.9)# ShoulderRight (MediaPipe negative X)
     joints[4] = (0.20, -0.45, 0.0, 0.9) # ShoulderLeft  (MediaPipe positive X)
@@ -426,7 +401,7 @@ def test_calibrator():
     # Test Tier 3: Upper-Body / Desk Framing (Legs and Hips cut off)
     calib_tier3 = SkeletonCalibrator(target_height_m=1.75)
     joints_t3 = [list(j) for j in joints]
-    joints_t3[0] = (0.0, 0.0, 0.0, 0.0)  # HipCenter lost
+    joints_t3[0] = (0.0, 0.0, 0.0, 0.0)  # SpineBase lost
     joints_t3[12] = (0.0, 0.0, 0.0, 0.0) # Hip L lost
     joints_t3[16] = (0.0, 0.0, 0.0, 0.0) # Hip R lost
     joints_t3[14] = (0.0, 0.0, 0.0, 0.0) # Ankle L lost
@@ -610,7 +585,7 @@ def test_overlay():
     print("[TEST] TrackingOverlay (ROI silhouette, 320x240 upscaling & skeleton)...")
     overlay = TrackingOverlay(show_hud=True)
     frame = np.zeros((800, 1280, 3), dtype=np.uint8)
-    px_joints = [(50 + i*15, 50 + i*15, 0.9) for i in range(20)]
+    px_joints = [(50 + i*15, 50 + i*15, 0.9) for i in range(25)]
     # Test with 320x240 native Kinect mask rendered onto a 1280x800 PS4 Camera frame
     dummy_mask = np.zeros((240, 320), dtype=np.uint8)
     dummy_mask[30:150, 40:160] = 255
@@ -1367,7 +1342,7 @@ def test_stereo_vision_engine():
             test_l[target_v_r + r, target_u_l + c] = (pattern_val, 255 - pattern_val, 120)
 
     joints_2d = {
-        0: (float(target_u_r), float(target_v_r), 0.95),  # HipCenter
+        0: (float(target_u_r), float(target_v_r), 0.95),  # SpineBase
     }
 
     engine.calibrator.update_resolution(1280, 800)
@@ -1885,8 +1860,8 @@ def test_person_lock_subsystem():
     for step in range(3):
         x_val = 0.10 + step * 0.02
         px_val = 200 + step * 10
-        j3d = [(x_val, 0.5, 2.0, 0.95) for _ in range(20)]
-        j2d = [(px_val, 240, 0.95) for _ in range(20)]
+        j3d = [(x_val, 0.5, 2.0, 0.95) for _ in range(25)]
+        j2d = [(px_val, 240, 0.95) for _ in range(25)]
         out_3d, out_2d, out_mask = coasting.record_valid_frame(j3d, j2d, mask_in, dt=0.0166)
 
     # Now simulate a 4-frame tracking loss (e.g. 360° spin / motion blur ~ 66 ms < 250 ms)
@@ -1894,16 +1869,16 @@ def test_person_lock_subsystem():
     for _ in range(4):
         ok, c_3d, c_2d, c_mask = coasting.coast(dt=0.0166, frame_w=640, frame_h=480)
         assert ok is True, "Coasting must stay active within 250 ms window"
-        assert c_3d is not None and len(c_3d) == 20
-        assert c_2d is not None and len(c_2d) == 20
+        assert c_3d is not None and len(c_3d) == 25
+        assert c_2d is not None and len(c_2d) == 25
         assert c_mask is not None and c_mask.shape == (240, 320)
         assert np.any(c_mask == 255), "Shifted coasted silhouette mask must remain non-empty"
         assert c_3d[0][0] > prev_x, "Coasted X position must advance along positive velocity vector"
         prev_x = c_3d[0][0]
 
     # Simulate re-detection and verify smooth LERP re-entry blend
-    re_j3d = [(0.30, 0.5, 2.0, 0.95) for _ in range(20)]
-    re_j2d = [(300, 240, 0.95) for _ in range(20)]
+    re_j3d = [(0.30, 0.5, 2.0, 0.95) for _ in range(25)]
+    re_j2d = [(300, 240, 0.95) for _ in range(25)]
     b_3d, b_2d, _ = coasting.record_valid_frame(re_j3d, re_j2d, mask_in, dt=0.0166)
     assert prev_x < b_3d[0][0] < 0.30, f"Re-entry frame must smoothly blend between {prev_x:.3f} and 0.30, got {b_3d[0][0]:.3f}"
 
@@ -2070,7 +2045,7 @@ def test_person_lock_subsystem():
         # Simulate severe monocular Head.z breathing (-0.45m <-> +0.45m)
         dz = 0.45 if (tick % 2 == 0) else -0.45
         j_osc[0] = (0.0, 0.0, 0.0, 0.9)
-        j_osc[2] = (0.0, -0.45, 0.0, 0.9)
+        j_osc[20] = (0.0, -0.45, 0.0, 0.9)
         j_osc[3] = (0.0, -0.75, dz, 0.9)
         t_osc = calib_z.transform(j_osc)
         z_samples.append(t_osc[3][2])
@@ -2082,7 +2057,7 @@ def test_person_lock_subsystem():
     assert ctrl.is_enabled is True
     for _ in range(6):
         ctrl.validate_candidate(scene_bgr, dancer_lms, dt=0.016)
-    ctrl.record_valid_frame([(0.1, 0.5, 2.0, 0.95)] * 20, [(320, 240, 0.95)] * 20, mask_in, dt=0.016)
+    ctrl.record_valid_frame([(0.1, 0.5, 2.0, 0.95)] * 25, [(320, 240, 0.95)] * 25, mask_in, dt=0.016)
     # Simulate transient low-FPS (dt=0.060s) micro-drop: must survive 300ms (5 frames) and disable ROI darkening while coasting!
     for step in range(5):
         ok_lo, _, _, _ = ctrl.coast(dt=0.060, frame_w=640, frame_h=480)
@@ -2102,9 +2077,9 @@ def test_arm_raise_gesture():
     print("[TEST] Arm Raise Gesture Recognition & State Machine...")
     from skalitz.vision.gesture_detector import check_arm_raised, ArmRaiseGestureDetector
 
-    neutral = [(320, 240, 0.9)] * 20
+    neutral = [(320, 240, 0.9)] * 25
     neutral[3] = (320, 100, 0.9)  # Head
-    neutral[2] = (320, 150, 0.9)  # ShoulderCenter
+    neutral[20] = (320, 150, 0.9)  # SpineShoulder
     neutral[4] = (270, 160, 0.9)  # ShL
     neutral[8] = (370, 160, 0.9)  # ShR
     neutral[6] = (260, 280, 0.9)  # WristL
@@ -2349,7 +2324,7 @@ def test_phone_camera_webapp():
                     "type": "edge_metrics",
                     "ts_ms": 123456789,
                     "imu_accel": [0.1, 0.2, 0.98],
-                    "kinect_joints": [[0.0, 1.0, 2.0, 0.95]] * 20,
+                    "kinect_joints": [[0.0, 1.0, 2.0, 0.95]] * 25,
                 }).encode("utf-8")
                 send_masked_frame(0x01, edge_json)
 
@@ -2421,20 +2396,20 @@ def test_phone_camera_webapp():
 
 
 def test_multi_player_tracking():
-    print("[TEST] Multi-Player (2P Duo) Pose Engine, Long-Term Anti-Swap Identity Memory & JDP2/JMI2 IPC...")
+    print("[TEST] Multi-Player (2P Duo) Pose Engine, Long-Term Anti-Swap Identity Memory & JDB2/JMI2 IPC...")
     from sensor.kinect_shared_memory import (
         get_kinect_bridge,
         close_kinect_bridge,
-        MULTI_SHARED_NAME,
-        MULTI_SHARED_SIZE,
-        MULTI_MAGIC,
-        MULTI_VERSION,
+        BODY25_SHARED_NAME,
+        BODY25_SHARED_SIZE,
+        BODY25_MAGIC,
+        BODY25_VERSION,
+        BODY25_HEADER_FMT,
+        BODY25_SLOT_SIZE,
         MULTI_IMAGE_SHARED_NAME,
         MULTI_IMAGE_MAGIC,
         IMAGE_SHARED_NAME,
         IMAGE_SHARED_SIZE,
-        HEADER_FMT,
-        JOINT_FMT,
         IMAGE_HEADER_FMT,
         NEUTRAL_POSE,
     )
@@ -2464,7 +2439,7 @@ def test_multi_player_tracking():
     )
     from skalitz.vision.gesture_detector import ArmRaiseGestureDetector
 
-    # 1. Verify Singleton KinectBridge & 2-Player JDP2 / JMI2 binary contract
+    # 1. Verify Singleton KinectBridge & 2-Player JDB2 / JMI2 binary contract
     b1 = get_kinect_bridge()
     b2 = get_kinect_bridge()
     assert b1 is b2, "get_kinect_bridge() must return the process-wide singleton instance"
@@ -2502,18 +2477,19 @@ def test_multi_player_tracking():
     dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
     assert b1.write_multi([pose_p1, pose_p2], dummy_frame, idx_mask, tracked_mask=3)
 
-    # Read JDP2 (664 bytes): header (24B) + Player 1 (320B at 0x18) + Player 2 (320B at 0x158)
-    mm_p2 = open_shared_channel(MULTI_SHARED_NAME, MULTI_SHARED_SIZE)
+    # Read JDB2 (4,976 bytes): header (32B) + slot 0 (824B at 0x20) + slot 1 (824B at 0x358)
+    hdr = struct.calcsize(BODY25_HEADER_FMT)
+    mm_p2 = open_shared_channel(BODY25_SHARED_NAME, BODY25_SHARED_SIZE)
     mm_p2.seek(0)
-    magic_p2, ver_p2, seq_p2, mask_p2, _ = struct.unpack(HEADER_FMT, mm_p2.read(24))
-    assert magic_p2 == MULTI_MAGIC and ver_p2 == MULTI_VERSION
+    magic_p2, ver_p2, seq_p2, mask_p2, _ts, _fy, _uv = struct.unpack(BODY25_HEADER_FMT, mm_p2.read(hdr))
+    assert magic_p2 == BODY25_MAGIC and ver_p2 == BODY25_VERSION
     assert mask_p2 == 3, f"Expected tracked_mask == 3 (P1 + P2), got {mask_p2}"
     assert seq_p2 % 2 == 0
-    j0_p1 = struct.unpack(JOINT_FMT, mm_p2.read(16))
-    assert abs(j0_p1[0] - (-0.55)) < 1e-4, f"Expected P1 HipCenter X = -0.55, got {j0_p1[0]}"
-    mm_p2.seek(24 + 320)  # Offset 0x158 (344): Player 2 Joint 0
-    j0_p2 = struct.unpack(JOINT_FMT, mm_p2.read(16))
-    assert abs(j0_p2[0] - (+0.55)) < 1e-4, f"Expected P2 HipCenter X = +0.55, got {j0_p2[0]}"
+    j0_p1 = struct.unpack("<ffff", mm_p2.read(16))
+    assert abs(j0_p1[0] - (-0.55)) < 1e-4, f"Expected P1 SpineBase X = -0.55, got {j0_p1[0]}"
+    mm_p2.seek(hdr + BODY25_SLOT_SIZE)  # Player 2 Joint 0
+    j0_p2 = struct.unpack("<ffff", mm_p2.read(16))
+    assert abs(j0_p2[0] - (+0.55)) < 1e-4, f"Expected P2 SpineBase X = +0.55, got {j0_p2[0]}"
     mm_p2.close()
 
     # Read JMI2 & JMI1 masks
@@ -2734,7 +2710,7 @@ def test_multi_player_tracking():
     assert assign_1det.get(1) == 0, f"Surviving detection on P2 must remain assigned to Slot 1, got {assign_1det}"
 
     # Prime P1's coasting filter and verify crowded overlap coasting survives 400 ms (> 250 ms normal cap)
-    dummy_2d = [(200, 200, 0.9)] * 20
+    dummy_2d = [(200, 200, 0.9)] * 25
     dummy_m = np.full((240, 320), 255, dtype=np.uint8)
     slots_ov[0].person_lock.record_valid_frame(pose_p1, dummy_2d, dummy_m, dt=1.0 / 30.0)
     pf_coast = None
@@ -2809,12 +2785,12 @@ def test_multi_player_tracking():
     g_det = ArmRaiseGestureDetector(
         enabled=True, hold_seconds=1.5, cooldown_seconds=2.0, dispatch_keystroke=False
     )
-    p1_down = [(200, 200, 0.9)] * 20
+    p1_down = [(200, 200, 0.9)] * 25
     p1_down[3] = (200, 120, 0.9)   # Head
     p1_down[7] = (170, 260, 0.9)   # Hand L down
     p1_down[11] = (230, 260, 0.9)  # Hand R down
 
-    p2_up = [(440, 200, 0.9)] * 20
+    p2_up = [(440, 200, 0.9)] * 25
     p2_up[3] = (440, 120, 0.9)     # Head
     p2_up[7] = (410, 260, 0.9)     # Hand L down
     p2_up[11] = (470, 70, 0.95)    # Hand R raised above head!
@@ -2874,7 +2850,7 @@ def test_multi_player_tracking():
             win.controller.cleanup()
             win.close()
 
-    print("  -> Multi-Player (2P Duo) Pose Engine, Anti-Swap Memory & JDP2/JMI2 IPC PASSED")
+    print("  -> Multi-Player (2P Duo) Pose Engine, Anti-Swap Memory & JDB2/JMI2 IPC PASSED")
 
 
 from contextlib import contextmanager

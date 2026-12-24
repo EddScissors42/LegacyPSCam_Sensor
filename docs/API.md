@@ -6,70 +6,16 @@ Como o **Legacy PSCam Sensor** opera como um sensor de movimento corporal em tem
 
 ## 1. Interface de Memória Compartilhada (Kinect Shared Memory IPC)
 
-O jogo Just Dance PC lê continuamente as coordenadas do esqueleto humano através de um arquivo mapeado na memória virtual do Windows com nome fixo.
+O jogo Just Dance PC (Legacy 2018 e Legacy Lab, ambos via Kinect v2) lê continuamente o esqueleto, a imagem e a silhueta através de arquivos mapeados na memória virtual do Windows com nomes fixos. As proxies `tools/Legacy20.dll` / `tools/Legacy20_x64.dll` abrem apenas três canais: o corpo (`JDB2`) e as imagens (`JMI2`, com recuo para `JMI1`). Os antigos canais de 20 articulações do Kinect v1 (`Local\LegacyWebcamKinectPose` `JDP1` e `Local\LegacyWebcamKinectPoseV2` `JDP2`) foram removidos: nenhuma DLL os lia.
 
-### Metadados da Conexão
-- **Identificador (Tag):** `Local\LegacyWebcamKinectPose`
-- **Mecanismo:** Windows Paging File Anonymous Mapped Memory (`mmap.mmap(-1, 344, tagname=...)`)
-- **Tamanho Total:** Exatamente **344 bytes** (estrito, sem padding adicional)
+### Metadados Comuns
+- **Mecanismo:** Windows Paging File Anonymous Mapped Memory (`mmap.mmap(-1, tamanho, tagname=...)`)
 - **Endianness:** Little-Endian (padrão x86 / x64 do Windows)
 - **Modo de teste:** com a variável de ambiente `LEGACYPSCAM_IPC_NAMESPACE` definida, todos os canais (`Local\LegacyWebcamKinect*` e `Local\LegacyPSMove*`) são abertos com o sufixo `_<valor>` (`sensor/ipc_names.py`) e o emulador não conecta ao jogo. Só a suíte de testes define essa variável; sem ela, os nomes são exatamente os do contrato.
 
 ---
 
-### Estrutura do Cabeçalho (Header) — 24 Bytes
-
-O cabeçalho possui o formato binário `<IIIIQ`:
-
-| Offset (Bytes) | Campo | Tipo C | Formato Python | Descrição |
-|---|---|---|---|---|
-| `0x00 - 0x03` | `magic` | `uint32_t` | `<I` | Constante mágica de identificação: `0x3150444A` (`'JDP1'`). |
-| `0x04 - 0x07` | `version` | `uint32_t` | `<I` | Versão do protocolo de dados: sempre `1`. |
-| `0x08 - 0x0B` | `seq` | `uint32_t` | `<I` | Número de sequência do protocolo seqlock (veja seção 1.2). |
-| `0x0C - 0x0F` | `tracked` | `uint32_t` | `<I` | `1` se o jogador estiver detectado e rastreado; `0` se não houver corpo. |
-| `0x10 - 0x17` | `timestamp_ms` | `uint64_t` | `<Q` | Timestamp Unix em milissegundos da captura do frame. |
-
----
-
-### Estrutura dos Joints (20 Articulações) — 320 Bytes
-
-Após o cabeçalho de 24 bytes, seguem-se sequencialmente as 20 articulações corporais do Kinect v1. Cada articulação possui **16 bytes** no formato `<ffff`:
-
-```
-Offset 0x18 + (JointIndex * 16):
-├── float32 X     (4 bytes) - Coordenada lateral em metros (-1.0 a +1.0)
-├── float32 Y     (4 bytes) - Coordenada vertical em metros (-1.0 a +1.0)
-├── float32 Z     (4 bytes) - Coordenada de profundidade em metros (~2.0m)
-└── float32 Conf  (4 bytes) - Confiança do rastreamento (1.0 = ótimo, 0.0 = perdido)
-```
-
-#### Tabela de Índices das 20 Articulações do Kinect v1:
-| Índice | Nome do Joint | Descrição Anatômica |
-|:---:|---|---|
-| **0** | `HipCenter` | Centro da bacia (ponto de origem do esqueleto) |
-| **1** | `Spine` | Coluna vertebral (ponto médio entre bacia e ombros) |
-| **2** | `ShoulderCenter` | Base do pescoço / centro das clavículas |
-| **3** | `Head` | Topo da cabeça / nariz |
-| **4** | `ShoulderLeft` | Ombro esquerdo |
-| **5** | `ElbowLeft` | Cotovelo esquerdo |
-| **6** | `WristLeft` | Pulso esquerdo |
-| **7** | `HandLeft` | Extremidade da mão esquerda |
-| **8** | `ShoulderRight` | Ombro direito |
-| **9** | `ElbowRight` | Cotovelo direito |
-| **10** | `WristRight` | Pulso direito |
-| **11** | `HandRight` | Extremidade da mão direita |
-| **12** | `HipLeft` | Quadril esquerdo |
-| **13** | `KneeLeft` | Joelho esquerdo |
-| **14** | `AnkleLeft` | Tornozelo esquerdo |
-| **15** | `FootLeft` | Ponta do pé esquerdo |
-| **16** | `HipRight` | Quadril direito |
-| **17** | `KneeRight` | Joelho direito |
-| **18** | `AnkleRight` | Tornozelo direito |
-| **19** | `FootRight` | Ponta do pé direito |
-
----
-
-### 1.1 Canal Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 4.976 Bytes)
+### 1.1 Canal do Corpo Kinect v2 / Durango 25 Joints (`Local\LegacyWebcamKinectBody25` — 4.976 Bytes)
 
 Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (25 articulações + orientações em quatérnios + UV exato da cabeça) do **Just Dance Legacy 2018 Offline (32-bit)** e **Legacy Lab / Offline (64-bit)**, consumido pelas proxies COM unificadas `tools/Legacy20.dll` (x86) e `tools/Legacy20_x64.dll` (x64) via `Kinect20.dll!GetDefaultKinectSensor`:
 
@@ -87,6 +33,25 @@ Canal nativo em memória compartilhada para o motor **GestureDetectorDurango** (
   - **25 Articulação (`<ffff`, 400 bytes):** Índices oficiais `JointType` 0..24 do Microsoft Kinect SDK v2.0 (`SpineBase`, `SpineMid`, `Neck`, `Head`, `Shoulder..Hand`, `Hip..Foot`, `SpineShoulder` [20], `HandTipLeft` [21], `ThumbLeft` [22], `HandTipRight` [23], `ThumbRight` [24]).
   - **25 Orientações Ósseas (`<ffff`, 400 bytes):** Quatérnios unitários canônicos `(x, y, z, w)` por osso (`JointOrientations`).
   - **Metadados (24 bytes, `<ffIIII`):** `lean_x`, `lean_y` (`[-1, +1]`), `hand_left_state`, `hand_right_state`, `hand_left_conf`, `hand_right_conf`.
+
+#### Tabela das 25 Articulações (`JointType` do Kinect v2, mesma ordem usada por todo o motor Skalitz)
+| Índice | Nome | Origem no Skalitz |
+|:---:|---|---|
+| **0** | `SpineBase` | Centro da bacia (medido) |
+| **1** | `SpineMid` | Meio da coluna (medido) |
+| **2** | `Neck` | Derivado: 52% do caminho de `SpineShoulder` até `Head` |
+| **3** | `Head` | Cabeça (medido) |
+| **4–7** | `ShoulderLeft`, `ElbowLeft`, `WristLeft`, `HandLeft` | Braço esquerdo (medido) |
+| **8–11** | `ShoulderRight`, `ElbowRight`, `WristRight`, `HandRight` | Braço direito (medido) |
+| **12–15** | `HipLeft`, `KneeLeft`, `AnkleLeft`, `FootLeft` | Perna esquerda (medido) |
+| **16–19** | `HipRight`, `KneeRight`, `AnkleRight`, `FootRight` | Perna direita (medido) |
+| **20** | `SpineShoulder` | Centro das clavículas (medido) |
+| **21** | `HandTipLeft` | Derivado da mão / pulso esquerdos (e dos dedos do MediaPipe) |
+| **22** | `ThumbLeft` | Derivado do polegar do MediaPipe |
+| **23** | `HandTipRight` | Derivado da mão / pulso direitos (e dos dedos do MediaPipe) |
+| **24** | `ThumbRight` | Derivado do polegar do MediaPipe |
+
+As articulações derivadas (`DERIVED_JOINTS = {2, 21, 22, 23, 24}` em `skalitz/kinematics/landmarks.py`) acompanham o pipeline como estimativas e são recalculadas a partir dos pais no fim de cada quadro (`refresh_derived_joints` em `skalitz/kinematics/durango_body25.py`). O eixo Y interno do motor tem origem no chão (quadril a ~1,0 m); a DLL converte para o espaço de câmera do Kinect v2.
 
 ---
 
@@ -144,7 +109,7 @@ As proxies `Legacy20.dll` / `Legacy20_x64.dll` buscam primeiro o canal **V2 (`JM
   - `timestamp_ms` (uint64): Timestamp Unix em milissegundos
 
 > [!NOTE]
-> No modo de rastreamento ao vivo, o campo `enabled` é mantido como `0` (`False`) porque o esqueleto gravado em `JDB2`, `JDP1` e `JDP2` já contém o deslocamento lateral $X$ de seleção de dançarino, evitando duplicar o deslocamento lateral do jogador.
+> No modo de rastreamento ao vivo, o campo `enabled` é mantido como `0` (`False`) porque o esqueleto gravado em `JDB2` já contém o deslocamento lateral $X$ de seleção de dançarino, evitando duplicar o deslocamento lateral do jogador.
 
 ---
 
@@ -164,11 +129,12 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
    ```python
    # 1. Torna a sequência ímpar antes de modificar os dados
    seq = (self.seq + 2) | 1
+   shared_memory.seek(8)
+   shared_memory.write(struct.pack('<I', seq))
+
+   # 2. Escreve cabeçalho + os 6 slots de 824 bytes (25 joints + 25 quatérnios + metadados) em lote único
    shared_memory.seek(0)
-   shared_memory.write(struct.pack('<IIIIQ', MAGIC, VERSION, seq, tracked, ts_ms))
-   
-   # 2. Escreve os 320 bytes dos 20 joints em lote único
-   shared_memory.write(struct.pack(FULL_JOINTS_FMT, *flat_joints))
+   shared_memory.write(struct.pack('<IIIIQfI', BODY25_MAGIC, BODY25_VERSION, seq, tracked_mask, ts_ms, floor_y, head_uv) + slots)
    
    # 3. Torna a sequência par após concluir a gravação
    seq += 1
@@ -179,7 +145,7 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 2. **Leitura (`Legacy20.dll` / `Legacy20_x64.dll` no jogo):**
    - O jogo lê o valor de `seq` no offset 8.
    - Se `seq & 1 == 1` (ímpar), significa que o Python está gravando naquele instante. A DLL descarta a leitura e repete.
-   - A DLL copia os 320 bytes para um buffer local.
+   - A DLL copia os slots de corpo para um buffer local.
    - A DLL lê novamente o valor de `seq`. Se o valor for idêntico ao lido no início, os dados são 100% consistentes e são repassados ao motor de pontuação do Just Dance.
 3. **Escritor parado:** se o app travar ou fechar com o jogo aberto, o mapeamento continua existindo e o último quadro continuaria válido. Por isso as DLLs vigiam se `seq` muda: sem mudança por mais de **1,5 s** (`Legacy20*.dll`: corpo `JDB2` e silhueta `JMI1/JMI2`) ou **2 s** (`LegacyMove*.dll`: `PSM1`), o corpo e a silhueta passam a ser entregues como não rastreados e o PS Move virtual fica inativo (o DS4 físico deixa de ser escondido). O app sempre muda `seq` antes disso numa sessão viva (com a câmera parada ele grava "não rastreado" em 0,75 s; o celular mantém escrita a cada 45 ms e o DS4 a 500 Hz).
 
@@ -187,8 +153,8 @@ Para eliminar travamentos e deadlocks entre o Python (produtor dos dados) e o jo
 
 ## 2. Emulador de Kinect em Memória e Ponte IPC (`sensor.kinect_emulator`)
 
-O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDP1`, `JDP2`, `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
-- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_k2 = Y_k1 - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p com enquadramento facial ancorado no UV da cabeça, pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
+O projeto opera através dos canais da Ponte de Memória Compartilhada do Windows (`get_kinect_bridge()`: `JDB2`, `JMI1`, `JMI2` e `JXC1`) em conjunto com o `KinectEmulatorDaemon`, que injeta em memória RAM:
+- **Processos 64-bit (`Legacy Lab.exe` / `Legacy Lab Offline.exe`):** Exclusivamente `tools/Legacy20_x64.dll` (proxy COM completo de `Kinect20.dll!GetDefaultKinectSensor` com 25 articulações Durango na origem canônica Kinect v2 `Y_câmera = Y_motor - 1.0m` + `FloorClipPlane = (0, 1, 0, +1.05)`, `JointOrientations`, `BodyIndexFrame` 512×424, `InfraredFrame` 512×424 16-bit para o shader `ps_mumo_silhouette`, `ColorFrame` `1920×1080` BGRA/RGBA/YUY2, `MultiSourceFrame` e `CoordinateMapper` calibrado para 1080p com enquadramento facial ancorado no UV da cabeça, pacer QPC de 30.000 Hz e `TIMESPAN = tick * 333333`).
 - **Processos 32-bit (`Legacy.exe` / `JustDance.exe`):** Exclusivamente `tools/Legacy20.dll` (mesma base C++ unificada de `tools/legacy20_src/` compilada em PE32 x86, injetada via IAT e Delay-Import IAT de `Kinect20.dll`).
 - **Modos de Controle (`ds4` e `phone_ctrl`):** `tools/LegacyMove.dll` (x86) ou `tools/LegacyMove_x64.dll` (x64) — sem modificar arquivos no disco do jogo.
 
@@ -259,7 +225,7 @@ Para desenvolvedores que importam os módulos internamente:
   - `install_or_repair_driver(force_reinstall: bool = False) -> Tuple[bool, str]`: Assina localmente o catálogo INF via PKI temporária + `pnputil.exe /add-driver /install` + `/scan-devices` (com fallback opcional para `wdi-simple.exe` / download verificado por SHA-256 do Zadig 2.9 oficial em `%APPDATA%\LegacyPSCam_Sensor\tools\`).
 
 ### `skalitz.vision.gesture_detector` & `sensor.gesture_win32` — Reconhecimento de Gestos Corporais
-- `check_arm_raised(px_joints) -> bool`: Avalia os 20 joints 2D do jogador (`px_joints`), retornando `True` caso o pulso e a mão esquerda ou direita estejam confortavelmente elevados acima do nível da cabeça ou ombros.
+- `check_arm_raised(px_joints) -> bool`: Avalia os 25 joints 2D do jogador (`px_joints`), retornando `True` caso o pulso e a mão esquerda ou direita estejam confortavelmente elevados acima do nível da cabeça ou ombros.
 - `dispatch_enter_keystroke() -> None` (`sensor/gesture_win32.py`): Dispara de forma assíncrona o evento físico de teclado `VK_RETURN` (`0x0D`, scan code `0x1C`) para o processo do Just Dance PC via Win32 `SendInput`.
 - `ArmRaiseGestureDetector(enabled=True, hold_seconds=2.0, cooldown_seconds=2.5, dispatch_keystroke=True)`:
   - `update(px_joints, is_tracked, now=None) -> dict` / `update_multi(players_px_joints, is_tracked=True, now=None) -> dict`: Gerencia a máquina de estados pura do gesto em 1P e 2P (com callbacks Win32 injetáveis), retorna schema consistente incluindo `"hand_pos"`, aciona `Enter` ao completar `hold_seconds` e aplica cooldown.
@@ -271,14 +237,16 @@ Para desenvolvedores que importam os módulos internamente:
 - `PoseTracker.reset_filters()`: Limpa o estado interno dos filtros de suavização após perda de rastreamento.
 
 ### `kinect_shared_memory.KinectBridge`
-- `KinectBridge()`: Inicializa e unifica os três canais IPC (`Local\LegacyWebcamKinectPose`, `Local\LegacyWebcamKinectImage` e `Local\LegacyWebcamKinectCoachX`).
-- `KinectBridge.write(joints, frame_bgr, mask_binary, tracked=True) -> bool`: Grava atomicamente as articulações no canal `JDP1` e o frame BGRA + máscara de profundidade no canal `JMI1`.
+- `KinectBridge()`: Inicializa e unifica os canais IPC (`Local\LegacyWebcamKinectBody25`, `Local\LegacyWebcamKinectImage` / `ImageV2` e `Local\LegacyWebcamKinectCoachX`).
+- `KinectBridge.write(joints, frame_bgr, mask_binary, tracked=True, body25=None) -> bool`: Grava as 25 articulações no canal `JDB2` (montando orientações e metadados com `body25_from_joints` quando `body25` não vem pronto) e o frame BGRA + máscara nos canais `JMI1`/`JMI2`.
+- `KinectBridge.write_pose_only(players_joints, tracked_mask=None, players_body25=None, floor_y=0.90, head_uv=None) -> bool` / `write_image_only(...)` / `write_multi(...)`: Caminhos com locks separados para o esqueleto (`JDB2` + `JXC1`) e para a imagem (`JMI1`/`JMI2`).
 - `KinectBridge.write_empty() -> bool`: Notifica o jogo de que não há jogador rastreado.
 - `KinectBridge.close()`: Fecha e desaloca todos os blocos de memória mapeada com segurança.
 
-### `kinect_shared_memory.KinectSharedMemory`
-- `KinectSharedMemory(tagname: str = "Local\\LegacyWebcamKinectPose")`: Inicializa o buffer de pose de 344 bytes.
-- `KinectSharedMemory.write_pose(joints, tracked: bool = True)`: Grava as 20 articulações no formato binário `<IIIIQ` + `<ffff` * 20.
+### `kinect_shared_memory.KinectBody25SharedMemory` & `body25_from_joints`
+- `KinectBody25SharedMemory(tagname: str = "Local\\LegacyWebcamKinectBody25")`: Inicializa o buffer `JDB2` de 4.976 bytes (6 slots).
+- `KinectBody25SharedMemory.write_bodies(bodies, tracked=True, floor_y=0.90, head_uv=None)`: Grava até 6 corpos (`dict` com `joints`, `orientations`, `lean`, estados das mãos) com seqlock.
+- `body25_from_joints(joints) -> Optional[dict]`: Monta o corpo `JDB2` a partir de 25 articulações Kinect v2 (recalcula as derivadas e os quatérnios); retorna `None` para listas com menos de 25 articulações.
 
 ### `kinect_shared_memory.KinectImageSharedMemory`
 - `KinectImageSharedMemory(tagname: str = "Local\\LegacyWebcamKinectImage", tagname_v2: Optional[str] = None)`: Inicializa os buffers de imagem/máscara `JMI1` e `JMI2` (1.305.632 bytes cada), respeitando `tagname` customizados para isolamento em testes e protegidos por `threading.RLock`.

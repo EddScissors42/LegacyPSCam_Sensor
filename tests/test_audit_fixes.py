@@ -66,7 +66,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
-        pose0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        pose0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         pose0[8] = (0.20, 1.45, 2.0, 0.95)
         pose0[9] = (0.20, 1.25, 2.0, 0.95)
         pose0[10] = (0.20, 1.10, 2.0, 0.95)
@@ -284,7 +284,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
             s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
             outs = []
             for x, y, z in positions:
-                pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+                pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
                 pose[8] = (0.20, 1.55, 1.90, 0.95)
                 pose[9] = (x + 0.05, y + 0.30, z + 0.05, 0.95)
                 pose[10] = (x + 0.01, y + 0.08, z + 0.01, 0.95)
@@ -441,7 +441,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         dt = 1.0 / 30.0
 
         def _base_pose():
-            p = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            p = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             p[4] = (-0.18, 1.45, 2.00, 0.95)   # ShoulderLeft
             p[5] = (-0.26, 1.18, 2.12, 0.85)   # ElbowLeft (cleanly behind/left)
             p[6] = (-0.22, 1.06, 2.18, 0.85)   # WristLeft
@@ -482,7 +482,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         # 3) Gradual multi-frame drift with low conf (never triggers single-frame jump threshold)
         #    Must recall cached clean arm offset in BOTH 3D and 2D preview!
         s3 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
-        px0 = [(320, 240, 0.95) for _ in range(20)]
+        px0 = [(320, 240, 0.95) for _ in range(25)]
         px0[4], px0[5], px0[6], px0[7] = (380, 160, 0.95), (415, 225, 0.85), (405, 275, 0.85), (400, 295, 0.85)
         px0[8], px0[9], px0[10], px0[11] = (260, 160, 0.95), (250, 220, 0.95), (275, 230, 0.95), (285, 235, 0.95)
         s3.apply(p0, dt=dt)
@@ -540,8 +540,8 @@ class TestAuditRegressionFixes(unittest.TestCase):
             legacy_lab_checker=lambda: lab_running[0],
         )
 
-        # Synthetic 20-joint 2D pose with Right hand raised high above head
-        raised_px = [(320.0, 260.0, 0.95) for _ in range(20)]
+        # Synthetic 25-joint 2D pose with Right hand raised high above head
+        raised_px = [(320.0, 260.0, 0.95) for _ in range(25)]
         raised_px[3] = (320.0, 140.0, 0.95)   # Head
         raised_px[4] = (360.0, 190.0, 0.95)   # ShoulderLeft
         raised_px[8] = (280.0, 190.0, 0.95)   # ShoulderRight
@@ -624,7 +624,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         # Composition maps joints/gesture hand 1:1 onto the fitted video rect
         overlay = TrackingOverlay()
         video = np.full((480, 640, 3), 90, dtype=np.uint8)  # 4:3 webcam frame
-        joints = [(320.0, 240.0, 0.9)] * 20
+        joints = [(320.0, 240.0, 0.9)] * 25
         canvas, rect, mapped, g = overlay.compose_video_on_canvas(
             video, 1120, 630, players_px=[joints], src_size=(640, 480),
             gesture_info={"hand_pos": (320, 240)}, gesture_src_size=(640, 480),
@@ -1153,7 +1153,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
         if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
             self.skipTest("64-bit Windows required")
         import json, subprocess, sys
-        from sensor.kinect_shared_memory import KinectBody25SharedMemory, expand_joints20_to_body25
+        from sensor.kinect_shared_memory import KinectBody25SharedMemory, body25_from_joints
 
         from tests._real_ipc import real_ipc_channels
 
@@ -1161,9 +1161,9 @@ class TestAuditRegressionFixes(unittest.TestCase):
         ipc_env = self.enterContext(real_ipc_channels(self))   # the DLL reads the real channel names
         b25 = KinectBody25SharedMemory()
         try:
-            joints20 = [(0.15, 1.00, 2.20, 1.0)] * 20
-            joints20[3] = (0.15, 1.72, 2.20, 1.0)  # Head
-            body = expand_joints20_to_body25(joints20)
+            joints25 = [(0.15, 1.00, 2.20, 1.0)] * 25
+            joints25[3] = (0.15, 1.72, 2.20, 1.0)  # Head
+            body = body25_from_joints(joints25)
             target_u, target_v = 0.37, 0.28
             self.assertTrue(b25.write_bodies([body, None], tracked=True, head_uv=(target_u, target_v)))
 
@@ -1238,7 +1238,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
         # Scalar slot snap preserves full float64 precision (no float32 round-trip loss)
         precise_val = 0.123456789012
-        joints = [(precise_val, 1.0, 2.2, 0.99)] * 20
+        joints = [(precise_val, 1.0, 2.2, 0.99)] * 25
         snapped = cal.apply_slot_snap(joints, {"slot_snap_enabled": True, "slot_snap_gain": 1.0, "slot_snap_deadzone": 0.06})
         self.assertAlmostEqual(snapped[0][0], precise_val, places=11)
 

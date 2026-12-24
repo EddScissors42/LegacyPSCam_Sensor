@@ -36,9 +36,9 @@ def _make_joints(
     h: int = 480,
 ):
     """Builds synthetic Kinect-20 pixel_joints and kinect_joints for unit testing."""
-    pj = [(raw_x * w, 0.50 * h, 0.92) for _ in range(20)]
+    pj = [(raw_x * w, 0.50 * h, 0.92) for _ in range(25)]
     pj[0] = (raw_x * w, 0.55 * h, 0.95)                  # HIP_CENTER
-    pj[2] = (raw_x * w, 0.30 * h, 0.95)                  # SHOULDER_CENTER
+    pj[20] = (raw_x * w, 0.30 * h, 0.95)                  # SHOULDER_CENTER
     pj[3] = (raw_x * w, 0.16 * h, 0.95)                  # HEAD
     pj[4] = ((raw_x - sh_w * 0.5) * w, 0.30 * h, 0.95)   # SH_L
     pj[8] = ((raw_x + sh_w * 0.5) * w, 0.30 * h, 0.95)   # SH_R
@@ -47,7 +47,7 @@ def _make_joints(
     pj[18] = ((raw_x + 0.04) * w, (feet_y - 0.02) * h, 0.90)
     pj[19] = ((raw_x + 0.04) * w, feet_y * h, 0.90)
     world_x = (0.5 - raw_x) * 2.2
-    kj = [(world_x, 0.0, z_m, 0.95) for _ in range(20)]
+    kj = [(world_x, 0.0, z_m, 0.95) for _ in range(25)]
     return pj, kj
 
 
@@ -338,14 +338,14 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
         cal = PlaySpaceCalibrator(is_pscam=False)
         w, h = 640, 480
         # Shoulders span 68% of frame, hips/knees/feet off-screen below bottom edge
-        pj = [(0.50 * w, 1.35 * h, 0.20) for _ in range(20)]
+        pj = [(0.50 * w, 1.35 * h, 0.20) for _ in range(25)]
         pj[0] = (0.50 * w, 1.15 * h, 0.30)       # HIP off-screen
-        pj[2] = (0.50 * w, 0.72 * h, 0.95)       # SH_C
+        pj[20] = (0.50 * w, 0.72 * h, 0.95)       # SH_C
         pj[3] = (0.50 * w, 0.32 * h, 0.95)       # HEAD
         pj[4] = (0.16 * w, 0.72 * h, 0.95)       # SH_L (sh_w = 0.68)
         pj[8] = (0.84 * w, 0.72 * h, 0.95)       # SH_R
         # Synthetic Just Dance normalized Z (~2.13 m) that previously fooled the wizard!
-        kj = [(0.0, 0.0, 2.13, 0.95) for _ in range(20)]
+        kj = [(0.0, 0.0, 2.13, 0.95) for _ in range(25)]
 
         for _ in range(5):
             cal.observe_square_frame(

@@ -92,9 +92,9 @@ class TestStereoEyeOrder(unittest.TestCase):
         standing_zs = []
         for k in range(60):
             if k % 5 == 4:
-                depths = {0: (0, 0, 3.30, 0.50), 2: (0, 0, 1.20, 0.45)}
+                depths = {0: (0, 0, 3.30, 0.50), 20: (0, 0, 1.20, 0.45)}
             else:
-                depths = {3: (0, 0, 2.10, 0.90), 2: (0, 0, 2.12, 0.70), 4: (0, 0, 2.08, 0.75)}
+                depths = {3: (0, 0, 2.10, 0.90), 20: (0, 0, 2.12, 0.70), 4: (0, 0, 2.08, 0.75)}
             cal._track_room_depth(depths, dt)
             standing_zs.append(cal.stereo_baseline_z)
         within_15cm = sum(1 for z in standing_zs if abs(z - 2.10) <= 0.15)
@@ -102,7 +102,7 @@ class TestStereoEyeOrder(unittest.TestCase):
 
         # Walk forward to 1.55 m: must settle within < 1.0 s (30 frames)
         for _ in range(30):
-            depths = {3: (0, 0, 1.55, 0.90), 2: (0, 0, 1.56, 0.75), 4: (0, 0, 1.54, 0.75)}
+            depths = {3: (0, 0, 1.55, 0.90), 20: (0, 0, 1.56, 0.75), 4: (0, 0, 1.54, 0.75)}
             cal._track_room_depth(depths, dt)
         self.assertAlmostEqual(cal.stereo_baseline_z, 1.55, delta=0.12)
 

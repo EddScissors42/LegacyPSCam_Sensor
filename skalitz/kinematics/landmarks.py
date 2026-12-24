@@ -1,8 +1,8 @@
 """
 Skalitz Tracking Engine — Canonical Pose Landmark Indices & Geometry Helpers.
 
-Single source of truth for MediaPipe 33-landmark indices, Kinect v1 skeleton
-bone connections, extremity joint sets, and 4-tuple joint interpolation helpers.
+Single source of truth for MediaPipe 33-landmark indices, the Kinect v2 25-joint skeleton
+(JointType indices, bone connections, derived and extremity joint sets) and joint interpolation helpers.
 """
 from __future__ import annotations
 
@@ -41,45 +41,94 @@ RIGHT_HEEL = 30
 LEFT_FOOT_INDEX = 31
 RIGHT_FOOT_INDEX = 32
 
-# Names of the 20 Kinect v1-order joints the tracker emits (index = joint id), for diagnostics
-KINECT20_JOINT_NAMES = (
-    "HipCenter", "Spine", "ShoulderCenter", "Head",
+# Kinect v2 (Xbox One / Durango) JointType indices: the 25-joint skeleton every engine stage works on
+SPINE_BASE = 0
+SPINE_MID = 1
+NECK = 2
+HEAD = 3
+SHOULDER_LEFT = 4
+ELBOW_LEFT = 5
+WRIST_LEFT = 6
+HAND_LEFT = 7
+SHOULDER_RIGHT = 8
+ELBOW_RIGHT = 9
+WRIST_RIGHT = 10
+HAND_RIGHT = 11
+HIP_LEFT = 12
+KNEE_LEFT = 13
+ANKLE_LEFT = 14
+FOOT_LEFT = 15
+HIP_RIGHT = 16
+KNEE_RIGHT = 17
+ANKLE_RIGHT = 18
+FOOT_RIGHT = 19
+SPINE_SHOULDER = 20
+HAND_TIP_LEFT = 21
+THUMB_LEFT = 22
+HAND_TIP_RIGHT = 23
+THUMB_RIGHT = 24
+JOINT_COUNT = 25
+
+KINECT25_JOINT_NAMES = (
+    "SpineBase", "SpineMid", "Neck", "Head",
     "ShoulderLeft", "ElbowLeft", "WristLeft", "HandLeft",
     "ShoulderRight", "ElbowRight", "WristRight", "HandRight",
     "HipLeft", "KneeLeft", "AnkleLeft", "FootLeft",
     "HipRight", "KneeRight", "AnkleRight", "FootRight",
+    "SpineShoulder", "HandTipLeft", "ThumbLeft", "HandTipRight", "ThumbRight",
 )
 
-# Kinect v1 Skeleton Connection Pairs (for drawing and kinematic checks)
+# Joints rebuilt from their parents (and the MediaPipe fingers) after every engine stage instead of being
+# filtered on their own: Neck sits on the SpineShoulder->Head segment, hand tips and thumbs on the hand.
+DERIVED_JOINTS = frozenset({NECK, HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT})
+
+# Fraction of the SpineShoulder->Head segment where the Neck sits
+NECK_FRACTION = 0.52
+
+# Kinect v2 bone pairs (parent, child), for drawing and kinematic checks
 KINECT_CONNECTIONS = [
     # Torso & Head
-    (0, 1),   # HipCenter -> Spine
-    (1, 2),   # Spine -> ShoulderCenter
-    (2, 3),   # ShoulderCenter -> Head
+    (SPINE_BASE, SPINE_MID),
+    (SPINE_MID, SPINE_SHOULDER),
+    (SPINE_SHOULDER, NECK),
+    (NECK, HEAD),
     # Left Arm
-    (2, 4),   # ShoulderCenter -> ShoulderLeft
-    (4, 5),   # ShoulderLeft -> ElbowLeft
-    (5, 6),   # ElbowLeft -> WristLeft
-    (6, 7),   # WristLeft -> HandLeft
+    (SPINE_SHOULDER, SHOULDER_LEFT),
+    (SHOULDER_LEFT, ELBOW_LEFT),
+    (ELBOW_LEFT, WRIST_LEFT),
+    (WRIST_LEFT, HAND_LEFT),
+    (HAND_LEFT, HAND_TIP_LEFT),
+    (WRIST_LEFT, THUMB_LEFT),
     # Right Arm
-    (2, 8),   # ShoulderCenter -> ShoulderRight
-    (8, 9),   # ShoulderRight -> ElbowRight
-    (9, 10),  # ElbowRight -> WristRight
-    (10, 11), # WristRight -> HandRight
+    (SPINE_SHOULDER, SHOULDER_RIGHT),
+    (SHOULDER_RIGHT, ELBOW_RIGHT),
+    (ELBOW_RIGHT, WRIST_RIGHT),
+    (WRIST_RIGHT, HAND_RIGHT),
+    (HAND_RIGHT, HAND_TIP_RIGHT),
+    (WRIST_RIGHT, THUMB_RIGHT),
     # Left Leg
-    (0, 12),  # HipCenter -> HipLeft
-    (12, 13), # HipLeft -> KneeLeft
-    (13, 14), # KneeLeft -> AnkleLeft
-    (14, 15), # AnkleLeft -> FootLeft
+    (SPINE_BASE, HIP_LEFT),
+    (HIP_LEFT, KNEE_LEFT),
+    (KNEE_LEFT, ANKLE_LEFT),
+    (ANKLE_LEFT, FOOT_LEFT),
     # Right Leg
-    (0, 16),  # HipCenter -> HipRight
-    (16, 17), # HipRight -> KneeRight
-    (17, 18), # KneeRight -> AnkleRight
-    (18, 19), # AnkleRight -> FootRight
+    (SPINE_BASE, HIP_RIGHT),
+    (HIP_RIGHT, KNEE_RIGHT),
+    (KNEE_RIGHT, ANKLE_RIGHT),
+    (ANKLE_RIGHT, FOOT_RIGHT),
 ]
 
 # Extremity joints get higher responsiveness
-EXTREMITY_JOINTS = {6, 7, 10, 11, 14, 15, 18, 19}
+EXTREMITY_JOINTS = {
+    WRIST_LEFT, HAND_LEFT, WRIST_RIGHT, HAND_RIGHT, ANKLE_LEFT, FOOT_LEFT, ANKLE_RIGHT, FOOT_RIGHT,
+    HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT,
+}
+
+
+def neck_between(spine_shoulder, head):
+    """Neck on the SpineShoulder->Head segment (works on (x, y, z, conf) joints and (x, y, conf) pixels)."""
+    pt = [spine_shoulder[k] + NECK_FRACTION * (head[k] - spine_shoulder[k]) for k in range(len(spine_shoulder) - 1)]
+    return tuple(pt) + (min(spine_shoulder[-1], head[-1]),)
 
 
 def avg(a, b):
@@ -126,6 +175,36 @@ __all__ = [
     "RIGHT_FOOT_INDEX",
     "KINECT_CONNECTIONS",
     "EXTREMITY_JOINTS",
+    "SPINE_BASE",
+    "SPINE_MID",
+    "NECK",
+    "HEAD",
+    "SHOULDER_LEFT",
+    "ELBOW_LEFT",
+    "WRIST_LEFT",
+    "HAND_LEFT",
+    "SHOULDER_RIGHT",
+    "ELBOW_RIGHT",
+    "WRIST_RIGHT",
+    "HAND_RIGHT",
+    "HIP_LEFT",
+    "KNEE_LEFT",
+    "ANKLE_LEFT",
+    "FOOT_LEFT",
+    "HIP_RIGHT",
+    "KNEE_RIGHT",
+    "ANKLE_RIGHT",
+    "FOOT_RIGHT",
+    "SPINE_SHOULDER",
+    "HAND_TIP_LEFT",
+    "THUMB_LEFT",
+    "HAND_TIP_RIGHT",
+    "THUMB_RIGHT",
+    "JOINT_COUNT",
+    "KINECT25_JOINT_NAMES",
+    "DERIVED_JOINTS",
+    "NECK_FRACTION",
+    "neck_between",
     "avg",
     "lerp",
 ]

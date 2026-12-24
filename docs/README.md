@@ -14,7 +14,7 @@ Legacy PSCam Sensor was rebuilt from the ground up with a single goal:
 All non-essential overhead has been removed while perfecting the core components:
 1. Anatomical body tracking via Google MediaPipe Pose with the Hand Anchor Filter.
 2. 60 FPS support dedicated to the PlayStation 4 Camera and high-speed webcams.
-3. Complete Windows shared memory IPC bridge (`JDB2` 25-joint Durango, `JDP1`/`JDP2` Pose, `JMI1`/`JMI2` Image/Mask) using atomic seqlock consumed by the unified open-source `Legacy20` (`Kinect20.dll`) COM proxy in Just Dance PC.
+3. Complete Windows shared memory IPC bridge (`JDB2` 25-joint Kinect v2 / Durango body, `JMI1`/`JMI2` Image/Mask, `JXC1` CoachX) using atomic seqlock consumed by the unified open-source `Legacy20` (`Kinect20.dll`) COM proxy in Just Dance PC.
 4. Player silhouette shadow and neon contour, restoring visual feedback in both the sensor preview window and the in-game Just Dance HUD and dancer selection screen.
 
 ---
@@ -23,7 +23,7 @@ All non-essential overhead has been removed while perfecting the core components
 
 | Feature | Description | Status |
 |---|---|---|
-| Skeletal Tracking (25 / 20 Joints) | Maps human body pose to Kinect v2 Durango 25-joint + bone quaternion (`JDB2`) and 20-joint (`JDP1`/`JDP2`) binary formats consumed by Just Dance PC. | Implemented |
+| Skeletal Tracking (25 Kinect v2 Joints) | The whole engine works on the 25 Kinect v2 joints in `JointType` order and writes them with bone quaternions to the `JDB2` channel consumed by Just Dance PC. | Implemented |
 | Silhouette & Neon Contour | Real-time anatomical segmentation mask rendering player shadow and feeding Just Dance PC. | Implemented |
 | Image & Depth Bridge (JMI1 & JMI2) | `Local\LegacyWebcamKinectImage` buffer (1.3 MB) streaming BGRA frame and player mask to the game. | Implemented |
 | PlayStation 4 Camera Native WinUSB Backend | Direct user-space WinUSB driver (`sensor/ps4_backend/`), integrated 1-click **Install / Repair PlayStation Camera Driver** UI flow (`pnputil` + `wdi-simple` + on-demand official Zadig/libwdi helper), automatic OV580 firmware upload, 1280x800 @ 60 FPS isochronous capture, and eye selection. | Implemented |
@@ -34,7 +34,7 @@ All non-essential overhead has been removed while perfecting the core components
 | Multi-Tier Auto-Height & Vertical Bounce Tracking | Automatic height calibration with progressive upright scale refinement, independent per-leg synthesis, and `CameraSpaceYTracker` for squats, bounces, and jumps. | Implemented |
 | Modern Device Status Cards | Visual connection badges (supersampled error 'X', warning, and success checks) with diagnostic status and integrated action buttons matching the console-inspired sidebar style. | Implemented |
 | 6-Player Coach Selection Support | Expanded lateral tracking range allowing selection of all dancer slots (Slots 1 to 6). | Implemented |
-| 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 4976B + `JDP2` 664B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
+| 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 4976B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
 | Dark Mode & Unified Settings View | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Settings view (`ui/pages/settings_page.py`: General, Experimental, About) launched from the sidebar. | Implemented |
 | Unified Phone WebApp (Legacy Lab Bridge — Experimental) | Experimental 6-slot HTTPS/WSS server (`sensor/phone_webapp.py` :8445 + `assets/webapp/phone_webapp.html`) bridging iOS/Android smartphones directly to `Legacy Lab.exe`'s native WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection) with Hand Tracking & on-device Camera Tracking modes. | Experimental |
@@ -133,7 +133,7 @@ LegacyPSCam_Sensor/
 │   ├── telemetry_benchmark.py  # Comparative telemetry benchmark utilities (CSV parser & cross-correlation)
 │   ├── kinect_emulator.py      # In-memory Kinect & PlayStation Move emulator & Game Process Monitor (x86/x64)
 │   ├── tracking_session.py     # Tracking loop orchestrator (wires MediaPipePoseBackend into SkalitzTracker) and hotkeys
-│   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDB2, JDP1, JDP2, JMI1/2, JXC1)
+│   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDB2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry
 │   ├── single_instance.py      # Only one copy may run (named mutex + bring-to-front event)
 │   ├── update_checker.py       # Asynchronous GitHub Stable/Latest release checker & asset metadata extractor (stdlib only)

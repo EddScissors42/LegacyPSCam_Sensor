@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-# MediaPipe 33-landmark indices corresponding to Kinect 20-joint endpoints
+# MediaPipe 33-landmark indices corresponding to Kinect v2 joint endpoints
 # Used to verify that observed bone endpoints are safely inside the camera frame [0.04..0.96]
 _KINECT_TO_MP_NORM = {
     3: 0,    # Head          -> NOSE
@@ -47,7 +47,7 @@ _KINECT_TO_MP_NORM = {
     19: 32,  # FootRight     -> RIGHT_FOOT_INDEX
 }
 
-# Anatomical bounds (meters in calibrated Kinect v1 space)
+# Anatomical bounds (meters in the calibrated engine space)
 _BONE_BOUNDS: Dict[str, Tuple[float, float]] = {
     "upper_arm": (0.20, 0.42),
     "forearm": (0.18, 0.38),
@@ -75,10 +75,10 @@ _OBSERVED_SEGMENTS: Tuple[Tuple[str, int, int], ...] = (
     ("calf", 17, 18),
     ("foot", 14, 15),
     ("foot", 18, 19),
-    ("torso", 0, 2),
+    ("torso", 0, 20),        # SpineBase -> SpineShoulder
     ("shoulder_width", 4, 8),
     ("hip_width", 12, 16),
-    ("head_neck", 2, 3),
+    ("head_neck", 20, 3),    # SpineShoulder -> Head
 )
 
 _LIMB_BONES = frozenset({"upper_arm", "forearm", "hand", "thigh", "calf", "foot"})
@@ -526,7 +526,7 @@ class SessionBodyCache:
             self._switch_streak = 0
             return False
 
-        hip, sh_c, sh_l, sh_r = kinect_joints[0], kinect_joints[2], kinect_joints[4], kinect_joints[8]
+        hip, sh_c, sh_l, sh_r = kinect_joints[0], kinect_joints[20], kinect_joints[4], kinect_joints[8]   # 20 = SpineShoulder
         if min(hip[3], sh_c[3], sh_l[3], sh_r[3]) < 0.78:
             self._switch_streak = max(0, self._switch_streak - 1)
             return False
@@ -558,7 +558,7 @@ class SessionBodyCache:
     ) -> None:
         """
         Passively ingests clean high-confidence bone lengths and room context from a calibrated
-        20-joint Kinect frame, filtering out perspective-foreshortened limbs and side-profile
+        25-joint Kinect v2 frame, filtering out perspective-foreshortened limbs and side-profile
         torso observations. Runs in < 0.08 ms with O(1) memory footprint.
         """
         if not kinect_joints or len(kinect_joints) < 20:
@@ -596,7 +596,7 @@ class SessionBodyCache:
                 continue
             self._bones[bone_name].observe(seg_len)
 
-        # Continuously cache natural room standing distance (HipCenter Z)
+        # Continuously cache natural room standing distance (SpineBase Z)
         hip = kinect_joints[0]
         if hip[3] >= min_conf and 1.20 <= hip[2] <= 4.20:
             if self.room_baseline_z is None:

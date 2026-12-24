@@ -1,8 +1,9 @@
 """
 Kinect v2 / Xbox One Durango 25-Joint Body & Quaternion Orientation Builder.
 
-Extracted from `skalitz.engine.player_slot` so Durango 25-joint kinematics, palm-roll
-quaternions, and HandState classification live in a focused kinematics module.
+The engine works on the 25 Kinect v2 joints from end to end. Neck, hand tips and thumbs are derived joints:
+`refresh_derived_joints` rebuilds them from their parents (and the MediaPipe fingers) on the final skeleton, then
+`build_durango_body25` adds the bone-aligned quaternions, torso lean and HandState for the JDB2 channel.
 """
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from skalitz.kinematics.landmarks import (
+    JOINT_COUNT,
+    SPINE_SHOULDER,
+    neck_between,
     LEFT_INDEX,
     LEFT_PINKY,
     LEFT_THUMB,
@@ -257,34 +261,23 @@ class HandQuaternionSmoother:
         return out
 
 
-def build_durango_body25(
-    joints_20: List[Tuple[float, float, float, float]],
+def refresh_derived_joints(
+    joints: List[Tuple[float, float, float, float]],
     world_lm: Any = None,
     norm_lm: Any = None,
     scale: float = 1.0,
     depth_gain: float = 0.78,
-    hand_quat_smoother: Optional[HandQuaternionSmoother] = None,
-    dt: Optional[float] = None,
-) -> Optional[Dict[str, Any]]:
+) -> Optional[List[Tuple[float, float, float, float]]]:
     """
-    Constructs a full Kinect v2 / Xbox One Durango 25-joint body dictionary:
-      - 25 Joints in official JointType order (including Neck, SpineShoulder, HandTipL/R, ThumbL/R)
-      - 25 canonical JointOrientations quaternions (qx, qy, qz, qw)
-      - Torso Lean (x, y) in [-1..1] and HandState/Confidence metadata
+    Returns the 25 Kinect v2 joints with the derived ones rebuilt from the final skeleton:
+      - Neck on the SpineShoulder->Head segment
+      - HandTip 7.5 cm past the hand along the MediaPipe index/pinky direction (forearm when the fingers are unseen)
+      - Thumb from the MediaPipe thumb (clamped to 5.2-10.5 cm), or a fixed offset on the hand
     """
-    if not joints_20 or len(joints_20) < 20:
+    if not joints or len(joints) < JOINT_COUNT:
         return None
-    j20 = list(joints_20[:20])
-    spine_base = j20[0]
-    spine_sh = j20[2]
-    head = j20[3]
-
-    neck = (
-        spine_sh[0] + 0.52 * (head[0] - spine_sh[0]),
-        spine_sh[1] + 0.52 * (head[1] - spine_sh[1]),
-        spine_sh[2] + 0.52 * (head[2] - spine_sh[2]),
-        min(spine_sh[3], head[3]),
-    )
+    j25 = list(joints[:JOINT_COUNT])
+    neck = neck_between(j25[SPINE_SHOULDER], j25[3])
 
     def _build_hand_tip_and_thumb(
         wrist_j: Tuple[float, float, float, float],
@@ -350,12 +343,33 @@ def build_durango_body25(
             )
         return hand_tip, thumb_pt
 
-    tip_l, thumb_l = _build_hand_tip_and_thumb(j20[6], j20[7], LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0)
-    tip_r, thumb_r = _build_hand_tip_and_thumb(j20[10], j20[11], RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0)
-
-    j25 = list(j20)
+    tip_l, thumb_l = _build_hand_tip_and_thumb(j25[6], j25[7], LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0)
+    tip_r, thumb_r = _build_hand_tip_and_thumb(j25[10], j25[11], RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0)
     j25[2] = neck
-    j25.extend([spine_sh, tip_l, thumb_l, tip_r, thumb_r])
+    j25[21], j25[22], j25[23], j25[24] = tip_l, thumb_l, tip_r, thumb_r
+    return j25
+
+
+def build_durango_body25(
+    joints: List[Tuple[float, float, float, float]],
+    world_lm: Any = None,
+    norm_lm: Any = None,
+    scale: float = 1.0,
+    depth_gain: float = 0.78,
+    hand_quat_smoother: Optional[HandQuaternionSmoother] = None,
+    dt: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Builds the JDB2 body dictionary from the engine's 25 Kinect v2 joints:
+      - 25 Joints in official JointType order (derived Neck / HandTip / Thumb rebuilt by `refresh_derived_joints`)
+      - 25 canonical JointOrientations quaternions (qx, qy, qz, qw)
+      - Torso Lean (x, y) in [-1..1] and HandState/Confidence metadata
+    """
+    j25 = refresh_derived_joints(joints, world_lm=world_lm, norm_lm=norm_lm, scale=scale, depth_gain=depth_gain)
+    if j25 is None:
+        return None
+    spine_base = j25[0]
+    spine_sh = j25[SPINE_SHOULDER]
 
     sh_l, sh_r = j25[4], j25[8]
     srx, sry, srz = sh_r[0] - sh_l[0], sh_r[1] - sh_l[1], sh_r[2] - sh_l[2]
@@ -499,5 +513,6 @@ __all__ = [
     "_quat_slerp",
     "_clamp_forearm_twist",
     "HandQuaternionSmoother",
+    "refresh_derived_joints",
     "build_durango_body25",
 ]

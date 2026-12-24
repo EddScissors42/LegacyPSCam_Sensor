@@ -24,7 +24,7 @@ from sensor.kinect_shared_memory import (
     BODY25_SLOT_SIZE,
     BODY25_VERSION,
     KinectBody25SharedMemory,
-    expand_joints20_to_body25,
+    body25_from_joints,
 )
 from skalitz.overlay import PLAYER_PALETTES, TrackingOverlay
 
@@ -42,8 +42,8 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
             self.assertTrue(shm.is_connected)
             bodies = []
             for p_idx in range(4):
-                j20 = [(float(p_idx) * 0.3 - 0.45, 0.1, 2.0 + p_idx * 0.15, 0.95) for _ in range(20)]
-                bodies.append(expand_joints20_to_body25(j20))
+                j25 = [(float(p_idx) * 0.3 - 0.45, 0.1, 2.0 + p_idx * 0.15, 0.95) for _ in range(25)]
+                bodies.append(body25_from_joints(j25))
 
             ok = shm.write_bodies(bodies, tracked=True, floor_y=0.92, head_uv=(0.5, 0.25))
             self.assertTrue(ok)

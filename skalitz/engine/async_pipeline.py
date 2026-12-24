@@ -698,12 +698,12 @@ def _extract_joint_xyz(joint) -> Tuple[float, float, float]:
 
 def _missing_joint_names(joints, min_conf: float = 0.3) -> str:
     """'|'-joined names of the joints at or below `min_conf` (same threshold as joints_tracked_count)."""
-    from skalitz.kinematics.landmarks import KINECT20_JOINT_NAMES
+    from skalitz.kinematics.landmarks import KINECT25_JOINT_NAMES
 
     if not joints:
         return ""
     return "|".join(
-        KINECT20_JOINT_NAMES[i] if i < len(KINECT20_JOINT_NAMES) else f"J{i}"
+        KINECT25_JOINT_NAMES[i] if i < len(KINECT25_JOINT_NAMES) else f"J{i}"
         for i, j in enumerate(joints)
         if _extract_joint_conf(j) <= min_conf
     )

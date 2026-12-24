@@ -265,7 +265,7 @@ class TestP0AuditFixes(unittest.TestCase):
             frame_left=None,
             stereo_engine=None,
             stereo_mode="off",
-            extract_joints_2d_fn=lambda nl, fw, fh: [(0, 0, 0.0)] * 20,
+            extract_joints_2d_fn=lambda nl, fw, fh: [(0, 0, 0.0)] * 25,
             build_body_mask_fn=build_body_mask,
             dt_infer=1.0 / 60.0,
             w=640,

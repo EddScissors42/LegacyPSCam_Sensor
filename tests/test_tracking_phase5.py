@@ -65,7 +65,7 @@ def _make_world_and_norm_hand(idx_vec, pnk_vec, th_vec, vis: float = 0.95):
     return world, norm
 
 
-def _make_neutral_j20():
+def _make_neutral_j25():
     from sensor.telemetry_benchmark import _make_kinematic_pose
 
     return _make_kinematic_pose(0.28, 1.00, 1.88)
@@ -102,7 +102,7 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
     def test_palm_roll_rotates_hand_quaternion(self):
         from skalitz.engine.player_slot import build_durango_body25
 
-        j20 = _make_neutral_j20()
+        j25 = _make_neutral_j25()
         # Flat palm facing forward vs palm rolled 90 deg around forearm axis
         w_flat, n_flat = _make_world_and_norm_hand(
             idx_vec=(0.03, 0.12, 0.0),
@@ -114,8 +114,8 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
             pnk_vec=(0.0, 0.11, -0.04),
             th_vec=(0.0, 0.05, 0.06),
         )
-        b_flat = build_durango_body25(j20, world_lm=w_flat, norm_lm=n_flat, scale=1.0)
-        b_roll = build_durango_body25(j20, world_lm=w_roll, norm_lm=n_roll, scale=1.0)
+        b_flat = build_durango_body25(j25, world_lm=w_flat, norm_lm=n_flat, scale=1.0)
+        b_roll = build_durango_body25(j25, world_lm=w_roll, norm_lm=n_roll, scale=1.0)
 
         q1 = b_flat["orientations"][11]
         q2 = b_roll["orientations"][11]
@@ -129,26 +129,26 @@ class TestDurangoPalmRollAndHandState(unittest.TestCase):
     def test_hand_state_open_closed_lasso_and_unknown(self):
         from skalitz.engine.player_slot import build_durango_body25
 
-        j20 = _make_neutral_j20()
+        j25 = _make_neutral_j25()
         # Open (long index & pinky)
         w_open, n_open = _make_world_and_norm_hand((0.03, 0.12, 0.0), (-0.03, 0.11, 0.0), (0.06, 0.05, 0.0))
-        b_open = build_durango_body25(j20, world_lm=w_open, norm_lm=n_open, scale=1.0)
+        b_open = build_durango_body25(j25, world_lm=w_open, norm_lm=n_open, scale=1.0)
         self.assertEqual(b_open["hand_right_state"], 2)
         self.assertEqual(b_open["hand_right_conf"], 1)
 
         # Closed fist (compact index & pinky < 8.5 cm)
         w_closed, n_closed = _make_world_and_norm_hand((0.02, 0.055, 0.0), (-0.02, 0.05, 0.0), (0.03, 0.03, 0.0))
-        b_closed = build_durango_body25(j20, world_lm=w_closed, norm_lm=n_closed, scale=1.0)
+        b_closed = build_durango_body25(j25, world_lm=w_closed, norm_lm=n_closed, scale=1.0)
         self.assertEqual(b_closed["hand_right_state"], 3)
 
         # Lasso (extended index >= 10.5cm, curled pinky < 72% of index)
         w_lasso, n_lasso = _make_world_and_norm_hand((0.02, 0.13, 0.0), (-0.02, 0.06, 0.0), (0.04, 0.04, 0.0))
-        b_lasso = build_durango_body25(j20, world_lm=w_lasso, norm_lm=n_lasso, scale=1.0)
+        b_lasso = build_durango_body25(j25, world_lm=w_lasso, norm_lm=n_lasso, scale=1.0)
         self.assertEqual(b_lasso["hand_right_state"], 4)
 
         # Occluded fingers -> Unknown (0), Low confidence (0)
         w_occ, n_occ = _make_world_and_norm_hand((0.02, 0.12, 0.0), (-0.02, 0.11, 0.0), (0.04, 0.04, 0.0), vis=0.10)
-        b_occ = build_durango_body25(j20, world_lm=w_occ, norm_lm=n_occ, scale=1.0)
+        b_occ = build_durango_body25(j25, world_lm=w_occ, norm_lm=n_occ, scale=1.0)
         self.assertEqual(b_occ["hand_right_state"], 0)
         self.assertEqual(b_occ["hand_right_conf"], 0)
 
@@ -317,9 +317,9 @@ class TestFixedRoomMemory(unittest.TestCase):
         self.assertAlmostEqual(cal.camera_pitch_deg, 10.0, places=2)
 
         # Feed 12 upright level (0 deg pitch) frames -> stale 10 deg seed must auto-invalidate
-        upright_0deg = _make_neutral_j20()
+        upright_0deg = _make_neutral_j25()
         # Make shoulders & ankles have identical Z (0 deg camera pitch)
-        upright_0deg[2] = (0.0, -0.50, 2.00, 0.95)
+        upright_0deg[20] = (0.0, -0.50, 2.00, 0.95)
         upright_0deg[0] = (0.0, 0.00, 2.00, 0.95)
         upright_0deg[3] = (0.0, -0.72, 2.00, 0.95)
         upright_0deg[4] = (-0.20, -0.50, 2.00, 0.95)
@@ -338,9 +338,9 @@ class TestFixedRoomMemory(unittest.TestCase):
         moved_norm = _make_norm_lm(cx=0.5, cy=0.40, bh=0.28)
         moved_norm[27] = _LM(0.45, 0.72)
         moved_norm[28] = _LM(0.55, 0.72)
-        j20 = _make_neutral_j20()
+        j25 = _make_neutral_j25()
         for _ in range(12):
-            bc.observe(j20, moved_norm)
+            bc.observe(j25, moved_norm)
         self.assertFalse(bc._floor_seeded)
         self.assertAlmostEqual(bc.floor_y_norm, 0.72, delta=0.03)
 
@@ -385,7 +385,7 @@ class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
         px = [
             (320, 270, 0.95),  # 0 SpineBase
             (320, 220, 0.95),  # 1 SpineMid
-            (320, 165, 0.95),  # 2 SpineShoulder
+            (320, 137, 0.95),  # 2 Neck
             (320, 110, 0.95),  # 3 Head
             (275, 170, 0.95),  # 4 ShoulderLeft
             (240, 225, 0.95),  # 5 ElbowLeft
@@ -403,6 +403,11 @@ class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
             (345, 355, 0.95),  # 17 KneeRight
             (348, 430, 0.95),  # 18 AnkleRight
             (352, 448, 0.90),  # 19 FootRight
+            (320, 165, 0.95),  # 20 SpineShoulder
+            (0, 0, 0.0),       # 21..24 HandTip / Thumb (drawn from hand_details)
+            (0, 0, 0.0),
+            (0, 0, 0.0),
+            (0, 0, 0.0),
         ]
         raw_hd = {
             "left": {

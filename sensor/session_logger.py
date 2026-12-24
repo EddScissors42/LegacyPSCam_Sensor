@@ -542,7 +542,7 @@ class SessionLogger:
         shoulder_r: Optional[Tuple[float, float, float]] = None,
         elbow_r: Optional[Tuple[float, float, float]] = None,
         wrist_r: Optional[Tuple[float, float, float]] = None,
-        joints_tracked_count: int = 20,
+        joints_tracked_count: int = 25,
         cam_fps: float = 0.0,
         infer_fps: float = 0.0,
         game_feedback: str = "",

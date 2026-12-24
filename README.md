@@ -9,7 +9,7 @@ This application is written in Python with zero bloatware to deliver low-latency
 - **Smartphone Camera (Wi-Fi WebApp):** Use any Android or iOS browser as a 30/60 FPS wireless camera via QR Code pairing over self-signed TLS/WSS (no APK/IPA required).
 - **DualShock 4 (USB / Bluetooth HID → Native PS Move ZCM2):** Native Windows HID driver with 500+ Hz 6-axis IMU readout, battery monitoring, vertical thumbs-up grip alignment, 1:1 PS Move button mapping, and live sphere RGB Light Bar & Gold Move rumble feedback.
 - **Phone Controller (iOS / Android Wi-Fi Motion → Native PS Move ZCM2):** Turn any iPhone (Safari) or Android (Chrome) into a wireless 6-axis motion controller via QR Code over self-signed HTTPS/WSS (`sensor/phone_controller.py`, no app install required), with virtual PS Move buttons, Dance Lock, live player sphere color, and Android haptic feedback.
-- **2-Player [Experimental] (2P Duo) Tracking:** Full 2-player body tracking with anti-swap identity memory and `JDB2` / `JDP2` / `JMI2` shared memory channels.
+- **2-Player [Experimental] (2P Duo) Tracking:** Full 2-player body tracking with anti-swap identity memory and `JDB2` / `JMI2` shared memory channels.
 
 ### Skalitz Tracking Engine
 

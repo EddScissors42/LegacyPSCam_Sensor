@@ -29,8 +29,6 @@ PSM_FEEDBACK_OFFSET = 64
 # (channel id, contract name, size in bytes, kind)
 CHANNELS = [
     (1, "Local\\LegacyWebcamKinectBody25", 4976, "kinect"),     # JDB2 (25 joints, 6 slots)
-    (2, "Local\\LegacyWebcamKinectPose", 344, "kinect"),        # JDP1
-    (3, "Local\\LegacyWebcamKinectPoseV2", 664, "kinect"),      # JDP2
     (4, "Local\\LegacyWebcamKinectImage", 1305632, "kinect"),   # JMI1 (640x480 BGRA + 320x240 mask)
     (5, "Local\\LegacyWebcamKinectImageV2", 1305632, "kinect"), # JMI2
     (6, "Local\\LegacyWebcamKinectCoachX", 28, "kinect"),       # JXC1
@@ -43,7 +41,7 @@ CHANNEL_BY_ID = {c[0]: c for c in CHANNELS}
 CHANNEL_BY_NAME = {c[1]: c for c in CHANNELS}
 
 MAGICS = {
-    0x3242444A: "JDB2", 0x3150444A: "JDP1", 0x3250444A: "JDP2", 0x31494D4A: "JMI1",
+    0x3242444A: "JDB2", 0x31494D4A: "JMI1",
     0x32494D4A: "JMI2", 0x3143584A: "JXC1", 0x314D5350: "PSM1",
 }
 

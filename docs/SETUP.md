@@ -159,7 +159,7 @@ Para usar qualquer smartphone Android ou iOS como câmera de rastreamento sem in
 
 1. Com o rastreador ativo (janela com esqueleto e contadores de FPS visível), abra o **Just Dance PC**.
 2. Na tela de seleção de controle do jogo, escolha a opção **Kinect Sensor**.
-3. O jogo detectará imediatamente o sensor através da memória compartilhada `Local\LegacyWebcamKinectPose`.
+3. O jogo detectará imediatamente o sensor através da memória compartilhada `Local\LegacyWebcamKinectBody25` (`JDB2`, 25 articulações Kinect v2).
 4. Posicione-se em frente à câmera a uma distância de aproximadamente **1,8 a 2,5 metros** para que todo o seu corpo (da cabeça aos tornozelos) fique visível.
 5. Selecione sua música e dance! O esqueleto responderá a cada movimento e pontuará no jogo.
 

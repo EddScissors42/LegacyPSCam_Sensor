@@ -75,7 +75,7 @@ class TestDllWriterLiveness(unittest.TestCase):
         from sensor.kinect_shared_memory import (
             KinectBody25SharedMemory,
             KinectImageSharedMemory,
-            expand_joints20_to_body25,
+            body25_from_joints,
         )
         from tests._real_ipc import real_ipc_channels
 
@@ -84,7 +84,7 @@ class TestDllWriterLiveness(unittest.TestCase):
         img = KinectImageSharedMemory()
         self.addCleanup(img.close)
         self.addCleanup(b25.close)
-        body = expand_joints20_to_body25([(0.0, 1.0, 2.0, 0.95)] * 20)
+        body = body25_from_joints([(0.0, 1.0, 2.0, 0.95)] * 25)
         frame = np.full((480, 640, 3), 90, np.uint8)
         mask = np.zeros((240, 320), np.uint8)
         mask[60:200, 120:200] = 255

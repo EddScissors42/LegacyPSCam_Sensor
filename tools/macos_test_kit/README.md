@@ -38,8 +38,6 @@ agente de IA** (Claude Code, Antigravity, Cursor etc.). As instruções abaixo v
 | Canal (`OpenFileMappingW`) | Magic | Bytes | Conteúdo |
 |---|---|---:|---|
 | `Local\LegacyWebcamKinectBody25` | `JDB2` | 4.976 | cabeçalho 32 B + 6 corpos × (25 juntas + 25 quatérnios + 24 B) |
-| `Local\LegacyWebcamKinectPose` | `JDP1` | 344 | 20 juntas, 1 jogador |
-| `Local\LegacyWebcamKinectPoseV2` | `JDP2` | 664 | 20 juntas, 2 jogadores |
 | `Local\LegacyWebcamKinectImage` | `JMI1` | 1.305.632 | 640×480 BGRA + máscara 320×240 |
 | `Local\LegacyWebcamKinectImageV2` | `JMI2` | 1.305.632 | idem, máscara indexada por jogador |
 | `Local\LegacyWebcamKinectCoachX` | `JXC1` | 28 | posição do coach |

@@ -255,8 +255,8 @@ class TestLevel1Optimizations(unittest.TestCase):
     def test_coasting_emits_body25(self):
         slot = PlayerSlotState(slot_index=0, cfg={"entry_confirm_frames": 1})
         world, norm = _make_standing_pose(0.50)
-        joints_3d = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
-        joints_2d = [(320, 240, 0.95) for _ in range(20)]
+        joints_3d = [(0.0, 0.0, 2.0, 0.95) for _ in range(25)]
+        joints_2d = [(320, 240, 0.95) for _ in range(25)]
         mask = np.zeros((240, 320), dtype=np.uint8)
         slot.person_lock.record_valid_frame(joints_3d, joints_2d, mask, norm_landmarks=norm, dt=0.033)
         slot.last_norm_landmarks = norm

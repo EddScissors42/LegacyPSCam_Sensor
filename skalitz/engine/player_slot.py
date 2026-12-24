@@ -42,6 +42,9 @@ from skalitz.kinematics.landmarks import (
     RIGHT_FOOT_INDEX,
     avg,
     lerp,
+    neck_between,
+    SPINE_SHOULDER,
+    JOINT_COUNT,
 )
 from skalitz.kinematics.calibration import resolve_room_calibration_entry
 from skalitz.kinematics.pose_filters import (
@@ -75,6 +78,27 @@ from skalitz.kinematics.durango_body25 import (
     HandQuaternionSmoother,
     build_durango_body25 as build_durango_body25,
 )
+
+
+def _neck_pixel(sh_c_px, head_px):
+    """Neck pixel on the SpineShoulder->Head segment (same fraction as the 3D Neck)."""
+    nx, ny, nconf = neck_between(sh_c_px, head_px)
+    return (int(round(nx)), int(round(ny)), float(nconf))
+
+
+def _refresh_derived_pixels(px, thumb_l_px, thumb_r_px, swapped: bool = False):
+    """Rebuilds the derived HUD pixels (Neck, HandTip, Thumb) from the smoothed 25-joint pixel skeleton."""
+    if px is None or len(px) < JOINT_COUNT:
+        return px
+    out = list(px)
+    out[2] = _neck_pixel(out[SPINE_SHOULDER], out[3])
+    if swapped:
+        thumb_l_px, thumb_r_px = thumb_r_px, thumb_l_px
+    for wrist_i, hand_i, tip_i, thumb_i, thumb_px in ((6, 7, 21, 22, thumb_l_px), (10, 11, 23, 24, thumb_r_px)):
+        wr, hd = out[wrist_i], out[hand_i]
+        out[tip_i] = (int(round(hd[0] + 0.6 * (hd[0] - wr[0]))), int(round(hd[1] + 0.6 * (hd[1] - wr[1]))), float(hd[2]))
+        out[thumb_i] = (int(thumb_px[0]), int(thumb_px[1]), min(float(hd[2]), float(thumb_px[2])))
+    return out
 
 
 @dataclass
@@ -124,7 +148,7 @@ class PlayerSlotState:
     MASK_INTERNAL_W = 320
     MASK_INTERNAL_H = 240
     # Torso joints (room Z + forward/back lean), Elbows/Wrists (arm-thrust Z fusion) & Ankles (Stereo Auto-Pitch)
-    _STEREO_TORSO_JOINTS = (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 14, 16, 18)
+    _STEREO_TORSO_JOINTS = (0, 1, SPINE_SHOULDER, 3, 4, 5, 6, 8, 9, 10, 12, 14, 16, 18)
 
     @staticmethod
     def _resolve_velocity_lead_ms(cfg: Optional[Dict[str, Any]]) -> float:
@@ -375,7 +399,7 @@ class PlayerSlotState:
                 slot_index=self.slot_index,
                 tracked=True,
                 coasting=(not is_staggered_hold),
-                kinect_joints=c_3d,
+                kinect_joints=coasting_body25["joints"] if coasting_body25 else c_3d,
                 body25=coasting_body25,
                 pixel_joints=c_2d,
                 body_mask=c_mask,
@@ -417,7 +441,7 @@ class PlayerSlotState:
         shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
         multi_player_mode: bool = False,
     ) -> Optional[PlayerFrame]:
-        """Runs the full 20-joint kinematic, calibration, smoothing, and mask pipeline for this slot."""
+        """Runs the full 25-joint Kinect v2 kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if other_norm_lms is not None:
             other_norm_lm = other_norm_lms
         if enforce_single_person_gate:
@@ -505,7 +529,7 @@ class PlayerSlotState:
             conf = min(1.0, max(0.0, min(vis, pres)))
             return (px, py, conf)
 
-        # 1. Build Raw 20-Joint Kinect skeleton in world coordinates with Partial-Body Synthesis
+        # 1. Build the raw 25-joint Kinect v2 skeleton in world coordinates with Partial-Body Synthesis
         sh_l = get_joint(LEFT_SHOULDER)
         sh_r = get_joint(RIGHT_SHOULDER)
         sh_c = avg(sh_l, sh_r)
@@ -637,19 +661,25 @@ class PlayerSlotState:
         knee_l, ank_l, foot_l = _resolve_leg("left", left_leg_visible, hip_l, raw_knee_l, raw_ank_l, LEFT_FOOT_INDEX)
         knee_r, ank_r, foot_r = _resolve_leg("right", right_leg_visible, hip_r, raw_knee_r, raw_ank_r, RIGHT_FOOT_INDEX)
 
+        wrist_l = get_joint(LEFT_WRIST)
+        wrist_r = get_joint(RIGHT_WRIST)
+        hand_l = get_palm_joint(LEFT_INDEX, LEFT_PINKY, LEFT_THUMB)
+        hand_r = get_palm_joint(RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB)
+        # Kinect v2 JointType order. Neck (2), HandTip (21/23) and Thumb (22/24) are derived joints: these raw
+        # estimates ride along and are rebuilt from their parents on the final skeleton (refresh_derived_joints).
         raw_kinect = [
             hip_center,
             spine,
-            sh_c,
+            neck_between(sh_c, head),
             head,
             sh_l,
             get_joint(LEFT_ELBOW),
-            get_joint(LEFT_WRIST),
-            get_palm_joint(LEFT_INDEX, LEFT_PINKY, LEFT_THUMB),
+            wrist_l,
+            hand_l,
             sh_r,
             get_joint(RIGHT_ELBOW),
-            get_joint(RIGHT_WRIST),
-            get_palm_joint(RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB),
+            wrist_r,
+            hand_r,
             hip_l,
             knee_l,
             ank_l,
@@ -658,6 +688,11 @@ class PlayerSlotState:
             knee_r,
             ank_r,
             foot_r,
+            sh_c,
+            lerp(wrist_l, hand_l, 1.6),
+            get_joint(LEFT_THUMB),
+            lerp(wrist_r, hand_r, 1.6),
+            get_joint(RIGHT_THUMB),
         ]
 
         # 2. Hand Anchor Filter (adapts to dancer's learned palm length from SessionBodyCache)
@@ -766,7 +801,7 @@ class PlayerSlotState:
                     # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
                     torso_z_cands = [
                         stereo_depths[j][2]
-                        for j in (0, 1, 2, 4, 8, 12, 16)
+                        for j in (0, 1, SPINE_SHOULDER, 4, 8, 12, 16)
                         if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
                     ]
                     est_player_z = (
@@ -832,7 +867,7 @@ class PlayerSlotState:
                     stereo_depths = None
                     stereo_bg_mask = None
 
-        # 4. Transform to Kinect v1 camera coordinate space
+        # 4. Transform to the engine's Kinect-style metric space (floor-based Y, see calibration.py)
         # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
         mono_room_z = None
         if stereo_depths is None and self.calibrator.stereo_baseline_z is None:
@@ -1031,7 +1066,7 @@ class PlayerSlotState:
         pixel_joints = [
             px_hip_c,
             px_spine,
-            px_sh_c,
+            _neck_pixel(px_sh_c, px_nose),
             px_nose,
             px_sh_l,
             get_pixel(LEFT_ELBOW),
@@ -1049,6 +1084,11 @@ class PlayerSlotState:
             px_knee_r,
             px_ank_r,
             px_foot_r,
+            px_sh_c,
+            (0, 0, 0.0),   # HandTip / Thumb pixels are derived after smoothing (_refresh_derived_pixels)
+            (0, 0, 0.0),
+            (0, 0, 0.0),
+            (0, 0, 0.0),
         ]
 
         if getattr(self.wrist_flow, "last_optical_unswapped", False) and len(pixel_joints) >= 12:
@@ -1058,6 +1098,9 @@ class PlayerSlotState:
 
         pixel_joints = self.hand_filter.apply_pixel(pixel_joints)
         pixel_joints = self.smoother.apply_pixel(pixel_joints, frame_w=w, frame_h=h, dt=dt_infer)
+        pixel_joints = _refresh_derived_pixels(
+            pixel_joints, get_pixel(LEFT_THUMB), get_pixel(RIGHT_THUMB), swapped=bool(getattr(self.wrist_flow, "last_optical_unswapped", False))
+        )
 
         # 6. Build 320x240 player silhouette mask (or defer until after pose-first IPC publish)
         mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
@@ -1126,7 +1169,7 @@ class PlayerSlotState:
             slot_index=self.slot_index,
             tracked=True,
             coasting=False,
-            kinect_joints=snapped,
+            kinect_joints=body25["joints"] if body25 else snapped,
             body25=body25,
             pixel_joints=pixel_joints,
             pixel_hand_details=pixel_hand_details,

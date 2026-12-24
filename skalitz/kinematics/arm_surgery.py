@@ -114,7 +114,7 @@ class WristOpticalFlowTracker:
         """
         Refines Left & Right wrists/arms in `kinect_joints` using forward-backward validated
         PyrLK optical flow from `frame_bgr` (and optional Skin/Shirt appearance verification).
-        Returns updated 20-joint list.
+        Returns updated 25-joint list.
         """
         self.last_optical_unswapped = False
         self.last_assisted_sides = ()

@@ -49,10 +49,10 @@ from skalitz.vision.gesture_detector import (
 )
 from .gesture_win32 import dispatch_enter_keystroke
 from .kinect_shared_memory import (
-    KinectBridge, KinectSharedMemory, KinectMultiPoseSharedMemory, KinectImageSharedMemory, KinectCoachXSharedMemory,
-    get_kinect_bridge, close_kinect_bridge,
-    SHARED_NAME, SHARED_SIZE, MULTI_SHARED_NAME, MULTI_SHARED_SIZE, IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE,
-    COACHX_SHARED_NAME, COACHX_SHARED_SIZE, NEUTRAL_POSE, JOINT_NAMES
+    KinectBridge, KinectBody25SharedMemory, KinectImageSharedMemory, KinectCoachXSharedMemory,
+    get_kinect_bridge, close_kinect_bridge, body25_from_joints,
+    BODY25_SHARED_NAME, BODY25_SHARED_SIZE, IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE,
+    COACHX_SHARED_NAME, COACHX_SHARED_SIZE, NEUTRAL_POSE, BODY25_JOINT_NAMES
 )
 from .config_manager import (
     ConfigManager, parse_preset, PRESETS_PSCAM, PRESETS_WEBCAM, PRESETS_PHONE_CAM,
@@ -218,18 +218,16 @@ __all__ = [
     "check_arm_raised",
     "dispatch_enter_keystroke",
     "KINECT_CONNECTIONS",
-    "JOINT_NAMES",
+    "BODY25_JOINT_NAMES",
     "KinectBridge",
-    "KinectSharedMemory",
-    "KinectMultiPoseSharedMemory",
+    "KinectBody25SharedMemory",
+    "body25_from_joints",
     "KinectImageSharedMemory",
     "KinectCoachXSharedMemory",
     "get_kinect_bridge",
     "close_kinect_bridge",
-    "SHARED_NAME",
-    "SHARED_SIZE",
-    "MULTI_SHARED_NAME",
-    "MULTI_SHARED_SIZE",
+    "BODY25_SHARED_NAME",
+    "BODY25_SHARED_SIZE",
     "IMAGE_SHARED_NAME",
     "IMAGE_SHARED_SIZE",
     "COACHX_SHARED_NAME",

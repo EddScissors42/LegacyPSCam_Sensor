@@ -42,7 +42,7 @@ LegacyPSCam_Sensor/
 │   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow c/ Motion-Blur Hand Assist + 2-Bone Arm IK)
 │   │   └── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
 │   └── vision/                 # Visão computacional, estéreo, Re-ID e gestos (puro, sem Win32)
-│       ├── body_mask.py        # Geometria pura da máscara anatômica 320x240 e projeção 2D de 20 joints
+│       ├── body_mask.py        # Geometria pura da máscara anatômica 320x240 e projeção 2D de 25 joints
 │       ├── stereo_matcher.py   # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
 │       ├── person_lock.py      # Subsistema modular Person Lock-In (InertialCoastingFilter, DancerIdentityLock)
 │       ├── player_reid.py      # Memória de identidade anti-swap (AppearanceSignature, MultiPlayerAssociator), StaticBackgroundRejector e Pose NMS
@@ -81,7 +81,7 @@ LegacyPSCam_Sensor/
 │   ├── telemetry_benchmark.py  # Utilitários de benchmark comparativo de telemetria CSV e alinhamento temporal
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
 │   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
-│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDP1, JDP2, JDB2, JMI1/2, JXC1)
+│   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDB2, JMI1/2, JXC1)
 │   ├── ipc_names.py            # Nome efetivo de cada canal: o do contrato, ou com sufixo de teste (LEGACYPSCAM_IPC_NAMESPACE)
 │   ├── cpu_scheduler.py        # Escalonador anti-contenção Windows (detecção P/E-cores, prioridade por thread e afinidade de threads auxiliares)
 │   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + CpuScheduler + preview OpenCV + hotkeys)
@@ -178,11 +178,11 @@ flowchart TD
 
     subgraph IPC_LAYER["Camada de IPC (sensor/kinect_shared_memory.py)"]
         BRIDGE["sensor.KinectBridge"]
-        MEM_POSE["Local\\LegacyWebcamKinectPose\n(344B / JDP1)"]
+        MEM_POSE["Local\\LegacyWebcamKinectBody25\n(4976B / JDB2)"]
         MEM_IMG["Local\\LegacyWebcamKinectImage\n(1.3MB / JMI1 & JMI2)"]
         MEM_COACH["Local\\LegacyWebcamKinectCoachX\n(28B / JXC1)"]
         
-        SMOOTHER -->|20 Joints| BRIDGE
+        SMOOTHER -->|25 Joints Kinect v2| BRIDGE
         MASK_GEN -->|Máscara do Jogador| BRIDGE
         CAM_MGR -.->|Frame BGRA| BRIDGE
         
@@ -240,7 +240,7 @@ flowchart TD
 - **GPU no Windows (MediaPipe 1.5):** o delegate GPU do MediaPipe passou a funcionar no Windows (WebGPU; na Iris Xe, 18 ms por pose, com o mesmo resultado da CPU a 1e-6). Com `gpu_acceleration_enabled`, o landmarker principal sai na GPU; o revezamento e a sonda do 2P continuam na CPU. Na 1.2 o teste falhava e caía para a CPU. No 2P da PS4 Camera, enquanto só um dançarino é rastreado, o quadro vai pelo revezamento em vez do `num_poses=2` na imagem inteira (que custava ~125 ms contra ~69 ms), e uma sonda `num_poses=2` numa thread própria (`MP2PProbe`) procura o segundo dançarino a cada `0,3 s`. Quando ela vê alguém afastado do dançarino atual (ombros a `0,12` da largura um do outro, ou `0,20` do dançarino seguido), o caminho 2P completo volta por `3 s`, e continua enquanto o segundo slot estiver rastreado, mais `1,5 s`. Um slot só conta como dançarino na imagem com uma detecção real nos últimos `0,3 s` (`SOLO_2P_FRESH_S`): inércia ou identidade travada não contam, para que um dançarino reencontrado no segundo slot não pareça dois. A cada 15 s, uma linha `TRACK-PATH` no `session.log` mostra quantos quadros foram pelo revezamento e pelo caminho síncrono, por que o rápido foi recusado e o estado de cada slot. A sonda só liga o 2P completo quando vê o segundo dançarino em duas sondas seguidas (`SOLO_2P_PROBE_CONFIRM`) e com pelo menos 60% da altura do maior corpo na imagem (`SOLO_2P_MIN_HEIGHT_RATIO`). A linha `TRACK-PATH` também traz `relay_wait`/`post` (espera pelo MediaPipe e trabalho depois dele, por quadro) e `img_writes`/`img_dropped`/`img_lag`/`img_job` (gravações e descartes da silhueta, espera até o gravador pegar o quadro e tempo de gravação). A chave `solo_relay_2p_enabled: false` desliga isso.
 - **Garantia de Monotonicidade:** Força que `timestamp_ms` seja estritamente incremental a cada frame (`timestamp_ms = max(now_ms, last_ms + 1)`), prevenindo quebras em 60 FPS estáveis.
 - **Sintetizador Independente de Membros Inferiores (Por Perna & Segmento):** Quando o jogador está diante de uma mesa ou executa chutes/giros com oclusão temporária de um único tornozelo, cada perna é avaliada de forma independente (mantendo a perna visível e joelhos visíveis intactos e sintetizando apenas o segmento oculto com confiança `0.35` / `INFERRED`, e quadris com confiança >= 0.48 / `TRACKED`).
-- **`HandAnchorFilter` + Centro de Palma (`INDEX + PINKY`):** Sintetiza `HandLeft`/`HandRight` no ponto médio ponderado por confiança entre `INDEX` e `PINKY` (alinhado ao centro da palma do Kinect v1) e aplica proteção anatômica contra distensão (>16 cm), colapso (<4 cm) ou dobramento invertido do punho, extrapolando ao longo do vetor `cotovelo -> pulso` quando a confiança dos dedos cai.
+- **`HandAnchorFilter` + Centro de Palma (`INDEX + PINKY`):** Sintetiza `HandLeft`/`HandRight` no ponto médio ponderado por confiança entre `INDEX` e `PINKY` (alinhado ao centro da palma do motor (eixo Y com origem no chão)) e aplica proteção anatômica contra distensão (>16 cm), colapso (<4 cm) ou dobramento invertido do punho, extrapolando ao longo do vetor `cotovelo -> pulso` quando a confiança dos dedos cai.
 - **`SmallSpaceAssist` (`skalitz/kinematics/small_space.py`, opcional; `small_space_assist_enabled`):** Primeiro passo de `PlayerSlotState.process_detection`. Recebe os landmarks brutos e devolve uma cópia com os membros cortados pela borda completados nos dois espaços (mundo e imagem), de modo que calibração, estimador e preview usam o mesmo corpo; a silhueta usa os landmarks originais, para mostrar só o que a câmera vê. Landmarks visíveis nunca são alterados, e os membros completados têm confiança de 0,40 a 0,50, abaixo do exigido para calibrar. `last_norm_landmarks` (associação, ROI) continua com os landmarks originais.
 - **`UnifiedSkeletonEstimator` (`skalitz/kinematics/skeleton_estimator.py`, padrão; `unified_estimator_enabled`):** Um único ajuste probabilístico substitui a sequência `SessionBodyCache.constrain` → `ArmTwoBoneIKSolver` → `AdaptiveSmoother.apply`, que continua disponível com a chave em `false`:
   - **Três modelos de movimento por articulação** (parado, dançando, brusco) em filtros de Kalman de posição e velocidade; o peso de cada um vem de quão bem explica as medições.
@@ -259,7 +259,7 @@ flowchart TD
 - **Silhueta no ritmo do jogo (`AsyncPoseWorker._take_silhouette_slot`):** com alguém rastreado, a silhueta e a imagem da câmera para o jogo são montadas numa grade regular de 30 Hz (`ipc_silhouette_hz`, padrão `30`; `0` = a cada pose), o ritmo do body index do Kinect v2, e não depois de cada pose. Uma pose até um quarto de período adiantada ainda pega o horário, e depois de um travamento a grade se realinha sem rajada. Cada quadro da grade leva a imagem da câmera (o limite `ipc_bgra_fps_cap` é desligado quando já está igual ou acima do ritmo da silhueta). O gravador da silhueta (`ipc_image`) não é mais fixado nos E-cores de CPUs híbridas, e o assistente de GPU (`opencl_aux`) só liga se o teste medir a GPU pelo menos tão rápida quanto a CPU (`AUX_MIN_SPEEDUP = 1.0`).
 - **Recorte fixo da silhueta para o Kinect v2 (`project_mask_to_kinect_v2_aspect` em `skalitz/vision/body_mask.py`):** câmeras mais largas que o `512:424` do Kinect v2 (PlayStation Camera 16:10, webcams 16:9) têm a máscara 320x240 recortada numa faixa central fixa antes de ir para o `JMI1`/`JMI2`. A faixa não segue o dançarino nem alarga com o corpo, então a silhueta no jogo nunca "anda" nem muda de zoom; partes do corpo fora dela saem da silhueta, e o esqueleto continua usando a imagem inteira.
 - **Cache Efêmero Corporal por Sessão (`SessionBodyCache` em `skalitz/kinematics/body_cache.py`):** Aprende passivamente em RAM (< 0,2 ms/frame) os comprimentos reais dos ossos do dançarino (`upper_arm`, `forearm`, `thigh`, `calf`, `torso`, `shoulder_width`) e o contexto da sala (`room_baseline_z`, `floor_y_norm`) a partir de frames limpos de alta confiança (`>= 0.72`). Aplica um **Restritor Cinemático Suave de Ossos (Soft Rigid-Limb Solver)** entre `SkeletonCalibrator.transform()` e `AdaptiveSmoother.apply()` que restaura braços/pernas encolhidos ou esticados ao longo do raio observado preservando os ângulos articulares, e alimenta a síntese de pernas ocluídas com as proporções reais do jogador. O cache sobrevive a perdas temporárias na mesma sessão (`reset_transient()`) e é apagado automaticamente ao recalibrar (`[C]`) ou iniciar uma nova sessão.
-- **Ancoragem Métrica de Altura do Quadril & Rastreamento Vertical de Agachamento/Salto (`CameraSpaceYTracker`):** Mantém a convenção nativa do Kinect v1 (`hip_height_m: 1.0`) enquanto rastreia dinamicamente deslocamentos verticais de agachamentos, *bounces* e saltos (`[-0.42m, +0.30m]`) relativos a uma linha de base ereta de adaptação lenta normalizada pelo tronco, preservando `dy = 0` em enquadramentos de mesa.
+- **Ancoragem Métrica de Altura do Quadril & Rastreamento Vertical de Agachamento/Salto (`CameraSpaceYTracker`):** Mantém a convenção nativa do motor (eixo Y com origem no chão) (`hip_height_m: 1.0`) enquanto rastreia dinamicamente deslocamentos verticais de agachamentos, *bounces* e saltos (`[-0.42m, +0.30m]`) relativos a uma linha de base ereta de adaptação lenta normalizada pelo tronco, preservando `dy = 0` em enquadramentos de mesa.
 - **Rastreador de Espaço de Câmera (`CameraSpaceXTracker` & `apply_slot_snap` Contínuo):** Mapeia o deslocamento horizontal do jogador na sala (com suavização compensada por `dt`) para a faixa lateral do palco de $\pm 1.4\text{m}$ e aplica `apply_slot_snap` com curva linear por partes $C^0$-contínua na zona morta (eliminando saltos discretos ao cruzar $\pm 6\text{cm}$).
 - **Ordem Ótima do Pipeline:** O esqueleto anatômico é suavizado pelo estimador *antes* da translação lateral de sala e do encaixe de slots. Isso assegura que o filtro EMA não restrinja nem atrase a seleção dinâmica de dançarinos.
 - **`build_body_mask` Nativo em `320x240`:** Gera e aplica o fechamento morfológico da máscara de segmentação anatômica diretamente na resolução nativa do Kinect (`320x240`), reduzindo em 13x o custo de CPU em câmeras `1280x800` e fundindo via bitwise-OR com a segmentação neural do MediaPipe.
@@ -268,7 +268,7 @@ flowchart TD
 - **Responsabilidade:** Conecta todos os módulos durante o jogo:
   1. Abre a câmera via `LatestFrameCamera`.
   2. Inicializa o `PoseTracker` e o `KinectBridge`.
-  3. No loop principal, aguarda apenas frames novos da câmera (`camera.read(only_new=True)`), processa o frame bruto na IA, grava os 20 joints e a máscara de imagem no `KinectBridge`, gera o frame espelhado com overlay visual (silhueta, contorno e esqueleto) e bombeia eventos de teclado (`cv2.waitKey(1)`).
+  3. No loop principal, aguarda apenas frames novos da câmera (`camera.read(only_new=True)`), processa o frame bruto na IA, grava os 25 joints e a máscara de imagem no `KinectBridge`, gera o frame espelhado com overlay visual (silhueta, contorno e esqueleto) e bombeia eventos de teclado (`cv2.waitKey(1)`).
   4. Trata atalhos: `[C]` Recalibrar, `[O]` Rotacionar câmera, `[H]` Ciclar HUD, `[P]` Alternar modo Picture-in-Picture (Always-On-Top), `[Q/ESC]` Sair.
   5. Fecha e desaloca os recursos de forma limpa ao encerrar.
 
@@ -283,9 +283,8 @@ flowchart TD
 ### 7. `kinect_shared_memory.py` — Ponte IPC Multi-Canal (`KinectBridge`)
 - **Responsabilidade:** Gerencia os canais de memória mapeada consumidos pelas proxies unificadas `Legacy20.dll` / `Legacy20_x64.dll`:
   1. `KinectBody25SharedMemory` (`Local\LegacyWebcamKinectBody25`, 4.976 bytes, `JDB2` v2, 6 slots): 25 articulações Kinect v2 / Durango + orientações ósseas em quatérnios + UV exato da cabeça (1P/2P).
-  2. `KinectSharedMemory` (`Local\LegacyWebcamKinectPose` `JDP1` 344B e `Local\LegacyWebcamKinectPoseV2` `JDP2` 664B): Coordenadas e confiança das 20 articulações corporais (compatibilidade de telemetria e fallback).
-  3. `KinectImageSharedMemory` (`Local\LegacyWebcamKinectImage` `JMI1` e `Local\LegacyWebcamKinectImageV2` `JMI2`, 1.305.632 bytes): Frame de vídeo BGRA 640x480 e máscara de jogador 320x240 (player index mask) para a silhueta no HUD do jogo e seleção de dançarinos.
-  4. `KinectCoachXSharedMemory` (`Local\LegacyWebcamKinectCoachX`, 28 bytes, `JXC1`): Posição horizontal do coach.
+  2. `KinectImageSharedMemory` (`Local\LegacyWebcamKinectImage` `JMI1` e `Local\LegacyWebcamKinectImageV2` `JMI2`, 1.305.632 bytes): Frame de vídeo BGRA 640x480 e máscara de jogador 320x240 (player index mask) para a silhueta no HUD do jogo e seleção de dançarinos.
+  3. `KinectCoachXSharedMemory` (`Local\LegacyWebcamKinectCoachX`, 28 bytes, `JXC1`): Posição horizontal do coach.
 - **Protocolo Seqlock:** Todos os canais implementam escrita atômica lockless (ímpar durante escrita, par ao finalizar), garantindo leituras consistentes pelo Just Dance PC sem travar threads.
 
 ### 8. `config_manager.py` — Persistência de Configurações

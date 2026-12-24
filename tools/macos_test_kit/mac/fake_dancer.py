@@ -1,7 +1,7 @@
 """
 TEST 4 (end to end, no camera): a synthetic dancer sent to the game through the REAL app code.
 
-Uses the repository's sensor/kinect_shared_memory.py (KinectBridge: JDB2 + JDP1/JDP2 + JMI1/JMI2 + JXC1,
+Uses the repository's sensor/kinect_shared_memory.py (KinectBridge: JDB2 + JMI1/JMI2 + JXC1,
 the exact bytes the Windows app writes), with its mmaps swapped for the macOS transport. The figure
 waves both arms; in Just Dance the player silhouette/skeleton should move and the game should react
 (menus that wait for a body, the coach screen, scoring).
@@ -33,15 +33,16 @@ FOCAL = 525.0  # pixels, 640x480 (Kinect-like)
 
 
 def make_pose(t: float):
-    """20 Kinect v1 joints (x, y, z, conf) in meters, camera space (y up), standing 2.2 m away."""
+    """25 Kinect v2 joints (x, y, z, conf) in meters, camera space (y up), standing 2.2 m away."""
     z = 2.2
     sway = 0.08 * math.sin(t * 1.3)
     hip = (sway, 0.0, z)
     spine = (sway, 0.25, z)
     sh_c = (sway, 0.50, z)
     head = (sway, 0.70, z)
-    joints = [hip, spine, sh_c, head]
-    for side in (-1, 1):  # left then right (Kinect v1 order: left arm block, right arm block)
+    neck = (sway, 0.60, z)
+    joints = [hip, spine, neck, head]
+    for side in (-1, 1):  # left then right (Kinect v2 order: left arm block, right arm block)
         phase = t * 3.0 + (0.0 if side < 0 else math.pi)
         lift = 0.5 + 0.5 * math.sin(phase)                 # 0 = arm down, 1 = arm up
         sh = (sway + side * 0.19, 0.48, z)
@@ -57,6 +58,7 @@ def make_pose(t: float):
         an = (sway + side * 0.11, -0.90, z + 0.02)
         ft = (sway + side * 0.11, -0.95, z - 0.10)
         joints += [hp, kn, an, ft]
+    joints += [sh_c] + [joints[7], joints[7], joints[11], joints[11]]   # SpineShoulder + hand tips/thumbs (rebuilt)
     return [(x, y, zz, 1.0) for (x, y, zz) in joints]
 
 
@@ -64,7 +66,7 @@ def project(j):
     return int(320 + j[0] / j[2] * FOCAL), int(240 - j[1] / j[2] * FOCAL)
 
 
-BONES = [(0, 1), (1, 2), (2, 3), (2, 4), (4, 5), (5, 6), (6, 7), (2, 8), (8, 9), (9, 10), (10, 11),
+BONES = [(0, 1), (1, 20), (20, 2), (2, 3), (20, 4), (4, 5), (5, 6), (6, 7), (20, 8), (8, 9), (9, 10), (10, 11),
          (0, 12), (12, 13), (13, 14), (14, 15), (0, 16), (16, 17), (17, 18), (18, 19)]
 
 
@@ -103,10 +105,9 @@ def main() -> int:
     next_t = time.perf_counter()
     while time.time() - t0 < args.seconds:
         t = time.time() - t0
-        j20 = make_pose(t)
-        b25 = ksm.expand_joints20_to_body25(j20)
-        frame, mask = render(j20)
-        bridge.write_multi([j20], frame, mask, tracked_mask=1, players_body25=[b25])
+        b25 = ksm.body25_from_joints(make_pose(t))
+        frame, mask = render(b25["joints"])
+        bridge.write_multi([b25["joints"]], frame, mask, tracked_mask=1, players_body25=[b25])
         n += 1
         if n % int(args.fps * 5) == 0:
             print(f"  {n} frames, {n / (time.time() - t0):.1f} fps, relay msgs={transport.sent_msgs}")

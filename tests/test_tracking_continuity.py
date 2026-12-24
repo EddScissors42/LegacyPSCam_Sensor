@@ -14,7 +14,7 @@ import numpy as np
 
 from skalitz.engine.async_pipeline import _missing_joint_names
 from skalitz.engine.tracker import SkalitzTracker
-from skalitz.kinematics.landmarks import KINECT20_JOINT_NAMES
+from skalitz.kinematics.landmarks import KINECT25_JOINT_NAMES
 from skalitz.types import RawPoseDetection
 from skalitz.vision.person_lock import InertialCoastingFilter
 from tests.test_level1_optimizations import _make_standing_pose
@@ -25,8 +25,8 @@ DT = 1.0 / 60.0
 def _bridged_ms(spine_x: float, cfg=None, **coast_kwargs) -> float:
     """Feeds 2 real frames with the Spine at `spine_x` (pixels, 640-wide) then coasts until it gives up."""
     filt = InertialCoastingFilter(cfg=cfg or {})
-    joints_3d = [(0.0, 0.0, 2.0, 0.95)] * 20
-    joints_2d = [(int(spine_x), 240, 0.95)] * 20
+    joints_3d = [(0.0, 0.0, 2.0, 0.95)] * 25
+    joints_2d = [(int(spine_x), 240, 0.95)] * 25
     filt.record_valid_frame(joints_3d, joints_2d, None, dt=DT)
     filt.record_valid_frame(joints_3d, joints_2d, None, dt=DT)
     frames = 0
@@ -106,13 +106,15 @@ class TestLostDancerSeesWholeFrame(unittest.TestCase):
 
 class TestMissingJointTelemetry(unittest.TestCase):
     def test_names_follow_the_count_threshold(self):
-        joints = [(0.0, 0.0, 2.0, 0.9)] * 20
+        joints = [(0.0, 0.0, 2.0, 0.9)] * 25
         joints[7] = (0.0, 0.0, 2.0, 0.2)   # HandLeft
         joints[19] = (0.0, 0.0, 2.0, 0.3)  # FootRight sits exactly on the threshold -> missing
         self.assertEqual(_missing_joint_names(joints), "HandLeft|FootRight")
-        self.assertEqual(_missing_joint_names([(0.0, 0.0, 2.0, 0.9)] * 20), "")
+        self.assertEqual(_missing_joint_names([(0.0, 0.0, 2.0, 0.9)] * 25), "")
         self.assertEqual(_missing_joint_names(None), "")
-        self.assertEqual(len(KINECT20_JOINT_NAMES), 20)
+        self.assertEqual(len(KINECT25_JOINT_NAMES), 25)
+        self.assertEqual(KINECT25_JOINT_NAMES[2], "Neck")
+        self.assertEqual(KINECT25_JOINT_NAMES[20], "SpineShoulder")
 
     def test_csv_carries_coasting_and_missing_joints(self):
         from sensor.session_logger import SessionLogger

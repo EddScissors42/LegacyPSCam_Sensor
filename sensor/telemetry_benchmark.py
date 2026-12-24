@@ -316,11 +316,11 @@ def find_available_benchmarks(logs_dir: str | Path) -> List[Dict[str, Any]]:
 # =============================================================================
 
 def _make_kinematic_pose(hand_x: float, hand_y: float, hand_z: float) -> List[Tuple[float, float, float, float]]:
-    """Builds a clean 20-joint standing Kinect skeleton with right arm positioned at `(hand_x, hand_y, hand_z)`."""
+    """Builds a clean 25-joint Kinect v2 standing skeleton with right arm positioned at `(hand_x, hand_y, hand_z)`."""
     pose: List[Tuple[float, float, float, float]] = [
-        (0.0, 1.00, 2.00, 0.95),   # 0 HipCenter
-        (0.0, 1.24, 2.00, 0.95),   # 1 Spine
-        (0.0, 1.50, 2.00, 0.95),   # 2 ShoulderCenter
+        (0.0, 1.00, 2.00, 0.95),   # 0 SpineBase
+        (0.0, 1.24, 2.00, 0.95),   # 1 SpineMid
+        (0.0, 1.61, 1.99, 0.95),   # 2 Neck (derived, rebuilt below)
         (0.0, 1.72, 1.98, 0.95),   # 3 Head
         (-0.20, 1.48, 2.00, 0.95), # 4 ShoulderLeft
         (-0.24, 1.20, 1.98, 0.95), # 5 ElbowLeft
@@ -338,6 +338,11 @@ def _make_kinematic_pose(hand_x: float, hand_y: float, hand_z: float) -> List[Tu
         (0.10, 0.56, 2.00, 0.95),  # 17 KneeRight
         (0.10, 0.14, 2.00, 0.95),  # 18 AnkleRight
         (0.10, 0.08, 1.92, 0.95),  # 19 FootRight
+        (0.0, 1.50, 2.00, 0.95),   # 20 SpineShoulder
+        (0.0, 0.0, 0.0, 0.95),     # 21..24 HandTip / Thumb (derived, rebuilt below)
+        (0.0, 0.0, 0.0, 0.95),
+        (0.0, 0.0, 0.0, 0.95),
+        (0.0, 0.0, 0.0, 0.95),
     ]
     sh = pose[8]
     # Place wrist 10 cm behind hand along shoulder->hand direction, elbow midway (anatomically consistent)
@@ -349,12 +354,13 @@ def _make_kinematic_pose(hand_x: float, hand_y: float, hand_z: float) -> List[Tu
     pose[9] = (ex, ey, ez, 0.95)
     pose[10] = (wx, wy, wz, 0.95)
     pose[11] = (hand_x, hand_y, hand_z, 0.95)
-    return pose
+    from skalitz.kinematics.durango_body25 import refresh_derived_joints
+    return refresh_derived_joints(pose)
 
 
 def generate_canonical_scenarios(fps: float = 30.0) -> Dict[str, List[List[Tuple[float, float, float, float]]]]:
     """
-    Generates 4 deterministic canonical 20-joint dance scenarios for offline kinematic regression testing:
+    Generates 4 deterministic canonical 25-joint dance scenarios for offline kinematic regression testing:
       1. `still_with_jitter`: resting hand with +/-6mm XY, +/-12mm Z noise + two 1-frame -10cm Z-flips
       2. `slow_ramp`: continuous 0.32 m/s arm raise + lateral sweep
       3. `fast_snap`: crisp 2.2 m/s punch followed by dead stop (lag & overshoot test)
@@ -433,7 +439,7 @@ def evaluate_smoother_on_scenario(
     scenario_name: str = "",
 ) -> Dict[str, Any]:
     """
-    Replays a 20-joint pose sequence through `AdaptiveSmoother` and returns objective
+    Replays a 25-joint pose sequence through `AdaptiveSmoother` and returns objective
     kinematic health metrics (`still_jitter_mm`, `max_accel_g`, `p95_accel_g`,
     `false_spike_count`, `snap_lag_ms`, `stop_overshoot_mm`, `passed`).
     """

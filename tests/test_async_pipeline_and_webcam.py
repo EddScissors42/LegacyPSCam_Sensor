@@ -36,9 +36,9 @@ class _FakeMultiRes:
         if tracked:
             p = mock.MagicMock()
             p.tracked = True
-            p.kinect_joints = [(0.0, 0.0, 2.0, 1.0)] * 20
+            p.kinect_joints = [(0.0, 0.0, 2.0, 1.0)] * 25
             p.body25 = None
-            p.pixel_joints = [(320, 240, 0.9)] * 20
+            p.pixel_joints = [(320, 240, 0.9)] * 25
             p.pixel_hand_details = None
             p.is_calibrated = True
             p.calibration_tier = "full_body"
@@ -61,16 +61,18 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
 
     def test_kinect_bridge_split_locks_and_seqlock_parity(self):
         import struct
-        from sensor.kinect_shared_memory import KinectBridge, HEADER_FMT, MAGIC
+        from sensor.kinect_shared_memory import BODY25_HEADER_FMT, BODY25_MAGIC, KinectBridge
 
         bridge = KinectBridge()
         try:
             self.assertIsNot(bridge._pose_lock, bridge._image_lock)
-            joints = [(0.1 * i, 0.2, 2.1, 0.95) for i in range(20)]
+            joints = [(0.1 * i, 0.2, 2.1, 0.95) for i in range(25)]
             bridge.write_pose_only([joints, None], tracked_mask=1)
-            bridge.pose.mm.seek(0)
-            p_magic, _ver, p_seq, p_tracked, _ts = struct.unpack(HEADER_FMT, bridge.pose.mm.read(struct.calcsize(HEADER_FMT)))
-            self.assertEqual(p_magic, MAGIC)
+            bridge.body25.mm.seek(0)
+            p_magic, _ver, p_seq, p_tracked, _ts, _fy, _uv = struct.unpack(
+                BODY25_HEADER_FMT, bridge.body25.mm.read(struct.calcsize(BODY25_HEADER_FMT))
+            )
+            self.assertEqual(p_magic, BODY25_MAGIC)
             self.assertEqual(p_seq % 2, 0)
             self.assertEqual(p_tracked, 1)
 
@@ -340,7 +342,7 @@ class TestWebcamCaptureResilience(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother()
-        pose_a = [(0.0, 0.0, 2.0, 0.9)] * 20
+        pose_a = [(0.0, 0.0, 2.0, 0.9)] * 25
         pose_b = list(pose_a)
         pose_b[11] = (0.60, 0.50, 2.0, 0.9)  # 78 cm hand teleport after tracking drop
 

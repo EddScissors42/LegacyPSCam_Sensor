@@ -34,7 +34,7 @@ MORPH_KERNEL_LARGE = np.ones((7, 7), np.uint8)
 
 
 def extract_joints_2d(norm_lm, w: int, h: int) -> dict[int, tuple[float, float, float]]:
-    """Extracts 2D pixel coordinates and confidence for all 20 Kinect v1 joints."""
+    """Extracts 2D pixel coordinates and confidence for the 20 measured Kinect v2 joints (keyed by JointType)."""
 
     def pt(idx: int) -> tuple[float, float, float]:
         lm = norm_lm[idx]
@@ -55,7 +55,7 @@ def extract_joints_2d(norm_lm, w: int, h: int) -> dict[int, tuple[float, float, 
     return {
         0: hip_c,
         1: spine,
-        2: sh_c,
+        20: sh_c,  # SpineShoulder (Kinect v2 order key 20; the Neck is derived, never triangulated)
         3: pt(NOSE),
         4: sh_l,
         5: pt(LEFT_ELBOW),

@@ -5,7 +5,7 @@ Skalitz Tracking Engine — Core Pose Tracker Orchestrator.
 consumes neutral `RawPoseDetection` outputs from any injected `PoseBackend`
 (e.g., `pose_backends.mediapipe.MediaPipePoseBackend`, or future ONNX/DirectML/CoreML)
 and runs Hand Anchor Filtering, Adaptive Dynamic EMA Smoothing, Height Normalization,
-Durango 25-joint / Kinect 20-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re-ID.
+Kinect v2 (Durango) 25-joint mapping, Stereo Depth, and 1P/2P Anti-Swap Re-ID.
 """
 from __future__ import annotations
 
@@ -2155,8 +2155,8 @@ class SkalitzTracker:
         Backwards-compatible single-player API.
         Returns:
             tracked (bool): True if primary pose detected.
-            kinect_joints (list): 20 joints in Kinect 3D space (x, y, z, conf).
-            pixel_joints (list): 20 joints in pixel coordinates (px, py, conf) for HUD drawing.
+            kinect_joints (list): 25 Kinect v2 joints in 3D space (x, y, z, conf).
+            pixel_joints (list): 25 joints in pixel coordinates (px, py, conf) for HUD drawing.
             body_mask (np.ndarray): Binary silhouette mask (320x240) with 255 for player.
         """
         multi = self.process_frame_multi(frame_bgr, frame_left=frame_left, primary_eye=primary_eye)

@@ -38,13 +38,13 @@ class _AdaptiveSmootherArmGuardsMixin:
     def _update_torso_frame(self, joints, dt_sec: float) -> None:
         """
         Maintains a smooth right-handed orthonormal torso/shoulder frame `(u_right, u_up, u_back)`:
-          - `u_up`: HipCenter(0) -> ShoulderCenter(2)
+          - `u_up`: SpineBase(0) -> SpineShoulder(20)
           - `u_right`: ShoulderLeft(4) -> ShoulderRight(8) orthogonalized against `u_up`
           - `u_back`: `u_right x u_up` (+Z = behind the dancer when facing the camera)
         """
         if len(joints) < 9:
             return
-        hip_c, sh_c, sh_l, sh_r = joints[0], joints[2], joints[4], joints[8]
+        hip_c, sh_c, sh_l, sh_r = joints[0], joints[20], joints[4], joints[8]   # 20 = SpineShoulder
         raw_up = self._vec3_norm((sh_c[0] - hip_c[0], sh_c[1] - hip_c[1], sh_c[2] - hip_c[2]))
         if raw_up is None or math.sqrt(
             (sh_c[0] - hip_c[0]) ** 2 + (sh_c[1] - hip_c[1]) ** 2 + (sh_c[2] - hip_c[2]) ** 2

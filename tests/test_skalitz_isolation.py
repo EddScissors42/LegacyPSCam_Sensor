@@ -125,7 +125,7 @@ class TestSkalitzIsolation(unittest.TestCase):
             self.assertEqual(mock_backend.calls, 1)
             self.assertTrue(multi.any_tracked)
             self.assertIsNotNone(multi.primary_player)
-            self.assertEqual(len(multi.primary_player.kinect_joints), 20)
+            self.assertEqual(len(multi.primary_player.kinect_joints), 25)
         finally:
             tracker.close()
             self.assertTrue(mock_backend.closed)

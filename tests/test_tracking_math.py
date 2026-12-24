@@ -49,8 +49,8 @@ def _make_standing_pose(cx: float = 0.5) -> list:
 
 class TestTrackingMath(unittest.TestCase):
     def test_adaptive_smoother_dt_time_constant_30_60_120fps(self):
-        origin = [(0.0, 0.0, 2.0, 1.0)] * 20
-        target = [(0.002, 0.0, 2.0, 1.0)] * 20
+        origin = [(0.0, 0.0, 2.0, 1.0)] * 25
+        target = [(0.002, 0.0, 2.0, 1.0)] * 25
 
         s30 = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
         s60 = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
@@ -70,8 +70,8 @@ class TestTrackingMath(unittest.TestCase):
         self.assertAlmostEqual(y30, y120, delta=1e-4)
 
     def test_adaptive_smoother_pixel_dt_compensation(self):
-        px_origin = [(320, 240, 0.95)] * 20
-        px_target = [(324, 240, 0.95)] * 20
+        px_origin = [(320, 240, 0.95)] * 25
+        px_target = [(324, 240, 0.95)] * 25
 
         s30 = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
         s60 = AdaptiveSmoother(base_alpha=0.50, alpha_fast=0.90, speed_threshold=0.15)
@@ -91,7 +91,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertIn("hand_pos", empty_state)
         self.assertIsNone(empty_state["hand_pos"])
 
-        p_down = [(200, 200, 0.9)] * 20
+        p_down = [(200, 200, 0.9)] * 25
         p_down[3] = (200, 120, 0.9)
         p_down[7] = (170, 260, 0.9)
         p_down[11] = (230, 260, 0.9)
@@ -99,7 +99,7 @@ class TestTrackingMath(unittest.TestCase):
         p1_up = list(p_down)
         p1_up[11] = (230, 60, 0.95)
 
-        p2_up = [(440, 200, 0.9)] * 20
+        p2_up = [(440, 200, 0.9)] * 25
         p2_up[3] = (440, 120, 0.9)
         p2_up[7] = (410, 260, 0.9)
         p2_up[11] = (470, 65, 0.95)
@@ -341,7 +341,7 @@ class TestTrackingMath(unittest.TestCase):
 
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0})
         # Narrow sideways Tier 3 pose (raw_height = 0.42m) MUST clamp scale <= 1.42 (no 3.7m giant hands)
-        joints = [(0.0, 0.0, 0.0, 0.9) for _ in range(20)]
+        joints = [(0.0, 0.0, 0.0, 0.9) for _ in range(25)]
         joints[3] = (0.0, -0.10, 0.0, 0.9)   # Head close to shoulders (sideways/lean)
         joints[4] = (0.04, -0.05, 0.0, 0.9)  # ShL narrow
         joints[8] = (-0.04, -0.05, 0.0, 0.9) # ShR narrow
@@ -352,15 +352,15 @@ class TestTrackingMath(unittest.TestCase):
         self.assertLessEqual(calib.scale, 1.30)
         self.assertGreaterEqual(calib.scale, 0.85)
 
-        # Close-room stereo Z (1.20m) MUST clamp into Kinect v1's lobby play-zone (>= 1.75m)
+        # Close-room stereo Z (1.20m) MUST clamp into the Kinect lobby play-zone (>= 1.75m)
         joints[0] = (0.0, 0.0, 0.0, 0.9)
-        t_close = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 1.20, 0.9), 2: (0.0, 0.4, 1.20, 0.9)})
+        t_close = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 1.20, 0.9), 20: (0.0, 0.4, 1.20, 0.9)})
         self.assertGreaterEqual(t_close[0][2], 1.74)
 
         # Stereo baseline Z (2.50m) MUST persist on frames where stereo_depths is None / empty
         calib.reset()
         calib.calibrate(joints)
-        t1 = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 2.50, 0.9), 2: (0.0, 0.4, 2.50, 0.9)})
+        t1 = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 2.50, 0.9), 20: (0.0, 0.4, 2.50, 0.9)})
         self.assertAlmostEqual(t1[0][2], 2.50, delta=0.05)
         t2 = calib.transform(joints, stereo_depths=None)
         self.assertAlmostEqual(t2[0][2], 2.50, delta=0.05)
@@ -369,11 +369,11 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_adaptive_smoother_damps_single_frame_hand_teleport(self):
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
-        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base[11] = (0.25, 1.20, 2.0, 0.95)  # HandRight
         s.apply(base, dt=1.0 / 30.0)
 
-        # 1-frame MediaPipe L/R swap glitch: HandRight jumps -1.10m while HipCenter stays put
+        # 1-frame MediaPipe L/R swap glitch: HandRight jumps -1.10m while SpineBase stays put
         glitch = list(base)
         glitch[11] = (-0.85, 1.20, 2.0, 0.95)
         out_glitch = s.apply(glitch, dt=1.0 / 30.0)
@@ -390,7 +390,7 @@ class TestTrackingMath(unittest.TestCase):
 
     def test_adaptive_smoother_decoupled_xy_z_and_calm_stationary_extremities(self):
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
-        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base[11] = (0.25, 1.20, 2.0, 0.95)
         s.apply(base, dt=1.0 / 30.0)
 
@@ -421,9 +421,9 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0})
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
-        joints[0] = (0.0, 0.0, 0.0, 0.95)     # HipCenter
-        joints[2] = (0.0, -0.48, 0.0, 0.95)   # ShoulderCenter
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
+        joints[0] = (0.0, 0.0, 0.0, 0.95)     # SpineBase
+        joints[20] = (0.0, -0.48, 0.0, 0.95)   # SpineShoulder
         joints[3] = (0.0, -0.75, 0.0, 0.95)   # Head
         joints[4] = (0.20, -0.48, 0.0, 0.95)  # ShoulderLeft
         joints[8] = (-0.20, -0.48, 0.0, 0.95) # ShoulderRight
@@ -436,7 +436,7 @@ class TestTrackingMath(unittest.TestCase):
         # Simulate stereo match popping on/off on WristRight(10) and HandRight(11) while torso Z is steady at 2.10m
         wrist_zs, hand_zs = [], []
         for tick in range(10):
-            stereo = {0: (0.0, 0.0, 2.10, 0.92), 2: (0.0, 0.48, 2.10, 0.92)}
+            stereo = {0: (0.0, 0.0, 2.10, 0.92), 20: (0.0, 0.48, 2.10, 0.92)}
             if tick % 2 == 0:
                 stereo[10] = (-0.25, 0.25, 1.45, 0.85)
                 stereo[11] = (-0.27, 0.18, 2.95, 0.85)
@@ -459,7 +459,7 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import HandAnchorFilter
 
         haf = HandAnchorFilter(hand_length=0.12)
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
         joints[9] = (0.20, 0.20, 0.0, 0.95)   # ElbowRight
         joints[10] = (0.20, 0.00, 0.0, 0.95)  # WristRight (forearm vector = (0, -1, 0))
 
@@ -478,8 +478,8 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import apply_slot_snap
 
         cfg = {"slot_snap_enabled": True, "slot_snap_gain": 1.30, "slot_snap_deadzone": 0.06}
-        below = [(0.0599, 1.0, 2.0, 0.95)] * 20
-        above = [(0.0601, 1.0, 2.0, 0.95)] * 20
+        below = [(0.0599, 1.0, 2.0, 0.95)] * 25
+        above = [(0.0601, 1.0, 2.0, 0.95)] * 25
         out_below = apply_slot_snap(below, cfg=cfg)
         out_above = apply_slot_snap(above, cfg=cfg)
         self.assertLess(abs(out_above[0][0] - out_below[0][0]), 0.001, "Slot snap must be continuous across deadzone")
@@ -514,7 +514,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertGreater(dy_jump, 0.12, f"Jump must lift skeleton Y cleanly, got {dy_jump}")
 
         # Desk mode (hips invisible): offset decays back toward 0 and relative geometry stays intact
-        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base_j[3] = (0.0, 1.75, 2.0, 0.95)
         shifted = apply_camera_space_y_translation(base_j, jump, tracker_y, dt=1.0 / 30.0)
         self.assertAlmostEqual(shifted[3][1] - shifted[0][1], 0.75, delta=1e-4)
@@ -634,7 +634,7 @@ class TestTrackingMath(unittest.TestCase):
         ys_out = []
         for k in range(30):
             raw_y = 1.64 + (0.025 if (k % 2 == 0) else -0.025)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[11] = (0.0, raw_y, 1.50, 0.95)
             out = s_jit.apply(pose, dt=dt_22)
             ys_out.append(out[11][1])
@@ -653,7 +653,7 @@ class TestTrackingMath(unittest.TestCase):
         for k in range(30):
             rx = 0.30 * (k * dt_30)
             xs_raw.append(rx)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[11] = (rx, 1.20, 1.70, 0.95)
             out = s_ramp.apply(pose, dt=dt_30)
             xs_out.append(out[11][0])
@@ -687,7 +687,7 @@ class TestTrackingMath(unittest.TestCase):
         import math
 
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, speed_threshold=0.15)
-        pose0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        pose0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         pose0[9] = (0.20, 1.25, 2.00, 0.95)   # ElbowRight
         pose0[10] = (0.20, 1.00, 2.00, 0.95)  # WristRight (25cm forearm)
         pose0[11] = (0.20, 0.90, 2.00, 0.95)  # HandRight (10cm past wrist)
@@ -749,7 +749,7 @@ class TestTrackingMath(unittest.TestCase):
         for k in range(100):
             tx, ty, tz = 0.35 * k * dt, 1.20 + 0.15 * k * dt, 1.80
             trues.append((tx, ty, tz))
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[9] = (tx - 0.25, ty + 0.15, tz, 0.95)
             pose[10] = (tx - 0.10, ty, tz, 0.95)
             pose[11] = (tx + random.gauss(0, 0.008), ty + random.gauss(0, 0.008), tz + random.gauss(0, 0.016), 0.95)
@@ -783,7 +783,7 @@ class TestTrackingMath(unittest.TestCase):
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 0.78})
         calib.is_calibrated = True
         calib.scale = 1.0
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
         joints[8] = (-0.20, -0.45, -0.20, 0.95)   # ShoulderRight (torso)
         joints[11] = (-0.25, -0.20, -0.40, 0.95)  # HandRight (limb)
         out_c = calib.transform(joints)
@@ -801,7 +801,7 @@ class TestTrackingMath(unittest.TestCase):
             t = k * dt
             z_true = 1.8 + 0.35 * math.sin(2.0 * math.pi * 1.5 * t)
             gt_z.append(z_true)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[11] = (0.20, 1.25, 1.8 + (z_true - 1.8) * 0.78, 0.95)
             out_z.append(s.apply(pose, dt=dt)[11][2])
         gt_vz = [abs(gt_z[i] - gt_z[i - 1]) / dt for i in range(20, 80)]
@@ -820,8 +820,8 @@ class TestTrackingMath(unittest.TestCase):
         # Clean standing pose in Kinect meters:
         # UpperArm = 0.30m, Forearm = 0.26m, Thigh = 0.42m, Calf = 0.40m
         def make_clean_pose():
-            j = [(0.0, 1.0, 2.10, 0.95) for _ in range(20)]
-            j[2] = (0.0, 1.50, 2.10, 0.95)     # ShoulderCenter (torso=0.50m)
+            j = [(0.0, 1.0, 2.10, 0.95) for _ in range(25)]
+            j[20] = (0.0, 1.50, 2.10, 0.95)     # SpineShoulder (torso=0.50m)
             j[4] = (-0.20, 1.48, 2.10, 0.95)   # ShoulderLeft
             j[5] = (-0.20, 1.18, 2.10, 0.95)   # ElbowLeft (0.30m)
             j[6] = (-0.20, 0.92, 2.10, 0.95)   # WristLeft (0.26m)
@@ -905,15 +905,15 @@ class TestTrackingMath(unittest.TestCase):
         calib = SkeletonCalibrator(target_height_m=1.75, cfg={"baseline_z_m": 2.2, "hip_height_m": 1.0, "depth_gain": 0.78})
         calib.is_calibrated = True
         calib.scale = 1.0
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
-        joints[2] = (0.0, -0.48, 0.0, 0.95)     # ShoulderCenter
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
+        joints[20] = (0.0, -0.48, 0.0, 0.95)     # SpineShoulder
         joints[4] = (0.20, -0.48, 0.0, 0.95)    # ShoulderLeft
         joints[8] = (-0.20, -0.48, 0.0, 0.95)   # ShoulderRight
         joints[10] = (-0.20, -0.25, -0.30, 0.95)  # WristRight reaching forward (-0.234m mono)
         joints[11] = (-0.20, -0.20, -0.38, 0.95)  # HandRight
 
         # Baseline without stereo arm/lean offset
-        out_base = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 2.20, 0.90), 2: (0.0, 0.48, 2.20, 0.90)})
+        out_base = calib.transform(joints, stereo_depths={0: (0.0, 0.0, 2.20, 0.90), 20: (0.0, 0.48, 2.20, 0.90)})
         base_wr_z = out_base[10][2]
         base_sh_z = out_base[8][2]
 
@@ -923,7 +923,7 @@ class TestTrackingMath(unittest.TestCase):
             0: (0.0, 0.0, 2.20, 0.90),
             12: (0.1, 0.0, 2.20, 0.90),
             16: (-0.1, 0.0, 2.20, 0.90),
-            2: (0.0, 0.48, 2.04, 0.90),
+            20: (0.0, 0.48, 2.04, 0.90),
             4: (0.2, 0.48, 2.04, 0.90),
             8: (-0.2, 0.48, 2.04, 0.90),
             10: (-0.2, 0.25, 1.75, 0.88),
@@ -961,7 +961,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 2) Pythagorean foreshortening Z-recovery: learn 0.26m forearm, then point straight at camera
         #    (XY foreshortened to 0.10m, MediaPipe underestimates dz=-0.10m while Pythagoras expects -0.24m)
-        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(20)]
+        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(25)]
         clean[8] = (0.20, 1.48, 2.20, 0.95)
         clean[9] = (0.20, 1.18, 2.20, 0.95)
         clean[10] = (0.20, 0.92, 2.20, 0.95)  # 0.26m forearm
@@ -996,7 +996,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertFalse(ov.debug_overlay)
         self.assertTrue(ov.toggle_debug())
         canvas = np.zeros((480, 640, 3), dtype=np.uint8)
-        px_mock = [(320, 240, 0.95) for _ in range(20)]
+        px_mock = [(320, 240, 0.95) for _ in range(25)]
         px_mock[6], px_mock[7] = (220, 250, 0.90), (200, 270, 0.90)
         px_mock[10], px_mock[11] = (420, 250, 0.95), (440, 270, 0.95)
         out_dbg = ov.draw_spatial_debug(
@@ -1031,10 +1031,10 @@ class TestTrackingMath(unittest.TestCase):
         def _make_tilted_body(pitch_rad):
             # MediaPipe world coords: Y down, Z away; hip at origin (0, 0, 0)
             # Upright body rotated by +pitch_rad (camera tilted down -> shoulders have negative Z)
-            j = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+            j = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
             sh_y, sh_z = -0.50 * math.cos(pitch_rad), -0.50 * math.sin(pitch_rad)
             ank_y, ank_z = 0.85 * math.cos(pitch_rad), 0.85 * math.sin(pitch_rad)
-            j[2] = (0.0, sh_y, sh_z, 0.95)         # ShoulderCenter
+            j[20] = (0.0, sh_y, sh_z, 0.95)         # SpineShoulder
             j[3] = (0.0, sh_y - 0.22, sh_z, 0.95)  # Head
             j[4] = (0.20, sh_y, sh_z, 0.95)        # ShoulderLeft
             j[8] = (-0.20, sh_y, sh_z, 0.95)       # ShoulderRight
@@ -1052,7 +1052,7 @@ class TestTrackingMath(unittest.TestCase):
             out = calib.transform(tilted)
 
         self.assertLess(abs(calib.camera_pitch_deg + 12.0), 2.5, f"Expected ~-12 deg pitch, got {calib.camera_pitch_deg:.1f}")
-        # After leveling, ShoulderCenter and Ankles must be nearly vertical (|dz| < 5cm vs ~28cm raw!)
+        # After leveling, SpineShoulder and Ankles must be nearly vertical (|dz| < 5cm vs ~28cm raw!)
         ank_z = 0.5 * (out[14][2] + out[18][2])
         self.assertLess(abs(out[2][2] - ank_z), 0.05, f"Body not leveled: sh_z={out[2][2]:.3f}, ank_z={ank_z:.3f}")
         # Orthonormal rotation must preserve exact forearm bone length (0.30m) and level Y elevation
@@ -1070,7 +1070,7 @@ class TestTrackingMath(unittest.TestCase):
         lead_x = base_x = 0.0
         for k in range(36):
             x = 1.2 * k * dt_60
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[8] = (0.20, 1.45, 2.0, 0.95)
             pose[9] = (x - 0.25, 1.20, 2.0, 0.95)
             pose[10] = (x - 0.10, 1.10, 2.0, 0.95)
@@ -1084,7 +1084,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 2) Instant reversal at 60 FPS: slew-smoothed lead must brake cleanly without wild overshoot
         # (over 2x 16.7ms frames = 1x 33.3ms Kinect tick, physical deceleration reverses cleanly below peak_x)
-        rev_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        rev_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         peak_x = 1.2 * 35 * dt_60
         rev_pose[8] = (0.20, 1.45, 2.0, 0.95)
         rev_pose[9] = (peak_x - 0.30, 1.20, 2.0, 0.95)
@@ -1104,7 +1104,7 @@ class TestTrackingMath(unittest.TestCase):
         s_30_base = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
         for k in range(15):
             x = 1.4 * k * dt_30
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[8] = (0.20, 1.45, 2.0, 0.95)
             pose[9] = (x - 0.25, 1.20, 2.0, 0.95)
             pose[10] = (x - 0.10, 1.10, 2.0, 0.95)
@@ -1120,7 +1120,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 1) Side-profile 360-spin: far-side wrist behind torso with low conf must demote to INFERRED (<=0.30)
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
-        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         p0[4] = (-0.04, 1.45, 1.85, 0.90)   # Near shoulder
         p0[8] = (0.04, 1.45, 2.15, 0.80)    # Far shoulder (3D span=0.31m, X span=0.08m -> side-profile!)
         p0[10] = (0.05, 1.20, 2.15, 0.50)   # Far wrist
@@ -1141,7 +1141,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 3) Anatomical Knee Hyperextension Guard pulls backward-bent frontal knee forward
         cache = SessionBodyCache()
-        frontal = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        frontal = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         frontal[4] = (-0.18, 1.45, 2.0, 0.95)   # ShoulderLeft
         frontal[8] = (0.18, 1.45, 2.0, 0.95)    # ShoulderRight (facing camera: sh_r.x - sh_l.x = 0.36)
         frontal[12] = (-0.10, 1.00, 2.00, 0.95) # HipLeft
@@ -1288,7 +1288,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 1) SessionBodyCache learns personal 8.2cm palm-center length and prevents 2cm collapse / 16cm stretch
         cache = SessionBodyCache()
-        clean = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        clean = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         clean[9] = (0.20, 1.25, 2.0, 0.95)    # ElbowRight
         clean[10] = (0.20, 1.00, 2.0, 0.95)   # WristRight
         clean[11] = (0.20, 0.918, 2.0, 0.95)  # HandRight (8.2 cm!)
@@ -1318,7 +1318,7 @@ class TestTrackingMath(unittest.TestCase):
         for k in range(45):
             # 3.5 Hz triangle/sine punch into opposite palm (amplitude 0.08m -> peak speed ~1.76 m/s)
             px = 0.08 * math.sin(2.0 * math.pi * 3.5 * k * dt)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[9] = (0.25, 1.25, 2.0, 0.95)
             pose[10] = (px + 0.08, 1.10, 1.90, 0.95)
             pose[11] = (px, 1.10, 1.90, 0.95)
@@ -1356,7 +1356,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 2) Close-to-body fast Head <-> Waist swap with brief conf dip (0.30) must NOT be stalled in mud
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
-        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         p0[4] = (-0.18, 1.45, 2.0, 0.95)
         p0[8] = (0.18, 1.45, 2.0, 0.95)
         p0[9] = (0.28, 1.45, 1.95, 0.90)
@@ -1379,7 +1379,7 @@ class TestTrackingMath(unittest.TestCase):
         # 1) Hybrid Z-recovery skips arms actively corrected by stereo (skip_z_recovery_joints={10})
         #    while rescuing occluded arms not corrected by stereo!
         cache = SessionBodyCache()
-        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(20)]
+        clean = [(0.0, 1.0, 2.20, 0.95) for _ in range(25)]
         clean[8] = (0.20, 1.48, 2.20, 0.95)
         clean[9] = (0.20, 1.18, 2.20, 0.95)
         clean[10] = (0.20, 0.92, 2.20, 0.95)  # 0.26m forearm
@@ -1401,7 +1401,7 @@ class TestTrackingMath(unittest.TestCase):
         for k in range(50):
             hz = 2.0 - 0.09 * math.sin(2.0 * math.pi * 2.8 * k * dt)
             fz = 2.0 + 0.12 * math.sin(2.0 * math.pi * 3.0 * k * dt)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[9] = (0.20, 1.25, 2.0, 0.95)
             pose[10] = (0.20, 1.15, hz + 0.06, 0.95)
             pose[11] = (0.20, 1.15, hz, 0.95)
@@ -1423,7 +1423,7 @@ class TestTrackingMath(unittest.TestCase):
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
         # Frame 0: Left arm behind back (-0.25, 1.15, 2.25), Right arm hammering in front (+0.15, 1.25, 1.80)
-        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p0 = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         p0[4] = (-0.18, 1.45, 2.00, 0.95)
         p0[5] = (-0.24, 1.20, 2.18, 0.70)
         p0[6] = (-0.22, 1.12, 2.25, 0.65)
@@ -1478,7 +1478,7 @@ class TestTrackingMath(unittest.TestCase):
         #    must STILL be caught geometrically by shoulder ownership + mirrored to 2D preview!
         s4 = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         s4.apply(p0, dt=dt)
-        px0 = [(320, 240, 0.95) for _ in range(20)]
+        px0 = [(320, 240, 0.95) for _ in range(25)]
         px0[4], px0[5], px0[6], px0[7] = (380, 160, 0.95), (410, 220, 0.90), (400, 270, 0.90), (395, 290, 0.90)
         px0[8], px0[9], px0[10], px0[11] = (260, 160, 0.95), (250, 220, 0.95), (275, 230, 0.95), (285, 235, 0.95)
         s4.apply_pixel(px0, frame_w=640, frame_h=480, dt=dt)
@@ -1500,8 +1500,8 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _pose(el_l, wr_l, el_r, wr_r, conf=0.95):
-            j = [(0.0, 1.0, 2.0, conf) for _ in range(20)]
-            j[2] = (0.0, 1.50, 2.0, conf)
+            j = [(0.0, 1.0, 2.0, conf) for _ in range(25)]
+            j[20] = (0.0, 1.50, 2.0, conf)
             j[4] = (-0.19, 1.50, 2.0, conf)
             j[8] = (0.19, 1.50, 2.0, conf)
             j[5], j[6], j[7] = (*el_l, conf), (*wr_l, conf), (*wr_l, conf)
@@ -1568,7 +1568,7 @@ class TestTrackingMath(unittest.TestCase):
         beat_peaks_out = []
         for k in range(60):
             dy = 0.090 * math.sin(2.0 * math.pi * 3.0 * k * dt)
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[9] = (0.20, 1.25, 2.0, 0.95)
             pose[10] = (0.15, 1.10 + dy, 1.90, 0.95)
             pose[11] = (0.10, 1.05 + dy, 1.88, 0.95)
@@ -1582,7 +1582,7 @@ class TestTrackingMath(unittest.TestCase):
         jit_out = []
         for k in range(30):
             jx = 0.015 if (k % 2 == 0) else -0.015
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[9] = (0.25, 1.25, 1.92, 0.95)
             pose[10] = (0.15, 1.10, 1.90, 0.95)
             pose[11] = (0.10 + jx, 1.05, 1.88, 0.95)
@@ -1593,7 +1593,7 @@ class TestTrackingMath(unittest.TestCase):
 
         # 2) Continuous online learning: SessionBodyCache keeps refining gently past 200 samples
         cache = SessionBodyCache()
-        p_init = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p_init = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         p_init[9] = (0.20, 1.25, 2.0, 0.95)
         p_init[10] = (0.20, 1.00, 2.0, 0.95)  # 0.25m forearm
         for _ in range(210):
@@ -1612,7 +1612,7 @@ class TestTrackingMath(unittest.TestCase):
 
         s = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 25.0
-        pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         pose[8] = (0.20, 1.45, 2.0, 0.95)
         pose[9] = (0.20, 1.20, 2.0, 0.95)
         pose[10] = (0.20, 1.00, 2.0, 0.95)
@@ -1668,7 +1668,7 @@ class TestTrackingMath(unittest.TestCase):
         dt = 1.0 / 30.0
 
         def _pose_at_yaw(yaw_rad, swap_arms=False):
-            p = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+            p = [(0.0, 0.0, 2.0, 0.95) for _ in range(25)]
             r_sh = 0.18
             # Left shoulder at -cos, right shoulder at +cos
             p[4] = (-r_sh * math.cos(yaw_rad), 0.45, 2.0 - r_sh * math.sin(yaw_rad), 0.95)
@@ -1742,7 +1742,7 @@ class TestTrackingMath(unittest.TestCase):
     def test_anatomical_jerk_sharp_attack_boosts_coherent_snap_not_isolated_twitch(self):
         """Coherent elbow+wrist snap leaving rest gets faster 1st-frame response than an isolated low-conf twitch."""
         dt = 1.0 / 30.0
-        base_pose = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+        base_pose = [(0.0, 0.0, 2.0, 0.95) for _ in range(25)]
         base_pose[8] = (0.20, 0.45, 2.0, 0.95)
         base_pose[9] = (0.20, 0.20, 2.0, 0.95)
         base_pose[10] = (0.20, 0.00, 2.0, 0.95)
@@ -1790,9 +1790,9 @@ class TestTrackingMath(unittest.TestCase):
 
         # 2) Metric Stereo Auto-Pitch tilts camera_pitch_rad toward true dual-sensor slope
         cal = SkeletonCalibrator(target_height_m=1.75)
-        upright = [(0.0, 0.0, 2.0, 0.95) for _ in range(20)]
+        upright = [(0.0, 0.0, 2.0, 0.95) for _ in range(25)]
         upright[0] = (0.0, 0.0, 2.0, 0.95)
-        upright[2] = (0.0, -0.50, 2.0, 0.95)
+        upright[20] = (0.0, -0.50, 2.0, 0.95)
         upright[3] = (0.0, -0.75, 2.0, 0.95)
         upright[4] = (-0.20, -0.50, 2.0, 0.95)
         upright[8] = (0.20, -0.50, 2.0, 0.95)
@@ -1800,7 +1800,7 @@ class TestTrackingMath(unittest.TestCase):
         upright[18] = (0.12, 0.85, 2.0, 0.95)
         # Simulate TV-mounted PS4 Camera tilted downward ~12 deg: ankles farther (+0.28m Z) than shoulders
         stereo_tilted = {
-            2: (0.0, 0.55, 2.00, 0.90),
+            20: (0.0, 0.55, 2.00, 0.90),
             4: (-0.20, 0.55, 2.00, 0.90),
             8: (0.20, 0.55, 2.00, 0.90),
             14: (-0.12, -0.75, 2.28, 0.90),
@@ -1884,7 +1884,7 @@ class TestTrackingMath(unittest.TestCase):
             return lms
 
         def _make_joints(l_x, r_x, lconf=0.90, rconf=0.90):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[4] = (-0.20, 1.40, 2.0, 0.95)
             j[8] = (0.20, 1.40, 2.0, 0.95)
             j[5], j[6], j[7] = (l_x, 1.20, 2.0, lconf), (l_x, 1.05, 2.0, lconf), (l_x, 0.95, 2.0, lconf)
@@ -1925,7 +1925,7 @@ class TestTrackingMath(unittest.TestCase):
         el_healthy = (0.44, 1.22, 2.00, 0.95)   # dist(sh, el) = hypot(0.24, -0.18) = 0.30m
         wr = (0.44, 1.48, 2.00, 0.95)           # dist(el, wr) = 0.26m
         hd = (0.44, 1.58, 2.00, 0.95)
-        clean_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        clean_pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         clean_pose[8], clean_pose[9], clean_pose[10], clean_pose[11] = sh, el_healthy, wr, hd
         for _ in range(12):
             cache.observe(clean_pose)
@@ -1985,7 +1985,7 @@ class TestTrackingMath(unittest.TestCase):
         # 1) Physical XY coherent acceleration ceiling (~12.7g = 125 m/s^2) blocks 35g snaps while preserving real 8g punches
         dt = 1.0 / 30.0
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92, latency_lead_ms=0.0)
-        p_rest = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        p_rest = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         p_rest[8] = (0.20, 1.45, 2.0, 0.95)
         p_rest[9] = (0.35, 1.25, 2.0, 0.95)
         p_rest[10] = (0.45, 1.15, 2.0, 0.95)
@@ -2082,9 +2082,9 @@ class TestTrackingMath(unittest.TestCase):
 
         def _make_frontal_pose(scale_k: float = 1.0, arm_z_foreshorten: float = 0.0):
             # Upright frontal dancer in Kinect space
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
-            j[0] = (0.0, 1.00, 2.00, 0.95)                                  # HipCenter
-            j[2] = (0.0, 1.00 + 0.50 * scale_k, 2.00, 0.95)                 # ShoulderCenter (torso=0.50*k)
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
+            j[0] = (0.0, 1.00, 2.00, 0.95)                                  # SpineBase
+            j[20] = (0.0, 1.00 + 0.50 * scale_k, 2.00, 0.95)                 # SpineShoulder (torso=0.50*k)
             j[3] = (0.0, 1.00 + 0.74 * scale_k, 2.00, 0.95)                 # Head (head_neck=0.24*k)
             j[4] = (-0.20 * scale_k, 1.00 + 0.50 * scale_k, 2.00, 0.95)     # ShoulderLeft (sh_w=0.40*k)
             j[8] = (+0.20 * scale_k, 1.00 + 0.50 * scale_k, 2.00, 0.95)     # ShoulderRight
@@ -2173,7 +2173,7 @@ class TestTrackingMath(unittest.TestCase):
         xs = []
         for k in range(25):
             x = 0.35 * k * dt
-            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            pose = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             pose[8] = (0.20, 1.45, 2.0, 0.95)
             pose[9] = (0.25 + x * 0.5, 1.25, 2.0, 0.95)
             pose[10] = (0.25 + x, 1.15, 2.0, 0.95)
@@ -2271,8 +2271,8 @@ class TestTrackingMath(unittest.TestCase):
         max_fore_seen = 0.0
         for k in range(36):
             theta = (2.0 * math.pi * 1.4) * (k * dt)
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
-            j[2] = (0.0, 1.50, 2.0, 0.95)
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
+            j[20] = (0.0, 1.50, 2.0, 0.95)
             j[4] = (-0.19, 1.50, 2.0, 0.95)
             j[8] = (0.19, 1.50, 2.0, 0.95)
             # Right elbow traces smaller circle, right wrist traces full wheel 26.5cm beyond elbow
@@ -2332,7 +2332,7 @@ class TestTrackingMath(unittest.TestCase):
             lms[16] = _LM(rx, ry, cr)
             return lms
 
-        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base_j[4] = (-0.20, 1.40, 2.0, 0.95)
         base_j[5] = (-0.30, 1.20, 2.0, 0.95)
         base_j[6] = (-0.35, 1.00, 2.0, 0.92)
@@ -2437,9 +2437,9 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _make_pose(yaw_rad=0.0, left_entangled=False):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
-            j[0] = (0.0, 0.95, 2.0, 0.95)   # HipCenter
-            j[2] = (0.0, 1.45, 2.0, 0.95)   # ShoulderCenter
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
+            j[0] = (0.0, 0.95, 2.0, 0.95)   # SpineBase
+            j[20] = (0.0, 1.45, 2.0, 0.95)   # SpineShoulder
             sh_half = 0.20
             cx, cz = math.cos(yaw_rad), math.sin(yaw_rad)
             # Rotate shoulders around Y axis by yaw_rad: u_right = (cx, 0, cz), u_back = (-cz, 0, cx)
@@ -2487,9 +2487,9 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _base(wl_pos, wl_conf, el_pos, el_conf, sh_shift_x=0.0):
-            j = [(sh_shift_x, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(sh_shift_x, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (sh_shift_x, 0.95, 2.0, 0.95)
-            j[2] = (sh_shift_x, 1.45, 2.0, 0.95)
+            j[20] = (sh_shift_x, 1.45, 2.0, 0.95)
             j[4] = (sh_shift_x - 0.20, 1.45, 2.0, 0.95)
             j[8] = (sh_shift_x + 0.20, 1.45, 2.0, 0.95)
             # Right arm wide open to the right (far from left arm -> entanglement must NOT trigger)
@@ -2538,9 +2538,9 @@ class TestTrackingMath(unittest.TestCase):
         sm = AdaptiveSmoother(base_alpha=0.70, alpha_fast=0.92)
         dt = 1.0 / 30.0
         for k in range(12):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (0.0, 0.95, 2.0, 0.95)
-            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[20] = (0.0, 1.45, 2.0, 0.95)
             j[4] = (-0.20, 1.45, 2.0, 0.95)
             j[8] = (0.20, 1.45, 2.0, 0.95)
             j[5] = (-0.30, 1.25, 1.95, 0.90)
@@ -2594,9 +2594,9 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import SkeletonCalibrator
 
         cal = SkeletonCalibrator(target_height_m=1.75)
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
-        joints[0] = (0.0, 0.0, 0.0, 0.95)     # HipCenter
-        joints[2] = (0.0, -0.50, 0.0, 0.95)   # ShoulderCenter
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
+        joints[0] = (0.0, 0.0, 0.0, 0.95)     # SpineBase
+        joints[20] = (0.0, -0.50, 0.0, 0.95)   # SpineShoulder
         joints[3] = (0.0, -0.75, 0.0, 0.95)   # Head
         joints[4] = (-0.20, -0.45, 0.0, 0.95)
         joints[6] = (-0.25, -0.35, -0.06, 0.92)  # MediaPipe underestimates frontal jab Z (-6 cm)
@@ -2608,7 +2608,7 @@ class TestTrackingMath(unittest.TestCase):
         # Alternate full-torso stereo ticks and express wrist-only ticks (true wrist is 26 cm forward of torso!)
         full_stereo = {
             0: (0.0, 0.0, 2.00, 0.85),
-            2: (0.0, 0.5, 2.00, 0.85),
+            20: (0.0, 0.5, 2.00, 0.85),
             6: (-0.25, 0.35, 1.74, 0.85),
         }
         express_wrist = {6: (-0.25, 0.35, 1.74, 0.85)}
@@ -2705,9 +2705,9 @@ class TestTrackingMath(unittest.TestCase):
         # right elbow crosses midline 15cm in front of torso, parallel to left forearm, conf ~0.62..0.85)
         for k in range(12):
             t = k / 11.0
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (0.0, 0.95, 2.0, 0.95)
-            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[20] = (0.0, 1.45, 2.0, 0.95)
             j[4] = (-0.20, 1.45, 2.0, 0.95)
             j[8] = (0.20, 1.45, 2.0, 0.95)
             # Left arm reaching left-front
@@ -2731,9 +2731,9 @@ class TestTrackingMath(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         def _make_dig(lx, ly, lz, rx, ry, rz, lconf=0.85, rconf=0.92):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (0.0, 0.95, 2.0, 0.95)
-            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[20] = (0.0, 1.45, 2.0, 0.95)
             j[4] = (-0.20, 1.45, 2.0, 0.95)
             j[8] = (0.20, 1.45, 2.0, 0.95)
             j[5] = (lx - 0.12, ly + 0.14, lz + 0.06, lconf)
@@ -2793,9 +2793,9 @@ class TestTrackingMath(unittest.TestCase):
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         dt = 1.0 / 30.0
         for k in range(8):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (0.0, 0.95, 2.0, 0.95)
-            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[20] = (0.0, 1.45, 2.0, 0.95)
             j[4] = (-0.20, 1.45, 2.0, 0.95)
             j[8] = (0.20, 1.45, 2.0, 0.95)
             gap = 0.16 if k < 4 else 0.04
@@ -2816,7 +2816,7 @@ class TestTrackingMath(unittest.TestCase):
         dt = 1.0 / 25.0  # 25 FPS worst-case (40ms)
         # Hold hand above head at Z=1.56 (-44cm in front of shoulder)
         for _ in range(4):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[8] = (0.20, 1.45, 2.0, 0.95)
             j[9] = (0.28, 1.68, 1.80, 0.92)
             j[10] = (0.20, 1.92, 1.62, 0.92)
@@ -2826,7 +2826,7 @@ class TestTrackingMath(unittest.TestCase):
         # Simulate 3-frame MediaPipe monocular Z sign flip (+18cm/frame backward while XY is stationary!)
         max_step_z = 0.0
         for k in range(1, 4):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[8] = (0.20, 1.45, 2.0, 0.95)
             j[9] = (0.28, 1.68, 1.80 + 0.06 * k, 0.92)
             j[10] = (0.20, 1.92, 1.62 + 0.17 * k, 0.92)
@@ -2865,9 +2865,9 @@ class TestTrackingMath(unittest.TestCase):
         lms[27], lms[28] = _LM(0.44, 0.92), _LM(0.56, 0.92)
         lms[31], lms[32] = _LM(0.43, 0.95), _LM(0.57, 0.95)
 
-        j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         j[0] = (0.0, 0.95, 2.0, 0.95)
-        j[2] = (0.0, 1.45, 2.0, 0.95)
+        j[20] = (0.0, 1.45, 2.0, 0.95)
         j[3] = (0.0, 1.68, 2.0, 0.95)
         j[4] = (-0.20, 1.45, 2.0, 0.95)
         j[5] = (-0.36, 1.22, 2.0, 0.95)
@@ -2944,9 +2944,9 @@ class TestTrackingMath(unittest.TestCase):
         cache = SessionBodyCache()
         dt = 1.0 / 30.0
         for k in range(35):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[0] = (0.0, 0.95, 2.0, 0.95)
-            j[2] = (0.0, 1.45, 2.0, 0.95)
+            j[20] = (0.0, 1.45, 2.0, 0.95)
             j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
             j[5], j[9] = (-0.34, 1.24, 2.0, 0.95), (0.34, 1.24, 2.0, 0.95)
             # Wrists oscillating quickly (> 6cm/frame)
@@ -3006,7 +3006,7 @@ class TestTrackingMath(unittest.TestCase):
         smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
 
         def _make_pose(hx, hy, hz, wx=None, wy=None, wz=None):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[4] = (-0.20, 1.45, 2.0, 0.95)
             j[8] = (0.20, 1.45, 2.0, 0.95)
             j[9] = (0.18, 1.18, 1.92, 0.95)
@@ -3069,7 +3069,7 @@ class TestTrackingMath(unittest.TestCase):
         # 2) A-Pose locked forearm tether resists collapse (19cm) and over-stretch (34cm) + vertical Z-balloon guard
         dt = 1.0 / 30.0
         smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
-        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base_j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base_j[4], base_j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
         base_j[9] = (0.20, 1.18, 1.92, 0.95)
         base_j[10] = (0.20, 0.91, 1.92, 0.95)  # 27cm forearm
@@ -3113,7 +3113,7 @@ class TestTrackingMath(unittest.TestCase):
         smoother = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
 
         def _pose(hx, hy, hz):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
             j[9] = (0.22, 1.18, 1.92, 0.95)
             j[10] = (hx * 0.9, hy + 0.04, hz + 0.04, 0.95)
@@ -3146,7 +3146,7 @@ class TestTrackingMath(unittest.TestCase):
             BODY25_MAGIC,
             BODY25_SHARED_SIZE,
             BODY25_HEADER_FMT,
-            expand_joints20_to_body25,
+            body25_from_joints,
         )
         from skalitz.engine.player_slot import build_durango_body25
 
@@ -3165,17 +3165,17 @@ class TestTrackingMath(unittest.TestCase):
         world_lms[20] = _LM(-0.26, 0.16, -0.07, 0.95)  # Right index
         world_lms[22] = _LM(-0.25, 0.12, -0.08, 0.94)  # Right thumb
 
-        joints20 = [(0.0, 0.90, 2.00, 0.95) for _ in range(20)]
-        joints20[0] = (0.00, 0.90, 2.00, 0.98)  # HipCenter
-        joints20[1] = (0.00, 1.15, 2.00, 0.98)  # Spine
-        joints20[2] = (0.00, 1.42, 2.00, 0.98)  # ShoulderCenter
-        joints20[3] = (0.00, 1.65, 2.00, 0.98)  # Head
-        joints20[6] = (-0.28, 1.10, 1.92, 0.96) # WristLeft
-        joints20[7] = (-0.32, 1.03, 1.90, 0.96) # HandLeft
-        joints20[10] = (0.28, 1.10, 1.92, 0.96) # WristRight
-        joints20[11] = (0.32, 1.03, 1.90, 0.96) # HandRight
+        joints25 = [(0.0, 0.90, 2.00, 0.95) for _ in range(25)]
+        joints25[0] = (0.00, 0.90, 2.00, 0.98)  # SpineBase
+        joints25[1] = (0.00, 1.15, 2.00, 0.98)  # Spine
+        joints25[20] = (0.00, 1.42, 2.00, 0.98)  # SpineShoulder
+        joints25[3] = (0.00, 1.65, 2.00, 0.98)  # Head
+        joints25[6] = (-0.28, 1.10, 1.92, 0.96) # WristLeft
+        joints25[7] = (-0.32, 1.03, 1.90, 0.96) # HandLeft
+        joints25[10] = (0.28, 1.10, 1.92, 0.96) # WristRight
+        joints25[11] = (0.32, 1.03, 1.90, 0.96) # HandRight
 
-        b25 = build_durango_body25(joints20, world_lms, scale=1.0)
+        b25 = build_durango_body25(joints25, world_lms, scale=1.0)
         self.assertEqual(len(b25["joints"]), 25)
         self.assertEqual(len(b25["orientations"]), 25)
         # Neck (2) sits between SpineShoulder (20) and Head (3)
@@ -3197,7 +3197,7 @@ class TestTrackingMath(unittest.TestCase):
         shm = KinectBody25SharedMemory(tagname=tag)
         try:
             self.assertTrue(shm.is_connected)
-            self.assertTrue(shm.write_bodies([b25, expand_joints20_to_body25(joints20)]))
+            self.assertTrue(shm.write_bodies([b25, body25_from_joints(joints25)]))
             shm.mm.seek(0)
             raw = shm.mm.read(BODY25_SHARED_SIZE)
             magic, ver, seq, tracked_mask, ts_ms, floor_y, _pad = struct.unpack_from(BODY25_HEADER_FMT, raw, 0)
@@ -3217,7 +3217,7 @@ class TestTrackingMath(unittest.TestCase):
         self.assertAlmostEqual(smoother.JITTER_RADIUS_XY, 0.009, delta=1e-4)
 
         def _pose(hx, hy, hz):
-            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+            j = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
             j[4], j[8] = (-0.20, 1.45, 2.0, 0.95), (0.20, 1.45, 2.0, 0.95)
             j[9] = (0.22, 1.18, 1.92, 0.95)
             j[10] = (hx - 0.05, hy + 0.04, hz + 0.02, 0.95)
@@ -3240,7 +3240,7 @@ class TestTrackingMath(unittest.TestCase):
         import os
         import struct
         import subprocess
-        from sensor.kinect_shared_memory import KinectBody25SharedMemory, expand_joints20_to_body25
+        from sensor.kinect_shared_memory import KinectBody25SharedMemory, body25_from_joints
 
         if os.name != "nt" or struct.calcsize("P") != 8:
             self.skipTest("64-bit Windows required to load tools/Legacy20_x64.dll")
@@ -3252,10 +3252,10 @@ class TestTrackingMath(unittest.TestCase):
         ipc_env = self.enterContext(real_ipc_channels(self))   # the DLL reads the real channel names
         b25 = KinectBody25SharedMemory()
         try:
-            joints20 = [(0.0, 0.9, 2.0, 0.95) for _ in range(20)]
-            joints20[3] = (0.0, 1.65, 2.0, 0.98)
-            joints20[11] = (0.45, 1.35, 1.85, 0.97)
-            b25.write_bodies([expand_joints20_to_body25(joints20)])
+            joints25 = [(0.0, 0.9, 2.0, 0.95) for _ in range(25)]
+            joints25[3] = (0.0, 1.65, 2.0, 0.98)
+            joints25[11] = (0.45, 1.35, 1.85, 0.97)
+            b25.write_bodies([body25_from_joints(joints25)])
 
             probe = (
                 "import ctypes, json, math, time\n"

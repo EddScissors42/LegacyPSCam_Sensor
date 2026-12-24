@@ -55,8 +55,8 @@ class TestPriority3Contracts(unittest.TestCase):
         self.assertTrue(issubclass(pose_filters.AdaptiveSmoother, arm_guards._AdaptiveSmootherArmGuardsMixin))
 
         smoother = pose_filters.AdaptiveSmoother()
-        base_joints = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
-        base_joints[2] = (0.0, 1.45, 2.0, 0.95)
+        base_joints = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
+        base_joints[20] = (0.0, 1.45, 2.0, 0.95)
         base_joints[4] = (-0.20, 1.45, 2.0, 0.95)
         base_joints[8] = (0.20, 1.45, 2.0, 0.95)
         base_joints[5] = (-0.32, 1.20, 1.95, 0.95)
@@ -70,8 +70,8 @@ class TestPriority3Contracts(unittest.TestCase):
         moved = list(base_joints)
         moved[6] = (-0.42, 1.05, 1.88, 0.95)
         out2 = smoother.apply(moved, dt=1.0 / 60.0)
-        self.assertEqual(len(out1), 20)
-        self.assertEqual(len(out2), 20)
+        self.assertEqual(len(out1), 25)
+        self.assertEqual(len(out2), 25)
         self.assertTrue(smoother._torso_frame_ready)
 
     @windows_only("Just Dance DLL injection (Win32 process APIs)")

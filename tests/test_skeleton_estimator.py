@@ -26,10 +26,10 @@ def _unit(v):
 
 
 def _body(left=(_REST, _REST), right=None, yaw=0.0, hip=(0.0, 1.0, 2.2)):
-    """20 Kinect joints (x right, y up, z away); arms as (upper arm, forearm) directions in the body frame."""
+    """25 Kinect v2 joints (x right, y up, z away); arms as (upper arm, forearm) directions in the body frame."""
     right = right or tuple((-d[0], d[1], d[2]) for d in (_REST, _REST))
-    p = np.zeros((20, 3))
-    p[1], p[2], p[3] = (0, .25, 0), (0, .48, 0), (0, .72, 0)
+    p = np.zeros((25, 3))
+    p[1], p[20], p[2], p[3] = (0, .25, 0), (0, .48, 0), (0, .605, 0), (0, .72, 0)
     for sign, sh, hp, (u, f) in ((-1, 4, 12, left), (1, 8, 16, right)):
         u, f = _unit(u), _unit(f)
         p[sh] = (sign * .18, .46, 0)
@@ -40,6 +40,8 @@ def _body(left=(_REST, _REST), right=None, yaw=0.0, hip=(0.0, 1.0, 2.2)):
         p[hp + 1] = p[hp] + np.array([0, -.42, -.01])
         p[hp + 2] = p[hp + 1] + np.array([0, -.40, .01])
         p[hp + 3] = p[hp + 2] + np.array([0, -.03, -.13])
+    p[21] = p[22] = p[7]     # HandTip / Thumb ride along (rebuilt from the hand at the end)
+    p[23] = p[24] = p[11]
     c, s = math.cos(yaw), math.sin(yaw)
     return p @ np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]]).T + np.asarray(hip, float)
 
@@ -89,7 +91,7 @@ def _track(kind, motion, fps, latency, noise=1.0, seconds=6.0, seed=3):
         t = k / fps
         seen = motion(max(0.0, t - latency)).copy()
         seen[:, 2] = seen[0, 2] + (seen[:, 2] - seen[0, 2]) * .8
-        seen += rng.normal(size=(20, 3)) * [.006 * noise, .006 * noise, .015 * noise]
+        seen += rng.normal(size=(25, 3)) * [.006 * noise, .006 * noise, .015 * noise]
         out = flt(_joints(seen), 1.0 / fps, cache, latency * 1000)
         est.append(out[6][:3])
         true.append(motion(t)[6])
@@ -119,7 +121,7 @@ class TestUnifiedEstimator(unittest.TestCase):
         def scale(motion, noise):
             est, rng = UnifiedSkeletonEstimator(), np.random.default_rng(0)
             for k in range(240):
-                est.apply(_joints(motion(k / 60) + rng.normal(size=(20, 3)) * .004 * noise), dt=1 / 60)
+                est.apply(_joints(motion(k / 60) + rng.normal(size=(25, 3)) * .004 * noise), dt=1 / 60)
             return est.noise_scale
 
         rest = scale(lambda t: _body(), .7)
@@ -243,7 +245,7 @@ class TestUncertaintyFusion(unittest.TestCase):
         self.assertLess(cal.stereo_sigma(2.0, .9), cal.stereo_sigma(2.0, .5))
 
     def test_arm_depth_moves_in_proportion_to_the_quality_of_the_reading(self):
-        joints = [(0.0, 0.0, 0.0, .95)] * 20
+        joints = [(0.0, 0.0, 0.0, .95)] * 25
         moved = []
         for conf in (.35, .60, .95):
             cal = self._calibrator()
@@ -255,14 +257,14 @@ class TestUncertaintyFusion(unittest.TestCase):
         self.assertTrue(0.0 < moved[0] < moved[1] < moved[2] <= .1)
 
     def test_background_reading_barely_moves_the_arm(self):
-        cal, joints = self._calibrator(), [(0.0, 0.0, 0.0, .95)] * 20
+        cal, joints = self._calibrator(), [(0.0, 0.0, 0.0, .95)] * 25
         for _ in range(30):
             cal.transform(joints, stereo_depths=self._depths(2.2), dt=1 / 60)
         cal.transform(joints, stereo_depths=self._depths(2.2, wrist=.75), dt=1 / 60)
         self.assertLess(abs(cal._stereo_limb_corr[6]), .06)
 
     def test_room_depth_follows_a_walk_and_stays_still_when_standing(self):
-        cal, joints, rng = self._calibrator(), [(0.0, 0.0, 0.0, .95)] * 20, np.random.default_rng(1)
+        cal, joints, rng = self._calibrator(), [(0.0, 0.0, 0.0, .95)] * 25, np.random.default_rng(1)
         err, still = [], []
         for k in range(360):
             room = 2.2 + (.4 * math.sin(2 * math.pi * .35 * (k - 120) / 60) if k >= 120 else 0.0)

@@ -74,7 +74,10 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
     from skalitz.engine.player_slot import PlayerSlotState
     from skalitz.vision.body_mask import build_body_mask
 
-    shm = shared_memory.SharedMemory(name=shm_name)
+    try:
+        shm = shared_memory.SharedMemory(name=shm_name)
+    except FileNotFoundError:
+        return  # the parent closed before this process started: nothing to serve
     probs = bgs = outs = None
     try:
         probs, bgs, outs = _slot_views(shm.buf, max_slots)

@@ -15,6 +15,8 @@ from typing import Optional
 import numpy as np
 
 from skalitz.kinematics.landmarks import (
+    JOINT_COUNT,
+    SPINE_SHOULDER,
     LEFT_SHOULDER,
     RIGHT_SHOULDER,
     LEFT_HIP,
@@ -208,7 +210,7 @@ class SkeletonCalibrator:
             if (self.room_wall_z_m is not None and (self.stereo_baseline_z is None or self.stereo_baseline_z < self.room_wall_z_m - 0.20))
             else None
         )
-        joint_weights = ((3, 1.5), (0, 1.0), (1, 1.0), (2, 1.0), (4, 1.0), (8, 1.0), (12, 0.8), (16, 0.8))
+        joint_weights = ((3, 1.5), (0, 1.0), (1, 1.0), (SPINE_SHOULDER, 1.0), (4, 1.0), (8, 1.0), (12, 0.8), (16, 0.8))
         samples = [
             (
                 float(stereo_depths[j][2]),
@@ -301,10 +303,10 @@ class SkeletonCalibrator:
         When PlayStation 4 Camera `stereo_depths` include both shoulders and ankles (or hips),
         prefers true physical dual-sensor metric Z difference for exact TV-mount pitch leveling.
         """
-        if not joints or len(joints) < 20:
+        if not joints or len(joints) < JOINT_COUNT:
             return False
         hip = joints[0]
-        sh_c = joints[2]
+        sh_c = joints[SPINE_SHOULDER]
         head = joints[3]
         sh_l = joints[4]
         sh_r = joints[8]
@@ -323,8 +325,8 @@ class SkeletonCalibrator:
         )
         used_stereo_pitch = False
         if stereo_depths and use_full:
-            sh_zs = [stereo_depths[j][2] for j in (2, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
-            sh_ys = [stereo_depths[j][1] for j in (2, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            sh_zs = [stereo_depths[j][2] for j in (SPINE_SHOULDER, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
+            sh_ys = [stereo_depths[j][1] for j in (SPINE_SHOULDER, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
             ank_zs = [stereo_depths[j][2] for j in (14, 18) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
             ank_ys = [stereo_depths[j][1] for j in (14, 18) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
             if sh_zs and len(ank_zs) == 2:
@@ -440,10 +442,10 @@ class SkeletonCalibrator:
         return True
 
     def calibrate(self, joints, legs_visible=True, hips_visible=True):
-        # joints: list of 20 (x, y, z, conf)
+        # joints: the 25 Kinect v2 joints (x, y, z, conf)
         head = joints[3]
         hip = joints[0]
-        sh_c = joints[2]
+        sh_c = joints[SPINE_SHOULDER]
         sh_l = joints[4]
         sh_r = joints[8]
         ank_l = joints[14]
@@ -544,14 +546,14 @@ class SkeletonCalibrator:
         hip_h = float(self.cfg.get('hip_height_m', 1.0))
         baseline_z = float(self.cfg.get('baseline_z_m', 2.0))
         depth_gain = float(self.cfg.get('depth_gain', 0.78) if depth_gain is None else depth_gain)
-        torso_z_joints = (1, 2, 4, 8, 12, 16)
+        torso_z_joints = (1, SPINE_SHOULDER, 4, 8, 12, 16)
 
         raw_torso_z = None
         if stereo_depths:
             torso_zs = []
             upper_zs = []
             lower_zs = []
-            for j_cand in (0, 1, 2, 3, 4, 8, 12, 16):
+            for j_cand in (0, 1, SPINE_SHOULDER, 3, 4, 8, 12, 16):
                 if j_cand in stereo_depths:
                     _, _, cand_z, cand_conf = stereo_depths[j_cand]
                     if cand_conf >= 0.55 and 0.8 <= cand_z <= 4.5:
@@ -565,7 +567,7 @@ class SkeletonCalibrator:
                             continue
                         torso_zs.append(cz_f)
                         if cand_conf >= 0.65:
-                            if j_cand in (2, 4, 8):
+                            if j_cand in (SPINE_SHOULDER, 4, 8):
                                 upper_zs.append(cz_f)
                             elif j_cand in (0, 12, 16):
                                 lower_zs.append(cz_f)
@@ -682,7 +684,7 @@ class SkeletonCalibrator:
 
             if idx == 1:
                 k_z += lean_corr * 0.50
-            elif idx in (2, 4, 8):
+            elif idx in (SPINE_SHOULDER, 4, 8):
                 k_z += lean_corr
             elif idx in (5, 6, 9, 10):
                 k_z += self._stereo_limb_corr[idx]
@@ -904,7 +906,7 @@ class CameraSpaceXTracker:
 
 def apply_camera_space_translation(joints, norm, tracker, cfg=None, dt=None, room_z_m=None, shoulder_width_m=None):
     """
-    Translates all 20 joints in Kinect space by the lateral camera-space offset dx
+    Translates all 25 joints in Kinect space by the lateral camera-space offset dx
     using a zero-NumPy scalar list comprehension (preserves full float64 precision).
     """
     if not joints or tracker is None:
@@ -1135,7 +1137,7 @@ def apply_camera_space_y_translation(
     joints, norm, tracker, cfg=None, dt=None, room_z_m=None, aspect_ratio=4.0 / 3.0, floor_y_norm=None
 ):
     """
-    Translates all 20 joints vertically in Kinect space by the live squat/bounce/jump offset dy
+    Translates all 25 joints vertically in Kinect space by the live squat/bounce/jump offset dy
     using a zero-NumPy scalar list comprehension.
     """
     if not joints or tracker is None:
@@ -1148,7 +1150,7 @@ def apply_camera_space_y_translation(
 
 def apply_slot_snap(joints, cfg=None):
     """
-    Make HipCenter X more decisive for Legacy's coach-slot assignment using a C0-continuous
+    Make SpineBase X more decisive for Legacy's coach-slot assignment using a C0-continuous
     piecewise linear curve (zero discontinuity across the deadzone boundary).
     """
     if cfg is None or not cfg.get('slot_snap_enabled', False):

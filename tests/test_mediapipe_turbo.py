@@ -234,10 +234,10 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
         from skalitz.kinematics.calibration import SkeletonCalibrator
 
         cal = SkeletonCalibrator(target_height_m=1.75)
-        # Build clean upright 20-joint raw skeleton with right wrist thrust forward (-Z)
-        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(20)]
+        # Build clean upright 25-joint raw skeleton with right wrist thrust forward (-Z)
+        joints = [(0.0, 0.0, 0.0, 0.95) for _ in range(25)]
         joints[0] = (0.0, 0.0, 0.0, 0.95)
-        joints[2] = (0.0, -0.50, 0.0, 0.95)
+        joints[20] = (0.0, -0.50, 0.0, 0.95)
         joints[3] = (0.0, -0.75, 0.0, 0.95)
         joints[4] = (-0.20, -0.48, 0.0, 0.95)
         joints[8] = (0.20, -0.48, 0.0, 0.95)
@@ -251,7 +251,7 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
         stereo_coherent = {
             0: (0.0, 0.0, 2.20, 0.90),
             1: (0.0, 0.2, 2.20, 0.90),
-            2: (0.0, 0.4, 2.20, 0.90),
+            20: (0.0, 0.4, 2.20, 0.90),
             10: (0.2, 0.3, 1.82, 0.88),
         }
         cal.transform(joints, stereo_depths=stereo_coherent)
@@ -285,7 +285,7 @@ class TestMediaPipeTurboPipeline(unittest.TestCase):
 
         lm1 = _make_norm_lm(cx=0.50, cy=0.50)
         lm1[16] = SimpleNamespace(x=210.0 / 320.0, y=120.0 / 240.0, z=0.0, visibility=0.90, presence=0.90)
-        joints1 = [(0.0, 0.0, 2.0, 0.90) for _ in range(20)]
+        joints1 = [(0.0, 0.0, 2.0, 0.90) for _ in range(25)]
         joints1[4] = (-0.20, 1.35, 2.0, 0.90)
         joints1[8] = (0.20, 1.35, 2.0, 0.90)
         joints1[10] = (0.30, 1.20, 2.0, 0.90)

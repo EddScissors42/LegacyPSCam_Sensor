@@ -258,10 +258,10 @@ class TestCpuSchedulerAndRelay(unittest.TestCase):
     def test_spatial_debug_overlay_normal_and_pip_render_cpu_ram(self):
         ov = TrackingOverlay()
         ov.debug_overlay = True
-        joints_3d = [(0.0, 0.0, 2.3, 0.9) for _ in range(20)]
+        joints_3d = [(0.0, 0.0, 2.3, 0.9) for _ in range(25)]
         joints_3d[8] = (0.18, 0.35, 2.3, 0.95)
         joints_3d[11] = (0.35, 0.15, 2.2, 0.95)
-        joints_px = [(320.0, 240.0, 0.9) for _ in range(20)]
+        joints_px = [(320.0, 240.0, 0.9) for _ in range(25)]
         joints_px[6] = (250.0, 220.0, 0.9)
         joints_px[7] = (230.0, 200.0, 0.9)
         joints_px[10] = (390.0, 220.0, 0.9)

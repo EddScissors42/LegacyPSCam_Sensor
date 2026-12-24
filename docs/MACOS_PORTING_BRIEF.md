@@ -86,8 +86,6 @@ As DLLs `tools/Legacy20.dll`, `tools/Legacy20_x64.dll`, `tools/LegacyMove.dll` e
 | Canal Windows (`OpenFileMappingW`) | Magic | Tamanho | Produtor / Consumidor | Estrutura |
 | :--- | :--- | ---: | :--- | :--- |
 | `Local\LegacyWebcamKinectBody25` | `JDB2` (`0x3242444A`) | **4.976 B** | `kinect_shared_memory.py` → `Legacy20*.dll` | Header 32B (`<IIIIQfI`) + 6 slots × 824B (`BODY_COUNT = 6` do Kinect v2; o app preenche de 1 a 4) (25 joints `<ffff`, 25 quatérnios `<ffff`, meta 24B `<ffIIII`) |
-| `Local\LegacyWebcamKinectPose` | `JDP1` (`0x3150444A`) | **344 B** | `kinect_shared_memory.py` (legado 1P) | Header 24B (`<IIIIQ`) + 20 joints × 16B |
-| `Local\LegacyWebcamKinectPoseV2` | `JDP2` (`0x3250444A`) | **664 B** | `kinect_shared_memory.py` (legado 2P) | Header 24B (`<IIIIQ`) + 2 × 20 joints × 16B |
 | `Local\LegacyWebcamKinectImage` | `JMI1` | **1.305.632 B** | `kinect_shared_memory.py` → `Legacy20*.dll` | Header 32B (`<IIIIIIQ`) + frame 640×480 BGRA (1.228.800 B) + máscara 320×240 (76.800 B, `255`=jogador) |
 | `Local\LegacyWebcamKinectImageV2` | `JMI2` | **1.305.632 B** | `kinect_shared_memory.py` → `Legacy20*.dll` | Header 32B + frame 640×480 BGRA + máscara indexada 320×240 (`1`=P1, `2`=P2, `0`=fundo) |
 | `Local\LegacyWebcamKinectCoachX` | `JXC1` | **28 B** | `kinect_shared_memory.py` | Posição horizontal do coach |
@@ -268,7 +266,7 @@ Para **cada** item que não pôde ser concluído ou precisou fugir do método or
 
 - `AGENTS.md` — Regras gerais, arquitetura e validação obrigatória.
 - `sensor/kinect_emulator.py` — Implementação original Windows da injeção em RAM e hot-patch IAT/Delay-IAT (PE32 e PE32+).
-- `sensor/kinect_shared_memory.py` — Contratos `JDB2`, `JDP1`, `JDP2`, `JMI1`, `JMI2`, `JXC1`.
+- `sensor/kinect_shared_memory.py` — Contratos `JDB2`, `JMI1`, `JMI2`, `JXC1`.
 - `sensor/psmove_shared_memory.py` — Contrato bidirecional `PSM1` (4 slots) e mapeamento ZCM2.
 - `tools/legacy20_src/legacy20.cpp` & `tools/legacymove_src/legacymove.cpp` — Fontes C++ das DLLs proxy.
 - `tools/build_dlls.py` — Cross-compiler `ziglang` (gera PE x86/x64 em qualquer SO, inclusive macOS!).

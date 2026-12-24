@@ -110,7 +110,7 @@ class TestP1AuditFixes(unittest.TestCase):
         from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
         sm = AdaptiveSmoother()
-        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(20)]
+        base = [(0.0, 1.0, 2.0, 0.95) for _ in range(25)]
         base[4] = (-0.20, 1.40, 2.0, 0.95)
         base[8] = (0.20, 1.40, 2.0, 0.95)
         base[10] = (0.35, 1.10, 1.95, 0.95)
@@ -124,7 +124,7 @@ class TestP1AuditFixes(unittest.TestCase):
         moved[10] = (0.55, 1.25, 1.90, 0.95)
         moved[11] = (0.62, 1.22, 1.85, 0.95)
         out = sm.apply(moved, dt=1.0 / 60.0)
-        self.assertEqual(len(out), 20)
+        self.assertEqual(len(out), 25)
         self.assertIsNotNone(sm.prev_out_vel)
         # prev_out_vel must remain finite and well-bounded after reacquire blending
         vx, vy, vz = sm.prev_out_vel[10]

@@ -14,6 +14,10 @@ import cv2
 import numpy as np
 from typing import Optional, List, Tuple, Dict, Any
 from skalitz.kinematics.pose_filters import KINECT_CONNECTIONS
+from skalitz.kinematics.landmarks import JOINT_COUNT, SPINE_SHOULDER, HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT
+
+# HandTip / Thumb: the hand instrumentation draws the real MediaPipe fingers instead of these derived joints
+_HAND_DETAIL_JOINTS = frozenset({HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT})
 
 # Color Palette (BGR) — Player 1 (Refined Azure Blue) & Player 2 (Warm Amber Coral)
 COLOR_P1_SILHOUETTE = (255, 150, 30)   # Vibrant Blue (#1E96FF)
@@ -1066,7 +1070,7 @@ class TrackingOverlay:
         Renders console-style Kinect-v2-inspired skeleton (including Neck + Wrist/Palm/Finger detail)
         with crisp antialiasing and Scoring Hand Aura.
         """
-        if not pixel_joints or len(pixel_joints) < 20:
+        if not pixel_joints or len(pixel_joints) < JOINT_COUNT:
             return frame
 
         h, w = frame.shape[:2]
@@ -1076,6 +1080,8 @@ class TrackingOverlay:
         # 1. Draw bones with subtle contrast under-stroke + crisp luminous core (dual-pass anti-aliased)
         shadow_col = (24, 28, 38)
         for start_idx, end_idx in KINECT_CONNECTIONS:
+            if end_idx in _HAND_DETAIL_JOINTS:
+                continue   # fingers are drawn by the hand instrumentation below
             p1 = pixel_joints[start_idx]
             p2 = pixel_joints[end_idx]
 
@@ -1085,7 +1091,7 @@ class TrackingOverlay:
             pt1 = (int(p1[0]), int(p1[1]))
             pt2 = (int(p2[0]), int(p2[1]))
 
-            if end_idx in (1, 2, 3):
+            if end_idx in (1, 2, 3, SPINE_SHOULDER):
                 color = pal["spine"]
                 core_t = 3
                 outer_t = 6
@@ -1102,7 +1108,7 @@ class TrackingOverlay:
             cv2.line(frame, pt1, pt2, shadow_col, outer_t, lineType=cv2.LINE_AA)
             cv2.line(frame, pt1, pt2, color, core_t, lineType=cv2.LINE_AA)
             # Fine bright inner specular thread on spine & active forearms
-            if end_idx in (1, 2, 3, 6, 7, 10, 11):
+            if end_idx in (1, 2, 3, SPINE_SHOULDER, 6, 7, 10, 11):
                 cv2.line(frame, pt1, pt2, (245, 250, 255), 1, lineType=cv2.LINE_AA)
 
         # 1.5 Subtle Kinect-v2 hand instrumentation (Wrist cuff + Palm triangle/state + Fingers)
@@ -1120,9 +1126,9 @@ class TrackingOverlay:
         scoring_idx = 7 if str(scoring_hand).lower() == "left" else 11
 
         # 2. Draw refined VisionOS/Kinect-v2-inspired joints (clean crisp white cores with colored rings)
-        for i, (px, py, _conf) in enumerate(pixel_joints):
+        for i, (px, py, _conf) in enumerate(pixel_joints[:JOINT_COUNT]):
             px_i, py_i = int(px), int(py)
-            if not (0 <= px_i < w and 0 <= py_i < h):
+            if i in _HAND_DETAIL_JOINTS or not (0 <= px_i < w and 0 <= py_i < h):
                 continue
 
             if i == 3:  # Head — sleek dual-ring halo (never covers the face solidly)
@@ -1158,10 +1164,14 @@ class TrackingOverlay:
                 cv2.circle(frame, (px_i, py_i), 6, hand_color, -1, lineType=cv2.LINE_AA)
                 cv2.circle(frame, (px_i, py_i), 3, (255, 255, 255), -1, lineType=cv2.LINE_AA)
                 cv2.circle(frame, (px_i, py_i), 7, (255, 255, 255), 1, lineType=cv2.LINE_AA)
+            elif i == 2:  # Neck — small Kinect v2 dot between SpineShoulder and Head
+                cv2.circle(frame, (px_i, py_i), 4, shadow_col, -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 3, pal["spine"], -1, lineType=cv2.LINE_AA)
+                cv2.circle(frame, (px_i, py_i), 1, (255, 255, 255), -1, lineType=cv2.LINE_AA)
             else:
-                if i in (0, 1, 2):
+                if i in (0, 1, SPINE_SHOULDER):
                     color = pal["spine"]
-                    r_outer = 5 if i == 2 else 4
+                    r_outer = 5 if i == SPINE_SHOULDER else 4
                 elif i in (4, 5, 6, 12, 13, 14, 15):
                     color = pal["left"]
                     r_outer = 5 if i in (4, 5, 12, 13) else (4 if i in (6, 14) else 3)
@@ -1172,15 +1182,6 @@ class TrackingOverlay:
                 cv2.circle(frame, (px_i, py_i), r_outer, color, -1, lineType=cv2.LINE_AA)
                 cv2.circle(frame, (px_i, py_i), max(2, r_outer - 2), (250, 252, 255), -1, lineType=cv2.LINE_AA)
 
-        # 3. Extra Kinect v2 Neck joint (52% between SpineShoulder [2] and Head [3])
-        sh_c = pixel_joints[2]
-        hd = pixel_joints[3]
-        if (0 <= sh_c[0] < w and 0 <= sh_c[1] < h and 0 <= hd[0] < w and 0 <= hd[1] < h):
-            nk_x = int(round(sh_c[0] + 0.52 * (hd[0] - sh_c[0])))
-            nk_y = int(round(sh_c[1] + 0.52 * (hd[1] - sh_c[1])))
-            cv2.circle(frame, (nk_x, nk_y), 4, shadow_col, -1, lineType=cv2.LINE_AA)
-            cv2.circle(frame, (nk_x, nk_y), 3, pal["spine"], -1, lineType=cv2.LINE_AA)
-            cv2.circle(frame, (nk_x, nk_y), 1, (255, 255, 255), -1, lineType=cv2.LINE_AA)
 
         return frame
 

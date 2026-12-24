@@ -100,17 +100,17 @@ class TestFileBackedChannels(_TempIpcDir):
             self.assertEqual(ipc_names.channel_file_name(name), kit.file_name_for(name), name)
 
     def test_kinect_bridge_writes_a_consistent_pose_into_the_file(self):
-        from sensor.kinect_shared_memory import SHARED_SIZE, KinectSharedMemory
+        from sensor.kinect_shared_memory import BODY25_SHARED_SIZE, KinectBody25SharedMemory, body25_from_joints
 
-        ksm = KinectSharedMemory()
+        ksm = KinectBody25SharedMemory()
         try:
             self.assertTrue(ksm.is_connected)
-            joints = [(0.1 * i, 0.2, 2.0, 1.0) for i in range(20)]
-            ksm.write_pose(joints, tracked=True)
+            joints = [(0.1 * i, 0.2, 2.0, 1.0) for i in range(25)]
+            ksm.write_bodies([body25_from_joints(joints)], tracked=True)
             raw = ipc_names.channel_file_path(ksm.tagname).read_bytes()
-            self.assertEqual(len(raw), SHARED_SIZE)
+            self.assertEqual(len(raw), BODY25_SHARED_SIZE)
             magic, version, seq, tracked = struct.unpack_from("<IIII", raw, 0)
-            self.assertEqual(magic, 0x3150444A)
+            self.assertEqual(magic, 0x3242444A)
             self.assertEqual(seq % 2, 0, "seqlock must be even (consistent) after a write")
             self.assertEqual(tracked, 1)
         finally:

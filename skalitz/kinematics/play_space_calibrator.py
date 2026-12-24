@@ -289,7 +289,7 @@ class PlaySpaceCalibrator:
     ) -> Dict[str, Optional[float]]:
         """
         Extracts normalized raw/mirrored X, shoulder width, head/feet framing, and 3D (X, Z)
-        from Kinect-20 joints (skalitz/kinematics/landmarks.py indices).
+        from the 25 Kinect v2 joints (skalitz/kinematics/landmarks.py indices).
         """
         out: Dict[str, Optional[float]] = {
             "raw_x": None,
@@ -377,9 +377,9 @@ class PlaySpaceCalibrator:
             out["feet_y"] = fy
             out["feet_visible"] = 1.0 if fy <= 0.955 else 0.0
 
-        if kinect_joints and len(kinect_joints) > 3:
+        if kinect_joints and len(kinect_joints) > 20:
             zs = []
-            for j_idx in (0, 1, 2, 3):
+            for j_idx in (0, 1, 20, 3):   # SpineBase, SpineMid, SpineShoulder, Head
                 jx, _jy, jz, jc = kinect_joints[j_idx]
                 if math.isfinite(jz) and 0.35 <= jz <= 5.0 and jc > 0.25:
                     zs.append(float(jz))

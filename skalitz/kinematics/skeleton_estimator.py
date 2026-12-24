@@ -18,11 +18,16 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from skalitz.kinematics.landmarks import JOINT_COUNT, SPINE_SHOULDER
 from skalitz.kinematics.pose_filters import AdaptiveSmoother
 
 Joint = Tuple[float, float, float, float]
 
-_N = 20
+# Kalman states exist for the 20 measured Kinect v2 joints only (the derived Neck / HandTip / Thumb are rebuilt
+# from their parents after the fit). They are packed in JointType order with SpineShoulder in slot 2, so every
+# limb joint (4..19) keeps its JointType index as its slot.
+_MEASURED = (0, 1, SPINE_SHOULDER) + tuple(range(3, 20))
+_N = len(_MEASURED)
 _EXTREMITIES = (6, 7, 10, 11, 14, 15, 18, 19)
 _ARMS = ((4, 5, 6, 7, "left"), (8, 9, 10, 11, "right"))
 _LEGS = ((12, 13, 14), (16, 17, 18))
@@ -33,6 +38,14 @@ _BONES = (
     ("thigh", 12, 13, (14, 15)), ("calf", 13, 14, (15,)), ("foot", 14, 15, ()),
     ("thigh", 16, 17, (18, 19)), ("calf", 17, 18, (19,)), ("foot", 18, 19, ()),
 )
+
+
+def _unpack(joints: Sequence[Joint], measured: Sequence[Joint]) -> List[Joint]:
+    """Writes the measured-joint states back into the 25-joint skeleton (derived joints pass through)."""
+    out = list(joints)
+    for slot, j_id in enumerate(_MEASURED):
+        out[j_id] = tuple(measured[slot])
+    return out
 
 
 class UnifiedSkeletonEstimator(AdaptiveSmoother):
@@ -125,7 +138,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         Fuses one frame. `depth_sigma` gives the standard deviation (m) of joints whose depth was measured by
         stereo; every other joint uses the monocular value.
         """
-        if len(joints) != _N:
+        if len(joints) != JOINT_COUNT:
             return super().apply(joints, dt=dt, measured_latency_ms=measured_latency_ms)
         now = time.perf_counter()
         if self._x is None:
@@ -148,7 +161,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         joints = self._guard_cross_arm_trajectory(joints, guard_dt)
         joints = self._guard_arm_crossover_layers(joints, guard_dt)
 
-        meas = np.array(joints, dtype=np.float64)
+        meas = np.array([joints[i] for i in _MEASURED], dtype=np.float64)
         conf = meas[:, 3]
         z = meas[:, :3]
         trust = self._arm_evidence(conf)
@@ -161,7 +174,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._update(z, sigma, dt_sec)
 
         x, v, pp, vv = self._combined()
-        self.prev_joints = [(p[0], p[1], p[2], c) for p, c in zip(x.tolist(), conf.tolist(), strict=True)]
+        self.prev_joints = _unpack(joints, [(p[0], p[1], p[2], c) for p, c in zip(x.tolist(), conf.tolist(), strict=True)])
 
         horizon = self._prediction_horizon(measured_latency_ms, target_latency_ms=target_latency_ms)
         out = x + self._prediction(v, vv, horizon)
@@ -184,15 +197,15 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
             stereo_arm_z_sign=stereo_arm_z_sign,
         )
         hid = hidden.tolist()
-        return [
+        return _unpack(joints, [
             (p[0], p[1], p[2], max(c, 0.32) if (h > 0.0 and 5 <= j <= 11 and j != 8) else c)
             for j, (p, c, h) in enumerate(zip(pts, conf.tolist(), hid, strict=True))
-        ]
+        ])
 
     # ------------------------------------------------------------------ filter
 
     def _start(self, joints: Sequence[Joint], now: float) -> List[Joint]:
-        pos = np.array(joints, dtype=np.float64)[:, :3]
+        pos = np.array([joints[i] for i in _MEASURED], dtype=np.float64)[:, :3]
         m = len(self.ACCEL_PSD)
         self._x = np.repeat(pos[None], m, axis=0)
         self._v = np.zeros((m, _N, 3))
@@ -206,8 +219,8 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._reacquire_from_joints = None
         self._reacquire_saved_ts = None
         self._offset = np.zeros((_N, 3))
-        if saved is not None and saved_ts is not None and len(saved) == _N and (now - saved_ts) <= 2.0:
-            self._offset = 0.65 * (np.array(saved, dtype=np.float64)[:, :3] - pos)
+        if saved is not None and saved_ts is not None and len(saved) == JOINT_COUNT and (now - saved_ts) <= 2.0:
+            self._offset = 0.65 * (np.array([saved[i] for i in _MEASURED], dtype=np.float64)[:, :3] - pos)
         self.last_time = now
         self._update_spin_state(joints, self.REF_DT)
         self._update_torso_frame(joints, self.REF_DT)
@@ -215,9 +228,9 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._out = pos + self._offset
         self._jolt = np.zeros((_N, 3))
         self.prev_joints = [tuple(j) for j in joints]
-        return [
-            (p[0], p[1], p[2], float(j[3])) for p, j in zip((pos + self._offset).tolist(), joints, strict=True)
-        ]
+        return _unpack(joints, [
+            (p[0], p[1], p[2], float(joints[i][3])) for p, i in zip((pos + self._offset).tolist(), _MEASURED, strict=True)
+        ])
 
     def _observe_noise(self, z: np.ndarray, dt: float) -> None:
         """

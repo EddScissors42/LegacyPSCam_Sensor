@@ -1,10 +1,9 @@
 """
-Shared Memory IPC Bridge for Just Dance PC (Legacy Offline 2018).
-Provides atomic seqlock buffers consumed by tools/Legacy20.dll / Legacy20_x64.dll (JDB2 + JMI1/JMI2):
-1. Pose Bridge V1: Local\\LegacyWebcamKinectPose (344 bytes, JDP1)
-2. Pose Bridge V2: Local\\LegacyWebcamKinectPoseV2 (664 bytes, JDP2, 1-2 Players)
-3. Image & Mask Bridge V1 & V2: Local\\LegacyWebcamKinectImage & V2 (1,305,632 bytes, JMI1 & JMI2)
-4. Coach X Bridge: Local\\LegacyWebcamKinectCoachX (28 bytes, JXC1)
+Shared Memory IPC Bridge for Just Dance PC (Legacy 2018 Offline and Legacy Lab).
+Provides atomic seqlock buffers consumed by tools/Legacy20.dll / Legacy20_x64.dll:
+1. Body Bridge: Local\\LegacyWebcamKinectBody25 (4,976 bytes, JDB2 v2, 6 slots x 25 Kinect v2 joints + orientations)
+2. Image & Mask Bridge V1 & V2: Local\\LegacyWebcamKinectImage & V2 (1,305,632 bytes, JMI1 & JMI2)
+3. Coach X Bridge: Local\\LegacyWebcamKinectCoachX (28 bytes, JXC1)
 """
 import struct
 import threading
@@ -15,73 +14,7 @@ import numpy as np
 
 from .ipc_names import open_shared_channel
 
-# --- 1. Pose Bridge Constants (344 bytes) ---
-JOINT_COUNT = 20
-HEADER_FMT = '<IIIIQ'
-JOINT_FMT = '<ffff'
-MAGIC = 0x3150444A  # 'JDP1'
-VERSION = 1
-SHARED_NAME = r'Local\LegacyWebcamKinectPose'
-SHARED_SIZE = struct.calcsize(HEADER_FMT) + JOINT_COUNT * struct.calcsize(JOINT_FMT)  # 344 bytes
-
-JOINT_NAMES = [
-    "HipCenter",       # 0
-    "Spine",           # 1
-    "ShoulderCenter",  # 2
-    "Head",            # 3
-    "ShoulderLeft",    # 4
-    "ElbowLeft",       # 5
-    "WristLeft",       # 6
-    "HandLeft",        # 7
-    "ShoulderRight",   # 8
-    "ElbowRight",      # 9
-    "WristRight",      # 10
-    "HandRight",       # 11
-    "HipLeft",         # 12
-    "KneeLeft",        # 13
-    "AnkleLeft",       # 14
-    "FootLeft",        # 15
-    "HipRight",        # 16
-    "KneeRight",       # 17
-    "AnkleRight",      # 18
-    "FootRight"        # 19
-]
-
-# Neutral standing pose fallback (in Kinect coordinates: X, Y, Z, Conf)
-NEUTRAL_POSE = [
-    (0.00,  0.00, 2.0, 1.0),  # 0 HipCenter
-    (0.00,  0.25, 2.0, 1.0),  # 1 Spine
-    (0.00,  0.50, 2.0, 1.0),  # 2 ShoulderCenter
-    (0.00,  0.70, 2.0, 1.0),  # 3 Head
-    (-0.20, 0.45, 2.0, 1.0),  # 4 ShoulderLeft
-    (-0.25, 0.20, 2.0, 1.0),  # 5 ElbowLeft
-    (-0.27, 0.00, 2.0, 1.0),  # 6 WristLeft
-    (-0.28,-0.07, 2.0, 1.0),  # 7 HandLeft
-    (0.20,  0.45, 2.0, 1.0),  # 8 ShoulderRight
-    (0.25,  0.20, 2.0, 1.0),  # 9 ElbowRight
-    (0.27,  0.00, 2.0, 1.0),  # 10 WristRight
-    (0.28, -0.07, 2.0, 1.0),  # 11 HandRight
-    (-0.10,-0.05, 2.0, 1.0),  # 12 HipLeft
-    (-0.10,-0.50, 2.0, 1.0),  # 13 KneeLeft
-    (-0.10,-0.90, 2.0, 1.0),  # 14 AnkleLeft
-    (-0.10,-0.95, 2.0, 1.0),  # 15 FootLeft
-    (0.10, -0.05, 2.0, 1.0),  # 16 HipRight
-    (0.10, -0.50, 2.0, 1.0),  # 17 KneeRight
-    (0.10, -0.90, 2.0, 1.0),  # 18 AnkleRight
-    (0.10, -0.95, 2.0, 1.0),  # 19 FootRight
-]
-
-FULL_JOINTS_FMT = '<' + 'ffff' * JOINT_COUNT
-ZERO_JOINTS_BYTES = struct.pack(FULL_JOINTS_FMT, *([0.0] * (JOINT_COUNT * 4)))
-
-# --- 1.1 Multi-Pose Bridge Constants (664 bytes, JDP2) ---
-MAX_PLAYERS = 2
-MULTI_MAGIC = 0x3250444A  # 'JDP2'
-MULTI_VERSION = 2
-MULTI_SHARED_NAME = r'Local\LegacyWebcamKinectPoseV2'
-MULTI_SHARED_SIZE = struct.calcsize(HEADER_FMT) + (JOINT_COUNT * struct.calcsize(JOINT_FMT) * MAX_PLAYERS)  # 664 bytes
-
-# --- 1.2 Kinect v2 / Durango 25-Joint Body Bridge Constants (4,976 bytes, JDB2 v2, 6 slots) ---
+# --- 1. Kinect v2 / Durango 25-Joint Body Bridge Constants (4,976 bytes, JDB2 v2, 6 slots) ---
 BODY25_MAX_PLAYERS = 6
 BODY25_JOINT_COUNT = 25
 BODY25_MAGIC = 0x3242444A  # 'JDB2'
@@ -129,6 +62,35 @@ BODY25_JOINT_NAMES = [
     "ThumbRight",     # 24
 ]
 
+# Neutral standing pose fallback (Kinect v2 JointType order: X, Y, Z, Conf)
+NEUTRAL_POSE = [
+    (0.00,  0.00, 2.0, 1.0),  # 0 SpineBase
+    (0.00,  0.25, 2.0, 1.0),  # 1 SpineMid
+    (0.00,  0.60, 2.0, 1.0),  # 2 Neck
+    (0.00,  0.70, 2.0, 1.0),  # 3 Head
+    (-0.20, 0.45, 2.0, 1.0),  # 4 ShoulderLeft
+    (-0.25, 0.20, 2.0, 1.0),  # 5 ElbowLeft
+    (-0.27, 0.00, 2.0, 1.0),  # 6 WristLeft
+    (-0.28,-0.07, 2.0, 1.0),  # 7 HandLeft
+    (0.20,  0.45, 2.0, 1.0),  # 8 ShoulderRight
+    (0.25,  0.20, 2.0, 1.0),  # 9 ElbowRight
+    (0.27,  0.00, 2.0, 1.0),  # 10 WristRight
+    (0.28, -0.07, 2.0, 1.0),  # 11 HandRight
+    (-0.10,-0.05, 2.0, 1.0),  # 12 HipLeft
+    (-0.10,-0.50, 2.0, 1.0),  # 13 KneeLeft
+    (-0.10,-0.90, 2.0, 1.0),  # 14 AnkleLeft
+    (-0.10,-0.95, 2.0, 1.0),  # 15 FootLeft
+    (0.10, -0.05, 2.0, 1.0),  # 16 HipRight
+    (0.10, -0.50, 2.0, 1.0),  # 17 KneeRight
+    (0.10, -0.90, 2.0, 1.0),  # 18 AnkleRight
+    (0.10, -0.95, 2.0, 1.0),  # 19 FootRight
+    (0.00,  0.50, 2.0, 1.0),  # 20 SpineShoulder
+    (-0.29,-0.14, 2.0, 1.0),  # 21 HandTipLeft
+    (-0.25,-0.04, 2.0, 1.0),  # 22 ThumbLeft
+    (0.29, -0.14, 2.0, 1.0),  # 23 HandTipRight
+    (0.25, -0.04, 2.0, 1.0),  # 24 ThumbRight
+]
+
 # --- 2. Image & Mask Bridge Constants (1,305,632 bytes) ---
 IMAGE_SHARED_NAME = r'Local\LegacyWebcamKinectImage'
 IMAGE_MAGIC = 0x31494D4A   # 'JMI1'
@@ -158,280 +120,15 @@ COACHX_HEADER_FMT = '<IIIIfQ'  # magic, version, seq, enabled, coachX, timestamp
 COACHX_SHARED_SIZE = struct.calcsize(COACHX_HEADER_FMT)
 
 
-class KinectSharedMemory:
+def body25_from_joints(joints):
     """
-    Manages the 344-byte skeleton tracking memory buffer (JDP1).
+    Builds a JDB2 body dictionary straight from 25 Kinect v2 joints for callers that only have the skeleton:
+    derived Neck / HandTip / Thumb and the bone orientations come from the engine's own builder.
     """
-    def __init__(self, tagname=SHARED_NAME):
-        self.tagname = tagname
-        self.mm = None
-        self.seq = 0
-        self.is_connected = False
-        self._lock = threading.RLock()
-        self._init_shared_memory()
-
-    def _init_shared_memory(self):
-        with self._lock:
-            try:
-                self.mm = open_shared_channel(self.tagname, SHARED_SIZE)
-                self.is_connected = True
-                self.write_empty()
-                print(f"[OK] Shared Memory Pose: {self.tagname} ({SHARED_SIZE} bytes)")
-            except Exception as e:
-                self.is_connected = False
-                print(f"[ERROR] Failed to initialize pose shared memory {self.tagname}: {e}")
-
-    def write_pose(self, joints, tracked=True):
-        with self._lock:
-            if not self.is_connected or self.mm is None:
-                return False
-
-            odd_written = False
-            try:
-                ts_ms = int(time.time() * 1000)
-                tracked_val = 1 if tracked and joints else 0
-
-                # Pack payload BEFORE opening odd seqlock window (sub-microsecond contention)
-                if joints and tracked_val == 1:
-                    flat_floats = []
-                    count = min(len(joints), JOINT_COUNT)
-                    for i in range(count):
-                        x, y, z, conf = joints[i]
-                        flat_floats.extend((float(x), float(y), float(z), float(conf)))
-                    if count < JOINT_COUNT:
-                        flat_floats.extend([0.0] * ((JOINT_COUNT - count) * 4))
-                    payload_bytes = struct.pack(FULL_JOINTS_FMT, *flat_floats)
-                else:
-                    payload_bytes = ZERO_JOINTS_BYTES
-
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
-                hdr_bytes = struct.pack(HEADER_FMT, MAGIC, VERSION, self.seq, tracked_val, ts_ms)
-
-                # Publish odd seq at offset 8 FIRST so readers never observe torn payload
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = True
-
-                self.mm.seek(0)
-                self.mm.write(hdr_bytes + payload_bytes)
-
-                self.seq = (self.seq + 1) & 0xFFFFFFFF
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = False
-                return True
-            except Exception as e:
-                if odd_written and self.mm is not None:
-                    try:
-                        self.seq = (self.seq + 1) & 0xFFFFFFFF
-                        self.mm.seek(8)
-                        self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
-                        pass
-                print(f"[WARN] Error writing pose: {e}")
-                return False
-
-    def write_empty(self):
-        return self.write_pose(None, tracked=False)
-
-    def close(self):
-        with self._lock:
-            if self.mm is not None:
-                try:
-                    self.write_empty()
-                    self.mm.close()
-                except Exception:
-                    pass
-                self.mm = None
-                self.is_connected = False
-
-
-class KinectMultiPoseSharedMemory:
-    """
-    Manages the 664-byte dual skeleton tracking memory buffer (JDP2).
-    Consumed preferentially by Legacy10.dll / Kinect10.dll.
-    Preserves absolute metric camera-space coordinates without auto-centering,
-    enabling dancer slot selection and 2-player tracking in Just Dance PC.
-    """
-    def __init__(self, tagname=MULTI_SHARED_NAME):
-        self.tagname = tagname
-        self.mm = None
-        self.seq = 0
-        self.is_connected = False
-        self._lock = threading.RLock()
-        self._init_shared_memory()
-
-    def _init_shared_memory(self):
-        with self._lock:
-            try:
-                self.mm = open_shared_channel(self.tagname, MULTI_SHARED_SIZE)
-                self.is_connected = True
-                self.write_empty()
-                print(f"[OK] Shared Memory Pose V2: {self.tagname} ({MULTI_SHARED_SIZE} bytes)")
-            except Exception as e:
-                self.is_connected = False
-                print(f"[ERROR] Failed to initialize pose V2 shared memory {self.tagname}: {e}")
-
-    def write_poses(self, players, tracked=True):
-        with self._lock:
-            if not self.is_connected or self.mm is None:
-                return False
-
-            odd_written = False
-            try:
-                if not players or not tracked:
-                    return self.write_empty()
-
-                if isinstance(players[0], (tuple, list)) and len(players[0]) == 4 and isinstance(players[0][0], (int, float)):
-                    bodies = [players, None]
-                else:
-                    bodies = list(players[:MAX_PLAYERS])
-                    while len(bodies) < MAX_PLAYERS:
-                        bodies.append(None)
-
-                tracked_mask = sum(1 << i for i, b in enumerate(bodies) if b is not None and len(b) > 0 and tracked)
-                if tracked_mask == 0:
-                    return self.write_empty()
-
-                ts_ms = int(time.time() * 1000)
-
-                # Pack all slot bytes BEFORE opening odd seqlock window
-                slot_chunks = []
-                for body in bodies:
-                    if body and tracked_mask > 0:
-                        flat_floats = []
-                        count = min(len(body), JOINT_COUNT)
-                        for i in range(count):
-                            x, y, z, conf = body[i]
-                            flat_floats.extend((float(x), float(y), float(z), float(conf)))
-                        if count < JOINT_COUNT:
-                            flat_floats.extend([0.0] * ((JOINT_COUNT - count) * 4))
-                        slot_chunks.append(struct.pack(FULL_JOINTS_FMT, *flat_floats))
-                    else:
-                        slot_chunks.append(ZERO_JOINTS_BYTES)
-
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
-                hdr_bytes = struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, tracked_mask, ts_ms)
-
-                # Publish odd seq at offset 8 FIRST before overwriting header + slots
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = True
-
-                self.mm.seek(0)
-                self.mm.write(hdr_bytes + b"".join(slot_chunks))
-
-                self.seq = (self.seq + 1) & 0xFFFFFFFF
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = False
-                return True
-            except Exception as e:
-                if odd_written and self.mm is not None:
-                    try:
-                        self.seq = (self.seq + 1) & 0xFFFFFFFF
-                        self.mm.seek(8)
-                        self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
-                        pass
-                print(f"[WARN] Error writing pose V2 to shared memory: {e}")
-                return False
-
-    def write_empty(self):
-        with self._lock:
-            if not self.is_connected or self.mm is None:
-                return False
-            odd_written = False
-            try:
-                self.seq = ((self.seq + 2) | 1) & 0xFFFFFFFF
-                ts_ms = int(time.time() * 1000)
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = True
-                self.mm.seek(0)
-                self.mm.write(struct.pack(HEADER_FMT, MULTI_MAGIC, MULTI_VERSION, self.seq, 0, ts_ms))
-                self.mm.write(ZERO_JOINTS_BYTES)
-                self.mm.write(ZERO_JOINTS_BYTES)
-                self.seq = (self.seq + 1) & 0xFFFFFFFF
-                self.mm.seek(8)
-                self.mm.write(struct.pack('<I', self.seq))
-                odd_written = False
-                return True
-            except Exception:
-                if odd_written and self.mm is not None:
-                    try:
-                        self.seq = (self.seq + 1) & 0xFFFFFFFF
-                        self.mm.seek(8)
-                        self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
-                        pass
-                return False
-
-    def close(self):
-        with self._lock:
-            if self.mm is not None:
-                try:
-                    self.write_empty()
-                    self.mm.close()
-                except Exception:
-                    pass
-                self.mm = None
-                self.is_connected = False
-
-
-def expand_joints20_to_body25(joints_20):
-    """
-    Promotes a 20-joint Kinect v1 skeleton to a 25-joint Kinect v2 (Durango) dictionary
-    so fallback/legacy callers seamlessly populate JDB2 with Neck, SpineShoulder, HandTip and Thumb.
-    """
-    if not joints_20 or len(joints_20) < 20:
+    if not joints or len(joints) < BODY25_JOINT_COUNT:
         return None
-    j20 = list(joints_20[:20])
-    spine_sh = j20[2]
-    head = j20[3]
-    neck = (
-        spine_sh[0] + 0.52 * (head[0] - spine_sh[0]),
-        spine_sh[1] + 0.52 * (head[1] - spine_sh[1]),
-        spine_sh[2] + 0.52 * (head[2] - spine_sh[2]),
-        min(spine_sh[3], head[3]),
-    )
-
-    def _extrap_tip_thumb(wrist, hand, side_sign):
-        dx, dy, dz = hand[0] - wrist[0], hand[1] - wrist[1], hand[2] - wrist[2]
-        n = (dx * dx + dy * dy + dz * dz) ** 0.5
-        if n > 1e-4:
-            ux, uy, uz = dx / n, dy / n, dz / n
-        else:
-            ux, uy, uz = 0.0, -1.0, 0.0
-        tip = (hand[0] + ux * 0.075, hand[1] + uy * 0.075, hand[2] + uz * 0.075, hand[3])
-        # Thumb sits slightly medial/anterior to palm center
-        thumb = (
-            wrist[0] + dx * 0.65 + side_sign * 0.032,
-            wrist[1] + dy * 0.65 + 0.015,
-            wrist[2] + dz * 0.65 - 0.015,
-            hand[3],
-        )
-        return tip, thumb
-
-    tip_l, thumb_l = _extrap_tip_thumb(j20[6], j20[7], 1.0)
-    tip_r, thumb_r = _extrap_tip_thumb(j20[10], j20[11], -1.0)
-
-    j25 = list(j20)
-    j25[2] = neck
-    j25.extend([spine_sh, tip_l, thumb_l, tip_r, thumb_r])
-
-    hip = j20[0]
-    lean_x = max(-1.0, min(1.0, (spine_sh[0] - hip[0]) / 0.35))
-    lean_y = max(-1.0, min(1.0, (hip[2] - spine_sh[2]) / 0.35))
-    return {
-        "joints": j25,
-        "orientations": IDENTITY_ORIENTS_25,
-        "lean": (lean_x, lean_y),
-        "hand_left_state": 2,   # HandState_Open
-        "hand_right_state": 2,  # HandState_Open
-        "hand_left_conf": 1,    # TrackingConfidence_High
-        "hand_right_conf": 1,   # TrackingConfidence_High
-    }
+    from skalitz.kinematics.durango_body25 import build_durango_body25
+    return build_durango_body25(list(joints[:BODY25_JOINT_COUNT]))
 
 
 class KinectBody25SharedMemory:
@@ -937,8 +634,7 @@ class KinectCoachXSharedMemory:
 class KinectBridge:
     r"""
     Unified manager handling all shared memory channels for Just Dance PC:
-    - Pose V1: Local\LegacyWebcamKinectPose (344 bytes, JDP1)
-    - Pose V2: Local\LegacyWebcamKinectPoseV2 (664 bytes, JDP2, 1-2 Players)
+    - Body: Local\LegacyWebcamKinectBody25 (4,976 bytes, JDB2 v2, 25 Kinect v2 joints, 6 slots)
     - Image V1 & V2: Local\LegacyWebcamKinectImage & V2 (1.3MB, JMI1 & JMI2)
     - CoachX: Local\LegacyWebcamKinectCoachX (28 bytes, JXC1)
     """
@@ -946,8 +642,6 @@ class KinectBridge:
         self._lock = threading.RLock()
         self._pose_lock = threading.RLock()
         self._image_lock = threading.RLock()
-        self.pose = KinectSharedMemory()
-        self.pose_v2 = KinectMultiPoseSharedMemory()
         self.body25 = KinectBody25SharedMemory()
         self.image = KinectImageSharedMemory()
         self.coach_x = KinectCoachXSharedMemory()
@@ -955,22 +649,15 @@ class KinectBridge:
     @property
     def is_connected(self):
         with self._lock:
-            return (
-                self.pose.is_connected
-                and self.pose_v2.is_connected
-                and self.body25.is_connected
-                and self.image.is_connected
-            )
+            return self.body25.is_connected and self.image.is_connected
 
     def write(self, joints, frame_bgr, mask_binary, tracked=True, body25=None, floor_y: float = 0.90):
         with self._lock:
-            p1_ok = self.pose.write_pose(joints, tracked=tracked)
-            p2_ok = self.pose_v2.write_poses(joints, tracked=tracked)
-            b25_payload = body25 if body25 is not None else (expand_joints20_to_body25(joints) if tracked else None)
+            b25_payload = body25 if body25 is not None else (body25_from_joints(joints) if tracked else None)
             b25_ok = self.body25.write_bodies(b25_payload, tracked=tracked, floor_y=floor_y)
             i_ok = self.image.write_image_and_mask(frame_bgr, mask_binary, tracked=tracked)
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and b25_ok and i_ok
+            return b25_ok and i_ok
 
     def write_pose_only(
         self,
@@ -982,7 +669,7 @@ class KinectBridge:
     ) -> bool:
         """
         Lock-isolated fast path (< 0.1 ms) writing ONLY the lightweight skeleton channels
-        (JDP1 344B, JDP2 664B, JDB2 4976B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
+        (JDB2 4976B, JXC1 28B) without waiting on the 1.23 MB BGRA image write.
         """
         with self._pose_lock:
             bodies = list(players_joints[:BODY25_MAX_PLAYERS]) if players_joints else []
@@ -993,30 +680,22 @@ class KinectBridge:
                 tracked_mask = sum(1 << i for i, b in enumerate(bodies) if b is not None and len(b) > 0)
 
             any_tracked = (tracked_mask > 0)
-            primary_joints = None
-            for idx in range(BODY25_MAX_PLAYERS):
-                if bodies[idx] is not None and (tracked_mask & (1 << idx)):
-                    primary_joints = bodies[idx]
-                    break
-
             if players_body25 is not None:
                 b25_slots = list(players_body25[:BODY25_MAX_PLAYERS])
                 while len(b25_slots) < BODY25_MAX_PLAYERS:
                     b25_slots.append(None)
                 for idx in range(BODY25_MAX_PLAYERS):
                     if b25_slots[idx] is None and bodies[idx] is not None and (tracked_mask & (1 << idx)):
-                        b25_slots[idx] = expand_joints20_to_body25(bodies[idx])
+                        b25_slots[idx] = body25_from_joints(bodies[idx])
             else:
                 b25_slots = [
-                    expand_joints20_to_body25(bodies[idx]) if (bodies[idx] is not None and (tracked_mask & (1 << idx))) else None
+                    body25_from_joints(bodies[idx]) if (bodies[idx] is not None and (tracked_mask & (1 << idx))) else None
                     for idx in range(BODY25_MAX_PLAYERS)
                 ]
 
-            p1_ok = self.pose.write_pose(primary_joints, tracked=bool(primary_joints is not None))
-            p2_ok = self.pose_v2.write_poses(bodies[:MAX_PLAYERS], tracked=bool(tracked_mask & 0b11))
             b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-            return p1_ok and p2_ok and b25_ok
+            return b25_ok
 
     def write_image_only(
         self,
@@ -1055,11 +734,11 @@ class KinectBridge:
         head_uv=None,
     ):
         """
-        Writes 1 or 2 player skeletons (legacy 20-joint + native Kinect v2 25-joint Durango)
-        and their combined player_index_mask (0=bg, 1=P1, 2=P2) to all shared memory channels.
+        Writes the players' Kinect v2 25-joint bodies (JDB2) and their combined
+        player_index_mask (0=bg, 1=P1, 2=P2, ...) to all shared memory channels.
         """
         if tracked_mask is None:
-            bodies = list(players_joints[:MAX_PLAYERS]) if players_joints else []
+            bodies = list(players_joints[:BODY25_MAX_PLAYERS]) if players_joints else []
             tracked_mask = sum(1 << i for i, b in enumerate(bodies) if b is not None and len(b) > 0)
         any_tracked = (tracked_mask > 0)
         pose_ok = self.write_pose_only(
@@ -1082,18 +761,14 @@ class KinectBridge:
     def write_empty(self):
         with self._pose_lock:
             with self._image_lock:
-                p1_ok = self.pose.write_empty()
-                p2_ok = self.pose_v2.write_empty()
                 b25_ok = self.body25.write_empty()
                 i_ok = self.image.write_empty()
                 self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
-                return p1_ok and p2_ok and b25_ok and i_ok
+                return b25_ok and i_ok
 
     def close(self):
         with self._pose_lock:
             with self._image_lock:
-                self.pose.close()
-                self.pose_v2.close()
                 self.body25.close()
                 self.image.close()
                 self.coach_x.close()

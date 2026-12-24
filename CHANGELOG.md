@@ -7,6 +7,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Native 25-joint Kinect v2 skeleton
+- **The engine works on the 25 Kinect v2 joints end to end:** Legacy 2018 and Legacy Lab both read Kinect v2, but the engine still carried a 20-joint Kinect v1 skeleton and expanded it to 25 only when writing `JDB2`. Every stage (filters, arm guards, calibrator, skeleton estimator, body cache, coasting, overlay, Skalitz Studio, telemetry) now uses the Kinect v2 `JointType` order: `SpineShoulder` is joint 20 (index 2 was the v1 shoulder centre), `Neck` is joint 2 and the hand tips and thumbs are 21-24. `Neck`, `HandTip` and `Thumb` ride along as estimates and are rebuilt from their parents at the end of each frame (`refresh_derived_joints`), so the values sent to the game are the same as before: a deterministic replay of six scenarios (webcam, PlayStation Camera 1P/2P with stereo, the older filter chain, Small Space Assist, 60 fps) gives byte-identical `JDB2` bodies.
+- **Kinect v1 pose channels removed:** `Local\LegacyWebcamKinectPose` (`JDP1`, 344 B) and `Local\LegacyWebcamKinectPoseV2` (`JDP2`, 664 B) were written on every frame but no DLL read them. `KinectBridge` now writes `JDB2`, `JMI1`/`JMI2` and `JXC1`; `body25_from_joints` replaces `expand_joints20_to_body25`. `tools/Legacy20*.dll` and `tools/LegacyMove*.dll` are unchanged.
+- **Silhouette child exits quietly** when the app closed before it started, instead of printing a `FileNotFoundError` traceback.
+
 ### Player count follows the camera
 - **No more 1P/2P selector:** the PlayStation 4 Camera always tracks up to 2 dancers and the webcam and Phone Camera track 1 (`players_for_camera_mode`). The saved `max_players` setting is no longer used. The 2-player tip in the Tracking tab shows only while the PlayStation Camera is selected.
 

@@ -190,7 +190,7 @@ class TestPhase1PerfOptimizations(unittest.TestCase):
 
     def test_shared_luma_cache_reused_across_slots(self):
         frame = np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
-        joints = [(0.0, 0.0, 2.2, 0.95) for _ in range(20)]
+        joints = [(0.0, 0.0, 2.2, 0.95) for _ in range(25)]
 
         # 1. Calm separated wrists (sep >= 0.25) -> lazy skip path populates and shares "snap"
         nlm_calm = _make_dummy_landmarks(0.5, 0.5)
