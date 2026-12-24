@@ -11,7 +11,13 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 - **2P crops are split between the dancers:**
   - The problem: each dancer's crop is padded by half their body width on each side. With two dancers a normal distance apart (arms out), the crops overlapped past the 0.24 limit, so the frame went to the full-picture search.
   - That search is slow: 13-18 frames/s in the harness, against 22-43 with crops. It also misses dancers far from the camera: MediaPipe found nobody under ~40% of a 1280x800 frame's height.
-  - Now each crop is cut at the line between the two dancers, never into the dancer's own landmarks, and the crossover limit is the 3P/4P one (0.45).
+  - Now each crop is cut at the line between the two dancers, never into the dancer's own landmarks, and the crossover limit is the 3P/4P one (0.45). When the dancers' hands overlap, the boxes are kept as they were and the overlap limit decides.
+  - Real pipeline benchmark on the PS Camera (sample photo, with the safeguard against people who are not dancing turned off):
+    - 2P: 37 frames/s (before: 27).
+    - 3P: 37 frames/s, 24.5 poses/s for each player.
+    - 4P: 28 frames/s, 14 poses/s for each player, all 4 tracked the whole time.
+  - Webcam 2P, dancers apart: 24-29 frames/s (before: 17-19).
+  - A first version refused to split when the dancers' hands overlapped, which lost the 4P acquisition in that benchmark. It was corrected before release.
 - **A newcomer joins through crops:**
   - When the probe confirms a newcomer (1->2, or 2->3/4), the next frames run one crop per followed dancer plus one for the newcomer.
   - Before, that took the full-picture search. With a second dancer far back (35% of the picture's height), the PS Camera harness lost both dancers. Now both stay tracked, through the pipelined 2P crops.

@@ -42,10 +42,10 @@ class TestDuoSplit(unittest.TestCase):
         self.assertLess(_iou(*split), 0.1)
         self.assertLessEqual(split[1][2], 0.52 + SkalitzTracker.DUO_SPLIT_MARGIN + 1e-9)
 
-    def test_touching_dancers_are_a_crossover(self):
+    def test_overlapping_hands_leave_the_boxes_to_the_overlap_limit(self):
         a, b = _body(0.40, 0.15), _body(0.60, 0.15)
         boxes = [SkalitzTracker._compute_hysteresis_stage_box(l, None, 0, min_w=0.38, pad_x_min=0.14)[0] for l in (a, b)]
-        self.assertIsNone(SkalitzTracker._split_duo_boxes(boxes, (a, b)))
+        self.assertEqual(SkalitzTracker._split_duo_boxes(boxes, (a, b)), boxes)
 
 
 class TestSeedCropPlan(unittest.TestCase):

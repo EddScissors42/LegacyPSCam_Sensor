@@ -851,7 +851,7 @@ class SkalitzTracker:
         The stage box pads each side by half the body width, so two dancers a normal distance apart got
         crops overlapping past the crossover limit and the frame went to the slow full-picture search,
         which cannot see dancers far from the camera. A crop never cuts into its own dancer's landmarks.
-        None when the dancers' own extents overlap (a crossover).
+        When the dancers' own extents overlap the boxes come back as they were.
         """
         ext = []
         for lms in lms_pair:
@@ -862,7 +862,7 @@ class SkalitzTracker:
         left, right = (0, 1) if ext[0][0] + ext[0][1] <= ext[1][0] + ext[1][1] else (1, 0)
         gap_lo, gap_hi = ext[left][1], ext[right][0]
         if gap_hi <= gap_lo:
-            return None
+            return list(boxes)  # hands overlapping: no line to cut at, the overlap limit decides
         mid = round(0.5 * (gap_lo + gap_hi) / 0.02) * 0.02
         m = SkalitzTracker.DUO_SPLIT_MARGIN
         out = list(boxes)
