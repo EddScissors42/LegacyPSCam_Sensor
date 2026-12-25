@@ -112,7 +112,8 @@ jobs:
             "dist/LegacyPSCam/_internal/tools/get_cameras.ps1",
             "dist/LegacyPSCam/_internal/assets/webapp/mobile_webapp.html",
             "dist/LegacyPSCam/_internal/assets/webapp/phone_controller.html",
-            "dist/LegacyPSCam/_internal/assets/webapp/phone_webapp.html",
+            "dist/LegacyPSCam/_internal/webapp/static/phone_webapp.html",
+            "dist/LegacyPSCam/_internal/webapp/static/skalitz_js/engine.js",
             "dist/LegacyPSCam/_internal/assets/webapp/expired_session.html",
             "dist/LegacyPSCam/_internal/assets/sfx/gold_move.mp3",
             "dist/LegacyPSCam/_internal/assets/icons/dots.png"
@@ -214,7 +215,7 @@ jobs:
           "$APP/Contents/MacOS/LegacyPSCam" --version
           "$APP/Contents/MacOS/LegacyPSCam" --help > /dev/null
           /usr/libexec/PlistBuddy -c "Print NSCameraUsageDescription" "$APP/Contents/Info.plist"
-          for f in models/pose_landmarker_full.task assets/webapp/mobile_webapp.html assets/webapp/phone_controller.html assets/webapp/phone_webapp.html assets/webapp/expired_session.html assets/sfx/gold_move.mp3 assets/icons/dots.png tools/Legacy20_x64.dll; do
+          for f in models/pose_landmarker_full.task assets/webapp/mobile_webapp.html assets/webapp/phone_controller.html webapp/static/phone_webapp.html webapp/static/skalitz_js/engine.js assets/webapp/expired_session.html assets/sfx/gold_move.mp3 assets/icons/dots.png tools/Legacy20_x64.dll; do
             find "$APP/Contents" -path "*$f" | grep -q . || { echo "Missing in the app bundle: $f"; exit 1; }
           done
 
