@@ -51,7 +51,7 @@ class DeviceController:
     def ensure_phone_cam_server_started(self):
         """Starts PhoneWebAppServer (:8445) when experimental WebApp Controller is enabled, else PhoneCameraServer (:8443)."""
         if self.is_unified_webapp_enabled():
-            from sensor.phone_webapp import get_phone_webapp_server
+            from webapp.server import get_phone_webapp_server
             with self._phone_start_lock:
                 srv = get_phone_webapp_server()
                 srv.dark_mode = bool(self.cfg.get("dark_mode", False))
@@ -77,10 +77,10 @@ class DeviceController:
     def is_phone_cam_server_running(self) -> bool:
         """Non-blocking check for whether the active Phone server is already running."""
         if self.is_unified_webapp_enabled():
-            if "sensor.phone_webapp" not in sys.modules:
+            if "webapp.server" not in sys.modules:
                 return False
             try:
-                from sensor.phone_webapp import get_phone_webapp_server
+                from webapp.server import get_phone_webapp_server
                 return bool(get_phone_webapp_server().running)
             except Exception:
                 return False
@@ -146,9 +146,9 @@ class DeviceController:
 
         if self.is_unified_webapp_enabled():
             port = 8445
-            if "sensor.phone_webapp" in sys.modules:
+            if "webapp.server" in sys.modules:
                 try:
-                    import sensor.phone_webapp as _pw_mod
+                    import webapp.server as _pw_mod
                     srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                     if srv is not None and srv.running:
                         port = int(srv.actual_port)
@@ -181,9 +181,9 @@ class DeviceController:
                 except Exception:
                     pass
         else:
-            if "sensor.phone_webapp" in sys.modules:
+            if "webapp.server" in sys.modules:
                 try:
-                    import sensor.phone_webapp as _pw_mod
+                    import webapp.server as _pw_mod
                     srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                     if srv is not None and srv.running:
                         srv.stop()
@@ -236,7 +236,7 @@ class DeviceController:
             return
         try:
             if self.is_unified_webapp_enabled():
-                from sensor.phone_webapp import get_phone_webapp_server
+                from webapp.server import get_phone_webapp_server
                 get_phone_webapp_server().set_dark_mode(bool(enabled))
                 return
             import sensor
@@ -250,12 +250,12 @@ class DeviceController:
         """Disconnects a single player slot (0..5) in Unified Phone WebApp mode."""
         if not self.is_unified_webapp_enabled():
             return False
-        from sensor.phone_webapp import get_phone_webapp_server
+        from webapp.server import get_phone_webapp_server
         return bool(get_phone_webapp_server().disconnect_slot(int(slot_idx)))
 
     def disconnect_phone_cam(self, rotate_token: bool = True):
         if self.is_unified_webapp_enabled():
-            from sensor.phone_webapp import get_phone_webapp_server
+            from webapp.server import get_phone_webapp_server
             get_phone_webapp_server().disconnect_all(rotate_token=rotate_token)
             return
         import sensor
@@ -265,7 +265,7 @@ class DeviceController:
     def get_phone_cam_status(self) -> Dict[str, Any]:
         """Returns snapshot of Phone Camera (or Unified Phone WebApp) server and client status."""
         if self.is_unified_webapp_enabled():
-            from sensor.phone_webapp import get_phone_webapp_server
+            from webapp.server import get_phone_webapp_server
             st = get_phone_webapp_server().get_status()
             conn_cnt = int(st.get("connected_count", 0))
             slots = st.get("slots") or []
@@ -722,9 +722,9 @@ class DeviceController:
                     srv.stop()
             except Exception:
                 pass
-        if "sensor.phone_webapp" in sys.modules:
+        if "webapp.server" in sys.modules:
             try:
-                import sensor.phone_webapp as _pw_mod
+                import webapp.server as _pw_mod
                 srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                 if srv is not None:
                     srv.stop()

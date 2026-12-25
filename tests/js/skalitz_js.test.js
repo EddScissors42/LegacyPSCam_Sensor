@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const path = require("node:path");
 
-const DIR = path.join(__dirname, "..", "..", "assets", "webapp", "skalitz_js");
+const DIR = path.join(__dirname, "..", "..", "webapp", "static", "skalitz_js");
 for (const f of ["core.js", "imm.js", "body.js", "guards.js", "engine.js"]) require(path.join(DIR, f));
 const S = globalThis.SkalitzJS;
 

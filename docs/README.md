@@ -37,7 +37,7 @@ All non-essential overhead has been removed while perfecting the core components
 | 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 4976B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
 | Dark Mode & Unified Settings View | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Settings view (`ui/pages/settings_page.py`: General, Experimental, About) launched from the sidebar. | Implemented |
-| Unified Phone WebApp (Legacy Lab Bridge — Experimental) | Experimental 6-slot HTTPS/WSS server (`sensor/phone_webapp.py` :8445 + `assets/webapp/phone_webapp.html`) bridging iOS/Android smartphones directly to `Legacy Lab.exe`'s native WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection) with Hand Tracking & on-device Camera Tracking modes. | Experimental |
+| Unified Phone WebApp (Legacy Lab Bridge — Experimental) | Experimental 6-slot HTTPS/WSS server (`webapp/` package: `webapp/server.py` :8445 + `webapp/static/phone_webapp.html`) bridging iOS/Android smartphones directly to `Legacy Lab.exe`'s native WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection) with Hand Tracking & on-device Camera Tracking modes. | Experimental |
 | GPU Camera Assist (5th Thread — Experimental) | Lightweight asynchronous OpenCL background thread (`AsyncGPUCameraWorker`) running in parallel with CPU pose tracking to prepare `640x480 BGRA` IPC frames with iGPU Eco Cap (`30 Hz` iGPU / `60 Hz` dGPU), Contention Guard (`15 Hz` backoff), DirectML-ready `GPUPoseBackend` protocol, and `[GPU-AUX]` telemetry. | Experimental |
 | Camera Orientation Control | Real-time 0°, 90°, 180°, and 270° rotation block supporting inverted or sideways camera mounts. | Implemented |
 | Responsive Scroll & Anti-Collision | Transparent QScrollArea with minimum card heights preventing widget overlap on compact window sizes. | Implemented |
@@ -123,8 +123,6 @@ LegacyPSCam_Sensor/
 │   ├── camera_capture.py       # Zero-latency event-driven LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, MSMF/DSHOW + USB stall recovery)
 │   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones (:8443)
 │   ├── phone_controller.py     # HTTPS/WSS Phone Controller server (iOS/Android IMU -> PS Move ZCM2, :8444)
-│   ├── phone_webapp.py         # Experimental 6-slot Unified Phone WebApp server (:8445) for Legacy Lab
-│   ├── legacylab_bridge.py     # Native Legacy Lab UDP :6000 discovery & WebSocket client bridge (zero DLL injection)
 │   ├── cpu_scheduler.py        # Windows P/E-core thread priority & affinity scheduler
 │   ├── qr_encoder.py           # Pure-Python ISO/IEC 18004 QR Code encoder
 │   ├── tls_manager.py          # Per-installation RSA-2048 & X.509v3 TLS certificate manager
@@ -153,7 +151,11 @@ LegacyPSCam_Sensor/
 │   ├── icons/                  # Standardized icons (device_*, tab_*, mode_*, ui_*, guide_*)
 │   ├── fonts/                  # Bundled typography (Kanit, National Park, Inter Tight)
 │   ├── sfx/                    # Functional gameplay SFX (`gold_move.mp3`, Base64-embedded for iOS Safari Gold Move cue)
-│   └── webapp/                 # Static HTML5/CSS/JS templates (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html`, `expired_session.html`)
+│   └── webapp/                 # Static HTML5/CSS/JS templates of the older WebApps (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
+├── webapp/                     # New Phone WebApp (Legacy Lab), its own package
+│   ├── server.py               # 6-slot HTTPS/WSS server (:8445)
+│   ├── legacylab_bridge.py     # Native Legacy Lab UDP :6000 discovery & WebSocket client bridge (zero DLL injection)
+│   └── static/                 # phone_webapp.html + skalitz_js/ (Skalitz JS Lite, runs on the phone)
 ├── models/                     # Pre-trained neural network models (bundled offline)
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full AI model (bundled offline)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs

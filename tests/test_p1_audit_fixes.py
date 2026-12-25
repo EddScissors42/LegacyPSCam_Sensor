@@ -131,7 +131,7 @@ class TestP1AuditFixes(unittest.TestCase):
         self.assertTrue(all(np.isfinite([vx, vy, vz])))
 
     def test_phone_webapp_html_hardening_guards(self):
-        html = (ROOT_DIR / "assets" / "webapp" / "phone_webapp.html").read_text(encoding="utf-8")
+        html = (ROOT_DIR / "webapp" / "static" / "phone_webapp.html").read_text(encoding="utf-8")
         self.assertIn("function isSafeImageUrl(", html)
         self.assertIn("let wsGen = 0;", html)
         self.assertIn("reconnectDelayMs", html)

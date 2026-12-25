@@ -9,7 +9,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from sensor.phone_webapp import SKALITZ_JS_FILES, PhoneWebAppServer, skalitz_js_bundle
+from webapp.server import SKALITZ_JS_FILES, PhoneWebAppServer, skalitz_js_bundle
 
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")

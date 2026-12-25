@@ -1,6 +1,6 @@
 """
-Unit tests for Experimental Unified Phone WebApp (`sensor/phone_webapp.py`) and
-Native Legacy Lab WebSocket Controller Bridge (`sensor/legacylab_bridge.py`).
+Unit tests for Experimental Unified Phone WebApp (`webapp/server.py`) and
+Native Legacy Lab WebSocket Controller Bridge (`webapp/legacylab_bridge.py`).
 """
 from __future__ import annotations
 
@@ -20,13 +20,13 @@ import unittest
 import urllib.error
 import urllib.request
 
-from assets import WEBAPP_PHONE_WEBAPP_HTML_PATH
-from sensor.legacylab_bridge import (
+from webapp import PHONE_WEBAPP_HTML_PATH as WEBAPP_PHONE_WEBAPP_HTML_PATH
+from webapp.legacylab_bridge import (
     LEGACYLAB_WS_PATH,
     LEGACYLAB_WS_PROTOCOL,
     LegacyLabPhoneClient,
 )
-from sensor.phone_webapp import PhoneWebAppServer, _WebAppPoseFilter
+from webapp.server import PhoneWebAppServer, _WebAppPoseFilter
 
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -227,7 +227,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
             on_event=lambda ev: events.append(ev),
         )
         # Skip UDP :6000 discovery so test always targets our local mock server
-        import sensor.legacylab_bridge as ll_mod
+        import webapp.legacylab_bridge as ll_mod
         orig_discover = ll_mod.discover_legacylab_server
         ll_mod.discover_legacylab_server = lambda *a, **kw: None
         try:

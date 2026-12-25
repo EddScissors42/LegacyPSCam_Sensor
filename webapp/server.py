@@ -1,9 +1,9 @@
 """
 Experimental Unified Phone WebApp Server (`WebApp Controller`, HTTPS/WSS :8445).
 
-Serves `assets/webapp/phone_webapp.html` to iPhone (Safari) and Android (Chrome) browsers over
-self-signed HTTPS/WSS and bridges each connected phone natively to `Legacy Lab.exe`'s built-in
-WebSocket protocol (`sensor/legacylab_bridge.py`, zero DLL injection!):
+Serves `webapp/static/phone_webapp.html` (with Skalitz JS inlined) to iPhone (Safari) and Android (Chrome)
+browsers over self-signed HTTPS/WSS and bridges each connected phone natively to `Legacy Lab.exe`'s built-in
+WebSocket protocol (`webapp/legacylab_bridge.py`, zero DLL injection!):
   - Hand Tracking: native `JD_PhoneScoringData` accel stream, exact `JD_InputCollectionPhoneData`
     navigation, live `JD_ProfilePhoneUiData` (name/color/avatar), `JD_PhoneContext`, exact
     `JD_EnableAccelValuesSending` Auto Dance Lock, and `JD_Vibrate_ConsoleCommandData`.
@@ -30,7 +30,8 @@ import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from sensor.legacylab_bridge import (
+from webapp import load_static
+from webapp.legacylab_bridge import (
     LEGACYLAB_DEFAULT_WS_PORT,
     LegacyLabPhoneClient,
     discover_legacylab_server,
@@ -184,10 +185,10 @@ SKALITZ_JS_FILES = ("core.js", "imm.js", "body.js", "guards.js", "engine.js")
 
 
 def skalitz_js_bundle() -> str:
-    """The Skalitz JS (Lite) modules (assets/webapp/skalitz_js/), in order, as one inline <script>."""
+    """The Skalitz JS (Lite) modules (webapp/static/skalitz_js/), in order, as one inline <script>."""
     parts = []
     for name in SKALITZ_JS_FILES:
-        src = load_webapp_html(f"skalitz_js/{name}")
+        src = load_static(f"skalitz_js/{name}")
         if not src:
             return ""
         parts.append(src.replace("</script", "<\\/script"))
@@ -754,7 +755,7 @@ class PhoneWebAppServer:
                 return
 
             # 4. Unified Phone WebApp HTML
-            html = load_webapp_html("phone_webapp.html")
+            html = load_static("phone_webapp.html")
             html = (
                 html.replace("__TOKEN__", expected_token)
                 .replace("__DARK_MODE__", "true" if self.dark_mode else "false")

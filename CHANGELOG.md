@@ -7,8 +7,16 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### New WebApp in its own `webapp/` package
+- The new Phone WebApp (Legacy Lab) moved out of `sensor/` and `assets/` into the root package `webapp/`:
+  - `webapp/server.py` (was `sensor/phone_webapp.py`)
+  - `webapp/legacylab_bridge.py` (was `sensor/legacylab_bridge.py`)
+  - `webapp/static/phone_webapp.html` and `webapp/static/skalitz_js/`
+- `sensor/` never imports it (checked by the suite). The packaged app ships `webapp/static/` as data.
+- Same behaviour; only paths and imports changed.
+
 ### Skalitz JS (Lite): the Skalitz Engine on the phone (new WebApp)
-- **New module `assets/webapp/skalitz_js/`:** a JavaScript port of the core of the Skalitz Engine (`UnifiedSkeletonEstimator`) for the 33 BlazePose points. It refines the camera pose on the phone before it goes to the PC and the game:
+- **New module `webapp/static/skalitz_js/`:** a JavaScript port of the core of the Skalitz Engine (`UnifiedSkeletonEstimator`) for the 33 BlazePose points. It refines the camera pose on the phone before it goes to the PC and the game:
   - Kalman filter with 3 motion models, each point weighted by its visibility, with camera noise learned on the fly;
   - one-frame glitches ignored, a real move confirmed on the next frame;
   - a hidden arm rides along with the torso turn;

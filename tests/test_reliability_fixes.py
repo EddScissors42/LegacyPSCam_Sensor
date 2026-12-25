@@ -354,7 +354,7 @@ class TestPhoneConnections(unittest.TestCase):
                 s.close()
 
     def test_webapp_stale_tab_does_not_lock_out_valid_token_and_gets_4403(self):
-        from sensor.phone_webapp import PhoneWebAppServer
+        from webapp.server import PhoneWebAppServer
 
         srv = PhoneWebAppServer(0)
         try:
@@ -372,7 +372,7 @@ class TestPhoneConnections(unittest.TestCase):
             srv.stop()
 
     def test_stopping_a_retrying_legacylab_client_does_not_block(self):
-        import sensor.legacylab_bridge as bridge
+        import webapp.legacylab_bridge as bridge
 
         with mock.patch.object(
             bridge.LegacyLabPhoneClient, "_connect_and_upgrade", side_effect=ConnectionError("offline")

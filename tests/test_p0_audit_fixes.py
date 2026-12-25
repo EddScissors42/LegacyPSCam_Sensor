@@ -90,7 +90,7 @@ class TestP0AuditFixes(unittest.TestCase):
     def test_firewall_checks_do_not_start_phone_servers_and_cleanup_stops_webapp(self):
         import sensor.phone_camera as pcam_mod
         import sensor.phone_controller as pctrl_mod
-        import sensor.phone_webapp as pweb_mod
+        import webapp.server as pweb_mod
         from sensor.config_manager import ConfigManager
         from ui.controllers.device_controller import DeviceController
 
@@ -280,8 +280,8 @@ class TestP0AuditFixes(unittest.TestCase):
                     self.assertTrue(math.isfinite(val))
 
     def test_phone_webapp_security_firewall_and_traversal_guards(self):
-        from sensor.legacylab_bridge import fetch_legacylab_resource
-        from sensor.phone_webapp import PhoneWebAppServer, _PHONE_WEBAPP_FIREWALL_RULE_NAME
+        from webapp.legacylab_bridge import fetch_legacylab_resource
+        from webapp.server import PhoneWebAppServer, _PHONE_WEBAPP_FIREWALL_RULE_NAME
 
         # Traversal defense (including URL-encoded %2e%2e and backslashes)
         for bad in ("/resources/../secret.txt", "/resources/%2e%2e/secret.txt", "/resources/a\\b", "/etc/passwd"):

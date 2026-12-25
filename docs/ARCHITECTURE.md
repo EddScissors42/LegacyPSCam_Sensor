@@ -73,8 +73,6 @@ LegacyPSCam_Sensor/
 │   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi (:8443)
 │   ├── phone_controller.py     # Servidor WebApp HTTPS/WSS para Phone Controller (IMU iOS/Android -> PS Move ZCM2, :8444)
-│   ├── phone_webapp.py         # Servidor HTTPS/WSS unificado 6 slots (:8445) para WebApp Controller do Legacy Lab
-│   ├── legacylab_bridge.py     # Descoberta UDP :6000 e cliente WebSocket nativo para Legacy Lab.exe (sem injeção de DLL)
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
 │   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
@@ -123,7 +121,13 @@ LegacyPSCam_Sensor/
 │   ├── icons/                  # Ícones SVG/PNG, app_icon.ico e splash.png ("Hold on... and warm up!")
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
 │   ├── sfx/                    # SFX funcional de gameplay (`gold_move.mp3`, servido em Base64 para cue de Gold Move no iOS Safari)
-│   └── webapp/                 # Templates HTML5/CSS/JS estáticos dos WebApps (`mobile_webapp.html`, `phone_controller.html`, `phone_webapp.html`, `expired_session.html`)
+│   └── webapp/                 # Templates HTML5/CSS/JS dos WebApps antigos (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
+├── webapp/                     # WebApp novo (WebApp Controller do Legacy Lab), isolado do resto: usa sensor/, sensor/ nunca o importa
+│   ├── __init__.py             # STATIC_DIR, load_static() e exports preguiçosos (PhoneWebAppServer, get_phone_webapp_server, ...)
+│   ├── server.py               # Servidor HTTPS/WSS unificado 6 slots (:8445), embute a Skalitz JS na página, gravador de pose
+│   ├── legacylab_bridge.py     # Descoberta UDP :6000 e cliente WebSocket nativo para Legacy Lab.exe (sem injeção de DLL)
+│   └── static/
+│       ├── phone_webapp.html   # Página do celular (Hand Tracking + Camera Tracking)
 │       └── skalitz_js/         # Skalitz JS (Lite): core.js, imm.js, body.js, guards.js, engine.js (embutidos na página pelo servidor)
 ├── models/
 │   └── pose_landmarker_full.task  # Modelo MediaPipe Pose Full AI (embutido offline para todos os perfis)
@@ -372,9 +376,10 @@ flowchart TD
 
 ---
 
-### 17. `assets/webapp/skalitz_js/` — Skalitz JS (Lite) no celular
-- **Responsabilidade:** port do núcleo de `skalitz/kinematics/skeleton_estimator.py` (`UnifiedSkeletonEstimator`) para os 33 pontos do BlazePose, rodando no navegador do celular no WebApp novo (`phone_webapp.html`).
-- **Módulos:** scripts clássicos (IIFE que escrevem em `globalThis.SkalitzJS`), sem build. O servidor (`skalitz_js_bundle()` em `sensor/phone_webapp.py`) os embute, em ordem, no lugar de `<!--__SKALITZ_JS__-->`. Os mesmos arquivos rodam no Node para os testes.
+### 17. `webapp/` — WebApp novo (Legacy Lab) e Skalitz JS (Lite) no celular
+- **Pacote:** `webapp/server.py` (servidor :8445), `webapp/legacylab_bridge.py` (protocolo do Legacy Lab), `webapp/static/phone_webapp.html` e `webapp/static/skalitz_js/`. Depende de `sensor/` (TLS, IPs da LAN, config, logs); `sensor/` nunca importa `webapp/` (verificado em `ModularProjectStructure`). No executável, `webapp/static/` vai como dado em `webapp/static`.
+- **Responsabilidade:** port do núcleo de `skalitz/kinematics/skeleton_estimator.py` (`UnifiedSkeletonEstimator`) para os 33 pontos do BlazePose, rodando no navegador do celular no WebApp novo (`webapp/static/phone_webapp.html`).
+- **Módulos:** scripts clássicos (IIFE que escrevem em `globalThis.SkalitzJS`), sem build. O servidor (`skalitz_js_bundle()` em `webapp/server.py`) os embute, em ordem, no lugar de `<!--__SKALITZ_JS__-->`. Os mesmos arquivos rodam no Node para os testes.
   - `core.js`: índices do BlazePose, ossos, eixos. Internamente y para cima e z para longe da câmera, como no motor Python.
   - `imm.js`: `IMMFilter` (mistura de modelos, predição com o braço escondido carregado pelo tronco, atualização com outlier confirmado no 2º quadro, ruído pela 3ª diferença, publicação com encolhimento de Wiener e absorção de trancos). Typed arrays, sem alocação por quadro.
   - `body.js`: `BodyModel` (eixos do tronco, ossos aprendidos, `fitBone`, `limitArm`, `limitKnee`, `zThrust`).

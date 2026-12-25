@@ -773,6 +773,16 @@ def test_project_structure():
     assert (BASE_DIR / "assets" / "icons" / "guide_ds4_grip.png").exists(), "Asset guide_ds4_grip.png must exist in assets/icons/"
     assert (BASE_DIR / "assets" / "webapp" / "mobile_webapp.html").exists(), "Asset mobile_webapp.html must exist in assets/webapp/"
     assert (BASE_DIR / "assets" / "webapp" / "expired_session.html").exists(), "Asset expired_session.html must exist in assets/webapp/"
+    # New Phone WebApp: its own package at the root (server, Legacy Lab bridge, page, Skalitz JS)
+    assert (BASE_DIR / "webapp" / "__init__.py").exists(), "webapp/ package must exist"
+    assert (BASE_DIR / "webapp" / "server.py").exists() and (BASE_DIR / "webapp" / "legacylab_bridge.py").exists()
+    assert (BASE_DIR / "webapp" / "static" / "phone_webapp.html").exists(), "webapp/static/phone_webapp.html must exist"
+    for _sk in ("core.js", "imm.js", "body.js", "guards.js", "engine.js"):
+        assert (BASE_DIR / "webapp" / "static" / "skalitz_js" / _sk).exists(), f"webapp/static/skalitz_js/{_sk} must exist"
+    assert not (BASE_DIR / "sensor" / "phone_webapp.py").exists(), "the new WebApp moved out of sensor/"
+    for _py in (BASE_DIR / "sensor").rglob("*.py"):
+        _src = _py.read_text(encoding="utf-8", errors="ignore")
+        assert "from webapp" not in _src and "import webapp" not in _src, f"sensor/ must not import webapp/ ({_py.name})"
     assert (BASE_DIR / "models" / "pose_landmarker_lite.task").exists(), "models/pose_landmarker_lite.task must be bundled for 3P/4P crop workers"
     assert (BASE_DIR / "models" / "pose_landmarker_full.task").exists(), "models/pose_landmarker_full.task must exist"
     assert not (BASE_DIR / "models" / "pose_landmarker_heavy.task").exists(), "models/pose_landmarker_heavy.task must be removed"
