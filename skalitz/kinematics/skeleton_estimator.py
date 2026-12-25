@@ -97,6 +97,17 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     FIT_EASE_TAU = 0.15
     FIT_EASE_SPEED = 0.6
 
+    # Jitter radius, as in the Kinect SDK's skeleton smoothing: a step smaller than the radius is shrunk by
+    # step / radius, so zero-mean tremor collapses while a steady move keeps its full speed (behind by about
+    # sqrt(step * radius)) and anything larger passes untouched. On the 41 min 4P session the stillest second
+    # of the wrist still travelled 0.29 m/s, about ten times a real Kinect, and the game counted it as effort.
+    # The radius is JITTER_K times each joint's mean frame-to-frame step, learned only while the joint is slow.
+    JITTER_K = 2.5
+    JITTER_MIN_M = 0.006
+    JITTER_MAX_M = 0.05
+    JITTER_LEARN_SPEED = 0.6
+    JITTER_TAU = 3.0
+
     # Squared, per-axis-normalised innovation from which a measurement starts losing weight
     OUTLIER_D2 = 4.0
     # Relative motion of a hidden arm decays with this time constant (s)
@@ -138,6 +149,10 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._out: Optional[np.ndarray] = None     # last published pose
         self._jolt = np.zeros((_N, 3))
         self._fit_shift: Optional[np.ndarray] = None   # eased correction of the body fit, per joint
+        self._jit_out: Optional[np.ndarray] = None     # last output of the jitter radius
+        self._jit_prev: Optional[np.ndarray] = None    # last pose before it
+        self._jit_rough: Optional[np.ndarray] = None   # per joint, mean frame-to-frame step while slow
+        self.jitter_radius = np.full(_N, 0.0)
         self.last_prediction_sec = 0.0
 
     def reset(self, preserve_reacquire: bool = False) -> None:
@@ -220,6 +235,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
             stereo_arm_z_sign=stereo_arm_z_sign,
         )
         pts = self._ease_fit(out, pts, v, dt_sec)
+        pts = self._jitter_radius(pts, v, dt_sec)
         hid = hidden.tolist()
         return _unpack(joints, [
             (p[0], p[1], p[2], max(c, 0.32) if (h > 0.0 and 5 <= j <= 11 and j != 8) else c)
@@ -252,6 +268,8 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._out = pos + self._offset
         self._jolt = np.zeros((_N, 3))
         self._fit_shift = None
+        self._jit_out = None
+        self._jit_prev = None
         self.prev_joints = [tuple(j) for j in joints]
         return _unpack(joints, [
             (p[0], p[1], p[2], float(joints[i][3])) for p, i in zip((pos + self._offset).tolist(), _MEASURED, strict=True)
@@ -449,6 +467,26 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         return self._out.copy()
 
     # ------------------------------------------------------------------ body fit
+
+    def _jitter_radius(self, pts: List[List[float]], v: np.ndarray, dt: float) -> List[List[float]]:
+        """Kinect-style jitter radius with a per-joint radius learned from the joint's own tremor."""
+        raw = np.asarray(pts, dtype=np.float64)
+        if self._jit_out is None or self._jit_prev is None:
+            self._jit_out, self._jit_prev = raw, raw
+            return pts
+        frame_step = np.minimum(np.linalg.norm(raw - self._jit_prev, axis=1), 0.10)
+        self._jit_prev = raw
+        if self._jit_rough is None:
+            self._jit_rough = frame_step.copy()
+        else:
+            slow = np.linalg.norm(v, axis=1) < self.JITTER_LEARN_SPEED
+            beta = 1.0 - math.exp(-dt / self.JITTER_TAU)
+            self._jit_rough[slow] += beta * (frame_step[slow] - self._jit_rough[slow])
+        self.jitter_radius = np.clip(self.JITTER_K * self._jit_rough, self.JITTER_MIN_M, self.JITTER_MAX_M)
+        step = raw - self._jit_out
+        keep = np.minimum(1.0, np.linalg.norm(step, axis=1) / self.jitter_radius)
+        self._jit_out = self._jit_out + step * keep[:, None]
+        return self._jit_out.tolist()
 
     def _ease_fit(self, before: np.ndarray, fitted: List[List[float]], v: np.ndarray, dt: float) -> List[List[float]]:
         """Eases the body fit's correction in time for still joints (see FIT_EASE_TAU)."""

@@ -12,6 +12,7 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ### Gentle moves no longer look intense
 - **Body fit eased for still joints:** the bone-length fit turned the x/y wobble of a nearly flat forearm into depth back-and-forth every frame (on a 41 min 4P PS Camera session the calm wrist depth was still 2.4x rougher than x/y after the filter). The fit's correction is now eased over 150 ms for a still joint and passes untouched as the joint speeds up (`FIT_EASE_TAU`, `FIT_EASE_SPEED`). Synthetic calm arms: 30-40% less depth speed sent to the game; a 0.3 s reach forward reaches 90% at the same time as before.
+- **Jitter radius, as in the Kinect SDK:** the stillest second of that session still moved the wrist 0.29 m/s (a real Kinect: about 0.03 m/s), and a developer saw Legacy Lab's energy counter pinned at 100. The estimator's last stage now shrinks every step smaller than a per-joint radius by step / radius; the radius is 2.5x the joint's own frame-to-frame step, learned while it moves slower than 0.6 m/s (6 mm to 5 cm). Synthetic still wrist: tremor speed roughly halved; slow and fast waves keep their full speed and their position error.
 
 ## v0.15.2 (Alpha)
 

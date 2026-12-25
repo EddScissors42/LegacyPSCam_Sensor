@@ -13,7 +13,7 @@ import numpy as np
 
 from skalitz.kinematics.calibration import SkeletonCalibrator
 from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
-from tests.test_skeleton_estimator import _body, _cache, _joints
+from tests.test_skeleton_estimator import _body, _cache, _joints, _wave
 
 FOREARMS = [5, 6, 7, 9, 10, 11]
 
@@ -120,6 +120,41 @@ class TestBodyFitDepth(unittest.TestCase):
             t = np.arange(len(z)) / 30 + 1.0
             times.append(t[np.argmax((t > 5.0) & ((z - z0) / (z1 - z0) > 0.9))] - 5.0)
         self.assertLessEqual(times[1], times[0] + 1 / 30)
+
+
+def _jitter_run(motion, k, seconds=10.0, fps=30, seed=3):
+    rng = np.random.default_rng(seed)
+    est = UnifiedSkeletonEstimator(base_alpha=.75)
+    est.JITTER_K = k
+    if k == 0.0:
+        est.JITTER_MIN_M = 1e-9
+    out, truth = [], []
+    for i in range(int(seconds * fps)):
+        pose = motion(i / fps)
+        res = est.apply(_joints(pose + rng.normal(size=(25, 3)) * [.012, .012, .03]), dt=1 / fps, body_cache=_cache())
+        out.append([q[:3] for q in res])
+        truth.append(pose)
+    return np.array(out)[2 * fps:], np.array(truth)[2 * fps:]
+
+
+class TestJitterRadius(unittest.TestCase):
+    """2026-12-25: the stillest second of a 41 min session still moved the wrist 0.29 m/s (a real Kinect: about
+    0.03); a developer saw Legacy Lab's energy counter pinned at 100."""
+
+    def test_a_still_wrist_stops_trembling(self):
+        old, _ = _jitter_run(lambda t: _body(), 0.0)
+        new, _ = _jitter_run(lambda t: _body(), UnifiedSkeletonEstimator.JITTER_K)
+        for wrist in (6, 10):
+            self.assertLess(_speed(new, wrist), .55 * _speed(old, wrist))
+
+    def test_real_moves_keep_their_speed_and_place(self):
+        for hz in (.3, 1.2):
+            old, truth = _jitter_run(lambda t, hz=hz: _wave(t, hz), 0.0)
+            new, _ = _jitter_run(lambda t, hz=hz: _wave(t, hz), UnifiedSkeletonEstimator.JITTER_K)
+            self.assertGreater(_speed(new, 6), .97 * _speed(truth, 6))
+            err_old = float(np.linalg.norm(old[:, 6] - truth[:, 6], axis=1).mean())
+            err_new = float(np.linalg.norm(new[:, 6] - truth[:, 6], axis=1).mean())
+            self.assertLess(err_new, err_old + .006)
 
 
 def _fresh(tau):
