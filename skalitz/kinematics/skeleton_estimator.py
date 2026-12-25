@@ -77,6 +77,17 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     NOISE_REFERENCE = 0.011
     NOISE_TAU = 1.0
     MAX_NOISE_SCALE = 3.0
+    # Monocular depth of the forearms and shins trembles far more than their image position (measured on a 4P
+    # PS Camera session: wrist depth 2.4-3x rougher than x/y, against ~1.6x for the shoulders). Each joint's
+    # depth roughness is learned against its own image roughness; the excess over the ratio of a good camera
+    # (SIGMA_Z / SIGMA_XY) widens that joint's depth deviation. Without it the tremor passed as motion: in
+    # calm moves 68% of the wrist speed sent to the game was depth back-and-forth, read as intense dancing.
+    Z_NOISE_TAU = 2.0
+    Z_NOISE_MAX = 5.0
+    Z_ROUGH_CLIP = 0.6
+    # A real reach moves the joint in the picture too, so the extra depth doubt fades as the joint's image-plane
+    # speed grows (half of it left at this speed, m/s): calm joints get smooth depth, moving ones keep a quick one.
+    Z_TRUST_SPEED = 0.5
 
     # Squared, per-axis-normalised innovation from which a measurement starts losing weight
     OUTLIER_D2 = 4.0
@@ -111,6 +122,9 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._recent: List[np.ndarray] = []        # last three measurements, newest last
         self._noise_rough: Optional[float] = None
         self.noise_scale = 1.0
+        self._z_rough: Optional[np.ndarray] = None   # per joint, mean |third difference| of the depth
+        self._xy_rough: Optional[np.ndarray] = None  # per joint, the same in the image plane
+        self.z_noise_scale = np.ones(_N)
         self._offset = np.zeros((_N, 3))           # decaying blend after a re-acquisition
         self._torso_prev: Optional[np.ndarray] = None
         self._out: Optional[np.ndarray] = None     # last published pose
@@ -242,10 +256,22 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
             return
         a, b, c, d = self._recent
         self._recent = [b, c, d]
-        rough = float(np.median(np.abs((d - 3.0 * c + 3.0 * b - a)[:, :2]))) * 1.4826
+        third = d - 3.0 * c + 3.0 * b - a
+        rough = float(np.median(np.abs(third[:, :2]))) * 1.4826
         alpha = 1.0 - math.exp(-dt / self.NOISE_TAU)
         self._noise_rough = rough if self._noise_rough is None else self._noise_rough + alpha * (rough - self._noise_rough)
         self.noise_scale = min(self.MAX_NOISE_SCALE, max(1.0, self._noise_rough / self.NOISE_REFERENCE))
+
+        mag = np.minimum(np.abs(third), self.Z_ROUGH_CLIP)
+        rz, rxy = mag[:, 2], mag[:, :2].mean(axis=1)
+        if self._z_rough is None or self._xy_rough is None:
+            self._z_rough, self._xy_rough = rz.copy(), rxy.copy()
+        else:
+            beta = 1.0 - math.exp(-dt / self.Z_NOISE_TAU)
+            self._z_rough += beta * (rz - self._z_rough)
+            self._xy_rough += beta * (rxy - self._xy_rough)
+        ratio = self._z_rough / np.maximum(self._xy_rough, 0.5 * self.NOISE_REFERENCE)
+        self.z_noise_scale = np.clip(ratio * (self.SIGMA_XY / self.SIGMA_Z), 1.0, self.Z_NOISE_MAX)
 
     @staticmethod
     def _arm_evidence(conf: np.ndarray) -> np.ndarray:
@@ -266,11 +292,21 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         sig[:, 2] = self.SIGMA_Z * calm
         sig[list(_EXTREMITIES)] *= self.EXTREMITY_SIGMA_SCALE
         sig *= gain[:, None] * self.noise_scale
+        sig[:, 2] *= self._depth_doubt()
         if depth_sigma:
             for j, s in depth_sigma.items():
                 # Stereo depth does not depend on the landmark network's confidence
                 sig[j, 2] = min(sig[j, 2], max(self.SIGMA_Z * 0.6, float(s)))
         return sig
+
+    def _depth_doubt(self) -> np.ndarray:
+        """Per-joint depth deviation factor: the learned excess, faded while the joint moves across the picture."""
+        scale = self.z_noise_scale
+        if self._v is None or self._mu is None:
+            return scale
+        v = (self._mu[..., None] * self._v).sum(0)
+        speed = np.hypot(v[:, 0], v[:, 1])
+        return 1.0 + (scale - 1.0) / (1.0 + (speed / self.Z_TRUST_SPEED) ** 2)
 
     def _mix_models(self, dt: float) -> None:
         m = len(self.ACCEL_PSD)

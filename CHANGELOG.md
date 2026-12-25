@@ -7,6 +7,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Calm moves no longer look intense (forearm depth tremor)
+- In a 4P PS Camera session the wrist depth trembled 2.4–3x more than its x/y, while the shoulders stayed normal. The filter learned camera noise from x/y only, so this tremor reached the game as motion. In the calmest moves 68% of the wrist speed was depth back-and-forth, and Just Sweat counted it as intense dancing.
+- `UnifiedSkeletonEstimator` now learns each joint's depth noise against that joint's own x/y noise, and widens its depth uncertainty by up to 5x (`z_noise_scale`). The extra doubt fades as the joint moves across the picture (half of it at 0.5 m/s), because a real reach moves it in x/y too.
+- Synthetic test: the false speed of a still wrist dropped from 0.36 to 0.19 m/s. A 0.3 s forward reach reaches 90% of its depth in 253 ms (207 ms before).
+
 ### No more tracking freezes when extra MediaPipe models are created
 - The app builds extra MediaPipe models when it first needs them: the crops for 2P–4P, the 2P lanes, the relay workers, the second-player probe, and the main model when the low-FPS mode switches. Each build used to run on the tracking thread and froze tracking for 0.4–1.6 s. In 4P the first crop (for example a second pose showing up while the dancer crouches) froze it for about 3.5 s in total. The dancer then dropped out of the game. Both tracking losses in the 2026-12-24 sessions (16:43:47 and 20:05:09) started with this freeze.
 - These models are now built on a background thread (`background_warmup` in `MediaPipePoseBackend`, on through `create_pose_backend`). Tracking keeps running on the paths already available: the whole-picture search instead of crops, synchronous inference instead of the relay, and the old low-FPS model until the new one is ready. In 2P–4P the crops and the probe start building as soon as the backend is created.
