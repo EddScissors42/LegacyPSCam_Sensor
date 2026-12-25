@@ -10,6 +10,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 ### The webcam is held from the first second
 - **Opened at launch:** in Background Mode with the webcam selected, the app opens the webcam before it builds the window and loads MediaPipe (`start_early_webcam_hold`), and the camera controller adopts that camera. On 2026-12-25 Legacy Lab took the webcam 4-5 s after the app started, and the earlier hold, which waited for the hidden window, arrived later because Media Foundation alone needs about 3 s to open the camera. When the app had the webcam first, a 6-minute session ran at 29.2 frames/s with no reopen.
 
+### Gentle moves no longer look intense
+- **Body fit eased for still joints:** the bone-length fit turned the x/y wobble of a nearly flat forearm into depth back-and-forth every frame (on a 41 min 4P PS Camera session the calm wrist depth was still 2.4x rougher than x/y after the filter). The fit's correction is now eased over 150 ms for a still joint and passes untouched as the joint speeds up (`FIT_EASE_TAU`, `FIT_EASE_SPEED`). Synthetic calm arms: 30-40% less depth speed sent to the game; a 0.3 s reach forward reaches 90% at the same time as before.
+
 ## v0.15.2 (Alpha)
 
 ### The webcam is no longer taken by the game

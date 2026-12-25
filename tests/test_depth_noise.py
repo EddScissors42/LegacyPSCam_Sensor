@@ -13,7 +13,7 @@ import numpy as np
 
 from skalitz.kinematics.calibration import SkeletonCalibrator
 from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
-from tests.test_skeleton_estimator import _body, _joints
+from tests.test_skeleton_estimator import _body, _cache, _joints
 
 FOREARMS = [5, 6, 7, 9, 10, 11]
 
@@ -81,6 +81,55 @@ class TestDepthNoise(unittest.TestCase):
         self.assertLess(math.dist(new[-1, 10], truth), .08)
         # And the depth moved, not only x/y
         self.assertLess(new[-1, 10, 2], new[int(3.5 * 30), 10, 2] - .25)
+
+
+def _fitted_run(motion, est, seconds=8.0, fps=30, seed=5):
+    """Learned bones on, image noise only: whatever depth motion comes out was made by the body fit."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for k in range(int(seconds * fps)):
+        seen = motion(k / fps) + rng.normal(size=(25, 3)) * [.006, .006, 0.0]
+        res = est.apply(_joints(seen), dt=1 / fps, body_cache=_cache())
+        out.append([res[j][:3] for j in range(25)])
+    return np.array(out)[fps:]
+
+
+class TestBodyFitDepth(unittest.TestCase):
+    """2026-12-25, 41 min 4P PS Camera session: the bone-length fit turned the x/y wobble of a nearly flat
+    forearm into depth back-and-forth every frame; gentle moves still filled Just Sweat's meter."""
+
+    BENT = staticmethod(lambda t: _body(right=((.3, -.9, -.2), (.05, .3, -.95))))
+
+    def test_image_noise_does_not_become_depth_motion(self):
+        for pose in (lambda t: _body(), self.BENT):
+            old = _fitted_run(pose, _fresh(1e-6))
+            new = _fitted_run(pose, UnifiedSkeletonEstimator(base_alpha=.75))
+            for j in (9, 10):
+                self.assertLess(_z_speed(new, j), .75 * _z_speed(old, j))
+
+    def test_a_reach_with_learned_bones_is_not_delayed(self):
+        def reach(t):
+            k = min(1.0, max(0.0, (t - 5.0) / 0.3))
+            d = tuple(r + k * (f - r) for r, f in zip((.2, -.95, -.1), (.05, -.15, -1.0), strict=True))
+            return _body(right=(d, d))
+
+        times = []
+        for tau in (1e-6, UnifiedSkeletonEstimator.FIT_EASE_TAU):
+            z = _fitted_run(reach, _fresh(tau), seconds=6.5)[:, 10, 2]
+            z0, z1 = reach(0.0)[10, 2], reach(9.0)[10, 2]
+            t = np.arange(len(z)) / 30 + 1.0
+            times.append(t[np.argmax((t > 5.0) & ((z - z0) / (z1 - z0) > 0.9))] - 5.0)
+        self.assertLessEqual(times[1], times[0] + 1 / 30)
+
+
+def _fresh(tau):
+    est = UnifiedSkeletonEstimator(base_alpha=.75)
+    est.FIT_EASE_TAU = tau
+    return est
+
+
+def _z_speed(track, joint, fps=30):
+    return float(np.abs(np.diff(track[:, joint, 2])).mean() * fps)
 
 
 def _stereo_run(wrist_noise, seconds=6.0, fps=30, learn=True, wrist_path=lambda t: 0.0, seed=2):

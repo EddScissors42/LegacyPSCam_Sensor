@@ -89,6 +89,14 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     # speed grows (half of it left at this speed, m/s): calm joints get smooth depth, moving ones keep a quick one.
     Z_TRUST_SPEED = 0.5
 
+    # The bone-length fit turns image-plane noise into depth: on a nearly flat forearm a 5 mm wobble in x/y
+    # changes the missing depth sqrt(L^2 - flat^2) by centimetres, every frame (a 41 min 4P PS Camera
+    # session: calm wrist depth 2.4x rougher than x/y after the filter). The correction the fit applies is
+    # therefore eased over FIT_EASE_TAU (s) for a still joint; the easing fades as the joint speeds up (half of
+    # it at FIT_EASE_SPEED m/s), so a real reach is not delayed.
+    FIT_EASE_TAU = 0.15
+    FIT_EASE_SPEED = 0.6
+
     # Squared, per-axis-normalised innovation from which a measurement starts losing weight
     OUTLIER_D2 = 4.0
     # Relative motion of a hidden arm decays with this time constant (s)
@@ -129,6 +137,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._torso_prev: Optional[np.ndarray] = None
         self._out: Optional[np.ndarray] = None     # last published pose
         self._jolt = np.zeros((_N, 3))
+        self._fit_shift: Optional[np.ndarray] = None   # eased correction of the body fit, per joint
         self.last_prediction_sec = 0.0
 
     def reset(self, preserve_reacquire: bool = False) -> None:
@@ -210,6 +219,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
             hidden.tolist(),
             stereo_arm_z_sign=stereo_arm_z_sign,
         )
+        pts = self._ease_fit(out, pts, v, dt_sec)
         hid = hidden.tolist()
         return _unpack(joints, [
             (p[0], p[1], p[2], max(c, 0.32) if (h > 0.0 and 5 <= j <= 11 and j != 8) else c)
@@ -241,6 +251,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._torso_prev = self._torso_matrix()
         self._out = pos + self._offset
         self._jolt = np.zeros((_N, 3))
+        self._fit_shift = None
         self.prev_joints = [tuple(j) for j in joints]
         return _unpack(joints, [
             (p[0], p[1], p[2], float(joints[i][3])) for p, i in zip((pos + self._offset).tolist(), _MEASURED, strict=True)
@@ -438,6 +449,17 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         return self._out.copy()
 
     # ------------------------------------------------------------------ body fit
+
+    def _ease_fit(self, before: np.ndarray, fitted: List[List[float]], v: np.ndarray, dt: float) -> List[List[float]]:
+        """Eases the body fit's correction in time for still joints (see FIT_EASE_TAU)."""
+        shift = np.asarray(fitted, dtype=np.float64) - before
+        if self._fit_shift is None:
+            self._fit_shift = shift
+            return fitted
+        speed = np.linalg.norm(v, axis=1)
+        tau = self.FIT_EASE_TAU / (1.0 + (speed / self.FIT_EASE_SPEED) ** 2)
+        self._fit_shift += (1.0 - np.exp(-dt / tau))[:, None] * (shift - self._fit_shift)
+        return (before + self._fit_shift).tolist()
 
     def _fit_body(
         self,
