@@ -28,14 +28,14 @@ def _noisy(pose, rng):
     return seen
 
 
-def _run(motion, seconds=8.0, fps=30, learn=True, seed=5):
+def _run(motion, seconds=8.0, fps=30, learn=True, seed=5, depth_sigma=None):
     rng = np.random.default_rng(seed)
     est = UnifiedSkeletonEstimator(base_alpha=.75)
     if not learn:
         est.Z_NOISE_MAX = 1.0
     out = []
     for k in range(int(seconds * fps)):
-        res = est.apply(_joints(_noisy(motion(k / fps), rng)), dt=1 / fps)
+        res = est.apply(_joints(_noisy(motion(k / fps), rng)), dt=1 / fps, depth_sigma=depth_sigma)
         out.append([res[j][:3] for j in range(25)])
     return est, np.array(out)[fps:]
 
@@ -53,6 +53,15 @@ class TestDepthNoise(unittest.TestCase):
         for wrist in (6, 10):
             self.assertLess(_speed(new, wrist), .65 * _speed(old, wrist))
             self.assertLessEqual(float(np.std(new[:, wrist, 2])), 1.05 * float(np.std(old[:, wrist, 2])))
+
+    def test_a_stereo_pinned_arm_still_does_not_look_busy(self):
+        """2026-12-25: stereo reports how well it knows the arm's depth offset (~1 cm), and that number used to
+        replace the depth noise of the frame: the forearm tremor of the network depth went straight through."""
+        pinned = {6: .012, 7: .022, 10: .012, 11: .022, 5: .015, 9: .015}
+        _, old = _run(lambda t: _body(), learn=False)
+        _, new = _run(lambda t: _body(), depth_sigma=pinned)
+        for wrist in (6, 10):
+            self.assertLess(_speed(new, wrist), .65 * _speed(old, wrist))
 
     def test_a_real_reach_forward_is_still_followed(self):
         def reach(t):

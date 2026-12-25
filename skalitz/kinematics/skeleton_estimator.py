@@ -291,12 +291,18 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         sig[:, :2] = self.SIGMA_XY * calm
         sig[:, 2] = self.SIGMA_Z * calm
         sig[list(_EXTREMITIES)] *= self.EXTREMITY_SIGMA_SCALE
+        doubt = self._depth_doubt()
+        # This frame's own depth noise, whatever the landmark network's confidence: what is left once stereo
+        # has pinned the arm's depth offset, since that offset correction does not remove the tremor
+        frame_z = sig[:, 2] * self.noise_scale * doubt
         sig *= gain[:, None] * self.noise_scale
-        sig[:, 2] *= self._depth_doubt()
+        sig[:, 2] *= doubt
         if depth_sigma:
             for j, s in depth_sigma.items():
-                # Stereo depth does not depend on the landmark network's confidence
-                sig[j, 2] = min(sig[j, 2], max(self.SIGMA_Z * 0.6, float(s)))
+                # Stereo depth does not depend on the landmark network's confidence. `s` is how well the
+                # offset between stereo and the network is known, not the per-frame tremor of the depth fed
+                # here (network depth + that offset), so the tremor is added back in
+                sig[j, 2] = min(sig[j, 2], max(self.SIGMA_Z * 0.6, math.hypot(float(s), frame_z[j])))
         return sig
 
     def _depth_doubt(self) -> np.ndarray:
