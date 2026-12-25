@@ -1079,9 +1079,14 @@ class LegacySensorQtGUI(
                 self._tray = None
                 return False
         self._background_mode = True
-        # Everything stays off until Just Dance opens: no pre-warmed camera, no DS4 link while hidden
-        self.controller.camera.set_warmup_enabled(False)
-        self.controller.release_staged_prewarmed_camera()
+        # Everything stays off until Just Dance opens: no pre-warmed camera, no DS4 link while hidden. A selected
+        # webcam is the exception: it stays open in standby so the game cannot take it first
+        hold = self._holds_webcam_in_background()
+        self.controller.camera.set_warmup_enabled(hold)
+        if hold:
+            self._sync_background_webcam_hold()
+        else:
+            self.controller.release_staged_prewarmed_camera()
         if not self.isVisible():
             self._enter_background_idle()
         self._tray.set_status(

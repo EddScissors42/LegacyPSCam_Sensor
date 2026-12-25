@@ -406,6 +406,8 @@ class UICameraHandlersMixin:
         # _switch_tab() returns early when the tab is unchanged, but its label depends on the mode
         self._apply_tab_styles(self.active_tab)
         self._update_start_button_state()
+        if getattr(self, "_background_mode", False) and hasattr(self, "_sync_background_webcam_hold"):
+            self._sync_background_webcam_hold()
         if persist:
             self._save_settings()
 

@@ -244,6 +244,40 @@ class TestBackgroundModeWindow(unittest.TestCase):
             win._on_tracking_finished(True, "")
             m_idle.assert_called_once()
 
+    def test_a_selected_webcam_is_held_in_standby_so_the_game_cannot_take_it(self):
+        """Legacy Lab opens a webcam by itself (December 2026 update); if it gets there first the session sees
+        0-1 frames/s. With the webcam selected, Background Mode keeps it open from the tray."""
+        win = self.win
+        cam = win.controller.camera
+        win.cfg["camera_mode"] = "webcam"
+        with mock.patch.object(win, "_tray_notify"), mock.patch.object(cam, "schedule_warmup") as m_sched:
+            win._enable_background_mode(announce=False)
+            self.assertTrue(cam.warmup_enabled)
+            m_sched.assert_called()
+        warm = mock.MagicMock()
+        cam._prewarmed_camera = warm
+        with mock.patch.object(cam, "schedule_warmup") as m_sched, \
+                mock.patch.object(win.controller.devices, "disconnect_ds4"):
+            win._enter_background_idle()          # hidden to the tray, or a session just ended
+            m_sched.assert_called()
+        warm.release.assert_not_called()
+        self.assertIs(cam._prewarmed_camera, warm, "the webcam stays open")
+
+    def test_webcam_hold_can_be_turned_off_and_ends_when_switching_device(self):
+        win = self.win
+        cam = win.controller.camera
+        win.cfg["camera_mode"] = "webcam"
+        win.cfg["webcam_hold_in_background"] = False
+        with mock.patch.object(win, "_tray_notify"):
+            win._enable_background_mode(announce=False)
+        self.assertFalse(cam.warmup_enabled)
+        win.cfg["webcam_hold_in_background"] = True
+        win._sync_background_webcam_hold()
+        self.assertTrue(cam.warmup_enabled)
+        with mock.patch.object(win, "_save_settings"):
+            win._set_mode("pscam", animate=False, persist=False)
+        self.assertFalse(cam.warmup_enabled, "the PS4 Camera stays off in the tray as before")
+
     def test_menu_started_session_still_returns_to_menu(self):
         win = self.win
         win._bg_session = False

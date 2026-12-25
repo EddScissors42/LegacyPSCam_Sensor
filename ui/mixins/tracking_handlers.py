@@ -483,19 +483,47 @@ class UITrackingHandlersMixin:
         except Exception:
             pass
 
+    def _holds_webcam_in_background(self) -> bool:
+        """
+        Background Mode with the webcam selected keeps it open in low-CPU standby (`webcam_hold_in_background`).
+        Legacy Lab opens a webcam by itself since its December 2026 update; a webcam it took first gave this app
+        0-1 frames/s for the whole song. Held here, the session adopts the same open camera when the game starts.
+        """
+        return (
+            bool(getattr(self, "_background_mode", False))
+            and str(self.cfg.get("camera_mode", "pscam")).strip().lower() == "webcam"
+            and bool(self.cfg.get("webcam_hold_in_background", True))
+        )
+
+    def _sync_background_webcam_hold(self) -> None:
+        """Turns the Background Mode webcam hold on or off to match the selected device."""
+        if not getattr(self, "_background_mode", False) or getattr(self, "_is_closing", False):
+            return
+        hold = self._holds_webcam_in_background()
+        try:
+            self.controller.camera.set_warmup_enabled(hold)
+            if hold and not getattr(self, "is_tracking_active", False):
+                self.controller.camera.schedule_warmup(300)
+        except Exception:
+            pass
+
     def _enter_background_idle(self) -> None:
         """
         Background Mode idle in the tray: everything off. Closes any pre-warmed or staged camera (PS4 Camera
         LED off), drops the DualShock 4 link and pauses the menu's 150 ms device readout. Only a wake
-        (Just Dance opening) or a session started from the menu turns a device on again.
+        (Just Dance opening) or a session started from the menu turns a device on again. The one exception is a
+        selected webcam, kept open in standby so the game cannot take it (`_holds_webcam_in_background`).
         """
         if not getattr(self, "_background_mode", False) or getattr(self, "_is_closing", False):
             return
         if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
             return
         try:
-            self.controller.camera.cancel_warmup(sync=False)
-            self.controller.release_staged_prewarmed_camera()
+            if self._holds_webcam_in_background():
+                self._sync_background_webcam_hold()
+            else:
+                self.controller.camera.cancel_warmup(sync=False)
+                self.controller.release_staged_prewarmed_camera()
         except Exception:
             pass
         if not getattr(self, "_bg_wake_pending", False):

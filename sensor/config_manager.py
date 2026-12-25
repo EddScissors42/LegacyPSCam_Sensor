@@ -97,6 +97,8 @@ DEFAULT_CONFIG = {
     "tracking_fps_cap": 30.0,  # steady tracking rate (the PS4 Camera still captures at 60); 0 = every frame
     # Background Mode: lives in the system tray and starts tracking (no preview window) when Just Dance opens
     "background_mode_enabled": False,
+    # Background Mode keeps a selected webcam open in standby so Legacy Lab cannot take it before tracking starts
+    "webcam_hold_in_background": True,
 }
 
 PRESETS_PSCAM = [
