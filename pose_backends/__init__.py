@@ -47,6 +47,8 @@ def create_pose_backend(
         use_lite_model=bool(use_lite_model or cfg_dict.get("low_end_mode", False)),
         # Eco Mode runs at a low pose rate from the first frame
         low_fps_tracking=bool(cfg_dict.get("low_end_mode", False)) and bool(cfg_dict.get("low_fps_tracking_assist", True)),
+        # Extra landmarkers are built on a helper thread, never on the pose thread mid-session
+        background_warmup=bool(cfg_dict.get("background_model_warmup", True)),
     )
 
 

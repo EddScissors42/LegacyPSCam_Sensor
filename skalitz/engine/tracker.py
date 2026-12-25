@@ -785,7 +785,7 @@ class SkalitzTracker:
         """
         if self.max_players < 2 or not bool(self.cfg.get("parallel_2p_enabled", True)):
             return None
-        if not hasattr(self.backend, "detect_video_crops"):
+        if not hasattr(self.backend, "detect_video_crops") or not self._crops_ready():
             return None
         if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
             self._parallel_2p_miss_cooldown -= 1
@@ -895,7 +895,7 @@ class SkalitzTracker:
         """
         if self.max_players < 3 or not bool(self.cfg.get("checkerboard_4p_enabled", True)):
             return None
-        if not hasattr(self.backend, "detect_video_crops"):
+        if not hasattr(self.backend, "detect_video_crops") or not self._crops_ready():
             return None
         if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
             self._parallel_2p_miss_cooldown -= 1
@@ -1205,6 +1205,12 @@ class SkalitzTracker:
     # -------------------------------------------------------------------------
     # Low pose rate assist & warm re-acquisition (1P)
     # -------------------------------------------------------------------------
+    def _crops_ready(self) -> bool:
+        """False while the backend's per-player crop detectors are still being built in the background:
+        the frame then takes the whole-picture search instead of a crop that would come back empty."""
+        ready = getattr(self.backend, "crops_ready", None)
+        return True if ready is None else bool(ready())
+
     def _update_low_fps_assist(self, dt_infer: Optional[float], now_perf: float) -> None:
         """Follows the 1P pose rate and switches the backend's low-FPS thresholds with hysteresis."""
         backend = self.backend
@@ -2053,6 +2059,7 @@ class SkalitzTracker:
             or not self._squad_seed
             or getattr(self.backend, "supports_bgr_crops", False) is not True
             or not hasattr(self.backend, "detect_video_crops")
+            or not self._crops_ready()
         ):
             return None
         tracked = self._tracked_slot_indices()

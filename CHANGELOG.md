@@ -7,6 +7,12 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### No more tracking freezes when extra MediaPipe models are created
+- The app builds extra MediaPipe models when it first needs them: the crops for 2P–4P, the 2P lanes, the relay workers, the second-player probe, and the main model when the low-FPS mode switches. Each build used to run on the tracking thread and froze tracking for 0.4–1.6 s. In 4P the first crop (for example a second pose showing up while the dancer crouches) froze it for about 3.5 s in total. The dancer then dropped out of the game. Both tracking losses in the 2026-12-24 sessions (16:43:47 and 20:05:09) started with this freeze.
+- These models are now built on a background thread (`background_warmup` in `MediaPipePoseBackend`, on through `create_pose_backend`). Tracking keeps running on the paths already available: the whole-picture search instead of crops, synchronous inference instead of the relay, and the old low-FPS model until the new one is ready. In 2P–4P the crops and the probe start building as soon as the backend is created.
+- Measured with a 30 Hz loop in 4P: the longest tracking pause dropped from 3.5 s to 89 ms.
+- A failed build is retried after 10 s. `background_model_warmup: false` in the config brings back the old behaviour.
+
 ### New WebApp in its own `webapp/` package
 - The new Phone WebApp (Legacy Lab) moved out of `sensor/` and `assets/` into the root package `webapp/`:
   - `webapp/server.py` (was `sensor/phone_webapp.py`)

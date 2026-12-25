@@ -81,6 +81,7 @@ class MediaPipePoseBackend:
         use_lite_model: bool = False,
         low_fps_tracking: bool = False,
         cpu_threads: int = 1,
+        background_warmup: bool = False,
     ) -> None:
         self.model_variant = ModelManager.normalize_variant(model_variant or "full")
         # 1P on a slow PC: keep following the dancer from the previous frame instead of dropping
@@ -136,7 +137,92 @@ class MediaPipePoseBackend:
         self._det_c: float = 0.50
         self._pres_c: float = 0.50
         self._track_c: float = 0.50
+        # Building a landmarker takes 0.4-0.9 s (1.6 s for the four 4P crop detectors). Built on the pose
+        # thread, the first crop, relay job or probe froze tracking for that long, which is how dancers got
+        # dropped right after a second pose showed up. With `background_warmup` they are built on a helper
+        # thread while tracking goes on through the paths already open (see `_warm`).
+        self.background_warmup = bool(background_warmup)
+        self._warm_lock = threading.Lock()
+        self._warm_threads: Dict[str, threading.Thread] = {}
+        self._warm_gen: Dict[str, int] = {}
+        self._warm_retry_at: Dict[str, float] = {}
+        # Landmarkers replaced while the pose thread may still be inside one; closed on that thread
+        self._retired_detectors: List[Any] = []
         self._init_detector()
+        if self.background_warmup and self.max_players >= 2:
+            self._prewarm_multi()
+
+    WARM_RETRY_S = 10.0
+
+    def _warm(
+        self,
+        key: str,
+        build: Callable[[], Any],
+        install: Callable[[Any], None],
+        discard: Callable[[Any], None],
+    ) -> None:
+        """Builds `key` on a daemon thread unless a build is running or a failed one is cooling down.
+
+        `install` runs under `_warm_lock` only if no `_cancel_warm(key)` happened since the start;
+        otherwise the result goes to `discard`. A failed build is retried after WARM_RETRY_S.
+        """
+        with self._warm_lock:
+            running = self._warm_threads.get(key)
+            if running is not None and running.is_alive():
+                return
+            if time.monotonic() < self._warm_retry_at.get(key, 0.0):
+                return
+            gen = self._warm_gen.get(key, 0)
+
+            def _run() -> None:
+                t0 = time.perf_counter()
+                try:
+                    built = build()
+                except Exception as exc:
+                    with self._warm_lock:
+                        self._warm_retry_at[key] = time.monotonic() + self.WARM_RETRY_S
+                    log_event("WARN", "TRACKING", f"Background MediaPipe build '{key}' failed: {exc}")
+                    return
+                with self._warm_lock:
+                    current = self._warm_gen.get(key, 0) == gen
+                    if current:
+                        install(built)
+                if not current:
+                    discard(built)
+                    return
+                log_event(
+                    "INFO", "TRACKING",
+                    f"MediaPipe '{key}' built in the background in {time.perf_counter() - t0:.2f}s (tracking kept running).",
+                )
+
+            th = threading.Thread(target=_run, name=f"MPWarm-{key}", daemon=True)
+            self._warm_threads[key] = th
+        th.start()
+
+    def _cancel_warm(self, *keys: str) -> None:
+        with self._warm_lock:
+            for key in keys:
+                self._warm_gen[key] = self._warm_gen.get(key, 0) + 1
+                self._warm_retry_at.pop(key, None)
+
+    def wait_warm(self, timeout: float = 30.0) -> None:
+        """Waits for the background builds in flight (tests and shutdown)."""
+        deadline = time.monotonic() + timeout
+        for th in list(self._warm_threads.values()):
+            th.join(max(0.0, deadline - time.monotonic()))
+
+    def _prewarm_multi(self) -> None:
+        """2P-4P: builds the crop detectors and the second-dancer probe before the first time they are needed."""
+        self._slots_available()
+        self._probe_available()
+
+    def _close_retired(self) -> None:
+        retired = getattr(self, "_retired_detectors", None) or []
+        while retired:
+            try:
+                retired.pop().close()
+            except Exception:
+                pass
 
     def _create_single_landmarker(
         self,
@@ -200,7 +286,8 @@ class MediaPipePoseBackend:
             detector = vision.PoseLandmarker.create_from_options(options)
         return detector, delegate_label
 
-    def _init_detector(self) -> None:
+    def _main_detector_params(self, low_fps_tracking: bool) -> Tuple[float, float, float, int, bool]:
+        """(det_c, pres_c, track_c, num_poses, use_neural_seg) of the main full-frame landmarker."""
         if self.max_players >= 2:
             det_c = max(0.35, min(0.55, float(self.detection_confidence) * 0.85))
             pres_c = max(0.25, min(0.45, det_c * 0.72))
@@ -212,7 +299,7 @@ class MediaPipePoseBackend:
             det_c = max(0.50, min(0.72, float(self.detection_confidence)))
             pres_c = max(0.50, min(0.68, det_c))
             track_c = max(0.50, min(0.65, det_c))
-            if self.low_fps_tracking:
+            if low_fps_tracking:
                 # At ~5-15 poses/s the body moves a lot between frames, so the region MediaPipe carries
                 # over from the previous frame lags behind it and the pose's presence score dips. With the
                 # usual 0.50 the pose is dropped and the next frame has to find the dancer from scratch
@@ -221,76 +308,95 @@ class MediaPipePoseBackend:
                 pres_c = 0.38
                 track_c = 0.30
             detector_num_poses = 1
-
-        self._det_c = det_c
-        self._pres_c = pres_c
-        self._track_c = track_c
         # 3P/4P: the whole-picture search (used with 3+ dancers in view) and the squad crops use the
         # anatomical silhouette; the relay and duo lanes (up to 2 dancers in view) keep the neural one.
         use_neural_seg = bool(self.use_segmentation) and self.max_players < 3
-        self.detector, delegate_label = self._create_single_landmarker(
-            num_poses=detector_num_poses,
+        return det_c, pres_c, track_c, detector_num_poses, use_neural_seg
+
+    def _build_main_detector(self, low_fps_tracking: bool) -> Tuple[Tuple[float, float, float, int, bool], Any, str]:
+        params = self._main_detector_params(low_fps_tracking)
+        det_c, pres_c, track_c, num_poses, use_neural_seg = params
+        detector, delegate_label = self._create_single_landmarker(
+            num_poses=num_poses,
             det_c=det_c,
             pres_c=pres_c,
             track_c=track_c,
             use_neural_seg=use_neural_seg,
             allow_gpu_probe=True,
         )
+        return params, detector, delegate_label
 
+    def _install_main_detector(self, built: Tuple[Tuple[float, float, float, int, bool], Any, str]) -> None:
+        params, detector, delegate_label = built
+        det_c, pres_c, track_c, num_poses, _seg = params
+        old = self.detector
+        self._det_c = det_c
+        self._pres_c = pres_c
+        self._track_c = track_c
+        self.detector = detector
+        self._main_last_ts = 0
+        if old is not None and old is not detector:
+            self._retired_detectors.append(old)
         print(
             f"[TRACKER] MediaPipe Pose Landmarker ({self.model_variant}, {delegate_label}) initialized "
-            f"(model={self.model_path.name}, num_poses={detector_num_poses}, det={det_c:.2f}, "
+            f"(model={self.model_path.name}, num_poses={num_poses}, det={det_c:.2f}, "
             f"pres={pres_c:.2f}, track={track_c:.2f}, infer={self.infer_quality_mode}, "
             f"seg={self.segmentation_mode}, low_fps_tracking={self.low_fps_tracking}, "
             f"cpu_threads={self.cpu_threads if SUPPORTS_CPU_NUM_THREADS else 1})."
         )
 
+    def _init_detector(self) -> None:
+        self._install_main_detector(self._build_main_detector(self.low_fps_tracking))
+        self._close_retired()
+
     def set_low_fps_tracking(self, enabled: bool) -> bool:
         """Switches the 1P landmarker's thresholds for a low pose rate; returns True if it was rebuilt.
 
         Only the main full-frame landmarker is recreated (its VIDEO state restarts, as after a lost
-        pose); the 2P/4P crop slots and the 1P relay workers keep running untouched.
+        pose); the 2P/4P crop slots and the 1P relay workers keep running untouched. With
+        `background_warmup` the new one is built on a helper thread and the old one keeps working until
+        it is ready: the switch happens when the pose rate is already low, so a pause there costs the most.
         """
         enabled = bool(enabled)
         if enabled == self.low_fps_tracking:
             return False
-        self.low_fps_tracking = enabled
         if self.max_players != 1 or self.detector is None:
+            self.low_fps_tracking = enabled
             return False
+        if self.background_warmup:
+            running = self._warm_threads.get("main")
+            if running is not None and running.is_alive():
+                return False  # the previous switch is still being built; asked again later
+            self.low_fps_tracking = enabled
+            self._warm(
+                "main",
+                lambda: self._build_main_detector(enabled),
+                self._install_main_detector,
+                lambda built: built[1].close(),
+            )
+            return True
+        self.low_fps_tracking = enabled
+        old = self.detector
+        self.detector = None
         try:
-            self.detector.close()
+            old.close()
         except Exception:
             pass
-        self.detector = None
-        self._main_last_ts = 0
         self._init_detector()
         return True
 
-    def _ensure_slot_detectors(self) -> bool:
-        """
-        Lazily initializes `max_players` independent num_poses=1 detectors (one per slot so each
-        dancer keeps isolated RunningMode.VIDEO tracking state) backed by a 2-worker ThreadPoolExecutor
-        (caps concurrent XNNPACK pools at 2 to prevent L2/L3 cache thrashing in 3P/4P).
-        In 3P/4P, automatically uses the bundled `pose_landmarker_lite.task` when available.
-        """
-        n_slots = self.max_players
-        if len(self._slot_detectors) == n_slots and self._slot_pool is not None:
-            return True
-        if n_slots < 2:
-            return False
-        if self._slot_detectors:
-            self._close_slot_detectors()
+    def _build_slot_detectors(self, n_slots: int) -> Tuple[List[Any], ThreadPoolExecutor, str]:
+        det_c = max(0.42, min(0.65, float(self.detection_confidence)))
+        pres_c = max(0.38, min(0.58, det_c * 0.85))
+        track_c = max(0.35, min(0.55, det_c * 0.78))
+        crop_model_path = (
+            ModelManager.resolve_optional_lite_crop_model()
+            if n_slots >= 3
+            else None
+        )
+        variant = "lite" if crop_model_path is not None else "full"
+        dets: List[Any] = []
         try:
-            det_c = max(0.42, min(0.65, float(self.detection_confidence)))
-            pres_c = max(0.38, min(0.58, det_c * 0.85))
-            track_c = max(0.35, min(0.55, det_c * 0.78))
-            crop_model_path = (
-                ModelManager.resolve_optional_lite_crop_model()
-                if n_slots >= 3
-                else None
-            )
-            self._slot_model_variant = "lite" if crop_model_path is not None else "full"
-            dets = []
             for _ in range(n_slots):
                 d, _ = self._create_single_landmarker(
                     num_poses=1,
@@ -302,17 +408,80 @@ class MediaPipePoseBackend:
                     model_path_override=crop_model_path,
                 )
                 dets.append(d)
-            self._slot_detectors = dets
-            self._slot_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="MPMultiSlot")
-            self._slot_last_ts = [0] * n_slots
-            self._slot_crop_bufs = [None] * n_slots
-            self._slot_resize_bufs = [None] * n_slots
-            log_event(
-                "INFO",
-                "TRACKING_MULTI",
-                f"Parallel {n_slots}P MediaPipe crop workers initialized "
-                f"({n_slots}x num_poses=1 on 2-worker pool, model={self._slot_model_variant}).",
+        except Exception:
+            self._discard_detectors(dets)
+            raise
+        return dets, ThreadPoolExecutor(max_workers=2, thread_name_prefix="MPMultiSlot"), variant
+
+    @staticmethod
+    def _discard_detectors(dets: List[Any], pool: Optional[ThreadPoolExecutor] = None) -> None:
+        if pool is not None:
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+        for d in dets:
+            try:
+                d.close()
+            except Exception:
+                pass
+
+    def _install_slot_detectors(self, built: Tuple[List[Any], ThreadPoolExecutor, str]) -> None:
+        dets, pool, variant = built
+        n_slots = len(dets)
+        self._slot_model_variant = variant
+        self._slot_last_ts = [0] * n_slots
+        self._slot_crop_bufs = [None] * n_slots
+        self._slot_resize_bufs = [None] * n_slots
+        self._slot_pool = pool
+        self._slot_detectors = dets  # last: readiness is judged on the detectors
+        log_event(
+            "INFO",
+            "TRACKING_MULTI",
+            f"Parallel {n_slots}P MediaPipe crop workers initialized "
+            f"({n_slots}x num_poses=1 on 2-worker pool, model={variant}).",
+        )
+
+    def _slots_ready(self) -> bool:
+        return len(self._slot_detectors) == self.max_players and self._slot_pool is not None
+
+    def _slots_available(self) -> bool:
+        """True when the crop detectors can run now; with `background_warmup` never builds on this thread."""
+        if not self.background_warmup:
+            return self._ensure_slot_detectors()
+        if self._slots_ready():
+            return True
+        n_slots = self.max_players
+        if n_slots >= 2:
+            self._warm(
+                "slots",
+                lambda: self._build_slot_detectors(n_slots),
+                self._install_slot_detectors,
+                lambda built: self._discard_detectors(built[0], built[1]),
             )
+        return False
+
+    def crops_ready(self) -> bool:
+        """True when the per-player crop detectors can run now (starts building them if needed)."""
+        return self.max_players >= 2 and self._slots_available()
+
+    def _ensure_slot_detectors(self) -> bool:
+        """
+        Lazily initializes `max_players` independent num_poses=1 detectors (one per slot so each
+        dancer keeps isolated RunningMode.VIDEO tracking state) backed by a 2-worker ThreadPoolExecutor
+        (caps concurrent XNNPACK pools at 2 to prevent L2/L3 cache thrashing in 3P/4P).
+        In 3P/4P, automatically uses the bundled `pose_landmarker_lite.task` when available.
+        Builds on the calling thread; the hot paths use `_slots_available`.
+        """
+        n_slots = self.max_players
+        if self._slots_ready():
+            return True
+        if n_slots < 2:
+            return False
+        if self._slot_detectors:
+            self._close_slot_detectors()
+        try:
+            self._install_slot_detectors(self._build_slot_detectors(n_slots))
             return True
         except Exception as exc:
             self._close_slot_detectors()
@@ -342,26 +511,16 @@ class MediaPipePoseBackend:
     def set_relay_worker_count(self, count: int) -> None:
         """Sets how many relay workers run side by side (2-4); takes effect before the first relay job."""
         count = max(2, min(4, int(count)))
-        if count != self.relay_worker_count and self._relay_detectors:
-            self._close_relay_detectors()
+        if count != self.relay_worker_count:
+            self._cancel_warm("relay")
+            if self._relay_detectors:
+                self._close_relay_detectors()
         self.relay_worker_count = count
 
-    def _ensure_relay_detectors(self) -> bool:
-        """
-        Lazily initializes `relay_worker_count` independent `num_poses=1` MediaPipe PoseLandmarkers,
-        each pinned to its own single-thread executor (`MP1PRelay0..3`), so 60 FPS cameras can
-        pipeline consecutive frames in parallel while preserving strict per-worker monotonic
-        timestamps and XNNPACK thread-local cache affinity. One MediaPipe call uses little of a
-        multi-core CPU, so N workers give close to N times the poses per second (measured on an
-        i5-1334U: 1/2/3/4 workers -> 14/27/41/53 poses/s, each pose 68-73 ms).
-        Used by 1P, and by 2P while only one dancer is in view.
-        """
-        n = self.relay_worker_count
-        if len(self._relay_detectors) == n and len(self._relay_pools) == n:
-            return True
+    def _build_relay_detectors(self, n: int) -> Tuple[List[Any], List[ThreadPoolExecutor]]:
+        dets: List[Any] = []
+        pools: List[ThreadPoolExecutor] = []
         try:
-            dets = []
-            pools: List[ThreadPoolExecutor] = []
             for idx in range(n):
                 d, _ = self._create_single_landmarker(
                     num_poses=1,
@@ -386,15 +545,63 @@ class MediaPipePoseBackend:
                         thread_name_prefix=f"MP1PRelay{idx}",
                     )
                 pools.append(pool)
-            self._relay_detectors = dets
-            self._relay_pools = pools
-            self._relay_last_ts = [0] * n
-            self._relay_next_idx = 0
-            log_event(
-                "INFO",
-                "TRACKING_1P",
-                f"{n}-Worker Pipelined MediaPipe Relay initialized ({n}x num_poses=1 workers, max_players={self.max_players}).",
+        except Exception:
+            for pool in pools:
+                pool.shutdown(wait=False)
+            self._discard_detectors(dets)
+            raise
+        return dets, pools
+
+    def _discard_relay_build(self, built: Tuple[List[Any], List[ThreadPoolExecutor]]) -> None:
+        dets, pools = built
+        for pool in pools:
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+        self._discard_detectors(dets)
+
+    def _install_relay_detectors(self, built: Tuple[List[Any], List[ThreadPoolExecutor]]) -> None:
+        dets, pools = built
+        n = len(dets)
+        self._relay_last_ts = [0] * n
+        self._relay_next_idx = 0
+        self._relay_pools = pools
+        self._relay_detectors = dets  # last: readiness is judged on the detectors
+        log_event(
+            "INFO",
+            "TRACKING_1P",
+            f"{n}-Worker Pipelined MediaPipe Relay initialized ({n}x num_poses=1 workers, max_players={self.max_players}).",
+        )
+
+    def _relay_ready(self) -> bool:
+        n = self.relay_worker_count
+        return len(self._relay_detectors) == n and len(self._relay_pools) == n
+
+    def _ensure_relay_detectors(self) -> bool:
+        """
+        Lazily initializes `relay_worker_count` independent `num_poses=1` MediaPipe PoseLandmarkers,
+        each pinned to its own single-thread executor (`MP1PRelay0..3`), so 60 FPS cameras can
+        pipeline consecutive frames in parallel while preserving strict per-worker monotonic
+        timestamps and XNNPACK thread-local cache affinity. One MediaPipe call uses little of a
+        multi-core CPU, so N workers give close to N times the poses per second (measured on an
+        i5-1334U: 1/2/3/4 workers -> 14/27/41/53 poses/s, each pose 68-73 ms).
+        Used by 1P, and by 2P while only one dancer is in view. With `background_warmup` they are built
+        on a helper thread and this returns False (the caller infers synchronously) until they are ready.
+        """
+        if self._relay_ready():
+            return True
+        n = self.relay_worker_count
+        if self.background_warmup:
+            self._warm(
+                "relay",
+                lambda: self._build_relay_detectors(n),
+                self._install_relay_detectors,
+                self._discard_relay_build,
             )
+            return False
+        try:
+            self._install_relay_detectors(self._build_relay_detectors(n))
             return True
         except Exception as exc:
             self._close_relay_detectors()
@@ -445,33 +652,56 @@ class MediaPipePoseBackend:
 
         return pool.submit(_run_relay, image_rgb, ts)
 
+    def _build_probe(self) -> Tuple[Any, ThreadPoolExecutor]:
+        det, _ = self._create_single_landmarker(
+            num_poses=1,
+            det_c=self._det_c,
+            pres_c=self._pres_c,
+            track_c=self._track_c,
+            use_neural_seg=False,
+            allow_gpu_probe=False,
+        )
+        init_cb = self._relay_thread_init
+        kwargs: Dict[str, Any] = {"max_workers": 1, "thread_name_prefix": "MP2PProbe"}
+        if init_cb is not None:
+            # The worker index after the relay workers (they may not be built yet)
+            kwargs.update(initializer=init_cb, initargs=(int(self.relay_worker_count),))
+        return det, ThreadPoolExecutor(**kwargs)
+
+    def _install_probe(self, built: Tuple[Any, ThreadPoolExecutor]) -> None:
+        det, pool = built
+        self._probe_pool = pool
+        self._probe_detector = det  # last: readiness is judged on the detector
+
+    def _probe_available(self) -> bool:
+        if self.max_players < 2:
+            return False
+        if self._probe_detector is not None and self._probe_pool is not None:
+            return True
+        if self.background_warmup:
+            self._warm(
+                "probe",
+                self._build_probe,
+                self._install_probe,
+                lambda built: self._discard_detectors([built[0]], built[1]),
+            )
+            return False
+        try:
+            self._install_probe(self._build_probe())
+            return True
+        except Exception as exc:
+            self._close_probe()
+            log_event("WARN", "TRACKING_2P", f"Second-player probe unavailable: {exc}")
+            return False
+
     def submit_second_player_probe(self, image_rgb: np.ndarray, timestamp_ms: int) -> Optional[Future]:
         """
         Runs the 2P second-dancer search once, on its own thread, over a full RGB frame the caller
         no longer touches (the tracker paints the dancer it already follows grey, so one pose is
         enough). Returns a `Future` resolving to `List[RawPoseDetection]`, or `None` if this is not
-        a 2P backend or the probe cannot start.
+        a 2P backend or the probe cannot start (or, with `background_warmup`, is still being built).
         """
-        if self.max_players < 2:
-            return None
-        try:
-            if self._probe_detector is None:
-                self._probe_detector, _ = self._create_single_landmarker(
-                    num_poses=1,
-                    det_c=self._det_c,
-                    pres_c=self._pres_c,
-                    track_c=self._track_c,
-                    use_neural_seg=False,
-                    allow_gpu_probe=False,
-                )
-                init_cb = self._relay_thread_init
-                kwargs: Dict[str, Any] = {"max_workers": 1, "thread_name_prefix": "MP2PProbe"}
-                if init_cb is not None:
-                    kwargs.update(initializer=init_cb, initargs=(len(self._relay_detectors),))
-                self._probe_pool = ThreadPoolExecutor(**kwargs)
-        except Exception as exc:
-            self._close_probe()
-            log_event("WARN", "TRACKING_2P", f"Second-player probe unavailable: {exc}")
+        if not self._probe_available():
             return None
         ts = max(int(timestamp_ms), self._probe_last_ts + 1)
         self._probe_last_ts = ts
@@ -523,6 +753,8 @@ class MediaPipePoseBackend:
         return detections
 
     def detect_video(self, image_rgb: np.ndarray, timestamp_ms: int) -> List[RawPoseDetection]:
+        if getattr(self, "_retired_detectors", None):
+            self._close_retired()  # a landmarker swapped in the background; this thread is done with it
         if self.detector is None:
             return []
         ts = max(int(timestamp_ms), self._main_last_ts + 1)
@@ -566,7 +798,7 @@ class MediaPipePoseBackend:
         n_crops = len(crop_boxes)
         if n_crops == 0 or n_crops > self.max_players or image_rgb is None or image_rgb.ndim != 3:
             return []
-        if not self._ensure_slot_detectors() or self._slot_pool is None:
+        if not self._slots_available() or self._slot_pool is None:
             return []
 
         if slot_indices is None:
@@ -695,36 +927,67 @@ class MediaPipePoseBackend:
                 out.append((None, snapped))
         return out
 
+    def _build_crop_lanes(self, n_extra: int) -> List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]]:
+        det_c = max(0.42, min(0.65, float(self.detection_confidence)))
+        pres_c = max(0.38, min(0.58, det_c * 0.85))
+        track_c = max(0.35, min(0.55, det_c * 0.78))
+        built: List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]] = []
+        try:
+            for lane in range(1, n_extra + 1):
+                dets: List[Any] = []
+                try:
+                    for _ in range(2):
+                        d, _ = self._create_single_landmarker(
+                            num_poses=1, det_c=det_c, pres_c=pres_c, track_c=track_c,
+                            use_neural_seg=bool(self.use_segmentation), allow_gpu_probe=False,
+                        )
+                        dets.append(d)
+                except Exception:
+                    self._discard_detectors(dets)
+                    raise
+                pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"MP2PLane{lane}")
+                built.append((dets, pool, [0, 0], [None, None], [None, None]))
+        except Exception:
+            self._discard_crop_lanes(built)
+            raise
+        return built
+
+    def _discard_crop_lanes(self, built: List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]]) -> None:
+        for dets, pool, _ts, _cb, _rb in built:
+            self._discard_detectors(dets, pool)
+
+    def _install_crop_lanes(self, built: List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]]) -> None:
+        self._extra_crop_lanes = built
+        log_event(
+            "INFO", "TRACKING_2P",
+            f"Pipelined 2P crop lanes ready: {len(built) + 1 - self.duo_lane_offset} frames in flight, 2 crops each.",
+        )
+
     def _ensure_crop_lanes(self, lanes: int) -> bool:
         """
         2 dancers apart: in 2P lane 0 is the slot detectors and lanes 1.. get their own detector pair and
         pool. In 3P/4P the slot detectors are the squad's Lite ones, so every duo lane gets its own Full
-        pair (`duo_lane_offset` = 1).
+        pair (`duo_lane_offset` = 1). With `background_warmup` the lanes are built on a helper thread and
+        this returns False (the frame takes the synchronous 2P path) until they are ready.
         """
-        if self.max_players < 2 or not self._ensure_slot_detectors() or self._slot_pool is None:
+        if self.max_players < 2 or not self._slots_available() or self._slot_pool is None:
             return False
         lanes = max(1, min(4, int(lanes)))
-        if len(self._extra_crop_lanes) == lanes - 1 + self.duo_lane_offset:
+        n_extra = lanes - 1 + self.duo_lane_offset
+        if len(self._extra_crop_lanes) == n_extra:
             return True
-        self._close_extra_crop_lanes()
-        try:
-            det_c = max(0.42, min(0.65, float(self.detection_confidence)))
-            pres_c = max(0.38, min(0.58, det_c * 0.85))
-            track_c = max(0.35, min(0.55, det_c * 0.78))
-            for lane in range(1, lanes + self.duo_lane_offset):
-                dets = []
-                for _ in range(2):
-                    d, _ = self._create_single_landmarker(
-                        num_poses=1, det_c=det_c, pres_c=pres_c, track_c=track_c,
-                        use_neural_seg=bool(self.use_segmentation), allow_gpu_probe=False,
-                    )
-                    dets.append(d)
-                pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"MP2PLane{lane}")
-                self._extra_crop_lanes.append((dets, pool, [0, 0], [None, None], [None, None]))
-            log_event(
-                "INFO", "TRACKING_2P",
-                f"Pipelined 2P crop lanes ready: {lanes} frames in flight, 2 crops each.",
+        if self._extra_crop_lanes:
+            self._close_extra_crop_lanes()
+        if self.background_warmup:
+            self._warm(
+                "lanes",
+                lambda: self._build_crop_lanes(n_extra),
+                self._install_crop_lanes,
+                self._discard_crop_lanes,
             )
+            return False
+        try:
+            self._install_crop_lanes(self._build_crop_lanes(n_extra))
             return True
         except Exception as exc:
             self._close_extra_crop_lanes()
@@ -767,7 +1030,7 @@ class MediaPipePoseBackend:
         if len(crop_boxes) != 2 or image_bgr is None or image_bgr.ndim != 3:
             return None
         lane = int(lane) + self.duo_lane_offset
-        if lane > len(self._extra_crop_lanes) or not self._ensure_slot_detectors() or self._slot_pool is None:
+        if lane > len(self._extra_crop_lanes) or not self._slots_available() or self._slot_pool is None:
             return None
         ih, iw = image_bgr.shape[:2]
         if iw < 32 or ih < 32:
@@ -827,8 +1090,13 @@ class MediaPipePoseBackend:
         self.segmentation_mode = str(segmentation_mode)
         self.gpu_acceleration_enabled = bool(gpu_acceleration_enabled)
         self._init_detector()
+        if self.background_warmup and self.max_players >= 2:
+            self._prewarm_multi()
 
     def close(self) -> None:
+        # Builds still in flight are dropped when they finish (their results are not installed)
+        if hasattr(self, "_warm_lock"):
+            self._cancel_warm("main", "slots", "lanes", "relay", "probe")
         self._close_extra_crop_lanes()
         self._close_slot_detectors()
         self._close_relay_detectors()
@@ -840,6 +1108,7 @@ class MediaPipePoseBackend:
             except Exception:
                 pass
             self.detector = None
+        self._close_retired()
         self._main_last_ts = 0
 
 
