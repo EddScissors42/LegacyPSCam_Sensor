@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import cv2
 
-from skalitz.logging_bridge import log_throttled
+from skalitz.logging_bridge import log_event, log_throttled
 from skalitz.types import PoseBackend, RawPoseDetection
 from skalitz.vision.body_mask import (
     MORPH_KERNEL_SMALL,
@@ -210,6 +210,15 @@ class SkalitzTracker:
     SOLO_2P_FRESH_S = 0.30
     SOLO_2P_PROBE_CONFIRM = 2          # probes in a row that must see the second dancer
     SOLO_2P_MIN_HEIGHT_RATIO = 0.60    # second dancer's height vs the tallest body seen
+    # A pose that was tracked, never moved, never joined the game and was lost marks its place as a still
+    # ghost (an object the network reads as a person). For STATIC_GHOST_S the probe ignores a pose standing
+    # there (within STATIC_GHOST_REACH shoulder widths, similar size) unless its wrists moved by
+    # STATIC_GHOST_MOVE shoulder widths since the last probe saw it. 2026-12-25: a ghost seen while the
+    # dancer stood still switched the song to the 2P path, dropped tracking to 13-22 frames/s for 5 s and
+    # lost the real player's slot.
+    STATIC_GHOST_S = 180.0
+    STATIC_GHOST_REACH = 1.0
+    STATIC_GHOST_MOVE = 0.35
     # The probe hides the followed dancer and runs num_poses=1 on the rest of the picture, and only
     # when something moved there since the last probe, or at least every SOLO_2P_PROBE_FORCE_S.
     SOLO_2P_PROBE_FORCE_S = 2.0
@@ -338,6 +347,8 @@ class SkalitzTracker:
         self._admission: List[Dict[str, Any]] = [self._new_admission() for _ in range(4)]
         # (time, x, y, shoulder width, game slot) of in-game players lost moments ago
         self._admit_ghosts: List[Tuple[float, float, float, float, Optional[int]]] = []
+        # Still ghosts: [time last seen, x, y, shoulder width, wrists relative to the shoulders last seen]
+        self._static_ghosts: List[List[Any]] = []
         # Game slots (2P-4P): the game's body id is its slot (TrackingId 1001 + slot), so a player keeps
         # one game slot while the engine moves them between its own slots
         self._game_slot_of: Dict[int, int] = {}
@@ -2209,6 +2220,12 @@ class SkalitzTracker:
             pf = players_out[i] if i < len(players_out) else None
             if not slot.is_currently_tracked:
                 if a["since"] is not None:
+                    still_ghost = (
+                        not a["in_game"] and a["last_active"] == 0.0 and a["pos"] is not None
+                        and (a["shadow_t"] is None or now - a["shadow_t"] > self.ADMIT_SHADOW_S)
+                    )
+                    if still_ghost:
+                        self._remember_static_ghost(now, a["pos"])
                     if a["in_game"] and a["pos"] is not None:
                         self._admit_ghosts = getattr(self, "_admit_ghosts", [])
                         self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
@@ -2660,6 +2677,48 @@ class SkalitzTracker:
     def _probe_sees_second_dancer(self, dets: Any) -> bool:
         return bool(self._probe_newcomers(dets))
 
+    def _remember_static_ghost(self, now: float, pos: Tuple[float, float, float]) -> None:
+        ghosts = getattr(self, "_static_ghosts", [])
+        ghosts = [g for g in ghosts if now - g[0] <= self.STATIC_GHOST_S]
+        for g in ghosts:
+            if math.hypot(pos[0] - g[1], pos[1] - g[2]) <= self.STATIC_GHOST_REACH * max(pos[2], g[3], 0.03):
+                g[0], g[1], g[2], g[3] = now, pos[0], pos[1], pos[2]
+                break
+        else:
+            ghosts.append([now, pos[0], pos[1], pos[2], None])
+            log_event("INFO", "TRACKING_2P",
+                      f"A still pose that never danced was lost at x={pos[0]:.2f}: the probe ignores it there now.")
+        self._static_ghosts = ghosts
+
+    def _is_static_ghost(self, lms: Any, now: float) -> bool:
+        """True for a probe pose standing still where a still ghost was (its wrists did not move since)."""
+        c = self._shoulder_centre(lms)
+        if c is None or c[2] < 1e-3:
+            return False
+        ghosts = [g for g in getattr(self, "_static_ghosts", []) if now - g[0] <= self.STATIC_GHOST_S]
+        self._static_ghosts = ghosts
+        for g in ghosts:
+            gw = max(g[3], 0.03)
+            if math.hypot(c[0] - g[1], c[1] - g[2]) > self.STATIC_GHOST_REACH * max(c[2], gw):
+                continue
+            if not 0.7 <= c[2] / gw <= 1.4:
+                continue
+            wrists = []
+            for wi in (LEFT_WRIST, RIGHT_WRIST):
+                wl = lms[wi] if len(lms) > wi else None
+                wrists.append(None if wl is None else ((float(wl.x) - c[0]) / c[2], (float(wl.y) - c[1]) / c[2]))
+            moved = 0.0
+            if g[4] is not None:
+                for w0, w1 in zip(g[4], wrists, strict=True):
+                    if w0 is not None and w1 is not None:
+                        moved = max(moved, math.hypot(w1[0] - w0[0], w1[1] - w0[1]))
+            g[4] = wrists
+            if moved >= self.STATIC_GHOST_MOVE:
+                return False   # a person moving there now
+            g[0] = now
+            return True
+        return False
+
     def _probe_newcomers(self, dets: Any) -> List[Any]:
         """The probe's detections standing apart from every dancer already followed (by shoulder centre).
 
@@ -2679,6 +2738,8 @@ class SkalitzTracker:
                 continue
             if any(_partial_pose_inside(lms, k) for k in known_all):
                 continue   # a second pose on part of the dancer already followed (seated, on the floor)
+            if self._is_static_ghost(lms, time.perf_counter()):
+                continue   # an object that was already read as a still person here
             cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms), det))
         ref_h = max([h for _, h, _d in cands] + [_landmark_height(k) for k in known_all] + [0.0])
         min_h = self.SOLO_2P_MIN_HEIGHT_RATIO * ref_h
