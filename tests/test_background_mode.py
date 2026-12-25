@@ -278,6 +278,33 @@ class TestBackgroundModeWindow(unittest.TestCase):
             win._set_mode("pscam", animate=False, persist=False)
         self.assertFalse(cam.warmup_enabled, "the PS4 Camera stays off in the tray as before")
 
+    def test_the_webcam_opened_at_launch_becomes_the_warm_camera(self):
+        """Legacy Lab takes a webcam 4-5 s after it opens; the hold starts before the window is built."""
+        from ui.controllers import camera_controller as cc
+        cfg = {"background_mode_enabled": True, "camera_mode": "webcam", "webcam_preset": "640x480 @ 30 FPS"}
+        self.assertIsNone(cc.early_webcam_hold_params({**cfg, "camera_mode": "pscam"}))
+        self.assertIsNone(cc.early_webcam_hold_params({**cfg, "webcam_hold_in_background": False}))
+        self.assertIsNone(cc.early_webcam_hold_params({**cfg, "background_mode_enabled": False}))
+        fake = mock.MagicMock()
+        with mock.patch.object(cc, "LatestFrameCamera", return_value=fake) as m_cam:
+            self.assertTrue(cc.start_early_webcam_hold(cfg))
+            self.assertTrue(m_cam.call_args.kwargs["is_prewarming"])
+            cam = self.win.controller.camera
+            cam._prewarmed_camera = None
+            taken = cam.take_prewarmed_camera(wait_s=2.0)
+        self.assertIs(taken, fake, "the session adopts the camera opened at launch")
+        fake.release.assert_not_called()
+
+    def test_a_cancelled_launch_hold_releases_its_camera(self):
+        from ui.controllers import camera_controller as cc
+        cfg = {"background_mode_enabled": True, "camera_mode": "webcam"}
+        fake = mock.MagicMock()
+        with mock.patch.object(cc, "LatestFrameCamera", return_value=fake):
+            cc.start_early_webcam_hold(cfg)
+            cc._EARLY_HOLD["thread"].join(2.0)
+            self.win.controller.camera.cancel_warmup(sync=False)
+        fake.release.assert_called_once()
+
     def test_menu_started_session_still_returns_to_menu(self):
         win = self.win
         win._bg_session = False

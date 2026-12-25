@@ -5,6 +5,11 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### The webcam is held from the first second
+- **Opened at launch:** in Background Mode with the webcam selected, the app opens the webcam before it builds the window and loads MediaPipe (`start_early_webcam_hold`), and the camera controller adopts that camera. On 2026-12-25 Legacy Lab took the webcam 4-5 s after the app started, and the earlier hold, which waited for the hidden window, arrived later because Media Foundation alone needs about 3 s to open the camera. When the app had the webcam first, a 6-minute session ran at 29.2 frames/s with no reopen.
+
 ## v0.15.2 (Alpha)
 
 ### The webcam is no longer taken by the game

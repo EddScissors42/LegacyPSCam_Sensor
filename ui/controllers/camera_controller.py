@@ -5,12 +5,96 @@ DirectShow/WinUSB negotiation, and background warm-up lifecycle with standby thr
 Decoupled from Qt UI presentation.
 """
 import threading
-from typing import List, Optional, Tuple, Callable
+from typing import Any, Dict, List, Optional, Tuple, Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from sensor.config_manager import ConfigManager, parse_preset, PRESETS_PSCAM, PRESETS_WEBCAM
 from sensor.camera_manager import CameraManager, CameraInfo, LatestFrameCamera
+
+
+_EARLY_HOLD_LOCK = threading.Lock()
+_EARLY_HOLD: Dict[str, Any] = {"thread": None, "cam": None, "cancelled": False}
+
+
+def early_webcam_hold_params(cfg: dict) -> Optional[dict]:
+    """The webcam the Background Mode holds at launch (same settings as the warm-up), or None when it holds none."""
+    if not (
+        bool(cfg.get("background_mode_enabled", False))
+        and str(cfg.get("camera_mode", "pscam")).strip().lower() == "webcam"
+        and bool(cfg.get("webcam_hold_in_background", True))
+    ):
+        return None
+    w, h, fps = parse_preset(cfg.get("webcam_preset", "640x480 @ 30 FPS"))
+    return {
+        "camera_index": cfg.get("camera_index", 0),
+        "target_w": w,
+        "target_h": h,
+        "target_fps": fps,
+        "is_pscam": False,
+        "orientation": int(cfg.get("camera_orientation", 0)),
+        "ps4_eye": "right",
+        "ps4_backend_mode": str(cfg.get("ps4_camera_backend", "native")).strip().lower(),
+        "is_phone_cam": False,
+    }
+
+
+def start_early_webcam_hold(cfg: dict) -> bool:
+    """
+    Opens the Background Mode webcam the moment the app starts, before the window and MediaPipe are built.
+    Legacy Lab takes a webcam about 4-5 s after it opens, and the hold that waited for the hidden window
+    arrived later (Media Foundation alone needs ~3 s to open it). The camera controller adopts this camera.
+    """
+    params = early_webcam_hold_params(cfg)
+    if params is None:
+        return False
+
+    def _open() -> None:
+        try:
+            cam = LatestFrameCamera(**params, is_prewarming=True)
+        except Exception:
+            cam = None
+        with _EARLY_HOLD_LOCK:
+            if _EARLY_HOLD["cancelled"] and cam is not None:
+                try:
+                    cam.release()
+                except Exception:
+                    pass
+                cam = None
+            _EARLY_HOLD["cam"] = cam
+
+    t = threading.Thread(target=_open, daemon=True, name="EarlyWebcamHold")
+    with _EARLY_HOLD_LOCK:
+        _EARLY_HOLD.update(thread=t, cam=None, cancelled=False)
+    t.start()
+    return True
+
+
+def _take_early_webcam_hold(wait_s: float) -> Optional[LatestFrameCamera]:
+    with _EARLY_HOLD_LOCK:
+        t = _EARLY_HOLD["thread"]
+    if t is None:
+        return None
+    t.join(timeout=max(0.0, float(wait_s)))
+    if t.is_alive():
+        return None
+    with _EARLY_HOLD_LOCK:
+        cam = _EARLY_HOLD["cam"]
+        _EARLY_HOLD.update(thread=None, cam=None)
+    return cam
+
+
+def _cancel_early_webcam_hold() -> None:
+    """Releases the launch hold now, or as soon as its camera finishes opening."""
+    with _EARLY_HOLD_LOCK:
+        _EARLY_HOLD["cancelled"] = True
+        cam = _EARLY_HOLD["cam"]
+        _EARLY_HOLD.update(thread=None, cam=None)
+    if cam is not None:
+        try:
+            cam.release()
+        except Exception:
+            pass
 
 
 class CameraController(QObject):
@@ -205,6 +289,7 @@ class CameraController(QObject):
 
     def cancel_warmup(self, sync: bool = False):
         """Cancels any pending warm-up (invalidating in-flight workers) and releases pre-warmed camera."""
+        _cancel_early_webcam_hold()
         if self._warmup_timer.isActive():
             self._warmup_timer.stop()
         with self._warmup_lock:
@@ -279,6 +364,7 @@ class CameraController(QObject):
 
         def _warmup_worker():
             try:
+                self._claim_early_hold(5.0)   # the webcam opened at launch, if any, is the warm camera
                 # Wait for any previous background closer to finish releasing DirectShow/WinUSB handles
                 with self._warmup_lock:
                     closer = self._closer_thread
@@ -381,11 +467,27 @@ class CameraController(QObject):
             self._warmup_thread = t
         t.start()
 
+    def _claim_early_hold(self, wait_s: float) -> None:
+        """Adopts the webcam opened at launch (`start_early_webcam_hold`) as the pre-warmed camera."""
+        cam = _take_early_webcam_hold(wait_s)
+        if cam is None:
+            return
+        with self._warmup_lock:
+            if self._prewarmed_camera is None and not self._is_closing and getattr(self, "_warmup_enabled", True):
+                self._prewarmed_camera = cam
+                cam = None
+        if cam is not None:
+            try:
+                cam.release()
+            except Exception:
+                pass
+
     def take_prewarmed_camera(self, wait_s: float = 1.5) -> Optional[LatestFrameCamera]:
         """
         Atomically extracts the pre-warmed camera instance for handoff to tracking session. `wait_s` bounds the wait
         for a warm-up still opening the device; never pass a long wait from the Qt main thread.
         """
+        self._claim_early_hold(wait_s)
         with self._warmup_lock:
             closer = self._closer_thread
             th = self._warmup_thread

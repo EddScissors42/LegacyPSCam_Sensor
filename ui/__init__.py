@@ -97,6 +97,14 @@ def launch_app(cli_overrides=None) -> int:
         except Exception:
             pass
 
+    # Background Mode with the webcam: take it before anything else loads, so Legacy Lab cannot get it first
+    try:
+        from sensor.config_manager import ConfigManager
+        from ui.controllers.camera_controller import start_early_webcam_hold
+        start_early_webcam_hold(ConfigManager().config)
+    except Exception:
+        pass
+
     from PySide6.QtWidgets import QApplication
     from PySide6 import QtGui
     from assets import ICON_APP_ICO_PATH, ICON_PSCAMERA_PATH
