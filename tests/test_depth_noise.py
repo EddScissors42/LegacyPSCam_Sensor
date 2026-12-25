@@ -11,6 +11,7 @@ import unittest
 
 import numpy as np
 
+from skalitz.kinematics.calibration import SkeletonCalibrator
 from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
 from tests.test_skeleton_estimator import _body, _joints
 
@@ -71,6 +72,43 @@ class TestDepthNoise(unittest.TestCase):
         self.assertLess(math.dist(new[-1, 10], truth), .08)
         # And the depth moved, not only x/y
         self.assertLess(new[-1, 10, 2], new[int(3.5 * 30), 10, 2] - .25)
+
+
+def _stereo_run(wrist_noise, seconds=6.0, fps=30, learn=True, wrist_path=lambda t: 0.0, seed=2):
+    """PS Camera fusion with a still torso at 2.2 m and stereo wrist readings around `wrist_path(t)`."""
+    rng = np.random.default_rng(seed)
+    cal = SkeletonCalibrator(cfg={"camera_pitch_compensation": False, "depth_gain": .78})
+    cal.uncertainty_fusion = True
+    cal.is_calibrated, cal.scale, cal.calibration_tier = True, 1.0, "upper_body"
+    if not learn:
+        cal.LIMB_SCATTER_MAX = 1.0
+    joints = [(0.0, 0.0, 0.0, .95)] * 25
+    corr, sig = [], []
+    for k in range(int(seconds * fps)):
+        d = {j: (0.0, 0.0, 2.2 + rng.normal() * .005, .9) for j in (0, 1, 2, 4, 8, 12, 16)}
+        z = 2.2 + wrist_path(k / fps) + rng.normal() * wrist_noise
+        if rng.random() < .08 * (wrist_noise > .02):
+            z += rng.choice([-.2, .2])
+        d[6] = (0.0, 0.0, z, .9)
+        cal.transform(joints, stereo_depths=d, dt=1 / fps)
+        corr.append(cal._stereo_limb_corr[6])
+        sig.append(cal.limb_depth_sigma.get(6, 0.0))
+    return cal, np.array(corr)[fps:], np.array(sig)[fps:]
+
+
+class TestStereoLimbScatter(unittest.TestCase):
+    def test_scattered_wrist_readings_are_trusted_less(self):
+        cal, new, sig = _stereo_run(.07)
+        _, old, sig_old = _stereo_run(.07, learn=False)
+        self.assertGreater(cal.limb_scatter(6), 3.0)
+        self.assertLess(float(np.abs(np.diff(new)).mean()), .75 * float(np.abs(np.diff(old)).mean()))
+        self.assertGreater(float(sig.mean()), 1.4 * float(sig_old.mean()), "the estimator is told the depth is unsure")
+
+    def test_sharp_readings_keep_full_trust_and_a_real_reach_is_followed(self):
+        cal, _, _ = _stereo_run(.01)
+        self.assertLess(cal.limb_scatter(6), 2.0)
+        _, corr, _ = _stereo_run(.01, wrist_path=lambda t: -.30 if t >= 4.0 else 0.0)
+        self.assertLess(corr[-1], -.25, "a consistent 30 cm reach still moves the wrist depth")
 
 
 if __name__ == "__main__":

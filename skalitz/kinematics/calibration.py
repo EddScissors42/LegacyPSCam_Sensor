@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import deque
 import math
 import time
-from typing import Optional
+from typing import Dict, Optional
 
 import numpy as np
 
@@ -102,6 +102,15 @@ class SkeletonCalibrator:
     STEREO_FLOOR_M = 0.015             # calibration / torso-reference error that averaging does not remove
     LIMB_BIAS_SIGMA_M = 0.12           # typical error of the monocular arm depth ...
     LIMB_BIAS_TAU_S = 0.25             # ... and how long one value of it stays valid
+    # The 0.30 px figure holds for a sharp, well matched joint. A blurred, swinging wrist matches 2-3 px off
+    # now and then, which at 2 m is a 15-20 cm depth jump that the fusion took at face value (and that won over
+    # the estimator's own depth doubt): the arm-depth error model lets the fused value move ~6 cm a frame, so a
+    # noisy reading always looked like a real change. Real arm depth moves smoothly, matching noise does not: the
+    # third difference of each joint's readings (torso-relative) measures their actual noise, and the excess over
+    # `stereo_sigma` scales their variance.
+    LIMB_SCATTER_TAU_S = 1.5
+    LIMB_SCATTER_MAX = 100.0           # variance factor: up to 10x the standard deviation
+    THIRD_DIFF_TO_SIGMA = 3.57         # E|d3| of white noise = sqrt(20) * sqrt(2/pi) * sigma
 
     def __init__(self, target_height_m=1.75, cfg=None):
         self.target_height_m = float(target_height_m)
@@ -160,6 +169,9 @@ class SkeletonCalibrator:
     def _reset_fusion(self) -> None:
         self.limb_depth_sigma = {}
         self._limb_bias_var = dict.fromkeys((5, 6, 9, 10), self.LIMB_BIAS_SIGMA_M ** 2)
+        self._limb_scatter = dict.fromkeys((5, 6, 9, 10), 1.0)
+        self._limb_reads: Dict[int, deque] = {j: deque(maxlen=4) for j in (5, 6, 9, 10)}
+        self._limb_rough: Dict[int, Optional[float]] = dict.fromkeys((5, 6, 9, 10))
         self._room_vel = 0.0
         self._room_dt = 0.0
         self._room_var = (0.04, 0.0, 0.25)   # position, cross and velocity variance
@@ -169,6 +181,26 @@ class SkeletonCalibrator:
         """Standard deviation (m) of a triangulated depth: grows with the square of distance and with a poor match."""
         quality = min(1.0, max(0.2, float(conf)))
         return math.hypot(self.STEREO_FLOOR_M, z_m * z_m / self.stereo_fb * self.DISPARITY_SIGMA_PX / (quality * quality))
+
+    def limb_scatter(self, joint: int) -> float:
+        """Learned variance factor of the stereo readings of an elbow or wrist (1 = as sharp as the model says)."""
+        return self._limb_scatter.get(joint, 1.0)
+
+    def _learn_limb_scatter(self, joint: int, rel_z: float, model_sigma: float, dt: float) -> None:
+        reads = self._limb_reads[joint]
+        reads.append(rel_z)
+        if len(reads) < 4:
+            return
+        a, b, c, d = reads
+        rough = min(0.8, abs(d - 3.0 * c + 3.0 * b - a))
+        prev = self._limb_rough[joint]
+        if prev is None:
+            prev = rough
+        else:
+            prev += (1.0 - math.exp(-dt / self.LIMB_SCATTER_TAU_S)) * (rough - prev)
+        self._limb_rough[joint] = prev
+        seen_sigma = prev / self.THIRD_DIFF_TO_SIGMA
+        self._limb_scatter[joint] = min(self.LIMB_SCATTER_MAX, max(1.0, (seen_sigma / max(model_sigma, 1e-3)) ** 2))
 
     def _fuse_limb_depth(self, joints, stereo_depths, ref_torso_z, origin_z, gain, dt) -> None:
         """Tracks the error of the monocular arm depth; every stereo reading counts as much as it deserves."""
@@ -181,7 +213,9 @@ class SkeletonCalibrator:
             reading = stereo_depths.get(j) if (stereo_depths and ref_torso_z is not None) else None
             if reading is not None and 0.6 <= reading[2] <= 4.5 and -0.95 <= reading[2] - ref_torso_z <= 0.80:
                 surprise = (float(reading[2]) - ref_torso_z) - (joints[j][2] - origin_z) * gain - bias
-                noise = self.stereo_sigma(float(reading[2]), float(reading[3])) ** 2
+                model_sigma = self.stereo_sigma(float(reading[2]), float(reading[3]))
+                self._learn_limb_scatter(j, float(reading[2]) - ref_torso_z, model_sigma, dt)
+                noise = model_sigma ** 2 * self._limb_scatter[j]
                 # A reading far from what both sources allow is probably the background: let it fade out
                 oddity = surprise * surprise / (4.0 * (var + noise))
                 if oddity > 1.0:
