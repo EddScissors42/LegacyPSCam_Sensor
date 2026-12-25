@@ -108,6 +108,20 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     JITTER_LEARN_SPEED = 0.6
     JITTER_TAU = 3.0
 
+    # Arm depth at rest. Recorded on 2026-12-25 (30 s standing still, Just Sweat): x/y of a hanging arm was as
+    # still as a Kinect's (0.015-0.05 m/s) but the wrist depth wandered at 0.15 m/s, slowly (step correlation
+    # 0.4), which the jitter radius cannot see and Legacy Lab still counted as effort. The depth of each arm
+    # joint relative to its shoulder goes through an adaptive low-pass (cut-off ARM_Z_FC Hz plus ARM_Z_BETA Hz
+    # per m/s of its own depth speed), then is held while the arm is still in the picture: inside
+    # ARM_Z_REST_M it only drifts with ARM_Z_REST_TAU, a larger change drags it along at that distance, and
+    # image-plane motion of the arm (from ARM_Z_MOVE_SPEED m/s, relative to the shoulder) releases it.
+    # Replayed on that recording: still wrist 0.16 -> 0.09 m/s; normal dancing keeps its timing.
+    ARM_Z_FC = 0.6
+    ARM_Z_BETA = 3.0
+    ARM_Z_REST_M = 0.05
+    ARM_Z_REST_TAU = 0.8
+    ARM_Z_MOVE_SPEED = 0.35
+
     # Squared, per-axis-normalised innovation from which a measurement starts losing weight
     OUTLIER_D2 = 4.0
     # Relative motion of a hidden arm decays with this time constant (s)
@@ -153,6 +167,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._jit_prev: Optional[np.ndarray] = None    # last pose before it
         self._jit_rough: Optional[np.ndarray] = None   # per joint, mean frame-to-frame step while slow
         self.jitter_radius = np.full(_N, 0.0)
+        self._az: Optional[np.ndarray] = None   # per arm joint: filtered depth, its speed, held depth, xy, xy speed
         self.last_prediction_sec = 0.0
 
     def reset(self, preserve_reacquire: bool = False) -> None:
@@ -235,6 +250,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
             stereo_arm_z_sign=stereo_arm_z_sign,
         )
         pts = self._ease_fit(out, pts, v, dt_sec)
+        pts = self._rest_arm_depth(pts, dt_sec)
         pts = self._jitter_radius(pts, v, dt_sec)
         hid = hidden.tolist()
         return _unpack(joints, [
@@ -270,6 +286,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._fit_shift = None
         self._jit_out = None
         self._jit_prev = None
+        self._az = None
         self.prev_joints = [tuple(j) for j in joints]
         return _unpack(joints, [
             (p[0], p[1], p[2], float(joints[i][3])) for p, i in zip((pos + self._offset).tolist(), _MEASURED, strict=True)
@@ -467,6 +484,35 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         return self._out.copy()
 
     # ------------------------------------------------------------------ body fit
+
+    def _rest_arm_depth(self, pts: List[List[float]], dt: float) -> List[List[float]]:
+        """Adaptive low-pass plus rest hold of each arm joint's depth relative to its shoulder."""
+        p = np.asarray(pts, dtype=np.float64)
+        joints = [j for sh, el, wr, hd, _ in _ARMS for j in (el, wr, hd)]
+        shoulders = [sh for sh, el, wr, hd, _ in _ARMS for _ in (el, wr, hd)]
+        rel = p[joints, 2] - p[shoulders, 2]
+        xy = p[joints, :2] - p[shoulders, :2]
+        if self._az is None:
+            self._az = np.zeros((len(joints), 6))
+            self._az[:, 0] = rel
+            self._az[:, 2] = rel
+            self._az[:, 3:5] = xy
+            return pts
+        st = self._az
+        speed = (rel - st[:, 0]) / dt
+        st[:, 1] += (1.0 - math.exp(-2.0 * math.pi * dt)) * (speed - st[:, 1])
+        fc = self.ARM_Z_FC + self.ARM_Z_BETA * np.abs(st[:, 1])
+        st[:, 0] += (1.0 - np.exp(-2.0 * math.pi * fc * dt)) * (rel - st[:, 0])
+        xy_speed = np.linalg.norm(xy - st[:, 3:5], axis=1) / dt
+        st[:, 3:5] = xy
+        st[:, 5] += (1.0 - math.exp(-dt / 0.15)) * (xy_speed - st[:, 5])
+        gap = st[:, 0] - st[:, 2]
+        far = np.abs(gap) > self.ARM_Z_REST_M
+        st[:, 2] += np.where(far, gap - np.sign(gap) * self.ARM_Z_REST_M, (1.0 - math.exp(-dt / self.ARM_Z_REST_TAU)) * gap)
+        moving = np.clip((st[:, 5] - 0.6 * self.ARM_Z_MOVE_SPEED) / (0.8 * self.ARM_Z_MOVE_SPEED), 0.0, 1.0)
+        st[:, 2] += moving * (st[:, 0] - st[:, 2])
+        p[joints, 2] = p[shoulders, 2] + st[:, 2]
+        return p.tolist()
 
     def _jitter_radius(self, pts: List[List[float]], v: np.ndarray, dt: float) -> List[List[float]]:
         """Kinect-style jitter radius with a per-joint radius learned from the joint's own tremor."""

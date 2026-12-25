@@ -28,9 +28,16 @@ def _noisy(pose, rng):
     return seen
 
 
+def _without_rest_hold(est):
+    """Older checks measure one mechanism each: the arm depth rest hold would make both sides near zero."""
+    est.ARM_Z_FC = 1e4
+    est.ARM_Z_MOVE_SPEED = 1e-6
+    return est
+
+
 def _run(motion, seconds=8.0, fps=30, learn=True, seed=5, depth_sigma=None):
     rng = np.random.default_rng(seed)
-    est = UnifiedSkeletonEstimator(base_alpha=.75)
+    est = _without_rest_hold(UnifiedSkeletonEstimator(base_alpha=.75))
     if not learn:
         est.Z_NOISE_MAX = 1.0
     out = []
@@ -103,7 +110,7 @@ class TestBodyFitDepth(unittest.TestCase):
     def test_image_noise_does_not_become_depth_motion(self):
         for pose in (lambda t: _body(), self.BENT):
             old = _fitted_run(pose, _fresh(1e-6))
-            new = _fitted_run(pose, UnifiedSkeletonEstimator(base_alpha=.75))
+            new = _fitted_run(pose, _without_rest_hold(UnifiedSkeletonEstimator(base_alpha=.75)))
             for j in (9, 10):
                 self.assertLess(_z_speed(new, j), .75 * _z_speed(old, j))
 
@@ -157,8 +164,51 @@ class TestJitterRadius(unittest.TestCase):
             self.assertLess(err_new, err_old + .006)
 
 
-def _fresh(tau):
+def _wander_run(motion, hold, seconds=12.0, fps=30, seed=4):
+    """Network depth of the forearm that wanders slowly (step correlation ~0.4), as recorded standing still."""
+    rng = np.random.default_rng(seed)
     est = UnifiedSkeletonEstimator(base_alpha=.75)
+    if not hold:
+        _without_rest_hold(est)
+    walk = np.zeros(6)
+    out, truth = [], []
+    for i in range(int(seconds * fps)):
+        pose = motion(i / fps)
+        seen = pose + rng.normal(size=(25, 3)) * [.006, .006, .012]
+        walk = .85 * walk + rng.normal(size=6) * .02
+        seen[[5, 6, 7, 9, 10, 11], 2] += walk
+        res = est.apply(_joints(seen), dt=1 / fps, body_cache=_cache())
+        out.append([q[:3] for q in res])
+        truth.append(pose)
+    return np.array(out)[2 * fps:], np.array(truth)[2 * fps:]
+
+
+class TestArmDepthAtRest(unittest.TestCase):
+    """2026-12-25 recording, 30 s standing still: arm x/y as still as a Kinect, wrist depth wandering at
+    0.15 m/s; Legacy Lab's energy counter still rose."""
+
+    def test_a_hanging_arm_stops_wandering_in_depth(self):
+        old, _ = _wander_run(lambda t: _body(), hold=False)
+        new, _ = _wander_run(lambda t: _body(), hold=True)
+        for wrist in (6, 10):
+            self.assertLess(_z_speed(new, wrist), .70 * _z_speed(old, wrist))
+
+    def test_a_punch_toward_the_camera_from_rest_is_followed(self):
+        def punch(t):
+            k = min(1.0, max(0.0, (t - 6.0) / 0.3))
+            fore = (.1, -.5 + .4 * k, -.2 - .75 * k)
+            return _body(right=((.3, -.3, -.9), fore))
+
+        new, truth = _wander_run(punch, hold=True, seconds=8.0)
+        t = np.arange(len(new)) / 30 + 2.0
+        z, z0, z1 = new[:, 10, 2], punch(0.0)[10, 2], punch(9.0)[10, 2]
+        reached = t[np.argmax((t > 6.0) & ((z - z0) / (z1 - z0) > 0.8))] - 6.0
+        self.assertLess(reached, 0.40)
+        self.assertLess(abs(float(new[-1, 10, 2] - truth[-1, 10, 2])), .07)
+
+
+def _fresh(tau):
+    est = _without_rest_hold(UnifiedSkeletonEstimator(base_alpha=.75))
     est.FIT_EASE_TAU = tau
     return est
 
