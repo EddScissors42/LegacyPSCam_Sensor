@@ -81,3 +81,73 @@ class TestLoneDancerSilhouetteIn4P(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _box_pose(x0, y0, x1, y1, sh_y=None):
+    """33 landmarks spread over the box; shoulders (11, 12) at `sh_y` (default: near the top)."""
+    from types import SimpleNamespace
+    pts = []
+    for k in range(33):
+        fx, fy = (k % 6) / 5.0, (k // 6) / 5.0
+        pts.append(SimpleNamespace(x=x0 + fx * (x1 - x0), y=y0 + min(1.0, fy) * (y1 - y0), z=0.0,
+                                   visibility=0.9, presence=0.9))
+    sy = y0 + 0.15 * (y1 - y0) if sh_y is None else sh_y
+    pts[11].x, pts[11].y = x0 + 0.3 * (x1 - x0), sy
+    pts[12].x, pts[12].y = x0 + 0.7 * (x1 - x0), sy
+    return pts
+
+
+class TestSecondPoseOnAFloorDancer(unittest.TestCase):
+    """2026-12-25 09:49: seated on the floor, MediaPipe fitted a second, half-height pose on the dancer's legs.
+    It went into the game while the real pose was lost, and the dancer came back as P2."""
+
+    def _setup(self, stereo_dz=0.0):
+        from types import SimpleNamespace
+        from tests.test_game_slots import _frame, _tracker
+        tr = _tracker()
+        body = _box_pose(0.40, 0.45, 0.64, 0.95)                 # the seated dancer
+        legs = _box_pose(0.43, 0.72, 0.62, 0.94, sh_y=0.74)       # the extra pose on the folded legs
+        tr.slots = [SimpleNamespace(is_currently_tracked=True, last_norm_landmarks=lm) for lm in (legs, body)]
+        tr.slots += [SimpleNamespace(is_currently_tracked=False, last_norm_landmarks=None) for _ in range(2)]
+
+        def _reset(i):
+            tr.slots[i].is_currently_tracked, tr.slots[i].last_norm_landmarks = False, None
+
+        for i, sl in enumerate(tr.slots):
+            sl.reset = (lambda i=i, **_k: _reset(i))
+        tr._admission[0].update(in_game=True, since=1.0, last_active=9.0)   # the leg pose got into the game
+        tr._game_slot_of = {0: 0}
+        out = [_frame(0, legs), _frame(1, body), None, None]
+        out[1] = out[1].__class__(**{**out[1].__dict__, "center_z": 2.0 + stereo_dz})
+        return tr, out
+
+    def _run(self, tr, out, stereo):
+        for k in range(15):
+            res = tr._release_duplicate_slots(tr.slots, out, 10.0 + k / 30.0, stereo=stereo)
+            out = [r if tr.slots[i].is_currently_tracked else None for i, r in enumerate(res)]
+        return out
+
+    def test_the_whole_body_keeps_the_slot_and_the_game_slot(self):
+        tr, out = self._setup()
+        out = self._run(tr, out, stereo=True)
+        self.assertIsNone(out[0], "the pose on the legs is released")
+        self.assertIsNotNone(out[1])
+        self.assertTrue(tr._admission[1]["in_game"])
+        self.assertEqual(tr._game_slot_of, {1: 0}, "the dancer stays P1 in the game")
+
+    def test_a_smaller_person_behind_is_not_a_second_pose(self):
+        tr, out = self._setup(stereo_dz=1.2)
+        out = self._run(tr, out, stereo=True)
+        self.assertIsNotNone(out[0])
+        self.assertIsNotNone(out[1])
+
+    def test_the_probe_does_not_call_it_a_second_dancer(self):
+        from types import SimpleNamespace
+        from tests.test_game_slots import _tracker
+        tr = _tracker()
+        tr.slots[0].is_currently_tracked = True
+        tr.slots[0].last_norm_landmarks = _box_pose(0.40, 0.45, 0.64, 0.95)
+        legs = SimpleNamespace(norm_landmarks=_box_pose(0.43, 0.72, 0.62, 0.94, sh_y=0.74))
+        other = SimpleNamespace(norm_landmarks=_box_pose(0.05, 0.40, 0.25, 0.95))
+        self.assertEqual(tr._probe_newcomers([legs]), [])
+        self.assertEqual(tr._probe_newcomers([legs, other]), [other], "a real second dancer still counts")

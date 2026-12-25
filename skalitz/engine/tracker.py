@@ -77,6 +77,41 @@ def _landmark_height(lms: Any) -> float:
     ys = [float(p.y) for p in lms]
     return max(ys) - min(ys)
 
+
+def _landmark_box(lms: Any, min_vis: float = 0.3) -> Optional[Tuple[float, float, float, float]]:
+    """(x0, y0, x1, y1) of a pose's landmarks seen with at least `min_vis` (all of them if too few are)."""
+    if not lms:
+        return None
+    pts = [p for p in lms if float(getattr(p, "visibility", 1.0)) >= min_vis]
+    if len(pts) < 6:
+        pts = list(lms)
+    xs = [float(p.x) for p in pts]
+    ys = [float(p.y) for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# A pose this much inside another's box, and this much shorter, is a second pose on the same body
+PARTIAL_POSE_INSIDE = 0.80
+PARTIAL_POSE_HEIGHT = 0.80
+
+
+def _partial_pose_inside(small: Any, big: Any) -> bool:
+    """
+    True when pose `small` lies inside pose `big` (PARTIAL_POSE_INSIDE of its box) and is clearly shorter.
+    Seated or on the floor MediaPipe sometimes fits a second, smaller pose onto part of the dancer's body
+    (the folded legs, say): its shoulders sit far from the dancer's, so the shoulder test misses it.
+    """
+    a, b = _landmark_box(small), _landmark_box(big)
+    if a is None or b is None:
+        return False
+    ah, bh = a[3] - a[1], b[3] - b[1]
+    area = max(1e-6, (a[2] - a[0]) * ah)
+    if bh <= 1e-3 or ah > PARTIAL_POSE_HEIGHT * bh:
+        return False
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy / area >= PARTIAL_POSE_INSIDE
+
 class _RemappedLandmark:
     """Lightweight normalized landmark remapped from Dynamic Body ROI crop back to full-frame [0..1]."""
     __slots__ = ("x", "y", "z", "visibility", "presence")
@@ -2306,11 +2341,18 @@ class SkalitzTracker:
     DUP_RELEASE_S = 0.3
     DUP_REACH = 0.6  # shoulder centres closer than this many shoulder widths are one person
 
-    def _release_duplicate_slots(self, active_slots: List[Any], players_out: List[Any], now: float) -> List[Any]:
+    # Depth gap (m) above which a smaller pose inside another's box is a second person behind them
+    DUP_PARTIAL_MAX_DZ_M = 0.5
+
+    def _release_duplicate_slots(
+        self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool = False
+    ) -> List[Any]:
         """
         2P-4P: one person followed by two slots (MediaPipe put a second pose on them) for DUP_RELEASE_S
         frees one of them. It keeps the slot with the live pose; with two live poses, the one in the game,
-        else the older one. The game-admission handover then keeps the person playing.
+        else the older one. A smaller pose lying inside the other (`_partial_pose_inside`, e.g. on the
+        folded legs of a dancer on the floor) is the second pose too, and the whole body keeps the slot.
+        The game-admission handover then keeps the person playing.
         """
         dup_since = getattr(self, "_dup_since", None)
         if dup_since is None:
@@ -2324,12 +2366,25 @@ class SkalitzTracker:
             if c is not None and c[2] > 1e-3:
                 cents[i] = c
         close = set()
+        partial: Dict[Tuple[int, int], int] = {}   # pair -> the slot holding the smaller pose inside the other
         keys = sorted(cents)
         for a_i, i in enumerate(keys):
             for j in keys[a_i + 1:]:
                 ci, cj = cents[i], cents[j]
                 reach = max(0.06, self.DUP_REACH * max(ci[2], cj[2]))
-                if math.hypot(ci[0] - cj[0], ci[1] - cj[1]) < reach:
+                same = math.hypot(ci[0] - cj[0], ci[1] - cj[1]) < reach
+                if not same:
+                    lm_i = getattr(active_slots[i], "last_norm_landmarks", None)
+                    lm_j = getattr(active_slots[j], "last_norm_landmarks", None)
+                    inner = i if _partial_pose_inside(lm_i, lm_j) else j if _partial_pose_inside(lm_j, lm_i) else None
+                    if inner is not None and stereo:
+                        zi, zj = float(players_out[i].center_z), float(players_out[j].center_z)
+                        if abs(zi - zj) > self.DUP_PARTIAL_MAX_DZ_M:
+                            inner = None   # a second person standing behind (or in front of) this one
+                    if inner is not None:
+                        partial[(i, j)] = inner
+                        same = True
+                if same:
                     close.add((i, j))
                     dup_since.setdefault((i, j), now)
         for k in list(dup_since):
@@ -2344,7 +2399,9 @@ class SkalitzTracker:
             live_i, live_j = not out[i].coasting, not out[j].coasting
             if not live_i and not live_j:
                 continue
-            if live_i != live_j:
+            if (i, j) in partial and live_i and live_j:
+                loser = partial[(i, j)]
+            elif live_i != live_j:
                 loser = j if live_i else i
             else:
                 in_i = bool(adm[i]["in_game"]) if i < len(adm) else False
@@ -2620,6 +2677,8 @@ class SkalitzTracker:
             ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
             if min(float(getattr(ls, "visibility", 1.0)), float(getattr(rs, "visibility", 1.0))) < 0.5:
                 continue
+            if any(_partial_pose_inside(lms, k) for k in known_all):
+                continue   # a second pose on part of the dancer already followed (seated, on the floor)
             cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms), det))
         ref_h = max([h for _, h, _d in cands] + [_landmark_height(k) for k in known_all] + [0.0])
         min_h = self.SOLO_2P_MIN_HEIGHT_RATIO * ref_h
@@ -2822,7 +2881,7 @@ class SkalitzTracker:
 
         game_to_engine: Optional[Dict[int, int]] = None
         if self.max_players >= 2:
-            players_out = self._release_duplicate_slots(active_slots, players_out, now_perf)
+            players_out = self._release_duplicate_slots(active_slots, players_out, now_perf, stereo=frame_left is not None)
             if bool(self.cfg.get("game_admission_enabled", True)):
                 players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=frame_left is not None)
             players_out, game_to_engine = self._to_game_slots(active_slots, players_out, now_perf)
