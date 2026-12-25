@@ -27,6 +27,7 @@
     "hip_height_m": 1.0,
     "baseline_z_m": 2.2,
     "depth_gain": 0.78,
+    "energy_scale": 1.0,
     "auto_calibrate": true,
     "launch_pscam_tray": true,
     "show_hud": true,

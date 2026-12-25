@@ -41,6 +41,7 @@ DEFAULT_CONFIG = {
     "hip_height_m": 1.0,
     "baseline_z_m": 2.2,
     "depth_gain": 0.78,
+    "energy_scale": 1.0,
     "auto_calibrate": True,
     "launch_pscam_tray": True,
     "show_hud": True,
@@ -385,6 +386,7 @@ class ConfigManager:
         _float_range("ds4_sensitivity", 0.25, 3.0)
         _float_range("phone_ctrl_sensitivity", 0.25, 3.0)
         _float_range("depth_gain", 0.10, 2.50)
+        _float_range("energy_scale", 0.30, 1.00)
         _float_range("arm_raise_hold_seconds", 0.5, 10.0)
         _float_range("ipc_bgra_fps_cap", 0.0, 60.0)
         _float_range("ipc_silhouette_hz", 0.0, 60.0)

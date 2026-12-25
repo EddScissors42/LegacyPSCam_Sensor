@@ -47,6 +47,7 @@ from skalitz.kinematics.landmarks import (
     JOINT_COUNT,
 )
 from skalitz.kinematics.calibration import resolve_room_calibration_entry
+from skalitz.kinematics.energy_scale import LimbEnergyScaler
 from skalitz.kinematics.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
@@ -189,6 +190,8 @@ class PlayerSlotState:
             base_alpha=smoothing_alpha,
             latency_lead_ms=self._resolve_velocity_lead_ms(self.cfg),
         )
+        # `energy_scale` < 1 shrinks how far the limbs swing around their average (see energy_scale.py)
+        self.energy_scaler = LimbEnergyScaler()
         # Time this slot spends after the latency measurement, and spacing of its poses (EMA, ms)
         self._own_latency_ms: float = 0.0
         self._pose_interval_ms: Optional[float] = None
@@ -271,6 +274,7 @@ class PlayerSlotState:
         self.arm_ik.reset()
         self.hand_quat_smoother.reset()
         self.smoother.reset()
+        self.energy_scaler.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
         self.person_lock.reset()
@@ -983,6 +987,11 @@ class PlayerSlotState:
                 a_pose_locked=self.body_cache.a_pose_locked,
                 measured_latency_ms=legacy_lead_ms,
             )
+        try:
+            energy_scale = float(self.cfg.get("energy_scale", 1.0))
+        except (TypeError, ValueError):
+            energy_scale = 1.0
+        smoothed_kinect = self.energy_scaler.apply(smoothed_kinect, dt_infer or (1.0 / 30.0), energy_scale)
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None

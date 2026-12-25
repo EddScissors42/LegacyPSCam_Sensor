@@ -293,6 +293,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `smoothing_alpha`: Coeficiente de suavização EMA (0.20 a 0.85).
 - `detection_confidence`: Limiar mínimo de confiança da IA MediaPipe (0.30 a 0.80).
 - `depth_gain`: Ganho de profundidade Z monocular calibrado (`0.78` padrão).
+- `energy_scale`: Escala de energia (`1.0` padrão = desligado, faixa `0.30`–`1.00`). Abaixo de 1, ombros, cotovelos, quadris e joelhos balançam essa fração em torno da média dos últimos 0,8 s (`LimbEnergyScaler`), baixando a energia que o jogo lê; abaixo do fator 0,4 o jogo tira o Perfect.
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
 - `webcam_index`: última webcam escolhida pelo usuário (`-1` = nenhuma, `0`–`64`). `camera_index` é compartilhado com o modo PlayStation Camera; `--camera` na linha de comando tem precedência sobre `webcam_index` na execução atual.
 - WebSocket do Phone WebApp (`:8445/ws`): token inválido ou expirado conclui o *upgrade* e fecha com o código `4403`, sem ocupar slot; requisições HTTP recebem `403`, e `429` após 10 falhas por minuto do mesmo IP (um token válido nunca é limitado).

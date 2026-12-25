@@ -10,6 +10,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 ### The webcam is held from the first second
 - **Opened at launch:** in Background Mode with the webcam selected, the app opens the webcam before it builds the window and loads MediaPipe (`start_early_webcam_hold`), and the camera controller adopts that camera. On 2026-12-25 Legacy Lab took the webcam 4-5 s after the app started, and the earlier hold, which waited for the hidden window, arrived later because Media Foundation alone needs about 3 s to open the camera. When the app had the webcam first, a 6-minute session ran at 29.2 frames/s with no reopen.
 
+### Energy scale (`energy_scale`, off by default)
+- **New key `energy_scale` (0.30-1.00, default 1.0):** Legacy Lab's energy comes from eight articulations only (`motion_EnergyFactor_*` for shoulders, elbows, hips and knees in `Legacy Lab.exe`). Below 1.0, `LimbEnergyScaler` (`skalitz/kinematics/energy_scale.py`) pulls each limb bone's direction toward its average of the last 0.8 s, so those angles swing `energy_scale` times as much, keeping bone lengths and the dancer's place. Caveat: the camera scoring removes Perfect below an energy factor of 0.4 (JD2022 `scoringcameraparams`), so weak moves may lose Perfects.
+
 ### Still ghosts no longer switch the song to 2P
 - **Ghost memory in the probe:** on 2026-12-25 17:43, while the dancer stood still, the probe confirmed an object read as a still person as a second dancer: the song went to the 2P path, tracking fell to 13-22 frames/s for 5 s and the real player's slot was lost. A pose that was tracked, never moved, never joined the game and was lost now marks its place for 3 minutes (`STATIC_GHOST_S`); the probe ignores a pose of similar size standing there unless its wrists moved since the last probe saw it, so a real person moving there still joins.
 
