@@ -308,9 +308,12 @@ class MediaPipePoseBackend:
                 pres_c = 0.38
                 track_c = 0.30
             detector_num_poses = 1
-        # 3P/4P: the whole-picture search (used with 3+ dancers in view) and the squad crops use the
-        # anatomical silhouette; the relay and duo lanes (up to 2 dancers in view) keep the neural one.
-        use_neural_seg = bool(self.use_segmentation) and self.max_players < 3
+        # The whole-picture search always asks for the neural silhouette: it comes out of the same landmark
+        # network, so it costs nothing measurable (4P search, one dancer: 41 ms with it, 44 ms without). In
+        # 3P/4P this search is what runs while a lone dancer is being lost or found again (on the floor, for
+        # instance); without it their silhouette flipped to the anatomical one at exactly those moments. With
+        # 3+ dancers tracked the silhouette is anatomical anyway (`SkalitzTracker._effective_segmentation_mode`).
+        use_neural_seg = bool(self.use_segmentation)
         return det_c, pres_c, track_c, detector_num_poses, use_neural_seg
 
     def _build_main_detector(self, low_fps_tracking: bool) -> Tuple[Tuple[float, float, float, int, bool], Any, str]:

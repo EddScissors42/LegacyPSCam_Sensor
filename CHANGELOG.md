@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### On the floor: real silhouette and the same dancer
+- **Silhouette:** in elastic 4P the whole-picture search, which runs while a lone dancer is being lost or found again (on the floor, for instance), had no neural silhouette. At exactly those moments the dancer's silhouette turned into the anatomical figure. The search now always asks for the neural mask. It comes out of the same landmark network, so it costs nothing measurable: 41 ms with it against 44 ms without, in a 4P search with one dancer. With 3+ dancers tracked the silhouette stays anatomical, as before.
+- **Bones kept on the floor:** the 1P "different dancer" check reset the learned bones when torso or shoulders changed by 22% for 1 s. A crouch shrinks the torso by more than that, and on 2026-12-25 the check fired while the dancer was on the floor. It now only counts upright frames: spine within about 20° of vertical, and visible knees at least 25 cm below the hips.
+
 ### Calm moves no longer look intense (forearm depth tremor)
 - In a 4P PS Camera session the wrist depth trembled 2.4–3x more than its x/y, while the shoulders stayed normal. The filter learned camera noise from x/y only, so this tremor reached the game as motion. In the calmest moves 68% of the wrist speed was depth back-and-forth, and Just Sweat counted it as intense dancing.
 - `UnifiedSkeletonEstimator` now learns each joint's depth noise against that joint's own x/y noise, and widens its depth uncertainty by up to 5x (`z_noise_scale`). The extra doubt fades as the joint moves across the picture (half of it at 0.5 m/s), because a real reach moves it in x/y too.

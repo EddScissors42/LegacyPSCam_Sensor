@@ -506,6 +506,18 @@ class SessionBodyCache:
         y = float(lm.y)
         return (margin <= x <= 1.0 - margin) and (margin <= y <= 1.0 - margin)
 
+    STANDING_SPINE_COS = 0.94   # spine within ~20 deg of vertical
+    STANDING_KNEE_DROP_M = 0.25  # each visible knee at least this far below the hips
+
+    @classmethod
+    def _is_standing(cls, kinect_joints: List[Tuple[float, float, float, float]], torso_len: float) -> bool:
+        """Upright posture (Kinect space, y up): near-vertical spine and visible knees well below the hips."""
+        hip, sh_c = kinect_joints[0], kinect_joints[20]
+        if torso_len <= 1e-4 or (sh_c[1] - hip[1]) / torso_len < cls.STANDING_SPINE_COS:
+            return False
+        knees = [kinect_joints[j] for j in (13, 17) if kinect_joints[j][3] >= 0.5]
+        return bool(knees) and all(hip[1] - k[1] >= cls.STANDING_KNEE_DROP_M for k in knees)
+
     def _check_dancer_switch(self, kinect_joints: List[Tuple[float, float, float, float]], is_frontal: bool) -> bool:
         """
         Detects when a physically different dancer (e.g., taller/shorter person) steps in front
@@ -537,6 +549,12 @@ class SessionBodyCache:
         sh_in_bounds = _BONE_BOUNDS["shoulder_width"][0] <= cur_sh <= _BONE_BOUNDS["shoulder_width"][1]
         if not (torso_in_bounds and sh_in_bounds):
             self._switch_streak = 0
+            return False
+
+        if not self._is_standing(kinect_joints, cur_torso):
+            # Crouched, kneeling or on the floor the torso shrinks in the picture by far more than 22%; that is
+            # the same dancer in another posture, and resetting their bones there made the skeleton wobble
+            self._switch_streak = max(0, self._switch_streak - 1)
             return False
 
         torso_div = abs(cur_torso - est_torso.value) / max(1e-4, est_torso.value)
