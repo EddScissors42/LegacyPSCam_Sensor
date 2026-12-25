@@ -5,7 +5,7 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
-## Unreleased
+## v0.15.2 (Alpha)
 
 ### The webcam is no longer taken by the game
 - **Background Mode holds the selected webcam:** Legacy Lab opens a webcam by itself since its December 2026 update. When it got there before tracking started, the session saw 0-1 frames per second for the whole song, and reopening the camera did not help. In Background Mode a selected webcam now stays open in low-CPU standby (under 0.4% CPU, camera light on), the session adopts that same open camera when the game starts, and the camera goes back to standby when the session ends. `webcam_hold_in_background` (default on) turns it off. The PS4 Camera and the other devices stay off in the tray as before.
