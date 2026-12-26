@@ -907,6 +907,102 @@ class SkalitzTracker:
 
         return boxes
 
+    # Partner rescue (2P and elastic 3P/4P with two dancers): when the whole-picture search finds one of two
+    # tracked dancers (two people close together read as one), the found body is painted over and the other
+    # one is searched in a crop where they were last seen
+    RESCUE_PAD_X = 0.10
+    RESCUE_PAD_Y = 0.08
+    RESCUE_MIN_W = 0.30
+    RESCUE_MIN_H = 0.50
+    RESCUE_MIN_GAP = 0.5        # the rescued pose's shoulders must be this many shoulder widths from the found one
+    _BODY_SEGMENTS = ((11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 25), (25, 27),
+                      (24, 26), (26, 28), (11, 12), (23, 24), (15, 19), (16, 20), (27, 31), (28, 32))
+
+    def _rescue_lost_partner(self, frame_bgr: Any, timestamp_ms: int, result: Any) -> Any:
+        """Returns `result` plus the missing one of two tracked dancers when a masked crop finds them."""
+        try:
+            if (self.max_players < 2 or not bool(self.cfg.get("partner_rescue_enabled", True))
+                    or self.backend is None or not hasattr(self.backend, "detect_video_crops") or not self._crops_ready()):
+                return result
+            dets = list(result or [])
+            if len(dets) != 1 or frame_bgr is None:
+                return result
+            tracked = [i for i in self._tracked_slot_indices() if self.slots[i].last_norm_landmarks is not None]
+            if len(tracked) != 2:
+                return result
+            found_lms = dets[0].norm_landmarks
+            found = self._shoulder_centre(found_lms)
+            last = [self._shoulder_centre(self.slots[i].last_norm_landmarks) for i in tracked]
+            if found is None or any(c is None for c in last):
+                return result
+            dist = [math.hypot(found[0] - c[0], found[1] - c[1]) for c in last]
+            owner = 0 if dist[0] <= dist[1] else 1
+            missing_idx, missing_c = tracked[1 - owner], last[1 - owner]
+            sh = max(found[2], missing_c[2], 1e-3)
+            if math.hypot(found[0] - missing_c[0], found[1] - missing_c[1]) < self.RESCUE_MIN_GAP * sh:
+                return result      # they were on the same spot: nobody else to look for
+            h, w = frame_bgr.shape[:2]
+            box = self._rescue_box(self.slots[missing_idx].last_norm_landmarks)
+            if box is None:
+                return result
+            buf = getattr(self, "_rescue_buf", None)
+            if buf is None or buf.shape != frame_bgr.shape:
+                buf = np.empty_like(frame_bgr)
+                self._rescue_buf = buf
+            np.copyto(buf, frame_bgr)
+            thick = max(6, int(0.75 * found[2] * w))
+            pts = {}
+            for k in range(min(33, len(found_lms))):
+                lm = found_lms[k]
+                if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.3:
+                    pts[k] = (int(float(lm.x) * w), int(float(lm.y) * h))
+            for a, b in self._BODY_SEGMENTS:
+                if a in pts and b in pts:
+                    cv2.line(buf, pts[a], pts[b], (114, 114, 114), thick)
+            torso = [pts[k] for k in (11, 12, 24, 23) if k in pts]
+            if len(torso) == 4:
+                cv2.fillConvexPoly(buf, np.array(torso, np.int32), (114, 114, 114))
+            if 0 in pts:
+                cv2.circle(buf, pts[0], max(4, int(0.6 * found[2] * w)), (114, 114, 114), -1)
+            if getattr(self.backend, "supports_bgr_crops", False) is True:
+                crop_out = self.backend.detect_video_crops(buf, timestamp_ms, [box], max_crop_w=256, src_is_bgr=True,
+                                                           slot_indices=[missing_idx])
+            else:
+                crop_out = self.backend.detect_video_crops(cv2.cvtColor(buf, cv2.COLOR_BGR2RGB), timestamp_ms, [box],
+                                                           slot_indices=[missing_idx])
+            if not crop_out or crop_out[0][0] is None:
+                return result
+            det, snapped = crop_out[0]
+            r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, snapped)
+            got = self._shoulder_centre(r_nlm)
+            if got is None or math.hypot(got[0] - found[0], got[1] - found[1]) < self.RESCUE_MIN_GAP * sh:
+                return result
+            self._path_counts["rescue"] = self._path_counts.get("rescue", 0) + 1
+            log_throttled("partner_rescue", "INFO", "TRACKING_2P",
+                          f"P{missing_idx + 1} re-found beside P{tracked[owner] + 1} with a masked crop "
+                          f"(two dancers close together read as one).", interval_s=10.0)
+            return dets + [RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm,
+                                            segmentation_mask=r_seg)]
+        except Exception as exc:
+            log_throttled("partner_rescue_err", "WARN", "TRACKING_2P", f"Partner rescue skipped: {exc}", interval_s=30.0)
+            return result
+
+    def _rescue_box(self, lms: Any) -> Optional[Tuple[float, float, float, float]]:
+        pts = [(float(lm.x), float(lm.y)) for lm in lms
+               if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.3]
+        if len(pts) < 6:
+            return None
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, x1 = min(xs) - self.RESCUE_PAD_X, max(xs) + self.RESCUE_PAD_X
+        y0, y1 = min(ys) - self.RESCUE_PAD_Y, max(ys) + self.RESCUE_PAD_Y
+        cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+        bw, bh = max(x1 - x0, self.RESCUE_MIN_W), max(y1 - y0, self.RESCUE_MIN_H)
+        x0, x1 = max(0.0, cx - bw / 2), min(1.0, cx + bw / 2)
+        y0, y1 = max(0.0, cy - bh / 2), min(1.0, cy + bh / 2)
+        if x1 - x0 < 0.1 or y1 - y0 < 0.1:
+            return None
+        return (x0, y0, x1, y1)
+
     DUO_SPLIT_MARGIN = 0.03  # each 2P crop may reach this far past the line between the two dancers
 
     @staticmethod
@@ -1811,6 +1907,7 @@ class SkalitzTracker:
                     sample_bgr = self._prepare_inference_buffer(frame_bgr)
                     prepared_full_buf = True
                 result = self.backend.detect_video(self._infer_rgb, timestamp_ms)
+                result = self._rescue_lost_partner(frame_bgr, timestamp_ms, result)
         else:
             sample_bgr = self._prepare_inference_buffer(frame_bgr)
         get_gpu_accelerator().record_inference_time((time.perf_counter() - t_det_start) * 1000.0)
@@ -2641,6 +2738,8 @@ class SkalitzTracker:
         ]
         if c.get("seed"):
             parts.append(f"seed={c['seed']}")
+        if c.get("rescue"):
+            parts.append(f"rescue={c['rescue']}")
         if c["idle_runs"] or c["idle_skips"]:
             parts.append(f"idle={c['idle_runs']}/{c['idle_runs'] + c['idle_skips']}")
         if self._relay_timed:
