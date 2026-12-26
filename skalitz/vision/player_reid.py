@@ -915,6 +915,13 @@ class MultiPlayerAssociator:
     CROWD_IOU_THRESH = 0.08
     AUDIT_SWAP_MARGIN = 0.10
     AUDIT_CONFIRM_FRAMES = 2
+    # The appearance audit swaps identities only when the swapped pairing matches better for AUDIT_CONFIRM_S
+    # in a row (two frames of a light change or a turn used to swap two dancers and swap them back ~3 s later),
+    # never between dancers dressed so alike that their anchors match above AUDIT_MAX_ANCHOR_SIM, and for
+    # AUDIT_REVERT_HOLD_S after a swap it needs twice the margin
+    AUDIT_CONFIRM_S = 0.6
+    AUDIT_MAX_ANCHOR_SIM = 0.85
+    AUDIT_REVERT_HOLD_S = 5.0
     CURRENT_SLOT_INERTIA_BONUS = 0.22
     # 3P/4P: an empty slot must not take a pose that a dancer's slot plausibly owns (a fast move, a crouch or a
     # light change can raise that slot's cost past the empty slot's neutral 0.65, and a dancer coming back after
@@ -929,6 +936,8 @@ class MultiPlayerAssociator:
         self.swap_audit_streak: int = 0
         self.last_assignments: Dict[int, int] = {}
         self.last_swap_audit_triggered: bool = False
+        self._audit_since: Optional[float] = None
+        self._last_audit_swap_t: float = -1e9
 
     def reset(self) -> None:
         self.was_crowded = False
@@ -936,6 +945,28 @@ class MultiPlayerAssociator:
         self.swap_audit_streak = 0
         self.last_assignments = {}
         self.last_swap_audit_triggered = False
+        self._audit_since = None
+        self._last_audit_swap_t = -1e9
+
+    def _reset_audit(self) -> None:
+        self.swap_audit_streak = 0
+        self._audit_since = None
+
+    def _audit_vote(self, gain: float, anchor_sim: float, now_t: float) -> bool:
+        """One frame's vote for an identity swap; True once the swap is confirmed (see AUDIT_CONFIRM_S)."""
+        recent = now_t - getattr(self, "_last_audit_swap_t", -1e9) < self.AUDIT_REVERT_HOLD_S
+        margin = self.AUDIT_SWAP_MARGIN * (2.0 if recent else 1.0)
+        if anchor_sim > self.AUDIT_MAX_ANCHOR_SIM or gain < margin:
+            self._reset_audit()
+            return False
+        self.swap_audit_streak += 1
+        if getattr(self, "_audit_since", None) is None:
+            self._audit_since = now_t
+        if self.swap_audit_streak >= self.AUDIT_CONFIRM_FRAMES and now_t - self._audit_since >= self.AUDIT_CONFIRM_S:
+            self._reset_audit()
+            self._last_audit_swap_t = now_t
+            return True
+        return False
 
     @staticmethod
     def _swap_slot_kinematics(slot_a: "PlayerSlotState", slot_b: "PlayerSlotState") -> None:
@@ -1159,7 +1190,7 @@ class MultiPlayerAssociator:
             )
             self.was_crowded = is_crowded
             self.last_crowded_slots = [is_crowded, is_crowded]
-            self.swap_audit_streak = 0
+            self._reset_audit()
             self.last_assignments = dict(assignments)
             return assignments, is_crowded
 
@@ -1226,19 +1257,15 @@ class MultiPlayerAssociator:
             sim_direct = compute_signature_similarity(p0.anchor_sig, sig_s0) + compute_signature_similarity(p1.anchor_sig, sig_s1)
             sim_swapped = compute_signature_similarity(p0.anchor_sig, sig_s1) + compute_signature_similarity(p1.anchor_sig, sig_s0)
 
-            if (sim_swapped - sim_direct) >= self.AUDIT_SWAP_MARGIN:
-                self.swap_audit_streak += 1
-                if self.swap_audit_streak >= self.AUDIT_CONFIRM_FRAMES:
-                    # Confirmed identity inversion after waltz/occlusion -> restore true identities!
-                    self._swap_slot_kinematics(slots[0], slots[1])
-                    assignments[0], assignments[1] = assignments[1], assignments[0]
-                    f_s0, f_s1 = f_s1, f_s0
-                    self.swap_audit_streak = 0
-                    self.last_swap_audit_triggered = True
-            else:
-                self.swap_audit_streak = 0
+            anchor_sim = compute_signature_similarity(p0.anchor_sig, p1.anchor_sig)
+            if self._audit_vote(sim_swapped - sim_direct, anchor_sim, now_t):
+                # Confirmed identity inversion after waltz/occlusion -> restore true identities!
+                self._swap_slot_kinematics(slots[0], slots[1])
+                assignments[0], assignments[1] = assignments[1], assignments[0]
+                f_s0, f_s1 = f_s1, f_s0
+                self.last_swap_audit_triggered = True
         else:
-            self.swap_audit_streak = 0
+            self._reset_audit()
 
         slots[0].identity_profile.update(*f_s0, is_crowded=is_crowded, dt=dt, now=now_t)
         slots[1].identity_profile.update(*f_s1, is_crowded=is_crowded, dt=dt, now=now_t)
@@ -1392,32 +1419,35 @@ class MultiPlayerAssociator:
             opt_pairs = _solve_linear_assignment(audit_cost)
             sim_opt = sum(1.0 - audit_cost[r][c] for r, c in opt_pairs)
             is_perm_changed = any(r != c for r, c in opt_pairs)
-            if is_perm_changed and (sim_opt - sim_direct) >= self.AUDIT_SWAP_MARGIN:
-                self.swap_audit_streak += 1
-                if self.swap_audit_streak >= self.AUDIT_CONFIRM_FRAMES:
-                    # Decompose target permutation into pairwise swaps
-                    perm = {clean_slots[r]: clean_slots[c] for r, c in opt_pairs}
-                    visited: set = set()
-                    for start_s in clean_slots:
-                        if start_s in visited or perm[start_s] == start_s:
-                            continue
-                        cycle = []
-                        cur = start_s
-                        while cur not in visited:
-                            visited.add(cur)
-                            cycle.append(cur)
-                            cur = perm[cur]
-                        for ci in range(len(cycle) - 1):
-                            sa, sb = cycle[ci], cycle[ci + 1]
-                            self._swap_slot_kinematics(slots[sa], slots[sb])
-                            assignments[sa], assignments[sb] = assignments[sb], assignments[sa]
-                            assigned_feats[sa], assigned_feats[sb] = assigned_feats[sb], assigned_feats[sa]
-                    self.swap_audit_streak = 0
-                    self.last_swap_audit_triggered = True
-            else:
-                self.swap_audit_streak = 0
+            moved = [clean_slots[r] for r, c in opt_pairs if r != c]
+            anchor_sim = max(
+                (compute_signature_similarity(slots[a].identity_profile.anchor_sig, slots[b].identity_profile.anchor_sig)
+                 for a in moved for b in moved if a < b),
+                default=0.0,
+            )
+            if not is_perm_changed:
+                self._reset_audit()
+            elif self._audit_vote(sim_opt - sim_direct, anchor_sim, now_t):
+                # Decompose target permutation into pairwise swaps
+                perm = {clean_slots[r]: clean_slots[c] for r, c in opt_pairs}
+                visited: set = set()
+                for start_s in clean_slots:
+                    if start_s in visited or perm[start_s] == start_s:
+                        continue
+                    cycle = []
+                    cur = start_s
+                    while cur not in visited:
+                        visited.add(cur)
+                        cycle.append(cur)
+                        cur = perm[cur]
+                    for ci in range(len(cycle) - 1):
+                        sa, sb = cycle[ci], cycle[ci + 1]
+                        self._swap_slot_kinematics(slots[sa], slots[sb])
+                        assignments[sa], assignments[sb] = assignments[sb], assignments[sa]
+                        assigned_feats[sa], assigned_feats[sb] = assigned_feats[sb], assigned_feats[sa]
+                self.last_swap_audit_triggered = True
         else:
-            self.swap_audit_streak = 0
+            self._reset_audit()
 
         for s_idx, feat in assigned_feats.items():
             slots[s_idx].identity_profile.update(*feat, is_crowded=crowded_slots[s_idx], dt=dt, now=now_t)
