@@ -318,6 +318,12 @@ class TestPriority1QtUIFixes(unittest.TestCase):
             self.assertIn("Full AI", page.lbl_eng.text())
             self.assertNotIn("Lite &amp; Full", page.lbl_eng.text())
             self.assertNotIn("Lite & Full", page.lbl_eng.text())
+            cred_txt = page.lbl_cred.text()
+            self.assertIn("Inspired by Legacy Sensor from itsVexor", cred_txt)
+            self.assertIn("Kingdom Come: Deliverance", cred_txt)
+            self.assertIn("Warhorse Studios", cred_txt)
+            self.assertIn("Deep Silver", cred_txt)
+            self.assertIn("Icons from flaticon.com", cred_txt)
         finally:
             page.close()
             page.deleteLater()

@@ -313,7 +313,11 @@ class CreditsInfoPage(QWidget):
         self._add_kicker(l_cred, "Credits")
         self.lbl_cred = QLabel(
             "<b>Created by</b> Edd<br>"
-            "<b>License</b> MIT Open Source"
+            "<b>License</b> MIT Open Source<br><br>"
+            "Inspired by Legacy Sensor from itsVexor<br>"
+            "Skalitz is a reference from the game Kingdom Come: Deliverance "
+            "developed by Warhorse Studios and published by Deep Silver<br>"
+            "Icons from flaticon.com"
         )
         self.lbl_cred.setWordWrap(True)
         self.lbl_cred.setTextFormat(Qt.TextFormat.RichText)
