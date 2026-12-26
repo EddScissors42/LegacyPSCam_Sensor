@@ -31,6 +31,7 @@ _N = len(_MEASURED)
 _EXTREMITIES = (6, 7, 10, 11, 14, 15, 18, 19)
 _ARMS = ((4, 5, 6, 7, "left"), (8, 9, 10, 11, "right"))
 _LEGS = ((12, 13, 14), (16, 17, 18))
+_LEGS_FULL = ((12, 13, 14, 15), (16, 17, 18, 19))
 # (bone name, parent, child, joints carried along with the child)
 _BONES = (
     ("upper_arm", 4, 5, (6, 7)), ("forearm", 5, 6, (7,)), ("hand", 6, 7, ()),
@@ -122,6 +123,17 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     ARM_Z_REST_TAU = 0.8
     ARM_Z_MOVE_SPEED = 0.35
 
+    # Leg depth at rest: hips and knees are 4 of the 8 articulations that Legacy Lab's EnergyFactor reads.
+    # Monocular depth wander of knees/ankles relative to the hips (plus straight-leg bone-fit Z ripples)
+    # otherwise leaks false lower-body energy into Just Sweat while standing still or doing arm-only moves.
+    # Squats, marches and kicks move the knee/ankle rapidly in XY relative to the hip and release the hold;
+    # a frontal kick straight toward the camera drags past LEG_Z_REST_M without blocking.
+    LEG_Z_FC = 0.5
+    LEG_Z_BETA = 2.5
+    LEG_Z_REST_M = 0.055
+    LEG_Z_REST_TAU = 0.9
+    LEG_Z_MOVE_SPEED = 0.30
+
     # Squared, per-axis-normalised innovation from which a measurement starts losing weight
     OUTLIER_D2 = 4.0
     # Relative motion of a hidden arm decays with this time constant (s)
@@ -168,6 +180,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._jit_rough: Optional[np.ndarray] = None   # per joint, mean frame-to-frame step while slow
         self.jitter_radius = np.full(_N, 0.0)
         self._az: Optional[np.ndarray] = None   # per arm joint: filtered depth, its speed, held depth, xy, xy speed
+        self._lz: Optional[np.ndarray] = None   # per leg joint: filtered depth, its speed, held depth, xy, xy speed
         self.last_prediction_sec = 0.0
 
     def reset(self, preserve_reacquire: bool = False) -> None:
@@ -217,7 +230,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         meas = np.array([joints[i] for i in _MEASURED], dtype=np.float64)
         conf = meas[:, 3]
         z = meas[:, :3]
-        trust = self._arm_evidence(conf)
+        trust = self._leg_evidence(self._arm_evidence(conf))
         self._observe_noise(z, dt_sec)
         sigma = self._measurement_sigma(trust, depth_sigma)
         hidden = np.clip((0.50 - trust) / 0.25, 0.0, 1.0)
@@ -251,6 +264,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         )
         pts = self._ease_fit(out, pts, v, dt_sec)
         pts = self._rest_arm_depth(pts, dt_sec)
+        pts = self._rest_leg_depth(pts, dt_sec)
         pts = self._jitter_radius(pts, v, dt_sec)
         hid = hidden.tolist()
         return _unpack(joints, [
@@ -287,6 +301,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         self._jit_out = None
         self._jit_prev = None
         self._az = None
+        self._lz = None
         self.prev_joints = [tuple(j) for j in joints]
         return _unpack(joints, [
             (p[0], p[1], p[2], float(joints[i][3])) for p, i in zip((pos + self._offset).tolist(), _MEASURED, strict=True)
@@ -326,6 +341,15 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         for _, el, wr, _, _ in _ARMS:
             doubt = min(1.0, max(0.0, (0.65 - conf[el]) / 0.15))
             trust[el] -= doubt * max(0.0, conf[el] - (conf[wr] + 0.05))
+        return trust
+
+    @staticmethod
+    def _leg_evidence(conf: np.ndarray) -> np.ndarray:
+        """A half-visible knee whose ankle is hidden belongs to a hidden/cropped leg: trust it less."""
+        trust = conf.copy()
+        for _, kn, ak, _ in _LEGS_FULL:
+            doubt = min(1.0, max(0.0, (0.65 - conf[kn]) / 0.15))
+            trust[kn] -= doubt * max(0.0, conf[kn] - (conf[ak] + 0.05))
         return trust
 
     def _measurement_sigma(self, conf: np.ndarray, depth_sigma: Optional[Dict[int, float]]) -> np.ndarray:
@@ -383,7 +407,7 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
     def _predict(self, dt: float, hidden: np.ndarray) -> None:
         carried = np.zeros((_N, 3))
         torso = self._torso_matrix()
-        if self._torso_prev is not None and hidden[5:12].any():
+        if self._torso_prev is not None and (hidden[5:12].any() or hidden[13:16].any() or hidden[17:20].any()):
             turn = torso @ self._torso_prev.T
             x_now = np.einsum("mj,mjk->jk", self._mu, self._x)
             v_now = np.einsum("mj,mjk->jk", self._mu, self._v)
@@ -392,6 +416,11 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
                     if hidden[j] > 0.0:
                         rel = x_now[j] - x_now[sh]
                         carried[j] = v_now[sh] + (turn @ rel - rel) / dt
+            for hp, kn, ak, ft in _LEGS_FULL:
+                for j in (kn, ak, ft):
+                    if hidden[j] > 0.0:
+                        rel = x_now[j] - x_now[hp]
+                        carried[j] = v_now[hp] + (turn @ rel - rel) / dt
         self._torso_prev = torso
 
         rate = hidden[:, None] / self.HIDDEN_MOTION_TAU
@@ -512,6 +541,35 @@ class UnifiedSkeletonEstimator(AdaptiveSmoother):
         moving = np.clip((st[:, 5] - 0.6 * self.ARM_Z_MOVE_SPEED) / (0.8 * self.ARM_Z_MOVE_SPEED), 0.0, 1.0)
         st[:, 2] += moving * (st[:, 0] - st[:, 2])
         p[joints, 2] = p[shoulders, 2] + st[:, 2]
+        return p.tolist()
+
+    def _rest_leg_depth(self, pts: List[List[float]], dt: float) -> List[List[float]]:
+        """Adaptive low-pass plus rest hold of each leg joint's depth relative to its hip."""
+        p = np.asarray(pts, dtype=np.float64)
+        joints = [j for hp, kn, ak, ft in _LEGS_FULL for j in (kn, ak, ft)]
+        hips = [hp for hp, kn, ak, ft in _LEGS_FULL for _ in (kn, ak, ft)]
+        rel = p[joints, 2] - p[hips, 2]
+        xy = p[joints, :2] - p[hips, :2]
+        if self._lz is None:
+            self._lz = np.zeros((len(joints), 6))
+            self._lz[:, 0] = rel
+            self._lz[:, 2] = rel
+            self._lz[:, 3:5] = xy
+            return pts
+        st = self._lz
+        speed = (rel - st[:, 0]) / dt
+        st[:, 1] += (1.0 - math.exp(-2.0 * math.pi * dt)) * (speed - st[:, 1])
+        fc = self.LEG_Z_FC + self.LEG_Z_BETA * np.abs(st[:, 1])
+        st[:, 0] += (1.0 - np.exp(-2.0 * math.pi * fc * dt)) * (rel - st[:, 0])
+        xy_speed = np.linalg.norm(xy - st[:, 3:5], axis=1) / dt
+        st[:, 3:5] = xy
+        st[:, 5] += (1.0 - math.exp(-dt / 0.15)) * (xy_speed - st[:, 5])
+        gap = st[:, 0] - st[:, 2]
+        far = np.abs(gap) > self.LEG_Z_REST_M
+        st[:, 2] += np.where(far, gap - np.sign(gap) * self.LEG_Z_REST_M, (1.0 - math.exp(-dt / self.LEG_Z_REST_TAU)) * gap)
+        moving = np.clip((st[:, 5] - 0.6 * self.LEG_Z_MOVE_SPEED) / (0.8 * self.LEG_Z_MOVE_SPEED), 0.0, 1.0)
+        st[:, 2] += moving * (st[:, 0] - st[:, 2])
+        p[joints, 2] = p[hips, 2] + st[:, 2]
         return p.tolist()
 
     def _jitter_radius(self, pts: List[List[float]], v: np.ndarray, dt: float) -> List[List[float]]:

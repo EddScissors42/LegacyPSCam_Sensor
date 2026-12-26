@@ -15,6 +15,7 @@ import numpy as np
 from typing import Optional, List, Tuple, Dict, Any
 from skalitz.kinematics.pose_filters import KINECT_CONNECTIONS
 from skalitz.kinematics.landmarks import JOINT_COUNT, SPINE_SHOULDER, HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT
+from skalitz.kinematics.energy_meter import ARTICULATION_NAMES, ArticulationEnergyMeter
 
 # HandTip / Thumb: the hand instrumentation draws the real MediaPipe fingers instead of these derived joints
 _HAND_DETAIL_JOINTS = frozenset({HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT})
@@ -263,7 +264,9 @@ class TrackingOverlay:
         self._warned_silhouette_err = False
         self._last_mode_switch_time = 0.0
         self._mode_switch_text = ""
-        # Live CurrentEnergyFactor / force telemetry state for [D] debug overlay
+        # Live 8-articulation EnergyFactor & right-hand force telemetry state for [D] debug overlay
+        self._energy_meter = ArticulationEnergyMeter()
+        self._dbg_ef_snapshot = self._energy_meter.snapshot
         self._dbg_prev_hr = None
         self._dbg_prev_vr = None
         self._dbg_prev_t = None
@@ -440,9 +443,10 @@ class TrackingOverlay:
              TRACKED vs INFERRED state and pulsing with live hand energy).
           4. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
              ideal Kinect play-zone [1.75m..3.40m], torso position, and frontal hand reach.
-          5. Live CurrentEnergyFactor / Force bar (`m/s`, `E`, `g`, `CLEAN`/`PUNCH`/`MALUS!`),
-             SessionBodyCache bone lengths (`Arm`, `Leg`), `Pitch`, low-light gamma, and live
-             process `CPU` (%) + `RAM` (MB) usage.
+          5. Live 8-articulation EnergyFactor bar (`SL/EL/SR/ER | HL/KL/HR/KR`, `0.40` Perfect
+             threshold tick, Arms/Legs split, `rad/s`) + Right-Hand `m/s` / `g` force readout
+             (for phone accelerometer correlation), SessionBodyCache (`Arm`, `Leg`), `Pitch`,
+             low-light gamma, and live process `CPU` (%) + `RAM` (MB) usage.
           6. In PiP mode (`pip_mode=True`), switches automatically to an ultra-compact frosted
              debug HUD so FPS, CPU/RAM, hand energy, and depth stay crisp without crowding PiP.
         """
@@ -534,60 +538,76 @@ class TrackingOverlay:
 
             cv2.putText(frame, z_readout, (rx + 8, ry + rh - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.33, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
 
-        # 3.5 Compute live CurrentEnergyFactor / Hand Force metrics (Right Hand relative to ShoulderRight)
+        # 3.5 Compute live 8-articulation EnergyFactor + Right-Hand linear speed / g (phone accel reference)
         now_dbg = time.perf_counter()
+        ef_snap = self._energy_meter.update(kinect_joints, now=now_dbg)
+        self._dbg_ef_snapshot = ef_snap
         if kinect_joints and len(kinect_joints) >= 12:
             sr = kinect_joints[8]
             hr = kinect_joints[11]
             rel_hr = (hr[0] - sr[0], hr[1] - sr[1], hr[2] - sr[2])
-            if self._dbg_prev_hr is not None and self._dbg_prev_t is not None:
-                dt_dbg = now_dbg - self._dbg_prev_t
-                if 0.008 <= dt_dbg <= 0.15:
-                    raw_vr = (
-                        (rel_hr[0] - self._dbg_prev_hr[0]) / dt_dbg,
-                        (rel_hr[1] - self._dbg_prev_hr[1]) / dt_dbg,
-                        (rel_hr[2] - self._dbg_prev_hr[2]) / dt_dbg,
-                    )
-                    raw_spd = math.sqrt(sum(v * v for v in raw_vr))
-                    # At the observed 15-25 Hz inference cadence, a one-frame
-                    # landmark jump looked like 20-25g.  The debug meter therefore
-                    # uses a bounded, time-based velocity estimate.  This is display
-                    # telemetry only; the smoother above protects the game skeleton.
-                    speed_scale = min(1.0, 5.0 / max(raw_spd, 1e-6))
-                    vr = tuple(v * speed_scale for v in raw_vr)
-                    vel_alpha = 1.0 - math.exp(-dt_dbg / 0.12)
-                    if self._dbg_filtered_vr is None:
-                        filtered_vr = vr
+            is_dup_hr = (
+                self._dbg_prev_hr is not None
+                and self._dbg_prev_t is not None
+                and (now_dbg - self._dbg_prev_t) <= 0.15
+                and max(
+                    abs(rel_hr[0] - self._dbg_prev_hr[0]),
+                    abs(rel_hr[1] - self._dbg_prev_hr[1]),
+                    abs(rel_hr[2] - self._dbg_prev_hr[2]),
+                ) < 1e-7
+            )
+            if not is_dup_hr:
+                if self._dbg_prev_hr is not None and self._dbg_prev_t is not None:
+                    dt_dbg = now_dbg - self._dbg_prev_t
+                    if 0.008 <= dt_dbg <= 0.15:
+                        raw_vr = (
+                            (rel_hr[0] - self._dbg_prev_hr[0]) / dt_dbg,
+                            (rel_hr[1] - self._dbg_prev_hr[1]) / dt_dbg,
+                            (rel_hr[2] - self._dbg_prev_hr[2]) / dt_dbg,
+                        )
+                        raw_spd = math.sqrt(sum(v * v for v in raw_vr))
+                        # At the observed 15-30 Hz inference cadence, a one-frame
+                        # landmark jump looked like 20-25g. The debug meter therefore
+                        # uses a bounded, time-based velocity estimate.
+                        speed_scale = min(1.0, 5.0 / max(raw_spd, 1e-6))
+                        vr = tuple(v * speed_scale for v in raw_vr)
+                        vel_alpha = 1.0 - math.exp(-dt_dbg / 0.12)
+                        if self._dbg_filtered_vr is None:
+                            filtered_vr = vr
+                        else:
+                            filtered_vr = tuple(
+                                old + vel_alpha * (new - old)
+                                for old, new in zip(self._dbg_filtered_vr, vr, strict=False)
+                            )
+                        spd = math.sqrt(sum(v * v for v in filtered_vr))
+                        ke = 0.5 * spd * spd
+                        acc_g = 0.0
+                        if self._dbg_prev_vr is not None:
+                            dv = math.sqrt(
+                                (filtered_vr[0] - self._dbg_prev_vr[0]) ** 2
+                                + (filtered_vr[1] - self._dbg_prev_vr[1]) ** 2
+                                + (filtered_vr[2] - self._dbg_prev_vr[2]) ** 2
+                            )
+                            acc_g = min(12.0, (dv / dt_dbg) / 9.81)
+                        metric_alpha = 1.0 - math.exp(-dt_dbg / 0.18)
+                        self._dbg_speed_ema += metric_alpha * (spd - self._dbg_speed_ema)
+                        self._dbg_energy_ema += metric_alpha * (ke - self._dbg_energy_ema)
+                        self._dbg_accel_g_ema += metric_alpha * (acc_g - self._dbg_accel_g_ema)
+                        self._dbg_prev_vr = filtered_vr
+                        self._dbg_filtered_vr = filtered_vr
                     else:
-                        filtered_vr = tuple(
-                            old + vel_alpha * (new - old)
-                            for old, new in zip(self._dbg_filtered_vr, vr, strict=False)
-                        )
-                    spd = math.sqrt(sum(v * v for v in filtered_vr))
-                    ke = 0.5 * spd * spd
-                    acc_g = 0.0
-                    if self._dbg_prev_vr is not None:
-                        dv = math.sqrt(
-                            (filtered_vr[0] - self._dbg_prev_vr[0]) ** 2
-                            + (filtered_vr[1] - self._dbg_prev_vr[1]) ** 2
-                            + (filtered_vr[2] - self._dbg_prev_vr[2]) ** 2
-                        )
-                        acc_g = min(12.0, (dv / dt_dbg) / 9.81)
-                    metric_alpha = 1.0 - math.exp(-dt_dbg / 0.18)
-                    self._dbg_speed_ema += metric_alpha * (spd - self._dbg_speed_ema)
-                    self._dbg_energy_ema += metric_alpha * (ke - self._dbg_energy_ema)
-                    self._dbg_accel_g_ema += metric_alpha * (acc_g - self._dbg_accel_g_ema)
-                    self._dbg_prev_vr = filtered_vr
-                    self._dbg_filtered_vr = filtered_vr
-                else:
-                    self._dbg_prev_vr = None
-                    self._dbg_filtered_vr = None
-            self._dbg_prev_hr = rel_hr
-            self._dbg_prev_t = now_dbg
+                        self._dbg_prev_vr = None
+                        self._dbg_filtered_vr = None
+                self._dbg_prev_hr = rel_hr
+                self._dbg_prev_t = now_dbg
         else:
             self._dbg_speed_ema *= 0.80
             self._dbg_energy_ema *= 0.80
             self._dbg_accel_g_ema *= 0.80
+            self._dbg_prev_hr = None
+            self._dbg_prev_vr = None
+            self._dbg_filtered_vr = None
+            self._dbg_prev_t = None
 
         # 3.6 Just Dance-style glowing Hand Gloves ("Luvas") on the silhouette (Left=Cyan, Right=Magenta)
         if pixel_joints and len(pixel_joints) >= 12:
@@ -632,14 +652,20 @@ class TrackingOverlay:
                 lbl = f"{tag}:INF" if is_inferred else tag
                 cv2.putText(frame, lbl, (hx - 8, hy - rad - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.36, col, 1, cv2.LINE_AA)
 
-        # 4. Compact SessionBodyCache + CurrentEnergyFactor + CPU/RAM badge
+        # 4. Compact SessionBodyCache + 8-Articulation EnergyFactor + CPU/RAM badge
         acc_g = self._dbg_accel_g_ema
-        if acc_g > 7.2:
-            ef_tag, ef_col = "MALUS!", (75, 85, 255)      # Red warning (over-energy risk)
-        elif acc_g >= 3.8:
-            ef_tag, ef_col = "PUNCH", (50, 220, 255)      # Gold/Cyan (strong dance punch)
+        ef_val = ef_snap.energy_factor
+        ef_pct = ef_snap.percent
+        arms_pct = int(round(min(1.5, ef_snap.arms_energy) * 100.0))
+        legs_pct = int(round(min(1.5, ef_snap.legs_energy) * 100.0))
+        if ef_val >= 0.75:
+            ef_tag, ef_col = "SWEAT", (220, 95, 255)      # High intensity (Sweat peak)
+        elif ef_val >= self._energy_meter.PERFECT_THRESHOLD:
+            ef_tag, ef_col = "PERF+", COLOR_STATUS_OK     # Above JD2022 0.40 Perfect floor
+        elif ef_val >= 0.12:
+            ef_tag, ef_col = "LOW", COLOR_STATUS_WAIT     # Moving lightly (below 0.40)
         else:
-            ef_tag, ef_col = "CLEAN", COLOR_STATUS_OK     # Green (calm/controlled)
+            ef_tag, ef_col = "STILL", COLOR_NEON_CYAN     # Calm / resting
 
         cpu_val = float(cpu_usage_pct) if cpu_usage_pct is not None else 0.0
         ram_val = float(ram_usage_mb) if ram_usage_mb is not None else 0.0
@@ -753,10 +779,10 @@ class TrackingOverlay:
                 border_color=(95, 130, 160),
             )
             _put_pip_text(
-                f"EF {acc_g:.1f}g [{ef_tag}]  |  {z_readout}",
+                f"EF {ef_val:.2f} ({ef_pct}%) A:{arms_pct} L:{legs_pct} | {z_readout}",
                 pad + inner_pad,
                 by_pip + int(round(34 * s)),
-                target_scale=0.84 * s,
+                target_scale=0.80 * s,
                 thick=max(1, int(round(2 * s))),
                 col=ef_col,
             )
@@ -765,19 +791,21 @@ class TrackingOverlay:
             bar_w = max_txt_w
             bar_h = max(4, int(round(10 * s)))
             cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
-            fill_w = int(bar_w * min(1.0, acc_g / 10.0))
+            fill_w = int(bar_w * min(1.0, ef_val))
             if fill_w > 0:
                 cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
+            tick_x = bar_x + int(bar_w * self._energy_meter.PERFECT_THRESHOLD)
+            cv2.line(frame, (tick_x, bar_y - 1), (tick_x, bar_y + bar_h + 1), COLOR_TEXT_WHITE, max(1, int(round(2 * s))))
             return frame
 
         bones = summ.get("bones_cm") or {}
-        bw, bh = 310, 114
+        bw, bh = 336, 146
         bx, by = 16, max(120, fh - bh - 54)
         draw_rounded_glass_pill(frame, bx, by, bw, bh, radius=10, bg_color=COLOR_GLASS_BG, alpha=0.82, border_color=(95, 130, 160))
 
         cv2.putText(
             frame,
-            f"ENERGY FACTOR: {self._dbg_speed_ema:.2f}m/s | {acc_g:.1f}g [{ef_tag}]",
+            f"EF: {ef_val:.2f} ({ef_pct}%) [{ef_tag}]  A:{arms_pct}% L:{legs_pct}%",
             (bx + 8, by + 16),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.33,
@@ -785,12 +813,39 @@ class TrackingOverlay:
             1,
             cv2.LINE_AA,
         )
-        # Compact horizontal force bar (0..10g)
+        # Main EnergyFactor bar (0.00..1.00) with crisp 0.40 Perfect-floor tick
         bar_x, bar_y, bar_w, bar_h = bx + 8, by + 22, bw - 16, 6
         cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
-        fill_w = int(bar_w * min(1.0, acc_g / 10.0))
+        fill_w = int(bar_w * min(1.0, ef_val))
         if fill_w > 0:
             cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), ef_col, -1)
+        tick_x = bar_x + int(bar_w * self._energy_meter.PERFECT_THRESHOLD)
+        cv2.line(frame, (tick_x, bar_y - 1), (tick_x, bar_y + bar_h + 1), COLOR_TEXT_WHITE, 1)
+
+        # 8-Articulation mini-bar strip: Arms (SL EL SR ER) | Legs (HL KL HR KR)
+        slot_w = 34
+        slot_gap = 5
+        split_gap = 8
+        mini_y = by + 33
+        mini_h = 11
+        for j_i, j_name in enumerate(ARTICULATION_NAMES):
+            sx = bx + 8 + j_i * (slot_w + slot_gap) + (split_gap if j_i >= 4 else 0)
+            j_val = min(1.0, max(0.0, ef_snap.per_joint[j_i]))
+            if j_val >= 0.75:
+                j_col = (220, 95, 255)
+            elif j_val >= self._energy_meter.PERFECT_THRESHOLD:
+                j_col = COLOR_STATUS_OK
+            elif j_val >= 0.12:
+                j_col = COLOR_STATUS_WAIT
+            else:
+                j_col = (95, 145, 165)
+            cv2.rectangle(frame, (sx, mini_y), (sx + slot_w, mini_y + mini_h), (34, 44, 56), -1)
+            j_fill = int(slot_w * j_val)
+            if j_fill > 0:
+                cv2.rectangle(frame, (sx, mini_y), (sx + j_fill, mini_y + mini_h), j_col, -1)
+            cv2.putText(frame, j_name, (sx + 7, mini_y + mini_h + 11), cv2.FONT_HERSHEY_SIMPLEX, 0.28, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+        div_x = bx + 8 + 4 * (slot_w + slot_gap) + 1
+        cv2.line(frame, (div_x, mini_y - 1), (div_x, mini_y + mini_h + 11), (85, 110, 130), 1)
 
         pct_val = int(summ.get("learning_pct", 0))
         apose_tag = " [A-LOCK]" if summ.get("a_pose_locked") else ""
@@ -801,10 +856,19 @@ class TrackingOverlay:
         pitch_s = f"Pitch:{camera_pitch_deg:+.1f}d" if abs(camera_pitch_deg) >= 0.5 else "Pitch:0d"
         lean_s = f"Lean:{stereo_lean_m*100:+.0f}cm" if abs(stereo_lean_m) >= 0.01 else "Lean:0"
 
-        cv2.putText(frame, f"Body:{pct_val}%{apose_tag} | {arm_s} | {leg_s}", (bx + 8, by + 45), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}{skin_tag}", (bx + 8, by + 62), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
-        cv2.putText(frame, f"KE: {self._dbg_energy_ema:.2f} J/kg  |  Gloves: L(Cyan) R(Pink)", (bx + 8, by + 79), cv2.FONT_HERSHEY_SIMPLEX, 0.30, COLOR_NEON_CYAN, 1, cv2.LINE_AA)
-        cv2.putText(frame, sys_line, (bx + 8, by + 101), cv2.FONT_HERSHEY_DUPLEX, 0.40, sys_col, 1, cv2.LINE_AA)
+        cv2.putText(
+            frame,
+            f"HandR: {self._dbg_speed_ema:.2f}m/s | {acc_g:.1f}g | w:{ef_snap.mean_rad_s:.2f} rad/s",
+            (bx + 8, by + 74),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.31,
+            COLOR_NEON_CYAN,
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(frame, f"Body:{pct_val}%{apose_tag} | {arm_s} | {leg_s}", (bx + 8, by + 91), cv2.FONT_HERSHEY_SIMPLEX, 0.32, COLOR_TEXT_WHITE, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{pitch_s} | {lean_s} | {gamma_s}{skin_tag}", (bx + 8, by + 108), cv2.FONT_HERSHEY_SIMPLEX, 0.31, COLOR_TEXT_DIM, 1, cv2.LINE_AA)
+        cv2.putText(frame, sys_line, (bx + 8, by + 131), cv2.FONT_HERSHEY_DUPLEX, 0.40, sys_col, 1, cv2.LINE_AA)
 
         return frame
 

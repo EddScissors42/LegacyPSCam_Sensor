@@ -254,5 +254,169 @@ class TestStereoLimbScatter(unittest.TestCase):
         self.assertLess(corr[-1], -.25, "a consistent 30 cm reach still moves the wrist depth")
 
 
+def _leg_wander_run(motion, hold, seconds=12.0, fps=30, seed=7):
+    """Monocular leg depth that wanders slowly while standing still (knees, ankles, feet)."""
+    rng = np.random.default_rng(seed)
+    est = UnifiedSkeletonEstimator(base_alpha=.75)
+    if not hold:
+        est.LEG_Z_FC = 1e4
+        est.LEG_Z_MOVE_SPEED = 1e-6
+    walk = np.zeros(6)
+    leg_ids = [13, 14, 15, 17, 18, 19]
+    out, truth = [], []
+    for i in range(int(seconds * fps)):
+        pose = motion(i / fps)
+        seen = pose + rng.normal(size=(25, 3)) * [.006, .006, .012]
+        walk = .85 * walk + rng.normal(size=6) * .022
+        seen[leg_ids, 2] += walk
+        res = est.apply(_joints(seen), dt=1 / fps, body_cache=_cache())
+        out.append([q[:3] for q in res])
+        truth.append(pose)
+    return np.array(out)[2 * fps:], np.array(truth)[2 * fps:]
+
+
+class TestLegDepthAtRest(unittest.TestCase):
+    """Hips and knees are half of Legacy Lab's 8 EnergyFactor articulations: monocular leg depth wander
+    at rest and hidden-leg occlusion transitions must not leak false lower-body energy into Just Sweat."""
+
+    def test_standing_legs_stop_wandering_in_depth_and_lower_leg_energy(self):
+        from skalitz.kinematics.energy_meter import ArticulationEnergyMeter
+
+        old, _ = _leg_wander_run(lambda t: _body(), hold=False)
+        new, _ = _leg_wander_run(lambda t: _body(), hold=True)
+        for leg_j in (13, 14, 17, 18):
+            self.assertLess(_z_speed(new, leg_j), .70 * _z_speed(old, leg_j))
+
+        m_old, m_new = ArticulationEnergyMeter(), ArticulationEnergyMeter()
+        for p_o, p_n in zip(old, new, strict=True):
+            s_old = m_old.update(_joints(p_o), dt=1 / 30)
+            s_new = m_new.update(_joints(p_n), dt=1 / 30)
+        self.assertLess(s_new.legs_energy, .70 * s_old.legs_energy)
+
+    def test_frontal_kick_and_squat_from_rest_are_followed(self):
+        def _unit3(v):
+            a = np.asarray(v, dtype=np.float64)
+            return a / np.linalg.norm(a)
+
+        def kick(t):
+            k = min(1.0, max(0.0, (t - 6.0) / 0.30))
+            p = _body()
+            thigh_d = _unit3([0.0, -0.98 + 0.65 * k, -0.02 - 0.90 * k])
+            calf_d = _unit3([0.0, -0.98 + 0.85 * k, 0.02 - 0.95 * k])
+            p[17] = p[16] + thigh_d * 0.42
+            p[18] = p[17] + calf_d * 0.40
+            p[19] = p[18] + np.array([0.0, -0.03, -0.13])
+            return p
+
+        new, truth = _leg_wander_run(kick, hold=True, seconds=8.0)
+        t = np.arange(len(new)) / 30 + 2.0
+        z, z0, z1 = new[:, 18, 2], kick(0.0)[18, 2], kick(9.0)[18, 2]
+        reached = t[np.argmax((t > 6.0) & ((z - z0) / (z1 - z0) > 0.80))] - 6.0
+        self.assertLess(reached, 0.38)
+        self.assertLess(abs(float(new[-1, 18, 2] - truth[-1, 18, 2])), .08)
+
+        def squat(t):
+            k = min(1.0, max(0.0, (t - 6.0) / 0.35))
+            p = _body(hip=(0.0, 1.0 - 0.28 * k, 2.2))
+            thigh_d = _unit3([0.0, -0.98 + 0.45 * k, -0.02 - 0.75 * k])
+            calf_d = _unit3([0.0, -0.98 + 0.10 * k, 0.02 + 0.35 * k])
+            for hp, kn, ak, ft in ((12, 13, 14, 15), (16, 17, 18, 19)):
+                p[kn] = p[hp] + thigh_d * 0.42
+                p[ak] = p[kn] + calf_d * 0.40
+                p[ft] = p[ak] + np.array([0.0, -0.03, -0.13])
+            return p
+
+        sq_new, sq_truth = _leg_wander_run(squat, hold=True, seconds=8.0)
+        self.assertLess(abs(float(sq_new[-1, 17, 2] - sq_truth[-1, 17, 2])), .08)
+
+    def test_hidden_leg_rides_with_hip_during_sidestep(self):
+        est = UnifiedSkeletonEstimator(base_alpha=.75)
+        for _ in range(30):
+            out = est.apply(_joints(_body()), dt=1 / 30, body_cache=_cache())
+        start_knee = np.array(out[17][:3])
+        low = {13: .20, 14: .15, 15: .15, 17: .20, 18: .15, 19: .15}
+        for k in range(1, 31):
+            real = _body(hip=(0.50 * (k / 30.0), 1.0, 2.2))
+            seen = real.copy()
+            # Occluded legs stuck at old X=0 in raw landmarks
+            seen[[13, 14, 15, 17, 18, 19], 0] = _body()[[13, 14, 15, 17, 18, 19], 0]
+            out = est.apply(_joints(seen, low=low), dt=1 / 30, body_cache=_cache())
+        # Knee must ride along with the hip instead of lagging all the way back at X=0
+        self.assertLess(math.dist(out[17][:3], real[17]), 0.45 * math.dist(start_knee, real[17]))
+
+    def test_resolve_leg_decays_smoothly_when_ankle_or_knee_leaves_view(self):
+        from types import SimpleNamespace
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.kinematics.landmarks import (
+            LEFT_ANKLE, LEFT_ELBOW, LEFT_FOOT_INDEX, LEFT_HIP, LEFT_INDEX, LEFT_KNEE, LEFT_PINKY,
+            LEFT_SHOULDER, LEFT_THUMB, LEFT_WRIST, NOSE, RIGHT_ANKLE, RIGHT_ELBOW, RIGHT_FOOT_INDEX,
+            RIGHT_HIP, RIGHT_INDEX, RIGHT_KNEE, RIGHT_PINKY, RIGHT_SHOULDER, RIGHT_THUMB, RIGHT_WRIST,
+        )
+        from skalitz.vision.body_mask import build_body_mask, extract_joints_2d
+        from skalitz.vision.stereo_matcher import STEREO_MODE_DISABLED
+
+        def _make_pose(ank_vis: float, knee_vis: float, raised_ankle: bool):
+            wlm = [SimpleNamespace(x=0.0, y=0.0, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+            nlm = [SimpleNamespace(x=0.5, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
+            pts = {
+                NOSE: (0.0, -0.70, -0.02),
+                LEFT_SHOULDER: (-0.18, -0.46, 0.0), RIGHT_SHOULDER: (0.18, -0.46, 0.0),
+                LEFT_ELBOW: (-0.24, -0.20, -0.02), RIGHT_ELBOW: (0.24, -0.20, -0.02),
+                LEFT_WRIST: (-0.28, 0.02, -0.04), RIGHT_WRIST: (0.28, 0.02, -0.04),
+                LEFT_INDEX: (-0.29, 0.10, -0.04), RIGHT_INDEX: (0.29, 0.10, -0.04),
+                LEFT_PINKY: (-0.27, 0.10, -0.04), RIGHT_PINKY: (0.27, 0.10, -0.04),
+                LEFT_THUMB: (-0.28, 0.07, -0.04), RIGHT_THUMB: (0.28, 0.07, -0.04),
+                LEFT_HIP: (-0.10, 0.0, 0.0), RIGHT_HIP: (0.10, 0.0, 0.0),
+                LEFT_KNEE: (-0.10, 0.42, -0.01),
+                RIGHT_KNEE: (0.28, 0.25, -0.25) if raised_ankle else (0.10, 0.42, -0.01),
+                LEFT_ANKLE: (-0.10, 0.82, 0.0),
+                RIGHT_ANKLE: (0.48, 0.48, -0.35) if raised_ankle else (0.10, 0.82, 0.0),
+                LEFT_FOOT_INDEX: (-0.10, 0.86, -0.10),
+                RIGHT_FOOT_INDEX: (0.52, 0.52, -0.42) if raised_ankle else (0.10, 0.86, -0.10),
+            }
+            for idx, (x, y, z) in pts.items():
+                vis = 0.95
+                if idx == RIGHT_ANKLE or idx == RIGHT_FOOT_INDEX:
+                    vis = ank_vis
+                elif idx == RIGHT_KNEE:
+                    vis = knee_vis
+                wlm[idx] = SimpleNamespace(x=x, y=y, z=z, visibility=vis, presence=vis)
+                nlm[idx] = SimpleNamespace(x=0.5 + x * 0.45, y=0.45 + y * 0.45, z=z, visibility=vis, presence=vis)
+            return wlm, nlm
+
+        slot = PlayerSlotState(slot_index=0, cfg={"small_space_assist_enabled": False})
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        # Prime with raised right leg visible
+        for _ in range(5):
+            wlm, nlm = _make_pose(ank_vis=0.95, knee_vis=0.95, raised_ankle=True)
+            pf = slot.process_detection(
+                wlm, nlm, None, frame, None, None, STEREO_MODE_DISABLED,
+                extract_joints_2d, build_body_mask, 1 / 30, 640, 480,
+                enforce_single_person_gate=False,
+            )
+        prev_ank = np.array(pf.kinect_joints[18][:3])
+        prev_kn = np.array(pf.kinect_joints[17][:3])
+
+        # Hide right ankle for 12 frames (past the old 6-frame cliff), then hide knee too
+        max_step = 0.0
+        for step_i in range(20):
+            k_vis = 0.95 if step_i < 12 else 0.05
+            wlm, nlm = _make_pose(ank_vis=0.05, knee_vis=k_vis, raised_ankle=True)
+            pf = slot.process_detection(
+                wlm, nlm, None, frame, None, None, STEREO_MODE_DISABLED,
+                extract_joints_2d, build_body_mask, 1 / 30, 640, 480,
+                enforce_single_person_gate=False,
+            )
+            cur_ank = np.array(pf.kinect_joints[18][:3])
+            cur_kn = np.array(pf.kinect_joints[17][:3])
+            max_step = max(
+                max_step,
+                float(np.linalg.norm(cur_ank - prev_ank)),
+                float(np.linalg.norm(cur_kn - prev_kn)),
+            )
+            prev_ank, prev_kn = cur_ank, cur_kn
+        self.assertLess(max_step, 0.12, f"Expected smooth leg decay without 1-frame snap, got step={max_step:.3f}m")
+
+
 if __name__ == "__main__":
     unittest.main()

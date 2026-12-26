@@ -216,8 +216,8 @@ class PlayerSlotState:
         # Empty-room entry confirmation gate (prevents spinning fans/bedsheets from latching on 1-2 noisy frames)
         self._entry_confirm_streak: int = 0
         self._entry_prev_anchor: Optional[Tuple[float, float, float]] = None
-        # Short-term knee-relative ankle/foot coasting (prevents kicking/cha-cha feet from teleporting to floor)
-        self._last_leg_offsets: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], int]] = {}
+        # Continuous hip/knee-relative leg coasting (prevents 1-frame snaps into hips/knees when feet leave view)
+        self._last_leg_offsets: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = {}
         # Load-aware stereo triangulation cadence state (15 Hz under CPU load > 26 ms)
         self._stereo_tick: int = 0
         self._cached_stereo_bg_mask: Optional[np.ndarray] = None
@@ -629,37 +629,60 @@ class PlayerSlotState:
         )
         syn_leg_conf = 0.35
 
+        leg_decay_dt = float(dt_infer) if (dt_infer is not None and dt_infer > 0.0) else (1.0 / 30.0)
+        leg_decay_alpha = 1.0 - math.exp(-min(0.15, max(0.004, leg_decay_dt)) / 0.25)
+
+        def _decay_vec(cur: Tuple[float, float, float], target: Tuple[float, float, float]) -> Tuple[float, float, float]:
+            return (
+                cur[0] + leg_decay_alpha * (target[0] - cur[0]),
+                cur[1] + leg_decay_alpha * (target[1] - cur[1]),
+                cur[2] + leg_decay_alpha * (target[2] - cur[2]),
+            )
+
         def _resolve_leg(side: str, is_vis: bool, hip_j, raw_knee_j, raw_ank_j, foot_mp_idx: int):
+            neutral_k = (0.0, thigh_len, 0.0)
+            neutral_a = (0.0, calf_len, 0.0)
+            neutral_f = (0.0, 0.05, -0.12)
             if is_vis:
                 kn = raw_knee_j
                 ak = raw_ank_j
                 ft = get_joint(foot_mp_idx)
+                k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
                 a_off = (ak[0] - kn[0], ak[1] - kn[1], ak[2] - kn[2])
                 f_off = (ft[0] - ak[0], ft[1] - ak[1], ft[2] - ak[2])
-                if math.sqrt(a_off[0] ** 2 + a_off[1] ** 2 + a_off[2] ** 2) <= 0.70:
-                    self._last_leg_offsets[side] = (a_off, f_off, 0)
+                if (
+                    math.sqrt(k_off[0] ** 2 + k_off[1] ** 2 + k_off[2] ** 2) <= 0.75
+                    and math.sqrt(a_off[0] ** 2 + a_off[1] ** 2 + a_off[2] ** 2) <= 0.70
+                ):
+                    self._last_leg_offsets[side] = (k_off, a_off, f_off)
                 return kn, ak, ft
+
+            cached = self._last_leg_offsets.get(side)
             if raw_knee_j[3] >= 0.20:
                 kn = raw_knee_j
-                cached = self._last_leg_offsets.get(side)
-                if cached is not None and cached[2] < 6:
-                    a_off, f_off, miss = cached
-                    # Gently decay cached knee->ankle vector toward neutral vertical calf over ~200ms
-                    na_x = a_off[0] * 0.88
-                    na_y = a_off[1] * 0.88 + calf_len * 0.12
-                    na_z = a_off[2] * 0.88
-                    self._last_leg_offsets[side] = ((na_x, na_y, na_z), f_off, miss + 1)
-                    ak = (kn[0] + na_x, kn[1] + na_y, kn[2] + na_z, syn_leg_conf)
-                    ft = (ak[0] + f_off[0], ak[1] + f_off[1], ak[2] + f_off[2], syn_leg_conf)
-                    return kn, ak, ft
-                self._last_leg_offsets.pop(side, None)
-                ak = (kn[0], kn[1] + calf_len, kn[2], syn_leg_conf)
-                ft = (kn[0], kn[1] + calf_len + 0.05, kn[2] - 0.12, syn_leg_conf)
+                k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
+                if cached is not None and isinstance(cached, tuple) and len(cached) == 3:
+                    _, prev_a, prev_f = cached
+                    na = _decay_vec(prev_a, neutral_a)
+                    nf = _decay_vec(prev_f, neutral_f)
+                else:
+                    na, nf = neutral_a, neutral_f
+                self._last_leg_offsets[side] = (k_off, na, nf)
+                ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
+                ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
                 return kn, ak, ft
-            self._last_leg_offsets.pop(side, None)
-            kn = (hip_j[0], hip_j[1] + thigh_len, hip_j[2], syn_leg_conf)
-            ak = (hip_j[0], hip_j[1] + thigh_len + calf_len, hip_j[2], syn_leg_conf)
-            ft = (hip_j[0], hip_j[1] + thigh_len + calf_len + 0.05, hip_j[2] - 0.12, syn_leg_conf)
+
+            if cached is not None and isinstance(cached, tuple) and len(cached) == 3:
+                prev_k, prev_a, prev_f = cached
+                nk = _decay_vec(prev_k, neutral_k)
+                na = _decay_vec(prev_a, neutral_a)
+                nf = _decay_vec(prev_f, neutral_f)
+                self._last_leg_offsets[side] = (nk, na, nf)
+            else:
+                nk, na, nf = neutral_k, neutral_a, neutral_f
+            kn = (hip_j[0] + nk[0], hip_j[1] + nk[1], hip_j[2] + nk[2], syn_leg_conf)
+            ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
+            ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
             return kn, ak, ft
 
         knee_l, ank_l, foot_l = _resolve_leg("left", left_leg_visible, hip_l, raw_knee_l, raw_ank_l, LEFT_FOOT_INDEX)

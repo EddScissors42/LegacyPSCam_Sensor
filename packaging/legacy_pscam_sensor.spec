@@ -113,6 +113,7 @@ a = Analysis(
         'skalitz.kinematics.arm_surgery',
         'skalitz.kinematics.skeleton_estimator',
         'skalitz.kinematics.energy_scale',
+        'skalitz.kinematics.energy_meter',
         'skalitz.kinematics.small_space',
         'skalitz.kinematics.body_cache',
         'skalitz.kinematics.calibration',
