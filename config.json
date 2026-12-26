@@ -83,5 +83,6 @@
     "ipc_silhouette_hz": 30.0,
     "tracking_fps_cap": 30.0,
     "background_mode_enabled": false,
-    "webcam_hold_in_background": true
+    "webcam_hold_in_background": true,
+    "show_local_weather": false
 }

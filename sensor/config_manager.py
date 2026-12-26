@@ -102,6 +102,8 @@ DEFAULT_CONFIG = {
     "background_mode_enabled": False,
     # Background Mode keeps a selected webcam open in standby so Legacy Lab cannot take it before tracking starts
     "webcam_hold_in_background": True,
+    # Shenanigans (all off by default): optional sidebar local weather balloon
+    "show_local_weather": False,
 }
 
 PRESETS_PSCAM = [

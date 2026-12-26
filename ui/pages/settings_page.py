@@ -1,10 +1,11 @@
 """
 Full-Window Settings View — Legacy PSCam Sensor (Qt 6).
 Embedded inside the main window's root stack (index 1) with PlayStation Camera-style
-top tab navigation across three tabs:
+top tab navigation across four tabs:
   - Tab 0 (General):      Display Stats Overlay toggle, Open Logs Folder, Check for Updates
   - Tab 1 (Experimental): Embedded ExperimentalPage (Dark Mode, GPU Assist)
-  - Tab 2 (About):        Embedded CreditsInfoPage (Credits, Skalitz Engine, Library Versions)
+  - Tab 2 (Shenanigans):  Playful optional extras (all OFF by default, e.g. Local Weather Balloon)
+  - Tab 3 (About):        Embedded CreditsInfoPage (Credits, Skalitz Engine, Library Versions)
 """
 from __future__ import annotations
 
@@ -29,9 +30,9 @@ from ui.widgets import CardSectionHeader, SettingRow, SlidingStackedWidget, Togg
 
 
 class SettingsPage(QWidget):
-    """Full-window 3-tab Settings page (General, Experimental, About) embedded in root_stack."""
+    """Full-window 4-tab Settings page (General, Experimental, Shenanigans, About) embedded in root_stack."""
 
-    TAB_ORDER = ("general", "experimental", "about")
+    TAB_ORDER = ("general", "experimental", "shenanigans", "about")
 
     def __init__(
         self,
@@ -44,6 +45,7 @@ class SettingsPage(QWidget):
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
         webapp_controller_enabled: bool = True,
+        show_local_weather_enabled: bool = False,
         on_show_hud_toggled: Optional[Callable[[bool], None]] = None,
         on_background_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_open_logs: Optional[Callable[[], None]] = None,
@@ -54,6 +56,7 @@ class SettingsPage(QWidget):
         on_dark_mode_toggled: Optional[Callable[[bool], None]] = None,
         on_gpu_accel_toggled: Optional[Callable[[bool], None]] = None,
         on_webapp_controller_toggled: Optional[Callable[[bool], None]] = None,
+        on_show_local_weather_toggled: Optional[Callable[[bool], None]] = None,
         on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_experimental_opened: Optional[Callable[[], None]] = None,
@@ -62,6 +65,8 @@ class SettingsPage(QWidget):
         pix_gear_inact: Optional[QPixmap] = None,
         pix_lab_act: Optional[QPixmap] = None,
         pix_lab_inact: Optional[QPixmap] = None,
+        pix_shenanigans_act: Optional[QPixmap] = None,
+        pix_shenanigans_inact: Optional[QPixmap] = None,
         pix_info_act: Optional[QPixmap] = None,
         pix_info_inact: Optional[QPixmap] = None,
         energy_scale: float = 1.0,
@@ -81,6 +86,7 @@ class SettingsPage(QWidget):
         self._on_uninstall_ps4_driver = on_uninstall_ps4_driver
         self._on_open_ps4_driver_folder = on_open_ps4_driver_folder
         self._on_webapp_controller_toggled = on_webapp_controller_toggled
+        self._on_show_local_weather_toggled = on_show_local_weather_toggled
         self._ps4_driver_info: dict = {}
         self._on_experimental_opened = on_experimental_opened
         self._on_back = on_back
@@ -90,9 +96,12 @@ class SettingsPage(QWidget):
         self._pix_gear_inact = pix_gear_inact or QPixmap()
         self._pix_lab_act = pix_lab_act or QPixmap()
         self._pix_lab_inact = pix_lab_inact or QPixmap()
+        self._pix_shenanigans_act = pix_shenanigans_act or QPixmap()
+        self._pix_shenanigans_inact = pix_shenanigans_inact or QPixmap()
         self._pix_info_act = pix_info_act or QPixmap()
         self._pix_info_inact = pix_info_inact or QPixmap()
         self._general_theme_widgets = []
+        self._shenanigans_theme_widgets = []
 
         self.setObjectName("settingsPage")
         self._build_ui(
@@ -101,6 +110,7 @@ class SettingsPage(QWidget):
             dark_mode_enabled=bool(dark_mode_enabled),
             gpu_accel_enabled=bool(gpu_accel_enabled),
             webapp_controller_enabled=bool(webapp_controller_enabled),
+            show_local_weather_enabled=bool(show_local_weather_enabled),
             on_dark_mode_toggled=on_dark_mode_toggled,
             on_gpu_accel_toggled=on_gpu_accel_toggled,
             on_webapp_controller_toggled=on_webapp_controller_toggled,
@@ -118,6 +128,7 @@ class SettingsPage(QWidget):
         on_dark_mode_toggled: Optional[Callable[[bool], None]],
         on_gpu_accel_toggled: Optional[Callable[[bool], None]],
         webapp_controller_enabled: bool = False,
+        show_local_weather_enabled: bool = False,
         on_webapp_controller_toggled: Optional[Callable[[bool], None]] = None,
         on_connect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
@@ -132,19 +143,25 @@ class SettingsPage(QWidget):
         top_nav.setSpacing(10)
 
         self.btn_tab_general = QPushButton("  General", self)
-        self.btn_tab_general.setFixedSize(130, 42)
+        self.btn_tab_general.setFixedSize(126, 42)
         self.btn_tab_general.setIconSize(QSize(18, 18))
         self.btn_tab_general.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_general.clicked.connect(lambda: self.switch_tab("general"))
 
         self.btn_tab_experimental = QPushButton("  Experimental", self)
-        self.btn_tab_experimental.setFixedSize(152, 42)
+        self.btn_tab_experimental.setFixedSize(148, 42)
         self.btn_tab_experimental.setIconSize(QSize(18, 18))
         self.btn_tab_experimental.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_experimental.clicked.connect(lambda: self.switch_tab("experimental"))
 
+        self.btn_tab_shenanigans = QPushButton("  Shenanigans", self)
+        self.btn_tab_shenanigans.setFixedSize(146, 42)
+        self.btn_tab_shenanigans.setIconSize(QSize(18, 18))
+        self.btn_tab_shenanigans.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tab_shenanigans.clicked.connect(lambda: self.switch_tab("shenanigans"))
+
         self.btn_tab_about = QPushButton("  About", self)
-        self.btn_tab_about.setFixedSize(120, 42)
+        self.btn_tab_about.setFixedSize(116, 42)
         self.btn_tab_about.setIconSize(QSize(18, 18))
         self.btn_tab_about.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_about.clicked.connect(lambda: self.switch_tab("about"))
@@ -152,6 +169,7 @@ class SettingsPage(QWidget):
         top_nav.addStretch()
         top_nav.addWidget(self.btn_tab_general)
         top_nav.addWidget(self.btn_tab_experimental)
+        top_nav.addWidget(self.btn_tab_shenanigans)
         top_nav.addWidget(self.btn_tab_about)
         top_nav.addStretch()
         outer.addLayout(top_nav)
@@ -161,7 +179,7 @@ class SettingsPage(QWidget):
         self.top_sep.setFrameShape(QFrame.Shape.HLine)
         outer.addWidget(self.top_sep)
 
-        # Sliding Stacked Content across the 3 Settings tabs
+        # Sliding Stacked Content across the 4 Settings tabs
         self.tab_stack = SlidingStackedWidget(self)
         outer.addWidget(self.tab_stack, 1)
 
@@ -194,7 +212,13 @@ class SettingsPage(QWidget):
         )
         self.tab_stack.addWidget(self.experimental_tab)
 
-        # Tab 2 — About (embedded CreditsInfoPage without Check for Updates button)
+        # Tab 2 — Shenanigans (playful optional extras, all OFF by default)
+        self.shenanigans_tab = self._build_shenanigans_tab(
+            show_local_weather_enabled=show_local_weather_enabled,
+        )
+        self.tab_stack.addWidget(self.shenanigans_tab)
+
+        # Tab 3 — About (embedded CreditsInfoPage without Check for Updates button)
         self.about_tab = CreditsInfoPage(
             self.tab_stack,
             font_title=self.font_title,
@@ -493,6 +517,102 @@ class SettingsPage(QWidget):
         outer.addWidget(scroll, 1)
         return container
 
+    def _build_shenanigans_tab(self, show_local_weather_enabled: bool = False) -> QWidget:
+        """Builds Tab 2 (Shenanigans): playful optional extras — everything disabled by default."""
+        container = QWidget(self.tab_stack)
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(0, 4, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea(container)
+        scroll.setObjectName("settingsShenanigansScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.viewport().setStyleSheet(
+            "QWidget#qt_scrollarea_viewport { background: transparent; border: none; }"
+        )
+
+        scroll_host = QWidget()
+        scroll_host.setObjectName("scrollHost")
+        scroll_host.setStyleSheet("QWidget#scrollHost { background: transparent; }")
+        host_lay = QHBoxLayout(scroll_host)
+        host_lay.setContentsMargins(0, 0, 0, 0)
+        host_lay.addStretch(1)
+
+        col_widget = QWidget(scroll_host)
+        col_widget.setMaximumWidth(740)
+        col_widget.setObjectName("scrollColumn")
+        col_widget.setStyleSheet("QWidget#scrollColumn { background: transparent; }")
+        col = QVBoxLayout(col_widget)
+        col.setContentsMargins(4, 4, 8, 8)
+        col.setSpacing(14)
+
+        header_box = QVBoxLayout()
+        header_box.setSpacing(2)
+
+        self.lbl_shenanigans_title = QLabel("Shenanigans", col_widget)
+        header_box.addWidget(self.lbl_shenanigans_title)
+
+        self.lbl_shenanigans_sub = QLabel(
+            "Playful, completely optional extras. Everything here is off by default.",
+            col_widget,
+        )
+        self.lbl_shenanigans_sub.setWordWrap(True)
+        header_box.addWidget(self.lbl_shenanigans_sub)
+        col.addLayout(header_box)
+
+        self.shenanigans_sidebar_card = QFrame(col_widget)
+        self.shenanigans_sidebar_card.setProperty("class", "card")
+        card_lay = QVBoxLayout(self.shenanigans_sidebar_card)
+        card_lay.setContentsMargins(0, 0, 0, 4)
+        card_lay.setSpacing(0)
+
+        hdr_extra = CardSectionHeader(
+            "Sidebar Extras",
+            "Fun little gadgets that live in the sidebar — zero impact on tracking",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.shenanigans_sidebar_card,
+        )
+        self._shenanigans_theme_widgets.append(hdr_extra)
+        card_lay.addWidget(hdr_extra)
+
+        row_weather = SettingRow(
+            "Local Weather Balloon",
+            "Show your city, weather icon, current temperature, and feels-like above Settings. Location is only requested after turning this on.",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.shenanigans_sidebar_card,
+        )
+        self.chk_local_weather = ToggleSwitch("", row_weather)
+        self.chk_local_weather.setChecked(bool(show_local_weather_enabled))
+        self.chk_local_weather.toggled.connect(self._handle_local_weather_toggled)
+        row_weather.control_layout.addWidget(self.chk_local_weather)
+        self._shenanigans_theme_widgets.extend([row_weather, self.chk_local_weather])
+        card_lay.addWidget(row_weather)
+
+        col.addWidget(self.shenanigans_sidebar_card)
+        col.addStretch()
+
+        host_lay.addWidget(col_widget, 10)
+        host_lay.addStretch(1)
+        scroll.setWidget(scroll_host)
+        outer.addWidget(scroll, 1)
+        return container
+
+    def _handle_local_weather_toggled(self, checked: bool) -> None:
+        if self._on_show_local_weather_toggled is not None:
+            self._on_show_local_weather_toggled(bool(checked))
+
+    def set_local_weather_checked(self, checked: bool) -> None:
+        """Synchronizes the Local Weather Balloon toggle without re-emitting the callback."""
+        prev = self.chk_local_weather.blockSignals(True)
+        self.chk_local_weather.setChecked(bool(checked))
+        self.chk_local_weather.blockSignals(prev)
+
     def _handle_show_hud_toggled(self, checked: bool) -> None:
         if self._on_show_hud_toggled is not None:
             self._on_show_hud_toggled(bool(checked))
@@ -554,7 +674,7 @@ class SettingsPage(QWidget):
         self.btn_ps4_uninstall.setEnabled((not is_busy) and bool(cur.get("is_own")))
 
     def switch_tab(self, tab_id: str, animate: bool = True) -> None:
-        """Switches smoothly between 'general', 'experimental', and 'about' tabs."""
+        """Switches smoothly between 'general', 'experimental', 'shenanigans', and 'about' tabs."""
         if tab_id not in self.TAB_ORDER:
             tab_id = "general"
         self.active_tab = tab_id
@@ -575,6 +695,8 @@ class SettingsPage(QWidget):
         lab_inact: QPixmap,
         info_act: QPixmap,
         info_inact: QPixmap,
+        shenanigans_act: Optional[QPixmap] = None,
+        shenanigans_inact: Optional[QPixmap] = None,
     ) -> None:
         self._pix_gear_act = gear_act or QPixmap()
         self._pix_gear_inact = gear_inact or QPixmap()
@@ -582,6 +704,10 @@ class SettingsPage(QWidget):
         self._pix_lab_inact = lab_inact or QPixmap()
         self._pix_info_act = info_act or QPixmap()
         self._pix_info_inact = info_inact or QPixmap()
+        if shenanigans_act is not None:
+            self._pix_shenanigans_act = shenanigans_act
+        if shenanigans_inact is not None:
+            self._pix_shenanigans_inact = shenanigans_inact
         self._apply_tab_styles()
 
     def _apply_tab_styles(self) -> None:
@@ -614,6 +740,7 @@ class SettingsPage(QWidget):
         specs = (
             ("general", self.btn_tab_general, self._pix_gear_act, self._pix_gear_inact),
             ("experimental", self.btn_tab_experimental, self._pix_lab_act, self._pix_lab_inact),
+            ("shenanigans", self.btn_tab_shenanigans, self._pix_shenanigans_act, self._pix_shenanigans_inact),
             ("about", self.btn_tab_about, self._pix_info_act, self._pix_info_inact),
         )
         for tid, btn, p_act, p_inact in specs:
@@ -652,7 +779,7 @@ class SettingsPage(QWidget):
                 color: {PALETTE["text_main"]};
                 font-family: '{self.font_body}';
             }}
-            QScrollArea#settingsGeneralScroll {{
+            QScrollArea#settingsGeneralScroll, QScrollArea#settingsShenanigansScroll {{
                 background: transparent;
                 border: none;
             }}
@@ -671,6 +798,18 @@ class SettingsPage(QWidget):
             f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
         )
         for widget in getattr(self, "_general_theme_widgets", []):
+            widget.refresh_theme()
+        if hasattr(self, "lbl_shenanigans_title"):
+            self.lbl_shenanigans_title.setStyleSheet(
+                f"font-family: '{self.font_title}'; font-size: 24px; font-weight: 600; "
+                f"color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+            )
+        if hasattr(self, "lbl_shenanigans_sub"):
+            self.lbl_shenanigans_sub.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 13px; "
+                f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
+            )
+        for widget in getattr(self, "_shenanigans_theme_widgets", []):
             widget.refresh_theme()
         action_btn_css = (
             f"QPushButton {{ font-family: '{self.font_heading}'; font-size: 11.5px; font-weight: 600; "

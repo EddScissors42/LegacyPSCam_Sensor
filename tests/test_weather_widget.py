@@ -119,7 +119,7 @@ class TestWeatherService(unittest.TestCase):
 
 class TestWeatherIconsAndWidget(unittest.TestCase):
     def test_generate_weather_icons_light_and_dark(self):
-        from ui.icons import generate_weather_icons_pil
+        from ui.icons import generate_shenanigans_tab_icon_pil, generate_weather_icons_pil
 
         for dark in (False, True):
             icons = generate_weather_icons_pil(size=(38, 28), scale=2, dark_mode=dark)
@@ -129,21 +129,56 @@ class TestWeatherIconsAndWidget(unittest.TestCase):
                 self.assertEqual(img.size, (76, 56), msg=f"{key} icon size mismatch")
                 self.assertIsNotNone(img.getbbox(), msg=f"{key} icon must not be blank")
 
-    def test_weather_balloon_in_sidebar_above_settings(self):
+            sh_act, sh_inact = generate_shenanigans_tab_icon_pil(size=(18, 18), scale=2, dark_mode=dark)
+            for label, sh_img in (("act", sh_act), ("inact", sh_inact)):
+                self.assertEqual(sh_img.mode, "RGBA", msg=f"shenanigans {label} icon must be RGBA")
+                self.assertEqual(sh_img.size, (36, 36), msg=f"shenanigans {label} size mismatch")
+                self.assertIsNotNone(sh_img.getbbox(), msg=f"shenanigans {label} must not be blank")
+
+    def test_weather_balloon_opt_in_under_shenanigans_tab(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
+        from sensor.config_manager import DEFAULT_CONFIG
         from ui.gui_qt import LegacySensorQtGUI
+
+        self.assertIs(DEFAULT_CONFIG["show_local_weather"], False)
 
         app = QApplication.instance() or QApplication([])
         win = LegacySensorQtGUI(auto_discover=False)
+        orig_flag = bool(win.cfg.get("show_local_weather", False))
         try:
+            # Ensure clean default OFF state: balloon hidden & location/weather fetch strictly blocked
+            win.cfg["show_local_weather"] = False
+            win.weather_balloon.setVisible(False)
+            win.settings_page.set_local_weather_checked(False)
+            win._is_fetching_weather = False
+
             self.assertTrue(hasattr(win, "weather_balloon"))
             self.assertTrue(hasattr(win, "btn_settings"))
+            self.assertTrue(win.weather_balloon.isHidden())
+            self.assertEqual(win.settings_page.TAB_ORDER, ("general", "experimental", "shenanigans", "about"))
+            self.assertIn("Shenanigans", win.settings_page.btn_tab_shenanigans.text())
+            self.assertFalse(win.settings_page.chk_local_weather.isChecked())
+
             layout = win.sidebar_frame.layout()
             idx_weather = layout.indexOf(win.weather_balloon)
             idx_settings = layout.indexOf(win.btn_settings)
             self.assertGreaterEqual(idx_weather, 0)
             self.assertGreater(idx_settings, idx_weather)
+
+            # Calling refresh while disabled must NOT start any location/weather fetch
+            win._refresh_weather_async(manual=True)
+            self.assertFalse(win._is_fetching_weather)
+
+            # Toggling ON in Settings -> Shenanigans reveals the balloon and triggers the fetch only then
+            fetch_calls = []
+            win._refresh_weather_async = lambda manual=False: fetch_calls.append(bool(manual))
+            win._save_settings = lambda: None
+            win.settings_page.chk_local_weather.setChecked(True)
+            app.processEvents()
+            self.assertTrue(win.cfg["show_local_weather"])
+            self.assertFalse(win.weather_balloon.isHidden())
+            self.assertEqual(fetch_calls, [True])
 
             sample = LocalWeather(
                 city="Belo Horizonte",
@@ -160,7 +195,7 @@ class TestWeatherIconsAndWidget(unittest.TestCase):
             self.assertEqual(win.weather_balloon.lbl_feels.text(), "Feels like 29°C")
             self.assertEqual(win.weather_balloon._condition, "sun")
 
-            # Theme toggle preserves balloon rendering cleanly
+            # Theme toggle preserves balloon and Shenanigans tab cleanly
             win._apply_theme(True)
             win._apply_theme(False)
 
@@ -168,7 +203,15 @@ class TestWeatherIconsAndWidget(unittest.TestCase):
             win._on_weather_updated(None)
             self.assertEqual(win.weather_balloon.lbl_temp.text(), "--°C")
             self.assertIn("Offline", win.weather_balloon.lbl_feels.text())
+
+            # Toggling OFF hides the balloon immediately without another fetch
+            win.settings_page.chk_local_weather.setChecked(False)
+            app.processEvents()
+            self.assertFalse(win.cfg["show_local_weather"])
+            self.assertTrue(win.weather_balloon.isHidden())
+            self.assertEqual(fetch_calls, [True])
         finally:
+            win.cfg["show_local_weather"] = orig_flag
             win.close()
             app.processEvents()
 

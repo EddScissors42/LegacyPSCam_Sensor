@@ -1116,3 +1116,71 @@ def generate_weather_icons_pil(size=(38, 28), scale: int = 4, dark_mode: bool = 
                 d.line([(x0, int(ph * 0.72)), (x0 - int(pw * 0.04), int(ph * 0.90))], fill=ran_rgba, width=lw)
         result[key] = img
     return result
+
+
+def generate_shenanigans_tab_icon_pil(size=(18, 18), scale: int = 4, dark_mode: bool = False):
+    """
+    Renders active and inactive 4x-supersampled party popper / confetti cannon icons
+    for the 'Shenanigans' Settings tab (SVG via QSvgRenderer with Pillow fallback).
+    """
+    w, h = size
+    pw, ph = w * scale, h * scale
+
+    act_stroke = "#F1F5F9" if dark_mode else "#1D1D1F"
+    inact_stroke = "#94A3B8" if dark_mode else "#6E6E73"
+    confetti_a = "#3B82F6" if dark_mode else "#0052B4"
+    confetti_b = "#FBBF24" if dark_mode else "#F59E0B"
+    confetti_c = "#F472B6" if dark_mode else "#EC4899"
+
+    def _build_svg(stroke: str, colorful: bool) -> str:
+        c1 = confetti_a if colorful else stroke
+        c2 = confetti_b if colorful else stroke
+        c3 = confetti_c if colorful else stroke
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+            f'<path d="M4.2 19.8 L8.4 9.2 L14.8 15.6 Z" stroke="{stroke}"'
+            ' stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>'
+            f'<line x1="7.1" y1="12.5" x2="11.5" y2="16.9" stroke="{stroke}" stroke-width="1.4" stroke-linecap="round"/>'
+            f'<path d="M13.2 8.8 C14.5 6.8 16.5 5.6 18.8 5.2" stroke="{c1}" stroke-width="1.8" stroke-linecap="round"/>'
+            f'<path d="M15.4 12.0 C17.4 11.4 19.2 11.5 20.8 12.4" stroke="{c3}" stroke-width="1.8" stroke-linecap="round"/>'
+            f'<path d="M10.4 6.4 C10.6 4.7 11.3 3.4 12.6 2.6" stroke="{c2}" stroke-width="1.7" stroke-linecap="round"/>'
+            f'<circle cx="19.6" cy="8.4" r="1.35" fill="{c2}"/>'
+            f'<circle cx="15.6" cy="3.8" r="1.2" fill="{c3}"/>'
+            f'<circle cx="18.2" cy="15.8" r="1.2" fill="{c1}"/>'
+            '</svg>'
+        )
+
+    def _render_variant(stroke_hex: str, colorful: bool):
+        rendered = _render_svg_to_pil(_build_svg(stroke_hex, colorful), pw, ph)
+        if rendered is not None:
+            return rendered
+        img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        if dark_mode:
+            s_col = (241, 245, 249, 255) if colorful else (148, 163, 184, 255)
+        else:
+            s_col = (29, 29, 31, 255) if colorful else (110, 110, 115, 255)
+        lw = max(1, int(scale * 1.4))
+        cone = [
+            (int(pw * 0.18), int(ph * 0.82)),
+            (int(pw * 0.36), int(ph * 0.38)),
+            (int(pw * 0.62), int(ph * 0.64)),
+        ]
+        d.polygon(cone, outline=s_col)
+        d.line([cone[0], cone[1], cone[2], cone[0]], fill=s_col, width=lw)
+        pop_a = (59, 130, 246, 255) if colorful else s_col
+        pop_b = (245, 158, 11, 255) if colorful else s_col
+        pop_c = (236, 72, 153, 255) if colorful else s_col
+        r = max(2, int(scale * 1.2))
+        for cx, cy, col in (
+            (int(pw * 0.78), int(ph * 0.28), pop_a),
+            (int(pw * 0.56), int(ph * 0.18), pop_b),
+            (int(pw * 0.82), int(ph * 0.56), pop_c),
+        ):
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+        return img
+
+    return (
+        _render_variant(act_stroke, True),
+        _render_variant(inact_stroke, False),
+    )

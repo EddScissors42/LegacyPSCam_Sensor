@@ -7,8 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
-### Local weather balloon above Settings (`sensor/weather_service.py`, `WeatherBalloonCard`)
-- **Sidebar local weather card (`ui/widgets.py`, `ui/icons.py`, `ui/gui_qt.py`):** added a compact `DeviceNavCard`-styled balloon directly above the **Settings** button displaying the user's detected city on top, a 4× supersampled weather icon on the left (`sun`, `sun_cloud`, `cloud`, `wind`, `rain`), current temperature, and feels-like temperature. Runs asynchronously via stdlib HTTPS (`ipwho.is` / `geojs.io` / `ipapi.co` + Open-Meteo) with silent offline fallback, Light/Dark Mode support, 15-minute auto-refresh, and click-to-refresh.
+### Settings → Shenanigans tab & Local Weather Balloon (`show_local_weather`, off by default)
+- **4th Settings tab (`ui/pages/settings_page.py`, `ui/icons.py`):** added the **Shenanigans** tab with a 4× supersampled party-popper / confetti cannon icon to house playful optional extras, with every toggle **disabled by default**.
+- **Opt-in sidebar local weather balloon (`sensor/weather_service.py`, `ui/widgets.py`, `ui/gui_qt.py`):** compact `DeviceNavCard`-styled balloon directly above **Settings** showing the detected city on top, a 4× supersampled weather icon on the left (`sun`, `sun_cloud`, `cloud`, `wind`, `rain`), current temperature, and feels-like temperature. Completely hidden with zero location/network lookups until turned on in **Settings → Shenanigans** (`show_local_weather: false` by default).
 
 ### Modular `SkalitzTracker` & selective energy shaping (`energy_z_scale`, `energy_deadzone_deg`)
 - **Tracker monolith split (`skalitz/engine/crop_scheduler.py`, `game_slots.py`, `second_player_probe.py`):** extracted 2P–4P crop scheduling / partner rescue / close-dancer padding, game admission / duplicate-slot release / stable Kinect v2 slot mapping, and the newcomer probe / static-ghost memory / idle mode into three focused mixin modules (`tracker.py` shrunk from 3,246 to ~1,845 lines with 100% API and test compatibility).
