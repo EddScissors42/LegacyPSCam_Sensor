@@ -64,8 +64,12 @@ class SettingsPage(QWidget):
         pix_lab_inact: Optional[QPixmap] = None,
         pix_info_act: Optional[QPixmap] = None,
         pix_info_inact: Optional[QPixmap] = None,
+        energy_scale: float = 1.0,
+        on_energy_scale_changed: Optional[Callable[[float], None]] = None,
     ):
         super().__init__(parent)
+        self._energy_scale = energy_scale
+        self._on_energy_scale_changed = on_energy_scale_changed
         self.font_title = font_title
         self.font_heading = font_heading
         self.font_body = font_body
@@ -185,6 +189,8 @@ class SettingsPage(QWidget):
             on_disconnect_phone_telemetry=on_disconnect_phone_telemetry,
             on_back=self._on_back,
             embedded=True,
+            energy_scale=self._energy_scale,
+            on_energy_scale_changed=self._on_energy_scale_changed,
         )
         self.tab_stack.addWidget(self.experimental_tab)
 

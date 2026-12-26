@@ -315,6 +315,11 @@ class UITrackingHandlersMixin:
         self._update_calib_cards_ui()
         self._save_settings()
 
+    def _on_energy_scale_changed(self, value: float):
+        """Experimental -> Energy Scale slider: the running tracking session picks it up within a frame."""
+        self.cfg["energy_scale"] = round(min(1.0, max(0.30, float(value))), 2)
+        self._save_settings()
+
     def _on_conf_slider_changed(self, val: int):
         conf = round(val / 100.0, 2)
         self._update_conf_label(conf)

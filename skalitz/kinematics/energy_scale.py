@@ -8,11 +8,17 @@ while bone lengths and the dancer's place stay. 1.0 (the default) leaves the ske
 
 Caveat: the camera scoring takes Perfect away below an energy factor of 0.4 (JD2022 `scoringcameraparams`), so
 weak moves may lose Perfects below 1.0.
+
+`PhoneEnergyCalibrator` suggests a value: with a phone held in one hand (Phone Controller paired), it compares the
+phone's measured acceleration with the acceleration of the hand the camera tracks and reports how much bigger the
+tracked motion is.
 """
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Sequence, Tuple
+import threading
+from collections import deque
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -72,4 +78,162 @@ class LimbEnergyScaler:
         return [(float(q[0]), float(q[1]), float(q[2]), float(j[3])) for q, j in zip(out, joints, strict=True)]
 
 
-__all__ = ["LimbEnergyScaler"]
+_G = 9.80665
+_HANDS = (("left", 7), ("right", 11))
+
+
+def _gauss_smooth(x: np.ndarray, sigma: float) -> np.ndarray:
+    r = int(math.ceil(3 * sigma))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    pad = np.pad(x, ((r, r),) + ((0, 0),) * (x.ndim - 1), mode="edge")
+    if x.ndim == 1:
+        return np.convolve(pad, k, mode="valid")
+    return np.stack([np.convolve(pad[:, i], k, mode="valid") for i in range(x.shape[1])], axis=1)
+
+
+class PhoneEnergyCalibrator:
+    """
+    Compares a hand-held phone's accelerometer with the tracked hand to suggest `energy_scale`.
+
+    Both sides are reduced to the same rotation-free signal: |acceleration including gravity| - g, which is the
+    phone's own reading (its orientation does not change the magnitude) and, for the camera, |g·up + hand
+    acceleration| - g. Every UPDATE_S the last WINDOW_S are resampled at GRID_HZ, smoothed alike, aligned by the
+    best lag (the phone arrives before the camera frame) and checked on both hands: the hand that matches the phone
+    best gives the window's ratio phone RMS / camera RMS. Windows where the phone barely moves or the shapes do not
+    match are skipped. The suggestion is `current scale × median ratio`, clamped to 0.30-1.00.
+    """
+
+    WINDOW_S = 6.0
+    UPDATE_S = 2.0
+    GRID_HZ = 30.0
+    SMOOTH_SIGMA = 1.5          # grid samples (~50 ms): keeps dance motion, drops sensor/landmark noise
+    MAX_LAG_S = 0.35
+    CAMERA_DELAY_S = 0.4        # newest part of the window skipped: the camera frame lags the phone packet
+    MIN_PHONE_RMS = 1.0         # m/s²: below that the dancer is close to still
+    MIN_CORR = 0.5
+    MIN_WINDOWS = 3
+    MAX_WINDOWS = 30
+    MAX_GAP_S = 0.25
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._phone: Deque[Tuple[float, float, float, float]] = deque(maxlen=4000)
+            self._body: Deque[Tuple[float, np.ndarray]] = deque(maxlen=1200)
+            self._ratios: Deque[float] = deque(maxlen=self.MAX_WINDOWS)
+            self._hands: Deque[str] = deque(maxlen=self.MAX_WINDOWS)
+            self._last_update = 0.0
+            self._last: Dict[str, Any] = {}
+            self._windows_seen = 0
+
+    def feed_phone(self, t: float, accel_g: Sequence[float]) -> None:
+        with self._lock:
+            self._phone.append((float(t), float(accel_g[0]) * _G, float(accel_g[1]) * _G, float(accel_g[2]) * _G))
+
+    def feed_body(self, t: float, joints: Optional[Sequence[Sequence[float]]], tracked: bool = True) -> None:
+        if not tracked or not joints or len(joints) < 12:
+            return
+        hands = np.array([[float(c) for c in joints[i][:3]] for _, i in _HANDS], dtype=np.float64)
+        with self._lock:
+            self._body.append((float(t), hands))
+
+    def update(self, now: float, current_scale: float = 1.0) -> Optional[Dict[str, Any]]:
+        """Runs one comparison every UPDATE_S; returns the new status then, otherwise None."""
+        if now - self._last_update < self.UPDATE_S:
+            return None
+        self._last_update = now
+        with self._lock:
+            phone = list(self._phone)
+            body = list(self._body)
+        result = self._compare(phone, body, now)
+        self._windows_seen += 1
+        if result is not None:
+            self._ratios.append(result["ratio"])
+            self._hands.append(result["hand"])
+            self._last = result
+        return self.status(current_scale)
+
+    def status(self, current_scale: float = 1.0) -> Dict[str, Any]:
+        n = len(self._ratios)
+        out: Dict[str, Any] = {"windows": n, "windows_seen": self._windows_seen, "ready": n >= self.MIN_WINDOWS}
+        if n:
+            ratio = float(np.median(np.array(self._ratios)))
+            out.update(ratio=ratio, hand=max(set(self._hands), key=list(self._hands).count),
+                       suggested=round(min(1.0, max(0.30, float(current_scale) * ratio)), 2),
+                       corr=self._last.get("corr", 0.0), phone_rms=self._last.get("phone_rms", 0.0),
+                       camera_rms=self._last.get("camera_rms", 0.0))
+        return out
+
+    def _compare(self, phone, body, now: float) -> Optional[Dict[str, Any]]:
+        t1 = now - self.CAMERA_DELAY_S
+        t0 = t1 - self.WINDOW_S
+        if len(phone) < 20 or len(body) < 20:
+            return None
+        pt = np.array([p[0] for p in phone])
+        pa = np.array([p[1:] for p in phone])
+        bt = np.array([b[0] for b in body])
+        bh = np.stack([b[1] for b in body])
+        lag_n = int(round(self.MAX_LAG_S * self.GRID_HZ))
+        dt = 1.0 / self.GRID_HZ
+        grid = np.arange(t0 - lag_n * dt, t1 + lag_n * dt + 1e-9, dt)
+        for times in (pt, bt):
+            inside = times[(times >= grid[0] - dt) & (times <= grid[-1] + dt)]
+            if (len(inside) < 2 or inside[0] > grid[0] + self.MAX_GAP_S or inside[-1] < grid[-1] - self.MAX_GAP_S
+                    or float(np.max(np.diff(inside))) > self.MAX_GAP_S):
+                return None
+        # the phone turns slowly next to SMOOTH_SIGMA, so smoothing its vector matches smoothing the hand's position
+        vec_p = _gauss_smooth(np.stack([np.interp(grid, pt, pa[:, c]) for c in range(3)], axis=1), self.SMOOTH_SIGMA)
+        sig_p = np.linalg.norm(vec_p, axis=1)
+        gravity_free = float(np.median(sig_p)) < 0.5 * _G    # some browsers only give acceleration without gravity
+        sig_p = sig_p - (0.0 if gravity_free else _G)
+        core = slice(lag_n, len(grid) - lag_n)
+        best: Optional[Dict[str, Any]] = None
+        for name, h in ((n, k) for k, (n, _) in enumerate(_HANDS)):
+            pos = np.stack([np.interp(grid, bt, bh[:, h, c]) for c in range(3)], axis=1)
+            pos = _gauss_smooth(pos, self.SMOOTH_SIGMA)
+            acc = np.zeros_like(pos)
+            acc[1:-1] = (pos[2:] - 2 * pos[1:-1] + pos[:-2]) / (dt * dt)
+            acc[0], acc[-1] = acc[1], acc[-2]
+            c, c_rms = self._camera_signal(acc[core], 1.0, gravity_free)
+            if c_rms < 1e-6:
+                continue
+            for lag in range(-lag_n, lag_n + 1):
+                seg = sig_p[lag_n + lag: len(grid) - lag_n + lag]
+                p = seg - seg.mean()
+                p_rms = float(np.sqrt(np.mean(p * p)))
+                if p_rms < 1e-6:
+                    continue
+                corr = float(np.mean(p * c) / (p_rms * c_rms))
+                if best is None or corr > best["corr"]:
+                    best = {"hand": name, "lag_s": lag * dt, "corr": corr, "phone_rms": p_rms, "camera_rms": c_rms,
+                            "_acc": acc[core]}
+        if best is None or best["phone_rms"] < self.MIN_PHONE_RMS or best["corr"] < self.MIN_CORR:
+            return None
+        # |g + k·a| - g is not linear in k: find the gain k that gives the camera signal the phone's RMS
+        acc = best.pop("_acc")
+        lo, hi = 0.05, 4.0
+        for _ in range(30):
+            mid = 0.5 * (lo + hi)
+            if self._camera_signal(acc, mid, gravity_free)[1] < best["phone_rms"]:
+                lo = mid
+            else:
+                hi = mid
+        best["ratio"] = 0.5 * (lo + hi)
+        return best
+
+    @staticmethod
+    def _camera_signal(acc: np.ndarray, gain: float, gravity_free: bool) -> Tuple[np.ndarray, float]:
+        a = acc * gain
+        if gravity_free:
+            sig = np.linalg.norm(a, axis=1)
+        else:
+            sig = np.linalg.norm(a + np.array([0.0, _G, 0.0]), axis=1) - _G
+        sig = sig - sig.mean()
+        return sig, float(np.sqrt(np.mean(sig * sig)))
+
+
+__all__ = ["LimbEnergyScaler", "PhoneEnergyCalibrator"]

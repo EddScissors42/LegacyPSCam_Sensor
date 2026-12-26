@@ -249,14 +249,48 @@ class UIPhoneCtrlHandlersMixin:
         """Disconnects the passive Phone IMU reference probe."""
         self._on_disconnect_phone_ctrl()
 
+    def _update_exp_energy_calibration(self):
+        """Shows the running session's phone energy calibration on the Experimental page."""
+        exp_page = getattr(self, "experimental_page", None)
+        if exp_page is None or not hasattr(exp_page, "set_energy_calibration"):
+            return
+        try:
+            from sensor.tracking_session import get_energy_calibration_status
+            st = get_energy_calibration_status()
+        except Exception:
+            return
+        if not st.get("active"):
+            if st.get("ready"):
+                exp_page.set_energy_calibration(
+                    f"Last session suggested Energy Scale {st['suggested']:.2f}.", st["suggested"], "ok")
+            else:
+                exp_page.set_energy_calibration("")
+            return
+        if st.get("ready"):
+            factor = 1.0 / max(1e-6, float(st.get("ratio", 1.0)))
+            exp_page.set_energy_calibration(
+                f"The camera sees your {st.get('hand', '')} hand move {factor:.2f}x as much as the phone "
+                f"({st['windows']} checks). Suggested Energy Scale: {st['suggested']:.2f}.",
+                st["suggested"],
+                "ok",
+            )
+        else:
+            exp_page.set_energy_calibration(
+                f"Measuring… dance with the phone in one hand ({st.get('windows', 0)}/3 good checks). "
+                "Small or still moves are skipped.",
+                None,
+                "warn",
+            )
+
     def _update_exp_phone_telemetry_status(self):
         """Updates the temporary Experimental Phone IMU Reference status & auto-closes QR dialog on connect."""
+        self._update_exp_energy_calibration()
         exp_page = getattr(self, "experimental_page", None)
         if not self.controller.devices.is_phone_ctrl_server_running():
             if exp_page is not None and hasattr(exp_page, "set_phone_telemetry_status"):
                 exp_page.set_phone_telemetry_status(
                     False,
-                    "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+                    "Not connected — pair a phone first, then press Start Tracking with your camera.",
                     "neutral",
                 )
             return
@@ -289,7 +323,7 @@ class UIPhoneCtrlHandlersMixin:
         if active_slot is None:
             exp_page.set_phone_telemetry_status(
                 False,
-                "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+                "Not connected — pair a phone first, then press Start Tracking with your camera.",
                 "neutral",
             )
             return
@@ -302,7 +336,7 @@ class UIPhoneCtrlHandlersMixin:
             hz_str = f" • {hz:.0f} Hz" if hz > 1.0 else ""
             exp_page.set_phone_telemetry_status(
                 True,
-                f"Connected: {dev_name}{hz_str} — Ready (will log session_telemetry_phone.csv on Start Tracking)",
+                f"Connected: {dev_name}{hz_str} — Ready: hold it in one hand and press Start Tracking",
                 "ok",
             )
         elif connected:

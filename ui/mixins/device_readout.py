@@ -179,10 +179,11 @@ class UIDeviceReadoutMixin:
             self._update_phone_cam_status()
         elif mode == "phone_ctrl":
             self._update_phone_ctrl_status()
+        exp_page = getattr(self, "experimental_page", None)
         if (
             hasattr(self, "_update_exp_phone_telemetry_status")
-            and hasattr(self, "phone_telem_card")
-            and self.phone_telem_card.isVisible()
+            and exp_page is not None
+            and exp_page.isVisible()
         ):
             self._update_exp_phone_telemetry_status()
 

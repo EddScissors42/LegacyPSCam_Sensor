@@ -725,6 +725,8 @@ class LegacySensorQtGUI(
             pix_lab_inact=self.pix_lab_inact,
             pix_info_act=self.pix_info_act,
             pix_info_inact=self.pix_info_inact,
+            energy_scale=float(self.cfg.get("energy_scale", 1.0) or 1.0),
+            on_energy_scale_changed=self._on_energy_scale_changed,
         )
         self.root_stack.addWidget(self.settings_page)
 

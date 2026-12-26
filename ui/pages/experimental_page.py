@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +43,8 @@ class ExperimentalPage(QWidget):
         on_disconnect_phone_telemetry: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
         embedded: bool = False,
+        energy_scale: float = 1.0,
+        on_energy_scale_changed: Optional[Callable[[float], None]] = None,
     ):
         super().__init__(parent)
         self.font_title = font_title
@@ -53,6 +56,9 @@ class ExperimentalPage(QWidget):
         self._on_connect_phone_telemetry = on_connect_phone_telemetry
         self._on_disconnect_phone_telemetry = on_disconnect_phone_telemetry
         self._on_back = on_back
+        self._on_energy_scale_changed = on_energy_scale_changed
+        self._energy_suggestion: Optional[float] = None
+        self._energy_cal_tone: str = "neutral"
         self._embedded = bool(embedded)
         self._gpu_status_tone: str = "neutral"
         self._phone_telem_connected: bool = False
@@ -64,6 +70,7 @@ class ExperimentalPage(QWidget):
             dark_mode_enabled=bool(dark_mode_enabled),
             gpu_accel_enabled=bool(gpu_accel_enabled),
             webapp_controller_enabled=bool(webapp_controller_enabled),
+            energy_scale=energy_scale,
         )
         self.refresh_theme()
 
@@ -72,6 +79,7 @@ class ExperimentalPage(QWidget):
         dark_mode_enabled: bool = False,
         gpu_accel_enabled: bool = False,
         webapp_controller_enabled: bool = False,
+        energy_scale: float = 1.0,
     ) -> None:
         outer = QVBoxLayout(self)
         if self._embedded:
@@ -221,7 +229,62 @@ class ExperimentalPage(QWidget):
 
         col.addWidget(self.perf_card)
 
-        # Card 3 — Calibration & Telemetry (Temporary Phone IMU Reference Probe)
+        # Card 3 — Dance Energy (energy_scale)
+        self.energy_card = QFrame(col_widget)
+        self.energy_card.setProperty("class", "card")
+        en_layout = QVBoxLayout(self.energy_card)
+        en_layout.setContentsMargins(0, 0, 0, 12)
+        en_layout.setSpacing(0)
+
+        hdr_en = CardSectionHeader(
+            "Dance Energy",
+            "How big your moves look to the game's energy meter",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            parent=self.energy_card,
+        )
+        self._exp_theme_widgets.append(hdr_en)
+        en_layout.addWidget(hdr_en)
+
+        row_en = SettingRow(
+            "Energy Scale",
+            "Lower it if gentle moves fill the energy bar. 1.00 sends your moves unchanged.",
+            font_heading=self.font_heading,
+            font_body=self.font_body,
+            show_divider=False,
+            parent=self.energy_card,
+        )
+        self.lbl_energy_value = QLabel("", row_en)
+        self.lbl_energy_value.setMinimumWidth(44)
+        self.lbl_energy_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row_en.control_layout.addWidget(self.lbl_energy_value)
+        self.energy_block = row_en
+        self._exp_theme_widgets.append(row_en)
+        en_layout.addWidget(row_en)
+
+        en_ctrl_wrap = QWidget(self.energy_card)
+        en_ctrl_lay = QVBoxLayout(en_ctrl_wrap)
+        en_ctrl_lay.setContentsMargins(16, 2, 16, 0)
+        en_ctrl_lay.setSpacing(8)
+        self.slider_energy_scale = QSlider(Qt.Orientation.Horizontal, en_ctrl_wrap)
+        self.slider_energy_scale.setRange(30, 100)
+        self.slider_energy_scale.setSingleStep(1)
+        self.slider_energy_scale.setPageStep(5)
+        self.slider_energy_scale.setValue(self._energy_to_slider(energy_scale))
+        self.slider_energy_scale.valueChanged.connect(self._handle_energy_slider_changed)
+        en_ctrl_lay.addWidget(self.slider_energy_scale)
+        self.lbl_energy_warn = QLabel(
+            "Below 0.40 strong moves can read as weak and may lose Perfects.",
+            en_ctrl_wrap,
+        )
+        self.lbl_energy_warn.setWordWrap(True)
+        en_ctrl_lay.addWidget(self.lbl_energy_warn)
+        en_layout.addWidget(en_ctrl_wrap)
+        self._update_energy_readout(self.slider_energy_scale.value())
+
+        col.addWidget(self.energy_card)
+
+        # Card 4 — Energy Calibration with a phone (Phone IMU reference)
         self.phone_telem_card = QFrame(col_widget)
         self.phone_telem_card.setProperty("class", "card")
         pt_layout = QVBoxLayout(self.phone_telem_card)
@@ -229,8 +292,8 @@ class ExperimentalPage(QWidget):
         pt_layout.setSpacing(0)
 
         hdr_pt = CardSectionHeader(
-            "Calibration & Telemetry (Temporary)",
-            "Record synchronized phone IMU data while playing with a camera",
+            "Energy Calibration (Phone)",
+            "Compares a phone in your hand with the camera to suggest an Energy Scale",
             font_heading=self.font_heading,
             font_body=self.font_body,
             parent=self.phone_telem_card,
@@ -239,8 +302,8 @@ class ExperimentalPage(QWidget):
         pt_layout.addWidget(hdr_pt)
 
         row_pt = SettingRow(
-            "Phone IMU Reference",
-            "Pair a phone in your hand to log session_telemetry_phone.csv alongside camera tracking",
+            "Phone in Hand",
+            "Pair a phone, hold it in one hand, press Start Tracking and dance normally for a minute",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,
@@ -252,6 +315,14 @@ class ExperimentalPage(QWidget):
         self.btn_exp_phone_telem.setMinimumWidth(124)
         self.btn_exp_phone_telem.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_exp_phone_telem.clicked.connect(self._handle_phone_telemetry_clicked)
+        self.btn_apply_energy = QPushButton("Apply", row_pt)
+        self.btn_apply_energy.setProperty("class", "btn_secondary")
+        self.btn_apply_energy.setFixedHeight(32)
+        self.btn_apply_energy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply_energy.setToolTip("Set Energy Scale to the suggested value")
+        self.btn_apply_energy.clicked.connect(self._handle_apply_energy_suggestion)
+        self.btn_apply_energy.setVisible(False)
+        row_pt.control_layout.addWidget(self.btn_apply_energy)
         row_pt.control_layout.addWidget(self.btn_exp_phone_telem)
         self.phone_telem_block = row_pt
         self._exp_theme_widgets.append(row_pt)
@@ -261,15 +332,22 @@ class ExperimentalPage(QWidget):
         pt_status_lay = QHBoxLayout(pt_status_wrap)
         pt_status_lay.setContentsMargins(16, 2, 16, 0)
         self.lbl_phone_telem_status = QLabel(
-            "Not connected — pair a phone, then switch to PlayStation Camera and press Start Tracking.",
+            "Not connected — pair a phone first, then press Start Tracking with your camera.",
             pt_status_wrap,
         )
         self.lbl_phone_telem_status.setWordWrap(True)
         pt_status_lay.addWidget(self.lbl_phone_telem_status, stretch=1)
         pt_layout.addWidget(pt_status_wrap)
 
-        # Hidden from Experimental UI for now (keep backend hook available for future diagnostics)
-        self.phone_telem_card.setVisible(False)
+        cal_wrap = QWidget(self.phone_telem_card)
+        cal_lay = QHBoxLayout(cal_wrap)
+        cal_lay.setContentsMargins(16, 6, 16, 0)
+        self.lbl_energy_cal = QLabel("", cal_wrap)
+        self.lbl_energy_cal.setWordWrap(True)
+        self.lbl_energy_cal.setVisible(False)
+        cal_lay.addWidget(self.lbl_energy_cal, stretch=1)
+        pt_layout.addWidget(cal_wrap)
+
         col.addWidget(self.phone_telem_card)
 
         col.addStretch()
@@ -295,6 +373,61 @@ class ExperimentalPage(QWidget):
             footer.addWidget(self.btn_back, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
             footer.addStretch()
             outer.addLayout(footer)
+
+    @staticmethod
+    def _energy_to_slider(value: float) -> int:
+        try:
+            return int(round(min(1.0, max(0.30, float(value))) * 100))
+        except (TypeError, ValueError):
+            return 100
+
+    def _update_energy_readout(self, slider_value: int) -> None:
+        self.lbl_energy_value.setText(f"{slider_value / 100.0:.2f}")
+        self.lbl_energy_warn.setVisible(slider_value < 40)
+
+    def _handle_energy_slider_changed(self, slider_value: int) -> None:
+        self._update_energy_readout(slider_value)
+        if self._on_energy_scale_changed is not None:
+            self._on_energy_scale_changed(round(slider_value / 100.0, 2))
+
+    def set_energy_scale(self, value: float) -> None:
+        """Moves the Energy Scale slider without re-emitting the change callback."""
+        prev = self.slider_energy_scale.blockSignals(True)
+        self.slider_energy_scale.setValue(self._energy_to_slider(value))
+        self.slider_energy_scale.blockSignals(prev)
+        self._update_energy_readout(self.slider_energy_scale.value())
+
+    def _handle_apply_energy_suggestion(self) -> None:
+        if self._energy_suggestion is not None:
+            self.slider_energy_scale.setValue(self._energy_to_slider(self._energy_suggestion))
+
+    def set_energy_calibration(self, text: str, suggested: Optional[float] = None, tone: str = "neutral") -> None:
+        """Shows the phone energy calibration result (empty text hides it) and enables Apply when there is a value."""
+        self._energy_suggestion = suggested
+        self._energy_cal_tone = tone if tone in ("ok", "warn", "neutral") else "neutral"
+        self.lbl_energy_cal.setVisible(bool(text))
+        if self.lbl_energy_cal.text() != str(text):
+            self.lbl_energy_cal.setText(str(text))
+        self.btn_apply_energy.setVisible(suggested is not None)
+        self._style_energy_labels()
+
+    def _style_energy_labels(self) -> None:
+        tones = {
+            "ok": (PALETTE["status_ok_bg"], PALETTE["status_ok"], PALETTE["status_ok_border"]),
+            "warn": (PALETTE["status_warn_bg"], PALETTE["status_warn"], PALETTE["status_warn_border"]),
+            "neutral": (PALETTE["input_bg"], PALETTE["text_muted"], PALETTE["border_subtle"]),
+        }
+        for label, tone in ((self.lbl_energy_cal, self._energy_cal_tone), (self.lbl_energy_warn, "warn")):
+            bg, fg, bdr = tones[tone]
+            label.setStyleSheet(
+                f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; "
+                f"color: {fg}; background-color: {bg}; border: 1px solid {bdr}; "
+                f"border-radius: 8px; padding: 6px 10px;"
+            )
+        self.lbl_energy_value.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 13px; font-weight: 600; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
 
     def _handle_dark_mode_toggled(self, checked: bool) -> None:
         if self._on_dark_mode_toggled is not None:
@@ -425,6 +558,7 @@ class ExperimentalPage(QWidget):
             widget.refresh_theme()
         self._style_gpu_status_pill()
         self._style_phone_telem_status_pill()
+        self._style_energy_labels()
         self.btn_back.setStyleSheet(
             f"QPushButton {{ background-color: {PALETTE['bg_sidebar_btn']}; padding: 0px 0px 2px 0px; font-size: 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background-color: {PALETTE['bg_sidebar_btn_hover']}; }}"

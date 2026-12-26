@@ -261,6 +261,51 @@ def set_high_resolution_timer(enable=True):
         pass
 
 
+# Latest phone energy calibration result of the running session (read by the Experimental page)
+_ENERGY_CALIBRATION_STATUS: dict = {}
+
+
+def get_energy_calibration_status() -> dict:
+    """Copy of the phone energy calibration status: empty when no phone is paired for it."""
+    return dict(_ENERGY_CALIBRATION_STATUS)
+
+
+def _sync_energy_scale(config, tracker, applied):
+    """Pushes a changed `energy_scale` (Experimental slider) into every player slot while tracking runs."""
+    try:
+        value = min(1.0, max(0.30, float(config.get("energy_scale", 1.0))))
+    except (TypeError, ValueError):
+        value = 1.0
+    if value != applied:
+        for slot in getattr(tracker, "slots", None) or []:
+            slot_cfg = getattr(slot, "cfg", None)
+            if isinstance(slot_cfg, dict):
+                slot_cfg["energy_scale"] = value
+    return value
+
+
+def _publish_energy_calibration(calibrator, current_scale, session_logger) -> None:
+    """Runs the phone energy comparison when due and publishes the result for the Experimental page and the log."""
+    status = calibrator.update(time.perf_counter(), current_scale if current_scale is not None else 1.0)
+    if status is None:
+        return
+    _ENERGY_CALIBRATION_STATUS.update(status)
+    _ENERGY_CALIBRATION_STATUS["active"] = True
+    _ENERGY_CALIBRATION_STATUS["energy_scale"] = current_scale
+    if status.get("ready"):
+        try:
+            session_logger.log_throttled(
+                "phone_energy_calibration", "INFO", "ENERGY",
+                f"Phone energy calibration: camera hand ({status.get('hand')}) moves "
+                f"{1.0 / max(1e-6, status['ratio']):.2f}x the phone over {status['windows']} windows "
+                f"(match {status.get('corr', 0.0):.2f}); suggested energy_scale {status['suggested']:.2f} "
+                f"(now {current_scale:.2f}).",
+                interval_s=20.0,
+            )
+        except Exception:
+            pass
+
+
 def relay_worker_count(logical_cores: int) -> int:
     """
     Relay workers for a 60 FPS session: 2. Speed now comes from giving each MediaPipe call 2 CPU threads
@@ -605,6 +650,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     # If a phone is already paired via PhoneControllerServer (passive, _psmove_streaming=False),
     # record synchronized IMU samples into `session_telemetry_phone.csv` sharing the exact same epoch.
     _phone_ref_srv = None
+    _energy_cal = None
+    _ENERGY_CALIBRATION_STATUS.clear()
     try:
         import sys as _sys
         _pc_mod = _sys.modules.get("sensor.phone_controller")
@@ -619,8 +666,12 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             if _active_slot is not None:
                 _dev_name = str(_active_slot.get("device_name") or "Smartphone")
                 session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
+                from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
+                _energy_cal = PhoneEnergyCalibrator()
+                _ENERGY_CALIBRATION_STATUS.update(active=True, device_name=_dev_name, windows=0, ready=False)
 
                 def _on_phone_ref_imu(slot_idx, dev_name, accel_g, gyro_rad_s, hz, btns):
+                    _energy_cal.feed_phone(time.perf_counter(), accel_g)
                     ts_ms = int(time.time() * 1000)
                     btn_str = "+".join(sorted(k for k, v in (btns or {}).items() if v))
                     session_logger.record_phone_telemetry_sample(
@@ -736,6 +787,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         silhouette_hz=silhouette_hz,
         fps_cap=tracking_fps_cap,
     )
+    if _energy_cal is not None:
+        pose_worker.body_observer = _energy_cal.feed_body
     pose_worker.start()
     try:
         session_logger.log_event(
@@ -779,11 +832,15 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         return False
 
     try:
+        _applied_energy_scale = None
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
             if pose_worker.last_error is not None:
                 raise pose_worker.last_error
+            _applied_energy_scale = _sync_energy_scale(config, tracker, _applied_energy_scale)
+            if _energy_cal is not None:
+                _publish_energy_calibration(_energy_cal, _applied_energy_scale, session_logger)
 
             if mode == "phone_cam" and getattr(camera, "phone_cam_server", None) is not None:
                 if camera.phone_cam_server.is_client_connected:
@@ -1012,6 +1069,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             except Exception:
                 pass
             _phone_ref_srv = None
+        pose_worker.body_observer = None
+        _ENERGY_CALIBRATION_STATUS["active"] = False
 
         # Stop async workers in dependency order before closing bridge, camera, or tracker
         try:

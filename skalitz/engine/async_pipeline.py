@@ -758,6 +758,8 @@ class AsyncPoseWorker:
         self._logger = session_logger
         self._gpu_accel = gpu_accel
         self._ps4_eye = ps4_eye
+        # Optional callable(perf_counter_s, P1 kinect_joints, tracked) for each frame (phone energy calibration)
+        self.body_observer = None
         self._max_players = max_players
         self._external_stop = stop_event
         self._gpu_aux_worker = gpu_aux_worker
@@ -1215,6 +1217,9 @@ class AsyncPoseWorker:
                     if 0.012 <= sample_dt <= 0.15:
                         hand_speed = math.sqrt(sum((a - b) ** 2 for a, b in zip(rel_hand, prev_rel, strict=False))) / sample_dt
                 telemetry_prev_hand = (rel_hand, now_telemetry) if is_tracked else None
+                body_obs = self.body_observer
+                if body_obs is not None:
+                    body_obs(now_telemetry, kinect_joints, is_tracked)
                 self._logger.record_telemetry_sample(
                     ts_ms=int(time.time() * 1000),
                     source="camera",
