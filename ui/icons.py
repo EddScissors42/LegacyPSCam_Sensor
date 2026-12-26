@@ -945,3 +945,174 @@ def generate_kofi_icon_pil(size=(18, 15), scale: int = 4, dark_mode: bool = Fals
 def generate_status_icons(size=(38, 38), scale: int = 4, dark_mode: bool = False):
     """Alias for generate_status_icons_pil returning supersampled PIL.Image status badges."""
     return generate_status_icons_pil(size=size, scale=scale, dark_mode=dark_mode)
+
+
+def _render_svg_to_pil(svg_str: str, pw: int, ph: int):
+    """Renders an inline SVG string via Qt QSvgRenderer into an RGBA Pillow Image when QApplication is active."""
+    try:
+        from PySide6.QtCore import QByteArray, Qt
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.instance() is not None:
+            ren = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+            if ren.isValid():
+                qimg = QImage(pw, ph, QImage.Format.Format_RGBA8888)
+                qimg.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(qimg)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                ren.render(painter)
+                painter.end()
+                raw = qimg.constBits().tobytes()
+                return Image.frombytes("RGBA", (pw, ph), raw, "raw", "RGBA")
+    except Exception:
+        pass
+    return None
+
+
+def generate_weather_icons_pil(size=(38, 28), scale: int = 4, dark_mode: bool = False) -> dict:
+    """
+    Generates crisp 4x-supersampled weather icons for the sidebar weather balloon:
+    `sun`, `sun_cloud`, `cloud`, `wind`, and `rain`.
+    Uses QSvgRenderer with pure Pillow fallback for crisp rendering in Light & Dark Mode.
+    """
+    w, h = size
+    pw, ph = w * scale, h * scale
+
+    sun_fill = "#FBBF24" if dark_mode else "#F59E0B"
+    sun_ray = "#FCD34D" if dark_mode else "#F59E0B"
+    cloud_fill = "#E2E8F0" if dark_mode else "#F1F5F9"
+    cloud_back = "#94A3B8" if dark_mode else "#CBD5E1"
+    cloud_stroke = "#94A3B8" if dark_mode else "#64748B"
+    wind_stroke = "#38BDF8" if dark_mode else "#0284C7"
+    rain_fill = "#60A5FA" if dark_mode else "#0052B4"
+
+    svgs = {
+        "sun": (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 28">'
+            f'<g stroke="{sun_ray}" stroke-width="2.1" stroke-linecap="round">'
+            '<line x1="19" y1="2.8" x2="19" y2="5.6"/>'
+            '<line x1="19" y1="22.4" x2="19" y2="25.2"/>'
+            '<line x1="7.8" y1="14" x2="10.6" y2="14"/>'
+            '<line x1="27.4" y1="14" x2="30.2" y2="14"/>'
+            '<line x1="11.1" y1="6.1" x2="13.1" y2="8.1"/>'
+            '<line x1="24.9" y1="19.9" x2="26.9" y2="21.9"/>'
+            '<line x1="26.9" y1="6.1" x2="24.9" y2="8.1"/>'
+            '<line x1="13.1" y1="19.9" x2="11.1" y2="21.9"/>'
+            '</g>'
+            f'<circle cx="19" cy="14" r="5.8" fill="{sun_fill}"/>'
+            '</svg>'
+        ),
+        "sun_cloud": (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 28">'
+            f'<g stroke="{sun_ray}" stroke-width="1.8" stroke-linecap="round">'
+            '<line x1="24.5" y1="2.4" x2="24.5" y2="4.6"/>'
+            '<line x1="31.5" y1="10.2" x2="33.7" y2="10.2"/>'
+            '<line x1="29.5" y1="4.8" x2="31.1" y2="3.2"/>'
+            '<line x1="19.5" y1="4.8" x2="17.9" y2="3.2"/>'
+            '<line x1="29.9" y1="15.1" x2="31.4" y2="16.6"/>'
+            '</g>'
+            f'<circle cx="24.5" cy="10.2" r="4.6" fill="{sun_fill}"/>'
+            f'<path d="M11.2 23.2h14.4a4.5 4.5 0 0 0 .5-8.97A6.1 6.1 0 0 0 14.3 12.6'
+            f'a4.8 4.8 0 0 0-3.1 10.6z" fill="{cloud_fill}" stroke="{cloud_stroke}"'
+            ' stroke-width="1.4" stroke-linejoin="round"/>'
+            '</svg>'
+        ),
+        "cloud": (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 28">'
+            f'<path d="M18.2 17.5h11.0a3.6 3.6 0 0 0 .3-7.18A4.9 4.9 0 0 0 20.1 8.8'
+            f'a3.9 3.9 0 0 0-1.9 8.7z" fill="{cloud_back}" opacity="0.85"/>'
+            f'<path d="M10.4 23.0h15.6a4.7 4.7 0 0 0 .5-9.37A6.4 6.4 0 0 0 14.0 11.9'
+            f'a5.0 5.0 0 0 0-3.6 11.1z" fill="{cloud_fill}" stroke="{cloud_stroke}"'
+            ' stroke-width="1.45" stroke-linejoin="round"/>'
+            '</svg>'
+        ),
+        "wind": (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 28">'
+            f'<g fill="none" stroke="{wind_stroke}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M6.0 10.2h16.8a2.7 2.7 0 1 0-2.5-3.7"/>'
+            '<path d="M4.8 14.8h24.2a3.0 3.0 0 1 1-2.8 4.1"/>'
+            '<path d="M8.5 19.6h10.8a2.3 2.3 0 1 1-2.1 3.2"/>'
+            '</g>'
+            '</svg>'
+        ),
+        "rain": (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 28">'
+            f'<path d="M10.6 17.8h15.8a4.2 4.2 0 0 0 .4-8.38A5.8 5.8 0 0 0 15.5 7.9'
+            f'a4.6 4.6 0 0 0-4.9 9.9z" fill="{cloud_fill}" stroke="{cloud_stroke}"'
+            ' stroke-width="1.4" stroke-linejoin="round"/>'
+            f'<g stroke="{rain_fill}" stroke-width="2.1" stroke-linecap="round">'
+            '<line x1="13.8" y1="20.6" x2="12.2" y2="24.6"/>'
+            '<line x1="19.5" y1="20.6" x2="17.9" y2="24.6"/>'
+            '<line x1="25.2" y1="20.6" x2="23.6" y2="24.6"/>'
+            '</g>'
+            '</svg>'
+        ),
+    }
+
+    result = {}
+    for key, svg_str in svgs.items():
+        rendered = _render_svg_to_pil(svg_str, pw, ph)
+        if rendered is not None:
+            result[key] = rendered
+            continue
+
+        # Pure Pillow fallback when QApplication is not initialized
+        img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        sun_rgba = (251, 191, 36, 255) if dark_mode else (245, 158, 11, 255)
+        cld_rgba = (226, 232, 240, 255) if dark_mode else (241, 245, 249, 255)
+        stk_rgba = (148, 163, 184, 255) if dark_mode else (100, 116, 139, 255)
+        wnd_rgba = (56, 189, 248, 255) if dark_mode else (2, 132, 199, 255)
+        ran_rgba = (96, 165, 250, 255) if dark_mode else (0, 82, 180, 255)
+        lw = max(1, int(scale * 1.5))
+
+        if key == "sun":
+            cx, cy, r = pw // 2, ph // 2, int(min(pw, ph) * 0.24)
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=sun_rgba)
+            for idx in range(8):
+                ang = math.radians(idx * 45.0)
+                d.line(
+                    [
+                        (cx + math.cos(ang) * (r * 1.35), cy + math.sin(ang) * (r * 1.35)),
+                        (cx + math.cos(ang) * (r * 1.85), cy + math.sin(ang) * (r * 1.85)),
+                    ],
+                    fill=sun_rgba,
+                    width=lw,
+                )
+        elif key == "sun_cloud":
+            d.ellipse([int(pw * 0.50), int(ph * 0.14), int(pw * 0.78), int(ph * 0.52)], fill=sun_rgba)
+            d.rounded_rectangle(
+                [int(pw * 0.18), int(ph * 0.42), int(pw * 0.78), int(ph * 0.84)],
+                radius=int(ph * 0.20),
+                fill=cld_rgba,
+                outline=stk_rgba,
+                width=max(1, scale),
+            )
+        elif key == "cloud":
+            d.rounded_rectangle(
+                [int(pw * 0.18), int(ph * 0.36), int(pw * 0.82), int(ph * 0.82)],
+                radius=int(ph * 0.22),
+                fill=cld_rgba,
+                outline=stk_rgba,
+                width=max(1, scale),
+            )
+        elif key == "wind":
+            for y_frac, x1_frac in ((0.35, 0.70), (0.54, 0.84), (0.73, 0.60)):
+                y_px = int(ph * y_frac)
+                d.line([(int(pw * 0.14), y_px), (int(pw * x1_frac), y_px)], fill=wnd_rgba, width=lw)
+        else:  # rain
+            d.rounded_rectangle(
+                [int(pw * 0.18), int(ph * 0.20), int(pw * 0.82), int(ph * 0.64)],
+                radius=int(ph * 0.20),
+                fill=cld_rgba,
+                outline=stk_rgba,
+                width=max(1, scale),
+            )
+            for x_frac in (0.35, 0.50, 0.65):
+                x0 = int(pw * x_frac)
+                d.line([(x0, int(ph * 0.72)), (x0 - int(pw * 0.04), int(ph * 0.90))], fill=ran_rgba, width=lw)
+        result[key] = img
+    return result

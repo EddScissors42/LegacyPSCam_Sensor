@@ -320,6 +320,154 @@ class DeviceNavCard(_KeyboardCardMixin, QFrame):
         self.clicked.emit()
 
 
+class WeatherBalloonCard(_KeyboardCardMixin, QFrame):
+    """
+    Compact local-weather balloon placed above the sidebar Settings button.
+    Mirrors `DeviceNavCard`'s rounded geometry and typography:
+    - Top header: detected city name
+    - Left: 38x28 crisp weather icon (sun, sun_cloud, cloud, wind, rain)
+    - Right: current temperature + feels-like temperature
+    Clicking refreshes local weather on demand.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, font_heading: str, font_body: str, parent=None):
+        super().__init__(parent)
+        self.font_heading = font_heading
+        self.font_body = font_body
+        self._weather_pixmaps: Dict[str, QPixmap] = {}
+        self._condition: str = "sun_cloud"
+        self._hovered: bool = False
+
+        self.setFixedHeight(66)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._init_keyboard("Local Weather")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 7, 12, 7)
+        outer.setSpacing(2)
+
+        self.lbl_city = QLabel("Local Weather", self)
+        self.lbl_city.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        outer.addWidget(self.lbl_city)
+
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(10)
+
+        self.lbl_icon = QLabel(self)
+        self.lbl_icon.setFixedSize(38, 28)
+        self.lbl_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_icon.setStyleSheet("background: transparent; border: none;")
+        body_row.addWidget(self.lbl_icon)
+
+        temp_col = QVBoxLayout()
+        temp_col.setContentsMargins(0, 0, 0, 0)
+        temp_col.setSpacing(0)
+
+        self.lbl_temp = QLabel("--°C", self)
+        self.lbl_feels = QLabel("Loading weather...", self)
+        temp_col.addWidget(self.lbl_temp)
+        temp_col.addWidget(self.lbl_feels)
+        body_row.addLayout(temp_col, stretch=1)
+
+        outer.addLayout(body_row)
+        self.setToolTip("Local weather — click to refresh")
+        self._refresh_visuals(hovered=False)
+
+    def set_icons(self, pixmaps: Dict[str, QPixmap]) -> None:
+        self._weather_pixmaps = dict(pixmaps or {})
+        self._apply_condition_icon()
+
+    def set_loading(self) -> None:
+        self.lbl_city.setText("Local Weather")
+        self.lbl_temp.setText("--°C")
+        self.lbl_feels.setText("Updating...")
+        self._condition = "sun_cloud"
+        self._apply_condition_icon()
+
+    def set_weather(self, weather) -> None:
+        if weather is None:
+            self.set_unavailable()
+            return
+        city = str(getattr(weather, "city", "") or "Local Weather")
+        temp_c = float(getattr(weather, "temp_c", 0.0))
+        feels_c = float(getattr(weather, "feels_like_c", temp_c))
+        condition = str(getattr(weather, "condition", "sun_cloud") or "sun_cloud")
+        desc = str(getattr(weather, "description", "") or "").strip()
+        wind_kmh = float(getattr(weather, "wind_kmh", 0.0))
+
+        self.lbl_city.setText(city)
+        self.lbl_temp.setText(f"{round(temp_c)}°C")
+        self.lbl_feels.setText(f"Feels like {round(feels_c)}°C")
+        self._condition = condition if condition in ("sun", "sun_cloud", "cloud", "wind", "rain") else "sun_cloud"
+        self._apply_condition_icon()
+
+        tip_parts = [city]
+        if desc:
+            tip_parts.append(desc)
+        tip_parts.append(f"Wind {wind_kmh:.0f} km/h")
+        self.setToolTip(" • ".join(tip_parts) + "\nClick to refresh")
+
+    def set_unavailable(self) -> None:
+        self.lbl_city.setText("Local Weather")
+        self.lbl_temp.setText("--°C")
+        self.lbl_feels.setText("Offline · Click to retry")
+        self._condition = "cloud"
+        self._apply_condition_icon()
+        self.setToolTip("Could not load local weather — click to retry")
+
+    def refresh_theme(self) -> None:
+        self._refresh_visuals(hovered=self._hovered)
+        self._apply_condition_icon()
+
+    def _apply_condition_icon(self) -> None:
+        pm = self._weather_pixmaps.get(self._condition) or self._weather_pixmaps.get("sun_cloud")
+        if pm is not None and not pm.isNull():
+            self.lbl_icon.setPixmap(pm)
+
+    def _refresh_visuals(self, hovered: bool = False) -> None:
+        self._hovered = hovered
+        bg = PALETTE["bg_sidebar_btn_hover"] if hovered else PALETTE["bg_sidebar_btn"]
+        border = PALETTE["input_border"] if hovered else PALETTE["border_subtle"]
+        self.setStyleSheet(f"""
+            WeatherBalloonCard {{
+                background-color: {bg};
+                border: 1px solid {border};
+                border-radius: 11px;
+            }}
+        """)
+        self.lbl_city.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 10px; font-weight: 700; "
+            f"letter-spacing: 0.4px; color: {PALETTE['ps_blue']}; background: transparent; border: none;"
+        )
+        self.lbl_temp.setStyleSheet(
+            f"font-family: '{self.font_heading}'; font-size: 14px; font-weight: 700; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;"
+        )
+        self.lbl_feels.setStyleSheet(
+            f"font-family: '{self.font_body}'; font-size: 10px; "
+            f"color: {PALETTE['text_muted']}; background: transparent; border: none;"
+        )
+
+    def enterEvent(self, event):
+        self._refresh_visuals(hovered=True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._refresh_visuals(hovered=False)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._activate()
+        super().mousePressEvent(event)
+
+    def _activate(self) -> None:
+        self.clicked.emit()
+
+
 class CalibPresetCard(_KeyboardCardMixin, QFrame):
     """Interactive card for calibration presets (Balanced, Competitive)."""
     clicked = Signal(str)

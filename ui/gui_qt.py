@@ -14,6 +14,7 @@ Features:
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -52,6 +53,7 @@ from ui.widgets import (
     pil_to_qpixmap,
     SlidingStackedWidget,
     DeviceNavCard,
+    WeatherBalloonCard,
     SettingBlock,
 )
 from ui.pages import UIPagesMixin, SettingsPage
@@ -78,6 +80,7 @@ from ui.icons import (
     generate_status_icons_pil,
     generate_reload_icon_pil,
     generate_kofi_icon_pil,
+    generate_weather_icons_pil,
     tint_rgba_image_pil,
     get_dropdown_arrow_url,
 )
@@ -262,6 +265,7 @@ class LegacySensorQtGUI(
     ps4_driver_manage_done_signal = Signal(str, bool, str)
     ps4_driver_install_done_signal = Signal(object)
     manual_update_check_signal = Signal(object)
+    weather_updated_signal = Signal(object)
     game_status_signal = Signal(bool, str, int)
     activate_instance_signal = Signal()
 
@@ -280,7 +284,7 @@ class LegacySensorQtGUI(
         super().__init__(parent)
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(960, 640)
-        self.setMinimumSize(920, 540)
+        self.setMinimumSize(920, 610)
         win_icon = ICON_APP_ICO_PATH if (ICON_APP_ICO_PATH and ICON_APP_ICO_PATH.exists()) else ICON_PSCAMERA_PATH
         if win_icon and win_icon.exists():
             self.setWindowIcon(QIcon(str(win_icon)))
@@ -347,6 +351,8 @@ class LegacySensorQtGUI(
         self._bg_poll_armed = False
         self._pending_headless = False
         self._is_festive_season = is_festive_holiday_season()
+        self._is_fetching_weather = False
+        self._last_weather_fetch_ts = 0.0
         self.calib_cards = {}
         self._reload_buttons = []
 
@@ -376,6 +382,7 @@ class LegacySensorQtGUI(
         self.ps4_driver_manage_done_signal.connect(self._on_ps4_driver_manage_done)
         self.ps4_driver_install_done_signal.connect(self._finish_install_ps4_driver)
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
+        self.weather_updated_signal.connect(self._on_weather_updated)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.game_status_signal.connect(self._on_game_status)
         self.activate_instance_signal.connect(self._show_main_window)
@@ -412,6 +419,9 @@ class LegacySensorQtGUI(
 
             # Non-blocking GitHub stable release check after startup settles
             QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
+
+            # Non-blocking local weather lookup for the sidebar balloon
+            QTimer.singleShot(1800, self, self._refresh_weather_async)
 
             # Periodic non-blocking check (1000ms)
             self.timer_periodic = QTimer(self)
@@ -626,6 +636,15 @@ class LegacySensorQtGUI(
         except Exception:
             self.pix_dots = QPixmap()
 
+        try:
+            p_weather = generate_weather_icons_pil(size=(38, 28), scale=4, dark_mode=dark)
+            self.weather_pixmaps = {
+                k: pil_to_qpixmap(img, dpr=4.0) for k, img in p_weather.items()
+            }
+        except Exception as e:
+            print(f"[WARN] Failed to load weather icons: {e}")
+            self.weather_pixmaps = {}
+
     def _setup_palette(self):
         """Applies the active Light or Dark QPalette so combo popups and native widgets match the theme."""
         pal = build_app_palette(dark_mode=is_dark_mode())
@@ -839,6 +858,13 @@ class LegacySensorQtGUI(
             sidebar_layout.addSpacing(7)
 
         sidebar_layout.addStretch()
+
+        # Compact local weather balloon right above Settings (click to refresh)
+        self.weather_balloon = WeatherBalloonCard(self.font_heading, self.font_body, self.sidebar_frame)
+        self.weather_balloon.set_icons(getattr(self, "weather_pixmaps", {}))
+        self.weather_balloon.clicked.connect(lambda: self._refresh_weather_async(manual=True))
+        sidebar_layout.addWidget(self.weather_balloon)
+        sidebar_layout.addSpacing(8)
 
         # Unified Full-Width Settings button (General, Experimental, About)
         self.btn_settings = QPushButton("  Settings", self.sidebar_frame)
@@ -1303,6 +1329,9 @@ class LegacySensorQtGUI(
                 card.refresh_theme()
 
         self._style_sidebar_footer_buttons()
+        if hasattr(self, "weather_balloon") and self.weather_balloon is not None:
+            self.weather_balloon.set_icons(getattr(self, "weather_pixmaps", {}))
+            self.weather_balloon.refresh_theme()
         self._apply_tab_styles(self.active_tab)
 
         # Preset cards & SettingBlocks
@@ -1581,10 +1610,53 @@ class LegacySensorQtGUI(
                 self.settings_page.set_update_check_status("Check Failed - Retry", enabled=True)
 
     # =========================================================================
+    # LOCAL WEATHER BALLOON (NON-BLOCKING)
+    # =========================================================================
+    def _refresh_weather_async(self, manual: bool = False) -> None:
+        """Fetches local city and current weather on a daemon thread without blocking Qt."""
+        if getattr(self, "_is_closing", False) or getattr(self, "_is_fetching_weather", False):
+            return
+        self._is_fetching_weather = True
+        self._last_weather_fetch_ts = time.monotonic()
+        if manual and hasattr(self, "weather_balloon") and self.weather_balloon is not None:
+            self.weather_balloon.set_loading()
+
+        import threading
+
+        def _worker():
+            try:
+                from sensor.weather_service import fetch_local_weather
+                data = fetch_local_weather(timeout=5.0)
+            except Exception:
+                data = None
+            if not getattr(self, "_is_closing", False):
+                try:
+                    self.weather_updated_signal.emit(data)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, name="LocalWeatherFetch", daemon=True).start()
+
+    @Slot(object)
+    def _on_weather_updated(self, weather) -> None:
+        self._is_fetching_weather = False
+        if getattr(self, "_is_closing", False):
+            return
+        if hasattr(self, "weather_balloon") and self.weather_balloon is not None:
+            self.weather_balloon.set_weather(weather)
+
+    # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE
     # =========================================================================
     def _periodic_check(self):
         self.controller.periodic_check()
+        if (
+            self.isVisible()
+            and not self._is_fetching_weather
+            and self._last_weather_fetch_ts > 0.0
+            and (time.monotonic() - self._last_weather_fetch_ts) >= 900.0
+        ):
+            self._refresh_weather_async(manual=False)
 
     def _save_settings(self):
         if self.controller.save_settings() is False and not getattr(self, "_save_error_shown", False):

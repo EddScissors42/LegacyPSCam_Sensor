@@ -7,6 +7,9 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Local weather balloon above Settings (`sensor/weather_service.py`, `WeatherBalloonCard`)
+- **Sidebar local weather card (`ui/widgets.py`, `ui/icons.py`, `ui/gui_qt.py`):** added a compact `DeviceNavCard`-styled balloon directly above the **Settings** button displaying the user's detected city on top, a 4× supersampled weather icon on the left (`sun`, `sun_cloud`, `cloud`, `wind`, `rain`), current temperature, and feels-like temperature. Runs asynchronously via stdlib HTTPS (`ipwho.is` / `geojs.io` / `ipapi.co` + Open-Meteo) with silent offline fallback, Light/Dark Mode support, 15-minute auto-refresh, and click-to-refresh.
+
 ### Modular `SkalitzTracker` & selective energy shaping (`energy_z_scale`, `energy_deadzone_deg`)
 - **Tracker monolith split (`skalitz/engine/crop_scheduler.py`, `game_slots.py`, `second_player_probe.py`):** extracted 2P–4P crop scheduling / partner rescue / close-dancer padding, game admission / duplicate-slot release / stable Kinect v2 slot mapping, and the newcomer probe / static-ghost memory / idle mode into three focused mixin modules (`tracker.py` shrunk from 3,246 to ~1,845 lines with 100% API and test compatibility).
 - **Z-selective scaling & smooth angular deadzone (`skalitz/kinematics/energy_scale.py`):** `LimbEnergyScaler` now supports optional `energy_z_scale` (`0.30–1.00`, default `1.0`) to trim excess monocular/stereo depth-axis energy without shrinking XY pose amplitude, plus optional `energy_deadzone_deg` (`0.0–12.0°`, default `0.0°`) for a C¹-smooth per-bone frame-to-frame angular deadzone that suppresses resting angular tremor while passing real dance moves at full speed.
