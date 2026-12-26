@@ -33,6 +33,7 @@ import threading
 import time
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
+import zipfile
 
 from version import APP_NAME, VERSION_STRING
 
@@ -78,8 +79,14 @@ class SessionLogger:
 
     _instance: Optional["SessionLogger"] = None
     _instance_lock = threading.Lock()
+    MAX_ARCHIVED_SESSIONS = 5
+    ARCHIVE_ZIP_NAME = "previous_sessions.zip"
 
-    def __init__(self, logs_dir: Optional[str | Path] = None) -> None:
+    def __init__(
+        self,
+        logs_dir: Optional[str | Path] = None,
+        max_archived_sessions: int = MAX_ARCHIVED_SESSIONS,
+    ) -> None:
         if logs_dir:
             self.logs_dir = Path(logs_dir)
         else:
@@ -90,13 +97,17 @@ class SessionLogger:
         self._initialized = False
         self._session_start_time = time.time()
         self._session_start_perf = time.perf_counter()
+        self.max_archived_sessions = max(1, int(max_archived_sessions))
 
-        # File paths
+        # Active session loose files (only the current run stays loose in logs/)
         self.session_log_path = self.logs_dir / "session.log"
-        self.session_prev_log_path = self.logs_dir / "session_previous.log"
         self.telemetry_csv_path = self.logs_dir / "session_telemetry.csv"
-        self.telemetry_prev_csv_path = self.logs_dir / "session_telemetry_previous.csv"
         self.phone_telemetry_csv_path = self.logs_dir / "session_telemetry_phone.csv"
+        # Single compressed archive holding up to the last 5 previous sessions
+        self.archive_zip_path = self.logs_dir / self.ARCHIVE_ZIP_NAME
+        # Legacy loose backup paths (migrated into previous_sessions.zip and removed on boot)
+        self.session_prev_log_path = self.logs_dir / "session_previous.log"
+        self.telemetry_prev_csv_path = self.logs_dir / "session_telemetry_previous.csv"
         self.phone_telemetry_prev_csv_path = self.logs_dir / "session_telemetry_phone_previous.csv"
 
         # Log file handles
@@ -135,10 +146,149 @@ class SessionLogger:
                 cls._instance = cls(logs_dir)
             return cls._instance
 
+    def _collect_non_empty_files(
+        self, pairs: List[Tuple[Path, str]]
+    ) -> List[Tuple[Path, str]]:
+        out: List[Tuple[Path, str]] = []
+        for src_path, arc_name in pairs:
+            try:
+                if src_path.is_file() and src_path.stat().st_size > 0:
+                    out.append((src_path, arc_name))
+            except OSError:
+                continue
+        return out
+
+    @staticmethod
+    def _unique_session_folder(base_ts: float, used_folders: set[str]) -> str:
+        base = datetime.fromtimestamp(base_ts).strftime("%Y-%m-%d_%H-%M-%S")
+        if base not in used_folders:
+            used_folders.add(base)
+            return base
+        idx = 2
+        while True:
+            cand = f"{base}_{idx:02d}"
+            if cand not in used_folders:
+                used_folders.add(cand)
+                return cand
+            idx += 1
+
+    def _unlink_paths(self, paths: List[Path]) -> None:
+        for p in paths:
+            try:
+                if p.exists():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _archive_previous_sessions(self) -> None:
+        """
+        Packs previous loose session logs (plus any legacy `*_previous.*` backups) into
+        `logs/previous_sessions.zip` under timestamped subfolders, pruning older sessions beyond
+        `self.max_archived_sessions` (default 5). Writes atomically via a `.tmp` file.
+        """
+        legacy_pairs = [
+            (self.session_prev_log_path, "session.log"),
+            (self.telemetry_prev_csv_path, "session_telemetry.csv"),
+            (self.phone_telemetry_prev_csv_path, "session_telemetry_phone.csv"),
+        ]
+        current_pairs = [
+            (self.session_log_path, "session.log"),
+            (self.telemetry_csv_path, "session_telemetry.csv"),
+            (self.phone_telemetry_csv_path, "session_telemetry_phone.csv"),
+        ]
+
+        legacy_files = self._collect_non_empty_files(legacy_pairs)
+        current_files = self._collect_non_empty_files(current_pairs)
+        all_loose = [p for p, _ in legacy_pairs + current_pairs]
+
+        if not legacy_files and not current_files:
+            # Clean up any 0-byte leftover files without creating an empty archive
+            self._unlink_paths(all_loose)
+            return
+
+        # 1. Load existing sessions from previous_sessions.zip (gracefully recover if corrupt)
+        existing_sessions: Dict[str, List[Tuple[str, bytes]]] = {}
+        if self.archive_zip_path.is_file():
+            try:
+                with zipfile.ZipFile(self.archive_zip_path, "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm_name = info.filename.replace("\\", "/").lstrip("/")
+                        if "/" not in norm_name:
+                            continue
+                        folder = norm_name.split("/", 1)[0]
+                        if not folder or folder in (".", ".."):
+                            continue
+                        existing_sessions.setdefault(folder, []).append((norm_name, zf.read(info.filename)))
+            except (zipfile.BadZipFile, OSError):
+                existing_sessions = {}
+
+        used_folders: set[str] = set(existing_sessions.keys())
+        new_sessions: Dict[str, List[Tuple[Path, str]]] = {}
+
+        for group in (legacy_files, current_files):
+            if not group:
+                continue
+            try:
+                ts = float(group[0][0].stat().st_mtime)
+            except OSError:
+                ts = time.time()
+            folder = self._unique_session_folder(ts, used_folders)
+            new_sessions[folder] = group
+
+        # 2. Keep only the latest `max_archived_sessions` chronological folders
+        all_folders = sorted(set(existing_sessions.keys()) | set(new_sessions.keys()))
+        keep_folders = all_folders[-self.max_archived_sessions:]
+
+        # 3. Write updated archive atomically to avoid corrupting history on crash/power loss
+        tmp_zip = self.logs_dir / f"{self.ARCHIVE_ZIP_NAME}.tmp"
+        try:
+            with zipfile.ZipFile(
+                tmp_zip,
+                mode="w",
+                compression=zipfile.ZIP_DEFLATED,
+                compresslevel=3,
+            ) as zf_out:
+                for folder in keep_folders:
+                    if folder in new_sessions:
+                        for src_path, dest_name in new_sessions[folder]:
+                            zf_out.write(src_path, arcname=f"{folder}/{dest_name}")
+                    elif folder in existing_sessions:
+                        for arc_name, raw_bytes in existing_sessions[folder]:
+                            zf_out.writestr(arc_name, raw_bytes)
+            os.replace(tmp_zip, self.archive_zip_path)
+        except OSError:
+            try:
+                if tmp_zip.exists():
+                    tmp_zip.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+
+        # 4. Remove loose files only after atomic archive replacement succeeded
+        self._unlink_paths(all_loose)
+
+    def list_archived_sessions(self) -> List[str]:
+        """Returns sorted timestamped session folder names stored in `previous_sessions.zip`."""
+        if not self.archive_zip_path.is_file():
+            return []
+        try:
+            with zipfile.ZipFile(self.archive_zip_path, "r") as zf:
+                folders = {
+                    info.filename.replace("\\", "/").lstrip("/").split("/", 1)[0]
+                    for info in zf.infolist()
+                    if not info.is_dir() and "/" in info.filename.replace("\\", "/").lstrip("/")
+                }
+            return sorted(f for f in folders if f and f not in (".", ".."))
+        except (zipfile.BadZipFile, OSError):
+            return []
+
     def initialize(self, wipe_old_logs: bool = True, backup_previous: bool = True) -> None:
         """
         Initializes the session logger on application boot.
-        Safely rotates or wipes previous session files and creates fresh log files.
+        Archives previous loose session files into `previous_sessions.zip` (retaining the last
+        `max_archived_sessions`, default 5) and creates fresh loose log files for the current session.
         """
         with self._lock:
             if self._initialized:
@@ -147,32 +297,14 @@ class SessionLogger:
             self.logs_dir.mkdir(parents=True, exist_ok=True)
 
             if wipe_old_logs:
-                # Rotate previous session.log to session_previous.log for safety
-                if backup_previous and self.session_log_path.exists():
-                    try:
-                        if self.session_prev_log_path.exists():
-                            self.session_prev_log_path.unlink(missing_ok=True)
-                        self.session_log_path.rename(self.session_prev_log_path)
-                    except OSError:
-                        pass
-
-                # Rotate previous telemetry.csv to session_telemetry_previous.csv
-                if backup_previous and self.telemetry_csv_path.exists():
-                    try:
-                        if self.telemetry_prev_csv_path.exists():
-                            self.telemetry_prev_csv_path.unlink(missing_ok=True)
-                        self.telemetry_csv_path.rename(self.telemetry_prev_csv_path)
-                    except OSError:
-                        pass
-
-                # Rotate previous session_telemetry_phone.csv to session_telemetry_phone_previous.csv
-                if backup_previous and self.phone_telemetry_csv_path.exists():
-                    try:
-                        if self.phone_telemetry_prev_csv_path.exists():
-                            self.phone_telemetry_prev_csv_path.unlink(missing_ok=True)
-                        self.phone_telemetry_csv_path.rename(self.phone_telemetry_prev_csv_path)
-                    except OSError:
-                        pass
+                if backup_previous:
+                    self._archive_previous_sessions()
+                else:
+                    self._unlink_paths([
+                        self.session_log_path,
+                        self.telemetry_csv_path,
+                        self.phone_telemetry_csv_path,
+                    ])
 
             # Open fresh session.log
             try:

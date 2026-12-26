@@ -1831,16 +1831,24 @@ def test_session_logger():
         assert parsed_rows[1][3] == 'Hey Ya!, "Remix"', f"CSV quoting failed: {parsed_rows[1][3]!r}"
         assert parsed_rows[1][26] == "SUPER, COMBO"
 
-        # 5. Test session rotation / backup on second initialization
+        # 5. Test session rotation / 5-session compressed archive on second initialization
         logger.close()
         assert sys.excepthook is not logger._exception_hook if hasattr(logger, "_exception_hook") else True
 
+        import zipfile
+
         logger2 = SessionLogger(logs_dir=temp_dir)
         logger2.initialize(wipe_old_logs=True, backup_previous=True)
-        assert logger2.session_prev_log_path.exists(), "session_previous.log must exist after rotation"
-        assert logger2.telemetry_prev_csv_path.exists(), "session_telemetry_previous.csv must exist after rotation"
-        with open(logger2.session_prev_log_path, "r", encoding="utf-8") as f:
-            prev_content = f.read()
+        assert logger2.archive_zip_path.exists(), "previous_sessions.zip must exist after rotation"
+        assert not logger2.session_prev_log_path.exists(), "legacy session_previous.log must not remain loose"
+        assert not logger2.telemetry_prev_csv_path.exists(), "legacy session_telemetry_previous.csv must not remain loose"
+        archived = logger2.list_archived_sessions()
+        assert len(archived) == 1, f"Expected 1 archived session, got {archived}"
+        with zipfile.ZipFile(logger2.archive_zip_path, "r") as zf:
+            names = set(zf.namelist())
+            assert f"{archived[0]}/session.log" in names
+            assert f"{archived[0]}/session_telemetry.csv" in names
+            prev_content = zf.read(f"{archived[0]}/session.log").decode("utf-8")
         assert "Active dancer control mapped to: [DS4]" in prev_content
         logger2.close()
 

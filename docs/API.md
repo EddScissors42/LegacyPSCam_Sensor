@@ -495,10 +495,10 @@ O módulo `sensor.kinect_emulator` emula os sensores **Kinect v2 / Durango** (`t
 O módulo `sensor.session_logger` gerencia o ciclo de vida dos arquivos de diagnóstico e a gravação assíncrona da telemetria de dança:
 
 ### 12.1 Arquivos e Política de Retenção
-- `logs/session.log`: Log textual formatado (`YYYY-MM-DD HH:MM:SS.mmm [LEVEL] [CATEGORY] message`) contendo cabeçalho do sistema, descoberta de câmeras e controles, status da memória compartilhada, injeção do emulador e stack traces de falhas.
-- `logs/session_previous.log`: Backup preservado da execução anterior no momento da abertura do programa.
-- `logs/session_telemetry.csv`: Streaming tabular de alta frequência das variáveis de movimento durante o rastreamento ativo.
-- `logs/session_telemetry_previous.csv`: Backup da telemetria da sessão anterior.
+- `logs/session.log`: Log textual formatado (`YYYY-MM-DD HH:MM:SS.mmm [LEVEL] [CATEGORY] message`) da sessão atual (único log solto na pasta).
+- `logs/session_telemetry.csv`: Streaming tabular de alta frequência das variáveis de movimento da sessão atual.
+- `logs/session_telemetry_phone.csv`: Telemetria IMU sincronizada do Phone Controller da sessão atual (quando ativo).
+- `logs/previous_sessions.zip`: Arquivo compactado único (`ZIP_DEFLATED`, gravado atomicamente via `.tmp` → `os.replace`) contendo até as **5 sessões anteriores** em subpastas datadas (`YYYY-MM-DD_HH-MM-SS/session.log`, `session_telemetry.csv`, `session_telemetry_phone.csv`). Backups legados soltos (`*_previous.*`) são migrados automaticamente para o zip na inicialização.
 
 ### 12.2 Especificação do Esquema CSV (`session_telemetry.csv`)
 O arquivo CSV de telemetria possui cabeçalho de 35 colunas (`TELEMETRY_CSV_HEADER`), compatível com o parser header-aware de `sensor/telemetry_benchmark.py`:
@@ -530,7 +530,8 @@ O arquivo CSV de telemetria possui cabeçalho de 35 colunas (`TELEMETRY_CSV_HEAD
 | `missing_joints` | `string` | Nomes, separados por `\|`, das articulações com confiança $\le 0.3$ no quadro rastreado (ex.: `HandLeft\|FootRight`); vazio quando todas aparecem ou quando não há rastreamento. |
 
 ### 12.3 API Pública (`SessionLogger`)
-- `initialize(wipe_old_logs=True, backup_previous=True) -> None`: Prepara diretórios, rotaciona logs anteriores e inicia o consumidor assíncrono.
+- `initialize(wipe_old_logs=True, backup_previous=True) -> None`: Prepara diretórios, arquiva logs anteriores em `previous_sessions.zip` (mantendo as últimas 5 sessões) e inicia o consumidor assíncrono.
+- `list_archived_sessions() -> List[str]`: Lista as subpastas datadas das sessões preservadas em `previous_sessions.zip`.
 - `log_system_environment() -> None`: Registra versão do Windows, CPU, RAM (Win32 API) e runtime Python.
 - `map_active_controller(controller_type: str, name: str, details: str = "") -> None`: Atualiza e registra o controle mapeado para a dança.
 - `start_telemetry_tracking(source, song_name, coach_id, config_summary) -> None`: Abre e inicia o streaming do arquivo CSV no `START TRACKING`.

@@ -342,7 +342,7 @@ flowchart TD
 
 ### 12. `session_logger.py` — Subsistema de Log de Sessão e Telemetria de Dança (Diagnóstico de Suporte)
 - **Responsabilidade:** Coordena o ciclo de vida de diagnóstico e o streaming de telemetria contínua da dança em tempo real.
-  1. **Ciclo de Vida na Inicialização (Startup Reset):** Limpa e reinicia o log ao abrir o aplicativo, preservando automaticamente o log anterior em `logs/session_previous.log` para segurança contra reaberturas acidentais.
+  1. **Ciclo de Vida na Inicialização (Startup Reset & Arquivo de 5 Sessões):** Mantém soltos em `logs/` apenas os arquivos da sessão atual (`session.log` e CSVs ativos) e arquiva atomicamente até as **5 sessões anteriores** em subpastas datadas dentro de `logs/previous_sessions.zip` (`ZIP_DEFLATED`), migrando automaticamente eventuais arquivos legados `*_previous.*` e evitando perda de logs quando o usuário reabre o app várias vezes antes de pedir suporte.
   2. **Cabeçalho Diagnóstico Completo de Sistema:** Registra metadados do Windows (Build/Versão), modelo de CPU, contagem de núcleos, memória RAM física total e disponível via API Win32 `GlobalMemoryStatusEx`, runtime Python (PE compilado vs script) e versão do aplicativo.
   3. **Mapeamento Ativo de Controles:** Detecta e registra o dispositivo de controle em uso (DualShock 4 Bluetooth/USB em modo PS Move ZCM2 ou Câmera Óptica), atualizações de bateria e modo de conexão.
   4. **Streaming de Telemetria de Dança (CSV Assíncrono):** A partir do momento do `START TRACKING`, grava em buffer assíncrono em lote (batching) todas as métricas de movimento ($a_x, a_y, a_z, |G|$, velocidade da mão, coordenadas dos joints e FPS) com impacto computacional nulo (<0,1% CPU).
