@@ -1029,7 +1029,7 @@ class PlayerSlotState:
             energy_deadzone_deg = float(self.cfg.get("energy_deadzone_deg", 0.0))
         except (TypeError, ValueError):
             energy_deadzone_deg = 0.0
-        if self.cfg.get("limb_angle_filter_enabled", True):
+        if self.cfg.get("limb_angle_filter_enabled", False):
             smoothed_kinect = self.angle_filter.apply(smoothed_kinect, dt_infer or (1.0 / 30.0))
         else:
             self.angle_filter.reset()

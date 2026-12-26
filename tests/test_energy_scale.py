@@ -317,9 +317,9 @@ class TestLimbAngleTremorFilter(unittest.TestCase):
                 self.assertAlmostEqual(float(np.linalg.norm(q[b] - q[a])), float(np.linalg.norm(p[b] - p[a])), places=6)
             np.testing.assert_allclose(q[[0, 1, 2, 3, 4, 8, 12, 16, 20]], p[[0, 1, 2, 3, 4, 8, 12, 16, 20]])
 
-    def test_config_key_defaults_on_and_slot_uses_it(self):
+    def test_config_key_defaults_off_and_slot_uses_it(self):
         from sensor.config_manager import DEFAULT_CONFIG
-        self.assertIs(DEFAULT_CONFIG["limb_angle_filter_enabled"], True)
+        self.assertIs(DEFAULT_CONFIG["limb_angle_filter_enabled"], False)
         import inspect
         from skalitz.engine import player_slot
         src = inspect.getsource(player_slot)

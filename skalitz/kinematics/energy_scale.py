@@ -176,7 +176,7 @@ class LimbAngleTremorFilter:
     bone direction is filtered One Euro style: cutoff MIN_CUTOFF_HZ while the bone turns slowly, opening by
     BETA_HZ_PER_RADPS with its turning speed, with depth at DEPTH_CUTOFF_SCALE of that. The chain is rebuilt from the
     root with the measured bone lengths, so the dancer's place, torso and limb lengths stay. Config key
-    `limb_angle_filter_enabled` (default on).
+    `limb_angle_filter_enabled` (default off: in a Just Sweat A/B it lowered calm and intense moves alike, ~12%, so it cost INTENSE drops without adding contrast).
     """
 
     # Replaying that session: about -20 % elbow path on calm parts, -12 % on intense ones, ~1 frame of lag. Lower or
