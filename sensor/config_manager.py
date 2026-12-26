@@ -45,6 +45,7 @@ DEFAULT_CONFIG = {
     "energy_z_scale": 1.0,
     "energy_deadzone_deg": 0.0,
     "limb_angle_filter_enabled": False,
+    "root_sway_filter_enabled": True,
     "body_output_pacing": True,
     "auto_calibrate": True,
     "launch_pscam_tray": True,

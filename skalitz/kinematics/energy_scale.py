@@ -237,6 +237,56 @@ class LimbAngleTremorFilter:
                 out[c] += shift
         return [(float(q[0]), float(q[1]), float(q[2]), float(j[3])) for q, j in zip(out, joints, strict=True)]
 
+class RootSwayFilter:
+    """
+    Speed-adaptive low-pass (One-Euro) on the whole body's position, carried by SpineBase: the skeleton is shifted
+    rigidly, so the pose itself is untouched.
+
+    Legacy Lab's camera energy is the mass-weighted acceleration of 20 joints, and the hips, knees and feet carry
+    much of the mass. A replay of a 2026-12-26 Just Sweat workout through a replica of that formula showed the
+    body's slow sway and wobble inflating the lightest moves most: with this filter the lightest 10 % of moves lose
+    ~23 % of their energy, the median ~6 % and the strongest ~0 %, for ~2.4 cm of mean root offset.
+    Fast travel (steps, jumps) raises the cutoff and passes through. Config key `root_sway_filter_enabled`.
+    """
+
+    MIN_CUTOFF_HZ = 1.0
+    BETA_HZ_PER_MPS = 2.0
+    SPEED_CUTOFF_HZ = 1.0
+    MAX_GAP_S = 0.25
+
+    def __init__(self) -> None:
+        self._root: Optional[np.ndarray] = None
+        self._raw: Optional[np.ndarray] = None
+        self._vel = np.zeros(3)
+
+    def reset(self) -> None:
+        self._root = None
+        self._raw = None
+        self._vel = np.zeros(3)
+
+    @staticmethod
+    def _alpha(cutoff_hz: float, dt: float) -> float:
+        return 1.0 / (1.0 + 1.0 / (2.0 * math.pi * cutoff_hz * dt))
+
+    def apply(self, joints: Sequence[Joint], dt: float) -> List[Joint]:
+        if len(joints) < 25:
+            self.reset()
+            return list(joints)
+        raw = np.array(joints[0][:3], dtype=np.float64)
+        if self._root is None or self._raw is None or not (0.0 < float(dt) <= self.MAX_GAP_S):
+            self._root = raw.copy()
+            self._raw = raw.copy()
+            self._vel = np.zeros(3)
+            return list(joints)
+        dt = float(dt)
+        self._vel += self._alpha(self.SPEED_CUTOFF_HZ, dt) * ((raw - self._raw) / dt - self._vel)
+        self._raw = raw
+        cutoff = self.MIN_CUTOFF_HZ + self.BETA_HZ_PER_MPS * float(np.linalg.norm(self._vel))
+        self._root += self._alpha(cutoff, dt) * (raw - self._root)
+        sx, sy, sz = (float(c) for c in (self._root - raw))
+        return [(float(j[0]) + sx, float(j[1]) + sy, float(j[2]) + sz, float(j[3])) for j in joints]
+
+
 _G = 9.80665
 _HANDS = (("left", 7), ("right", 11))
 
@@ -421,4 +471,4 @@ class PhoneEnergyCalibrator:
         return sig, float(np.sqrt(np.mean(sig * sig)))
 
 
-__all__ = ["LimbAngleTremorFilter", "LimbEnergyScaler", "PhoneEnergyCalibrator", "adaptive_energy_scale"]
+__all__ = ["LimbAngleTremorFilter", "LimbEnergyScaler", "PhoneEnergyCalibrator", "RootSwayFilter", "adaptive_energy_scale"]

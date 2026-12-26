@@ -47,7 +47,7 @@ from skalitz.kinematics.landmarks import (
     JOINT_COUNT,
 )
 from skalitz.kinematics.calibration import resolve_room_calibration_entry
-from skalitz.kinematics.energy_scale import LimbAngleTremorFilter, LimbEnergyScaler
+from skalitz.kinematics.energy_scale import LimbAngleTremorFilter, LimbEnergyScaler, RootSwayFilter
 from skalitz.kinematics.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
@@ -194,6 +194,7 @@ class PlayerSlotState:
         self.energy_scaler = LimbEnergyScaler()
         # steadies the limb angles the game reads energy from (see energy_scale.LimbAngleTremorFilter)
         self.angle_filter = LimbAngleTremorFilter()
+        self.root_sway = RootSwayFilter()
         # Time this slot spends after the latency measurement, and spacing of its poses (EMA, ms)
         self._own_latency_ms: float = 0.0
         self._pose_interval_ms: Optional[float] = None
@@ -278,6 +279,7 @@ class PlayerSlotState:
         self.smoother.reset()
         self.energy_scaler.reset()
         self.angle_filter.reset()
+        self.root_sway.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
         self.person_lock.reset()
@@ -303,6 +305,7 @@ class PlayerSlotState:
         self.hand_quat_smoother.reset()
         self.smoother.reset(preserve_reacquire=True)
         self.camera_x_tracker.reset()
+        self.root_sway.reset()
         self.camera_y_tracker.reset(preserve_baseline=True)
         self.person_lock.reset(preserve_identity=True)
         with self._mask_lock:
@@ -1058,6 +1061,11 @@ class PlayerSlotState:
             snapped, norm_lm, self.camera_y_tracker, self.cfg, dt=dt_infer,
             room_z_m=live_room_z, aspect_ratio=live_ar, floor_y_norm=self.body_cache.floor_y_norm,
         )
+        # 4.5 Steady the whole body's slow sway (last, so the camera-space shifts above are smoothed too)
+        if self.cfg.get("root_sway_filter_enabled", True):
+            snapped = self.root_sway.apply(snapped, dt_infer or (1.0 / 30.0))
+        else:
+            self.root_sway.reset()
 
         # 5. Build 2D pixel coordinates for preview drawing
         px_sh_l = get_pixel(LEFT_SHOULDER)

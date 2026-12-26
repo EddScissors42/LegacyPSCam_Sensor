@@ -325,3 +325,56 @@ class TestLimbAngleTremorFilter(unittest.TestCase):
         src = inspect.getsource(player_slot)
         self.assertIn("limb_angle_filter_enabled", src)
         self.assertLess(src.index("self.angle_filter.apply"), src.index("smoothed_kinect = self.energy_scaler.apply("))
+
+
+class TestRootSwayFilter(unittest.TestCase):
+    @staticmethod
+    def _body(root):
+        return [(root[0] + 0.05 * j, root[1] + 0.03 * j, root[2] - 0.01 * j, 1.0) for j in range(25)]
+
+    def test_slow_sway_is_steadied_and_pose_kept(self):
+        import random
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+
+        f = RootSwayFilter()
+        rnd = random.Random(1)
+        raw_path = out_path = 0.0
+        prev_raw = prev_out = None
+        for k in range(300):
+            root = (0.02 * math.sin(k * 0.9) + rnd.gauss(0, 0.004), 0.9, 2.5 + rnd.gauss(0, 0.006))
+            body = self._body(root)
+            out = f.apply(body, 1.0 / 30.0)
+            for a, b in zip(body, out, strict=True):
+                self.assertAlmostEqual(a[0] - body[0][0], b[0] - out[0][0], places=9)
+                self.assertAlmostEqual(a[2] - body[0][2], b[2] - out[0][2], places=9)
+            if prev_raw is not None:
+                raw_path += math.dist(body[0][:3], prev_raw)
+                out_path += math.dist(out[0][:3], prev_out)
+            prev_raw, prev_out = body[0][:3], out[0][:3]
+        self.assertLess(out_path, 0.6 * raw_path)
+
+    def test_fast_step_follows(self):
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+
+        f = RootSwayFilter()
+        for _ in range(30):
+            f.apply(self._body((0.0, 0.9, 2.5)), 1.0 / 30.0)
+        out = None
+        for k in range(1, 16):
+            out = f.apply(self._body((min(0.5, 1.5 * k / 30.0), 0.9, 2.5)), 1.0 / 30.0)
+        self.assertGreater(out[0][0], 0.42)
+
+    def test_gap_restarts_and_config_defaults_on(self):
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+        from sensor.config_manager import DEFAULT_CONFIG
+        import inspect
+        from skalitz.engine import player_slot
+
+        f = RootSwayFilter()
+        f.apply(self._body((0.0, 0.9, 2.5)), 1.0 / 30.0)
+        out = f.apply(self._body((1.0, 0.9, 2.5)), 0.5)
+        self.assertAlmostEqual(out[0][0], 1.0, places=9)
+        self.assertIs(DEFAULT_CONFIG["root_sway_filter_enabled"], True)
+        src = inspect.getsource(player_slot)
+        self.assertLess(src.index("snapped = apply_camera_space_y_translation("), src.index("snapped = self.root_sway.apply("))
+        self.assertLess(src.index("snapped = self.root_sway.apply("), src.rindex("body25 = build_durango_body25("))
