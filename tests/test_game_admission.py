@@ -9,14 +9,19 @@ from skalitz.engine.tracker import SkalitzTracker
 FPS = 30.0
 
 
-def _pose(cx, t, dancing, sh_w=0.10):
-    """Shoulders at `cx`; wrists swing around the shoulders when `dancing`, hang still otherwise."""
+def _pose(cx, t, dancing, sh_w=0.10, stepping=False):
+    """Shoulders at `cx`; wrists swing around the shoulders when `dancing`, hang still otherwise; with
+    `stepping` the feet step side to side (arms down)."""
     lm = [SimpleNamespace(x=cx, y=0.5, z=0.0, visibility=0.95, presence=0.95) for _ in range(33)]
     lm[11] = SimpleNamespace(x=cx - sh_w / 2, y=0.35, z=0.0, visibility=0.95, presence=0.95)
     lm[12] = SimpleNamespace(x=cx + sh_w / 2, y=0.35, z=0.0, visibility=0.95, presence=0.95)
     swing = 0.12 * math.sin(2 * math.pi * 1.5 * t) if dancing else 0.0
     lm[15] = SimpleNamespace(x=cx - sh_w + swing, y=0.30 - swing, z=0.0, visibility=0.95, presence=0.95)
     lm[16] = SimpleNamespace(x=cx + sh_w - swing, y=0.30 + swing, z=0.0, visibility=0.95, presence=0.95)
+    if stepping:
+        step = 0.06 * math.sin(2 * math.pi * 1.0 * t)
+        lm[27] = SimpleNamespace(x=cx - sh_w / 2 + step, y=0.85 - abs(step) * .3, z=0.0, visibility=0.95, presence=0.95)
+        lm[28] = SimpleNamespace(x=cx + sh_w / 2 + step, y=0.85, z=0.0, visibility=0.95, presence=0.95)
     return lm
 
 
@@ -38,8 +43,14 @@ class TestGameAdmission(unittest.TestCase):
             out = [None] * 4
             for i, slot in enumerate(self.tr.slots):
                 if i in people:
-                    cx_f, dance_f, z = people[i]
-                    lms = _pose(cx_f(self.t), self.t, dance_f(self.t))
+                    cx_f, dance_f, z = people[i][:3]
+                    steps = len(people[i]) > 3 and people[i][3](self.t)
+                    if len(people[i]) > 4 and people[i][4](self.t):    # not seen this frame (coasting)
+                        slot.is_currently_tracked, slot.last_norm_landmarks = True, None
+                        out[i] = PlayerFrame(slot_index=i, tracked=True, kinect_joints=[(0, 0, 0, 1)] * 25,
+                                             norm_landmarks=None, center_z=z, coasting=True)
+                        continue
+                    lms = _pose(cx_f(self.t), self.t, dance_f(self.t), stepping=steps)
                     slot.is_currently_tracked, slot.last_norm_landmarks = True, lms
                     out[i] = PlayerFrame(slot_index=i, tracked=True, kinect_joints=[(0, 0, 0, 1)] * 25,
                                          norm_landmarks=lms, center_z=z)
@@ -131,9 +142,28 @@ class TestGameAdmission(unittest.TestCase):
         p2 = (self._still(0.75), lambda t: True, 2.0)
         self.assertEqual(self._run(3.0, {0: p1, 1: p2}), {0, 1})
         p2_still = (self._still(0.75), lambda t: False, 2.0)
-        self.assertEqual(self._run(5.0, {0: p1, 1: p2_still}), {0, 1}, "a short pause keeps them in")
-        self.assertEqual(self._run(6.0, {0: p1, 1: p2_still}), {0})
+        self.assertEqual(self._run(12.0, {0: p1, 1: p2_still}), {0, 1}, "a pause in the song keeps them in")
+        self.assertEqual(self._run(8.0, {0: p1, 1: p2_still}), {0})
         self.assertEqual(self._run(3.0, {0: p1, 1: p2}), {0, 1})
+
+    def test_a_player_stepping_with_arms_down_stays_in(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(0.5, {0: p1})
+        p2 = (self._still(0.75), lambda t: True, 2.0)
+        self._run(3.0, {0: p1, 1: p2})
+        steps_only = (self._still(0.75), lambda t: False, 2.0, lambda t: True)
+        self.assertEqual(self._run(30.0, {0: p1, 1: steps_only}), {0, 1})
+
+    def test_time_not_seen_does_not_count_as_standing_still(self):
+        p1 = (self._still(0.3), lambda t: True, 2.0)
+        self._run(0.5, {0: p1})
+        p2 = (self._still(0.75), lambda t: True, 2.0)
+        self._run(3.0, {0: p1, 1: p2})
+        t0 = self.t
+        # still, and lost in an overlap for 3 s of every 4: 20 s, but only ~5 s seen standing still
+        hidden = (self._still(0.75), lambda t: False, 2.0, lambda t: False, lambda t: (t - t0) % 4.0 < 3.0)
+        self.assertIn(1, self._run(20.0, {0: p1, 1: hidden}) | {1})
+        self.assertTrue(self.tr._admission[1]["in_game"])
 
     def test_a_watcher_left_alone_still_has_to_dance_to_play(self):
         p1 = (self._still(0.3), lambda t: True, 2.0)

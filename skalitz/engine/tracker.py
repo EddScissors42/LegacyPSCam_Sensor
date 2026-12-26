@@ -187,7 +187,9 @@ class SkalitzTracker:
     # ADMIT_ACTIVITY body units (relative to their own shoulders) over ADMIT_WINDOW_S, standing in place
     # (at most ADMIT_MAX_DRIFT body units over 1 s, so people walking past never qualify) and, on the
     # stereo PlayStation Camera, within ADMIT_MAX_DZ_M of a dancer already in the game. A dancer standing
-    # still for OUT_STILL_S while another one dances leaves the game until they dance again.
+    # still for OUT_STILL_S while another one dances leaves the game until they dance again: to stay in, wrist
+    # and ankle motion together only need STAY_LEVEL (steps with the arms down, slow parts of a song count),
+    # and frames where they are not seen (overlap coasting, a held lock) do not count as standing still.
     ADMIT_MIN_S = 1.5
     ADMIT_WINDOW_S = 3.0
     # Measured: a slow dance (arms opening and closing about once a second) scores 4.0-5.6 over the window,
@@ -203,7 +205,8 @@ class SkalitzTracker:
     ADMIT_MAX_DRIFT = 1.5
     ADMIT_MAX_DZ_M = 1.2
     ACTIVE_LEVEL = 3.0
-    OUT_STILL_S = 8.0
+    STAY_LEVEL = 1.5
+    OUT_STILL_S = 15.0
     SOLO_2P_LEAVE_HOLD_S = 1.5
     # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
     # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
@@ -2217,7 +2220,8 @@ class SkalitzTracker:
     @staticmethod
     def _new_admission() -> Dict[str, Any]:
         return {"in_game": False, "held": False, "since": None, "prev": None, "ema": None, "ema_t": None,
-                "moves": deque(), "drift": deque(), "last_active": 0.0, "pos": None, "shadow_t": None}
+                "moves": deque(), "drift": deque(), "last_active": 0.0, "pos": None, "shadow_t": None,
+                "legs": deque(), "legs_prev": None, "tick": None, "unseen_s": 0.0}
 
     # A player lost from their slot and found again in another slot (or a second pose that sat on them
     # takes over) within this time and distance keeps their place in the game
@@ -2274,7 +2278,11 @@ class SkalitzTracker:
                 a["since"] = now
             lms = getattr(pf, "norm_landmarks", None) if pf is not None and pf.tracked and not pf.coasting else None
             c = self._shoulder_centre(lms) if lms is not None else None
+            tick, a["tick"] = a.get("tick"), now
             if c is None or c[2] < 1e-3:
+                # Not seen this frame (coasting, overlap, held lock): the standing-still clock waits
+                if a["in_game"] and tick is not None:
+                    a["unseen_s"] = a.get("unseen_s", 0.0) + (now - tick)
                 continue
             sh_x, sh_y, sh_w = c
             a["pos"] = (sh_x, sh_y, sh_w)
@@ -2297,6 +2305,11 @@ class SkalitzTracker:
                 else:
                     rel.append((e[0] + k * (r[0] - e[0]), e[1] + k * (r[1] - e[1])))
             a["ema"], a["ema_t"] = rel, now
+            legs = []
+            for ai in (LEFT_ANKLE, RIGHT_ANKLE):
+                al = lms[ai] if len(lms) > ai else None
+                ok = al is not None and min(float(getattr(al, "visibility", 1.0)), float(getattr(al, "presence", 1.0))) >= 0.5
+                legs.append(((float(al.x) - sh_x) / unit, (float(al.y) - sh_y) / unit) if ok else None)
             sh_w = unit
             prev = a["prev"]
             if prev is not None and now - prev[0] < self.ACTIVITY_SAMPLE_S:
@@ -2307,14 +2320,25 @@ class SkalitzTracker:
                     if r0 is not None and r1 is not None:
                         step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - self.ACTIVITY_DEADBAND)
             a["prev"] = (now, rel)
+            leg_step = 0.0
+            if a.get("legs_prev") is not None:
+                for r0, r1 in zip(a["legs_prev"], legs, strict=True):
+                    if r0 is not None and r1 is not None:
+                        leg_step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - self.ACTIVITY_DEADBAND)
+            a["legs_prev"] = legs
+            a.setdefault("legs", deque()).append((now, leg_step))
+            while a["legs"] and now - a["legs"][0][0] > self.ADMIT_WINDOW_S:
+                a["legs"].popleft()
             a["moves"].append((now, step))
             a["drift"].append((now, sh_x / sh_w))
             while a["moves"] and now - a["moves"][0][0] > self.ADMIT_WINDOW_S:
                 a["moves"].popleft()
             while a["drift"] and now - a["drift"][0][0] > 1.0:
                 a["drift"].popleft()
-            if sum(s for _, s in a["moves"]) >= self.ACTIVE_LEVEL:
+            arms = sum(s for _, s in a["moves"])
+            if arms >= self.ACTIVE_LEVEL or (a["in_game"] and arms + sum(s for _, s in a["legs"]) >= self.STAY_LEVEL):
                 a["last_active"] = now
+                a["unseen_s"] = 0.0
 
         def activity(i: int) -> float:
             return sum(s for _, s in adm[i]["moves"])
@@ -2343,8 +2367,10 @@ class SkalitzTracker:
             if a["in_game"]:
                 # Standing still while someone else dances: out of the game until they dance again
                 dancing_others = [j for j in others if now - adm[j]["last_active"] < 2.0]
-                if dancing_others and now - max(a["last_active"], a["since"]) > self.OUT_STILL_S:
+                quiet_s = now - max(a["last_active"], a["since"]) - a.get("unseen_s", 0.0)
+                if dancing_others and quiet_s > self.OUT_STILL_S:
                     a["in_game"] = False
+                    a["unseen_s"] = 0.0
                     a["held"] = True
                     a["since"] = now
                     a["moves"].clear()
