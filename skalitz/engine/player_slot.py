@@ -432,6 +432,7 @@ class PlayerSlotState:
         w: int,
         h: int,
         enforce_single_person_gate: bool = False,
+        bypass_entry_confirm: bool = False,
         sample_bgr: Optional[np.ndarray] = None,
         primary_eye: str = "right",
         other_norm_lm: Any = None,
@@ -452,7 +453,10 @@ class PlayerSlotState:
             # Empty-room temporal entry confirmation: require `entry_confirm_frames` (default 4, ~120ms)
             # of spatially coherent human detections before acquiring from untracked state.
             # Stops spinning fans & wrinkled bedsheets from flashing a skeleton before the dancer walks in.
-            req_frames = max(1, int(self.cfg.get("entry_confirm_frames", 4)))
+            req_frames = 1 if bypass_entry_confirm else max(1, int(self.cfg.get("entry_confirm_frames", 4)))
+            if bypass_entry_confirm:
+                self._entry_confirm_streak = 0
+                self._entry_prev_anchor = None
             if not self.is_currently_tracked and req_frames > 1:
                 sh_l_n = norm_lm[LEFT_SHOULDER]
                 sh_r_n = norm_lm[RIGHT_SHOULDER]

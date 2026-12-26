@@ -329,6 +329,7 @@ class SkalitzTracker:
         self._high_fps_since: Optional[float] = None
         self._low_fps_last_switch: float = -1e9
         self._warm_anchor_1p: Optional[Tuple[float, float, float]] = None
+        self._warm_anchors_mp: Dict[int, Tuple[float, float, float]] = {}
         self.warm_reacquires: int = 0
         # Turbo pipeline telemetry counters
         self.frames_parallel_2p: int = 0
@@ -572,6 +573,8 @@ class SkalitzTracker:
 
     def recalibrate(self):
         self._warm_anchor_1p = None
+        if hasattr(self, "_warm_anchors_mp"):
+            self._warm_anchors_mp.clear()
         for slot in self.slots:
             slot.reset(reset_identity=True)
         self.associator.reset()
@@ -1204,8 +1207,12 @@ class SkalitzTracker:
                     if idx < len(seg_list):
                         seg_list[idx] = seg_obj
                 eff_acquiring = acquiring
-                if acquiring and warm_anchor is not None and self._is_near_warm_anchor(n_lm, warm_anchor):
-                    eff_acquiring = False
+                if acquiring and warm_anchor is not None:
+                    if isinstance(warm_anchor, list):
+                        if any(self._is_near_warm_anchor(n_lm, wa) for wa in warm_anchor):
+                            eff_acquiring = False
+                    elif self._is_near_warm_anchor(n_lm, warm_anchor):
+                        eff_acquiring = False
                 is_plausible, score = is_plausible_human_dancer(
                     n_lm, w, h, acquiring=eff_acquiring, seg_mask_obj=seg_obj
                 )
@@ -1324,10 +1331,17 @@ class SkalitzTracker:
                 return ((float(la.x) + float(lb.x)) * 0.5, (float(la.y) + float(lb.y)) * 0.5)
         return None
 
-    def _remember_warm_anchor(self, norm_lm, now_perf: float) -> None:
+    def _remember_warm_anchor(self, norm_lm, now_perf: float, slot_idx: int = 0) -> None:
         c = self._shoulder_center(norm_lm)
         if c is not None:
-            self._warm_anchor_1p = (c[0], c[1], float(now_perf))
+            entry = (c[0], c[1], float(now_perf))
+            if slot_idx == 0:
+                self._warm_anchor_1p = entry
+            anchors = getattr(self, "_warm_anchors_mp", None)
+            if anchors is None:
+                anchors = {}
+                self._warm_anchors_mp = anchors
+            anchors[int(slot_idx)] = entry
 
     def _warm_reacquire_anchor(self, now_perf: float) -> Optional[Tuple[float, float, float]]:
         """`(x, y, radius)` around where the 1P dancer was last seen, while that is recent enough."""
@@ -1342,11 +1356,36 @@ class SkalitzTracker:
         radius = min(self.WARM_RADIUS_MAX, self.WARM_RADIUS_BASE + self.WARM_RADIUS_PER_S * gap)
         return (anchor[0], anchor[1], radius)
 
+    def _warm_reacquire_anchors_mp(self, now_perf: float) -> Optional[List[Tuple[float, float, float]]]:
+        """Active warm re-acquire anchors across all 2P-4P slots (so a floor dropout in PS4 4P recovers cleanly)."""
+        if not bool(self.cfg.get("warm_reacquire_enabled", True)):
+            return None
+        anchors = getattr(self, "_warm_anchors_mp", None)
+        if not anchors:
+            return None
+        active: List[Tuple[float, float, float]] = []
+        expired: List[int] = []
+        for slot_i, (ax, ay, ts) in list(anchors.items()):
+            gap = float(now_perf) - ts
+            if gap < 0.0 or gap > self.WARM_REACQUIRE_S:
+                if gap > self.WARM_REACQUIRE_S:
+                    expired.append(slot_i)
+                continue
+            radius = min(self.WARM_RADIUS_MAX, self.WARM_RADIUS_BASE + self.WARM_RADIUS_PER_S * gap)
+            active.append((ax, ay, radius))
+        for slot_i in expired:
+            anchors.pop(slot_i, None)
+        return active or None
+
     def _is_near_warm_anchor(self, norm_lm, warm_anchor: Tuple[float, float, float]) -> bool:
         c = self._shoulder_center(norm_lm)
         if c is None:
             return False
-        return math.hypot(c[0] - warm_anchor[0], c[1] - warm_anchor[1]) <= warm_anchor[2]
+        # Anisotropic vertical tolerance (dy * 0.35): dropping straight from standing to the floor
+        # stays inside the dancer's column, while distant background objects remain gated out.
+        dx = c[0] - warm_anchor[0]
+        dy = (c[1] - warm_anchor[1]) * 0.35
+        return math.hypot(dx, dy) <= warm_anchor[2]
 
     def _note_warm_reacquire(self, norm_lm, w: int, h: int, seg_obj, now_perf: float) -> None:
         """Counts and logs a re-acquisition that the strict empty-room gate would have refused."""
@@ -2837,11 +2876,13 @@ class SkalitzTracker:
         if self.max_players >= 2 and direct_slot_dets is None and self._squad_seed_frames > 0:
             result = self._take_squad_seed(result)
 
-        warm_anchor = None
+        warm_anchor: Any = None
         if self.max_players == 1:
             self._update_low_fps_assist(dt_infer, now_perf)
             if is_acquiring_empty_room:
                 warm_anchor = self._warm_reacquire_anchor(now_perf)
+        elif is_acquiring_empty_room:
+            warm_anchor = self._warm_reacquire_anchors_mp(now_perf)
 
         if direct_slot_dets is not None:
             valid_dets = list(direct_slot_dets.values())
@@ -2895,6 +2936,11 @@ class SkalitzTracker:
         elif self.max_players == 1:
             self._roi_miss_streak = 0
             w_lm, n_lm, seg_obj = valid_dets[0]
+            warm_reacquiring_1p = bool(
+                warm_anchor is not None
+                and not isinstance(warm_anchor, list)
+                and self._is_near_warm_anchor(n_lm, warm_anchor)
+            )
             pf0 = active_slots[0].process_detection(
                 world_lm=w_lm,
                 norm_lm=n_lm,
@@ -2909,6 +2955,7 @@ class SkalitzTracker:
                 w=w,
                 h=h,
                 enforce_single_person_gate=True,
+                bypass_entry_confirm=warm_reacquiring_1p,
                 sample_bgr=sample_bgr,
                 primary_eye=primary_eye,
                 infer_ms_ema=self._infer_ms_ema,
@@ -2921,7 +2968,7 @@ class SkalitzTracker:
             if pf0 is not None and not pf0.coasting:
                 if warm_anchor is not None:
                     self._note_warm_reacquire(n_lm, w, h, seg_obj, now_perf)
-                self._remember_warm_anchor(n_lm, now_perf)
+                self._remember_warm_anchor(n_lm, now_perf, slot_idx=0)
             if pf0 is None or pf0.coasting:
                 log_throttled(
                     "1p_impostor_gate",
@@ -2939,6 +2986,9 @@ class SkalitzTracker:
                 direct_slot_dets=direct_slot_dets,
                 staggered_hold_slots=staggered_hold_slots,
             )
+            for s_idx, pf_mp in enumerate(players_out):
+                if pf_mp is not None and pf_mp.tracked and not pf_mp.coasting and pf_mp.norm_landmarks is not None:
+                    self._remember_warm_anchor(pf_mp.norm_landmarks, now_perf, slot_idx=s_idx)
 
         game_to_engine: Optional[Dict[int, int]] = None
         if self.max_players >= 2:

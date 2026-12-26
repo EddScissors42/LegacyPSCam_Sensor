@@ -71,11 +71,13 @@ class InertialCoastingFilter:
     # CPU stall), so it is bridged longer than a dropout at the frame edge, where the player may
     # really be leaving.
     INFRAME_COAST_MS = 650.0
+    FLOOR_COAST_MS = 900.0
     INFRAME_MARGIN = 0.12
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None):
         self.cfg = dict(cfg) if cfg else {}
         self._dropout_inframe: Optional[bool] = None
+        self._dropout_on_floor: bool = False
         self.last_joints_3d: Optional[List[Tuple[float, float, float, float]]] = None
         self.vel_3d: Optional[List[Tuple[float, float, float]]] = None
         self.last_joints_2d: Optional[List[Tuple[int, int, float]]] = None
@@ -119,6 +121,7 @@ class InertialCoastingFilter:
         self.coasting_elapsed_s = 0.0
         self.reentry_remaining = 0
         self._dropout_inframe = None
+        self._dropout_on_floor = False
 
     def _torso_inside_frame(self, frame_w: int, frame_h: int) -> bool:
         """True when the last real Spine (joint 1) sat inside the frame, away from its side edges."""
@@ -128,6 +131,13 @@ class InertialCoastingFilter:
         sx, sy = float(joints[1][0]), float(joints[1][1])
         margin = self.INFRAME_MARGIN
         return (margin * frame_w <= sx <= (1.0 - margin) * frame_w) and (0.0 < sy < float(frame_h))
+
+    def _torso_on_floor(self, frame_h: int) -> bool:
+        """True when the last real Spine sat in the lower floor zone (crouch / kneeling / lying down)."""
+        joints = self.last_joints_2d
+        if not joints or len(joints) < 2 or frame_h <= 0:
+            return False
+        return float(joints[1][1]) >= 0.58 * float(frame_h)
 
     def _resolve_dt(self, dt: Optional[float]) -> float:
         now = time.perf_counter()
@@ -260,6 +270,7 @@ class InertialCoastingFilter:
         if self.coasting_frames == 0:
             # Judge the dropout once, from the last real detection, never from extrapolated joints
             self._dropout_inframe = self._torso_inside_frame(frame_w, frame_h)
+            self._dropout_on_floor = bool(self._dropout_inframe and self._torso_on_floor(frame_h))
         max_ms = (
             float(max_ms_override)
             if max_ms_override is not None
@@ -272,6 +283,8 @@ class InertialCoastingFilter:
                 max_ms = max(max_ms, 380.0)
             if self._dropout_inframe:
                 max_ms = max(max_ms, float(self.cfg.get("inertial_coasting_inframe_max_ms", self.INFRAME_COAST_MS)))
+            if self._dropout_on_floor:
+                max_ms = max(max_ms, float(self.cfg.get("inertial_coasting_floor_max_ms", self.FLOOR_COAST_MS)))
         self.coasting_elapsed_s += dt_sec
 
         if self.coasting_elapsed_s * 1000.0 > max_ms:
@@ -296,22 +309,30 @@ class InertialCoastingFilter:
         new_vel_3d = []
         vel_3d = self.vel_3d or [(0.0, 0.0, 0.0)] * len(self.last_joints_3d)
         for (x, y, z, conf), (vx, vy, vz) in zip(self.last_joints_3d, vel_3d, strict=False):
+            # When dropping onto the floor, damp downward velocity (-Y in Kinect space) extra so
+            # coasting never pushes the skeleton through the floor plane.
+            eff_vy = (vy * 0.55) if (self._dropout_on_floor and vy < 0.0) else vy
             nx = x + vx * dt_sec
-            ny = y + vy * dt_sec
+            ny = y + eff_vy * dt_sec
             nz = float(np.clip(z + vz * dt_sec, 0.8, 4.5))
             nconf = max(conf_floor, float(conf) * conf_decay)
             coasted_3d.append((nx, ny, nz, nconf))
-            new_vel_3d.append((vx * damping, vy * damping, vz * damping))
+            new_vel_3d.append((vx * damping, eff_vy * damping, vz * damping))
 
         coasted_2d = []
         new_vel_2d = []
         vel_2d = self.vel_2d or [(0.0, 0.0)] * len(self.last_joints_2d)
+        y_cap = max(0, frame_h - 4) if frame_h >= 8 else max(0, frame_h - 1)
+        floor_y_px = 0.60 * float(frame_h)
         for (px, py, pconf), (vpx, vpy) in zip(self.last_joints_2d, vel_2d, strict=False):
+            # Damp downward image-space velocity (+Y) near the floor so coasting never pushes the
+            # spine off the bottom border and truncates in-frame coasting back to 250 ms.
+            eff_vpy = (vpy * 0.55) if (py >= floor_y_px and vpy > 0.0) else vpy
             npx = int(round(min(frame_w - 1, max(0, px + vpx * dt_sec))))
-            npy = int(round(min(frame_h - 1, max(0, py + vpy * dt_sec))))
+            npy = int(round(min(y_cap, max(0, py + eff_vpy * dt_sec))))
             npconf = max(conf_floor, float(pconf) * conf_decay)
             coasted_2d.append((npx, npy, npconf))
-            new_vel_2d.append((vpx * damping, vpy * damping))
+            new_vel_2d.append((vpx * damping, eff_vpy * damping))
 
         # Shift 320x240 player mask proportionally to Spine (joint 1) 2D displacement
         coasted_mask = self.last_mask
@@ -358,6 +379,7 @@ class DancerIdentityLock:
         self.ref_hist: Optional[np.ndarray] = None
         self.rejected_streak: int = 0
         self.stable_frames: int = 0
+        self._locked_in_floor: bool = False
 
     @property
     def is_enabled(self) -> bool:
@@ -389,6 +411,7 @@ class DancerIdentityLock:
         self.ref_hist = None
         self.rejected_streak = 0
         self.stable_frames = 0
+        self._locked_in_floor = False
 
     @staticmethod
     def _extract_torso_features(
@@ -448,25 +471,57 @@ class DancerIdentityLock:
             float(np.clip(max(ys), 0.0, 1.0)),
         )
 
-        # Compute compact 12x8 HSV histogram on the inner torso patch
+        # Compute compact 12x8 HSV histogram sampled along the actual torso axis (sh_c -> hip_c)
+        # so tilted / lying / rolling floor postures keep sampling the dancer's shirt instead of
+        # collapsing to a vertical rectangle full of floor pixels.
         hist = None
         if frame_bgr is not None and frame_bgr.ndim == 3 and frame_bgr.shape[2] == 3:
             h, w = frame_bgr.shape[:2]
-            pad_x = max(0.03, sh_w * 0.32)
-            pad_y = max(0.04, abs(hip_cy - sh_cy) * 0.35)
-            x0 = int(round(max(0.0, min(1.0, cx - pad_x)) * (w - 1)))
-            x1 = int(round(max(0.0, min(1.0, cx + pad_x)) * (w - 1)))
-            y0 = int(round(max(0.0, min(1.0, cy - pad_y)) * (h - 1)))
-            y1 = int(round(max(0.0, min(1.0, cy + pad_y)) * (h - 1)))
-
-            if (x1 - x0) >= 6 and (y1 - y0) >= 6:
-                patch = frame_bgr[y0:y1, x0:x1]
-                hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-                raw_hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
-                cv2.normalize(raw_hist, raw_hist, alpha=1.0, beta=0.0, norm_type=cv2.NORM_L1)
-                hist = raw_hist
+            torso_len = max(0.06, math.hypot(hip_cx - sh_cx, hip_cy - sh_cy))
+            r_x = max(0.025, min(0.075, max(sh_w * 0.26, torso_len * 0.22)))
+            r_y = max(0.025, min(0.075, max(sh_w * 0.26, torso_len * 0.22)))
+            acc_hist: Optional[np.ndarray] = None
+            for frac in (0.28, 0.50, 0.72):
+                px_c = sh_cx + frac * (hip_cx - sh_cx)
+                py_c = sh_cy + frac * (hip_cy - sh_cy)
+                x0 = int(round(max(0.0, min(1.0, px_c - r_x)) * (w - 1)))
+                x1 = int(round(max(0.0, min(1.0, px_c + r_x)) * (w - 1)))
+                y0 = int(round(max(0.0, min(1.0, py_c - r_y)) * (h - 1)))
+                y1 = int(round(max(0.0, min(1.0, py_c + r_y)) * (h - 1)))
+                if (x1 - x0) >= 4 and (y1 - y0) >= 4:
+                    patch = frame_bgr[y0:y1, x0:x1]
+                    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                    h_part = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+                    acc_hist = h_part if acc_hist is None else (acc_hist + h_part)
+            if acc_hist is not None and float(np.sum(acc_hist)) > 1e-6:
+                cv2.normalize(acc_hist, acc_hist, alpha=1.0, beta=0.0, norm_type=cv2.NORM_L1)
+                hist = acc_hist
 
         return cx, cy, sh_w, bbox, hist
+
+    @staticmethod
+    def _is_floor_posture_from_lms(
+        norm_landmarks: Any,
+        cy: float,
+        bbox: Tuple[float, float, float, float],
+    ) -> bool:
+        """True when the candidate is crouched low, kneeling, lying down, or rolling horizontally."""
+        bbox_w = bbox[2] - bbox[0]
+        bbox_h = bbox[3] - bbox[1]
+        if cy >= 0.58 or bbox_w > bbox_h * 1.15:
+            return True
+        if norm_landmarks is not None and len(norm_landmarks) > RIGHT_HIP:
+            sh_l, sh_r = norm_landmarks[LEFT_SHOULDER], norm_landmarks[RIGHT_SHOULDER]
+            hp_l, hp_r = norm_landmarks[LEFT_HIP], norm_landmarks[RIGHT_HIP]
+            hip_vis = min(float(getattr(hp_l, "visibility", 1.0)), float(getattr(hp_r, "visibility", 1.0)))
+            if hip_vis >= 0.20 and cy >= 0.45:
+                sh_cx = 0.5 * (float(sh_l.x) + float(sh_r.x))
+                sh_cy = 0.5 * (float(sh_l.y) + float(sh_r.y))
+                hip_cx = 0.5 * (float(hp_l.x) + float(hp_r.x))
+                hip_cy = 0.5 * (float(hp_l.y) + float(hp_r.y))
+                if abs(hip_cx - sh_cx) > abs(hip_cy - sh_cy) * 1.15:
+                    return True
+        return False
 
     def validate_candidate(
         self,
@@ -487,6 +542,7 @@ class DancerIdentityLock:
             return True
 
         cx, cy, sh_w, bbox, cand_hist = feats
+        cand_floor = self._is_floor_posture_from_lms(norm_landmarks, cy, bbox)
 
         if not self.is_locked:
             self.locked_cx = cx
@@ -497,6 +553,7 @@ class DancerIdentityLock:
             self.is_locked = True
             self.rejected_streak = 0
             self.stable_frames = 1
+            self._locked_in_floor = cand_floor
             return True
 
         # Calculate anisotropic spatial displacement and scale ratio:
@@ -536,9 +593,19 @@ class DancerIdentityLock:
         # Impostor rejection logic:
         # 1) Sudden spatial jump combined with mismatched shirt color or drastic scale change
         # 2) Extreme instantaneous jump across the room (> 1.85x max_jump in a single tick)
-        # Sideways spins / back-turns stay horizontally close (dx <= max_jump) so they are NEVER rejected.
+        # Floor armor: while on/entering the floor (crouching, lying, rolling sideways), shoulder width
+        # naturally foreshortens when turning sideways and lateral rolls travel farther — never reject
+        # solely on shoulder `scale_ratio`, and widen roll jump allowance by 1.45x while still blocking
+        # far across-the-room impostors.
+        in_floor = bool(cand_floor or self._locked_in_floor)
         is_impostor = False
-        if dist > max_jump:
+        if in_floor:
+            floor_jump = max_jump * 1.45
+            if dist > floor_jump and color_corr < (color_thresh * 0.70):
+                is_impostor = True
+            elif dist > floor_jump * 1.85:
+                is_impostor = True
+        elif dist > max_jump:
             if color_corr < color_thresh or scale_ratio > 2.2 or scale_ratio < 0.38:
                 is_impostor = True
             elif dist > max_jump * 1.85:
@@ -558,14 +625,17 @@ class DancerIdentityLock:
         alpha_pos = 0.65
         self.locked_cx = (1.0 - alpha_pos) * self.locked_cx + alpha_pos * cx
         self.locked_cy = (1.0 - alpha_pos) * self.locked_cy + alpha_pos * cy
-        self.locked_sh_w = 0.80 * self.locked_sh_w + 0.20 * sh_w
+        if not cand_floor:
+            # Preserve true upright shoulder width instead of shrinking memory while sideways on the floor
+            self.locked_sh_w = 0.80 * self.locked_sh_w + 0.20 * sh_w
         self.locked_bbox = bbox
+        self._locked_in_floor = cand_floor
 
-        if cand_hist is not None:
+        if cand_hist is not None and not cand_floor:
             if self.ref_hist is None:
                 self.ref_hist = cand_hist
             elif dist < base_jump * 0.65:
-                # Only update color signature when player movement is steady
+                # Only update color signature when upright and movement is steady (never learn floor pixels)
                 cv2.addWeighted(self.ref_hist, 0.95, cand_hist, 0.05, 0.0, dst=self.ref_hist)
 
         return True
@@ -574,12 +644,14 @@ class DancerIdentityLock:
         """
         Softly attenuates peripheral background regions far outside the locked dancer's active
         reach zone in the private `infer_rgb` buffer before MediaPipe inference (< 0.02 ms).
-        Never modifies the user display frame.
+        Never modifies the user display frame. Automatically bypassed during floor postures so
+        horizontally outstretched legs/head never fall into darkened side bands.
         """
         if (
             infer_rgb is None
             or not self.is_roi_focus_enabled
             or not self.is_locked
+            or self._locked_in_floor
             or self.stable_frames < 5
             or self.rejected_streak > 3
         ):

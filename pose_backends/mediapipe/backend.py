@@ -298,7 +298,9 @@ class MediaPipePoseBackend:
         else:
             det_c = max(0.50, min(0.72, float(self.detection_confidence)))
             pres_c = max(0.50, min(0.68, det_c))
-            track_c = max(0.50, min(0.65, det_c))
+            # Keep pose tracking sticky through fast floor drops & rolls while keeping
+            # fresh-person detection (det_c) and presence (pres_c) strict against empty-room noise.
+            track_c = max(0.38, min(0.52, det_c * 0.76))
             if low_fps_tracking:
                 # At ~5-15 poses/s the body moves a lot between frames, so the region MediaPipe carries
                 # over from the previous frame lags behind it and the pose's presence score dips. With the
@@ -390,8 +392,9 @@ class MediaPipePoseBackend:
 
     def _build_slot_detectors(self, n_slots: int) -> Tuple[List[Any], ThreadPoolExecutor, str]:
         det_c = max(0.42, min(0.65, float(self.detection_confidence)))
-        pres_c = max(0.38, min(0.58, det_c * 0.85))
-        track_c = max(0.35, min(0.55, det_c * 0.78))
+        # Match full-frame multi-player continuity so 2P-4P crops hold floor moves equally well.
+        pres_c = max(0.28, min(0.45, det_c * 0.72))
+        track_c = max(0.22, min(0.38, det_c * 0.58))
         crop_model_path = (
             ModelManager.resolve_optional_lite_crop_model()
             if n_slots >= 3

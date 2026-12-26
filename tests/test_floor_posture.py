@@ -151,3 +151,198 @@ class TestSecondPoseOnAFloorDancer(unittest.TestCase):
         other = SimpleNamespace(norm_landmarks=_box_pose(0.05, 0.40, 0.25, 0.95))
         self.assertEqual(tr._probe_newcomers([legs]), [])
         self.assertEqual(tr._probe_newcomers([legs, other]), [other], "a real second dancer still counts")
+
+
+def _horizontal_floor_pose(cx: float = 0.50, cy: float = 0.78, sh_w: float = 0.05, facing_down: bool = False):
+    """Realistic plank / side-lying / rolling dancer on the floor (horizontal torso, low aspect ratio)."""
+    from types import SimpleNamespace
+
+    def _lm(x, y, vis=0.80):
+        return SimpleNamespace(x=x, y=y, z=0.0, visibility=vis, presence=vis)
+
+    pts = [_lm(cx, cy, vis=0.05) for _ in range(33)]
+    # Horizontal body stretched along X (~0.52 wide x ~0.10 tall -> ~0.12 aspect on 1280x800)
+    pts[0] = _lm(cx - 0.24, cy - (0.01 if not facing_down else -0.02), vis=0.35 if facing_down else 0.72)  # Nose
+    pts[11] = _lm(cx - 0.14, cy - 0.02, vis=0.78)                         # Left shoulder
+    pts[12] = _lm(cx - 0.14 + sh_w, cy + 0.02, vis=0.62)                  # Right shoulder (foreshortened sideways)
+    pts[13] = _lm(cx - 0.10, cy + 0.05, vis=0.65)                         # Left elbow
+    pts[14] = _lm(cx - 0.06, cy + 0.04, vis=0.58)                         # Right elbow
+    pts[15] = _lm(cx - 0.04, cy + 0.07, vis=0.55)                         # Left wrist
+    pts[16] = _lm(cx + 0.00, cy + 0.06, vis=0.52)                         # Right wrist
+    pts[23] = _lm(cx + 0.08, cy - 0.02, vis=0.74)                         # Left hip
+    pts[24] = _lm(cx + 0.10, cy + 0.02, vis=0.68)                         # Right hip
+    pts[25] = _lm(cx + 0.20, cy + 0.00, vis=0.64)                         # Left knee
+    pts[26] = _lm(cx + 0.22, cy + 0.03, vis=0.58)                         # Right knee
+    pts[27] = _lm(cx + 0.30, cy + 0.02, vis=0.55)                         # Left ankle
+    pts[28] = _lm(cx + 0.31, cy + 0.04, vis=0.50)                         # Right ankle
+    return pts
+
+
+def _standing_pose(cx: float = 0.50, cy: float = 0.44, sh_w: float = 0.18):
+    from types import SimpleNamespace
+
+    def _lm(x, y, vis=0.92):
+        return SimpleNamespace(x=x, y=y, z=0.0, visibility=vis, presence=vis)
+
+    pts = [_lm(cx, cy, vis=0.90) for _ in range(33)]
+    pts[0] = _lm(cx, cy - 0.22)
+    pts[11] = _lm(cx - sh_w * 0.5, cy - 0.12)
+    pts[12] = _lm(cx + sh_w * 0.5, cy - 0.12)
+    pts[13] = _lm(cx - sh_w * 0.7, cy + 0.02)
+    pts[14] = _lm(cx + sh_w * 0.7, cy + 0.02)
+    pts[15] = _lm(cx - sh_w * 0.8, cy + 0.14)
+    pts[16] = _lm(cx + sh_w * 0.8, cy + 0.14)
+    pts[23] = _lm(cx - sh_w * 0.38, cy + 0.12)
+    pts[24] = _lm(cx + sh_w * 0.38, cy + 0.12)
+    pts[25] = _lm(cx - sh_w * 0.38, cy + 0.28)
+    pts[26] = _lm(cx + sh_w * 0.38, cy + 0.28)
+    pts[27] = _lm(cx - sh_w * 0.38, cy + 0.42)
+    pts[28] = _lm(cx + sh_w * 0.38, cy + 0.42)
+    return pts
+
+
+class TestFloorMoveArmorAndDanceLock(unittest.TestCase):
+    """Floor moves (lying down, planks, rolls, rapid drops) must stay tracked and locked across 1P & 4P."""
+
+    def test_horizontal_floor_pose_passes_tracking_gate_on_ps4_and_webcam(self):
+        from skalitz.vision.player_reid import explain_plausibility_rejection, is_plausible_human_dancer
+
+        for facing_down in (False, True):
+            pose = _horizontal_floor_pose(facing_down=facing_down)
+            for w, h in ((1280, 800), (640, 480)):
+                ok, _ = is_plausible_human_dancer(pose, w=w, h=h, acquiring=False)
+                self.assertTrue(
+                    ok,
+                    f"Horizontal floor pose (facing_down={facing_down}, {w}x{h}) rejected: "
+                    f"{explain_plausibility_rejection(pose, w=w, h=h, acquiring=False)}",
+                )
+            # Empty-room acquisition gate remains strict against lying objects / clutter
+            ok_acq, _ = is_plausible_human_dancer(pose, w=1280, h=800, acquiring=True)
+            self.assertFalse(ok_acq)
+
+    def test_dance_lock_accepts_floor_drop_side_roll_and_disables_roi_darkening(self):
+        import numpy as np
+        from skalitz.vision.person_lock import DancerIdentityLock
+
+        lock = DancerIdentityLock()
+        scene = np.full((400, 640, 3), (35, 35, 35), dtype=np.uint8)
+        # Blue shirt while standing at center; brown floor across bottom half
+        scene[100:240, 240:400] = (235, 175, 25)
+        scene[260:400, :] = (40, 95, 150)
+
+        stand = _standing_pose(0.50, 0.44, sh_w=0.18)
+        for _ in range(6):
+            self.assertTrue(lock.validate_candidate(scene, stand, dt=1 / 30))
+        saved_hist = lock.ref_hist.copy()
+        saved_sh_w = lock.locked_sh_w
+
+        # Rapid drop to floor + sideways foreshortened shoulders (sh_w=0.04) + lateral roll (+0.26 X)
+        floor_roll = _horizontal_floor_pose(cx=0.74, cy=0.80, sh_w=0.04, facing_down=True)
+        self.assertTrue(lock.validate_candidate(scene, floor_roll, dt=1 / 30))
+        self.assertTrue(lock._locked_in_floor)
+        # Shirt color memory & upright shoulder width must NOT be polluted by floor pixels / sideways pose
+        np.testing.assert_allclose(lock.ref_hist, saved_hist, atol=1e-6)
+        self.assertAlmostEqual(lock.locked_sh_w, saved_sh_w, places=6)
+
+        # Peripheral ROI darkening must automatically bypass while on the floor
+        buf = np.full((400, 640, 3), 200, dtype=np.uint8)
+        lock.apply_roi_focus(buf)
+        self.assertEqual(int(buf[320, 5, 0]), 200)
+        self.assertEqual(int(buf[320, 634, 0]), 200)
+
+    def test_floor_coasting_damps_downward_drop_and_bridges_900ms(self):
+        from skalitz.vision.person_lock import InertialCoastingFilter
+
+        flt = InertialCoastingFilter()
+        j3d_0 = [(0.0, 0.45, 2.2, 0.95)] * 25
+        j3d_1 = [(0.0, 0.35, 2.2, 0.95)] * 25
+        j2d_0 = [(320, 340, 0.95)] * 25
+        j2d_1 = [(320, 390, 0.95)] * 25  # fast downward drop near bottom of 480p frame
+        flt.record_valid_frame(j3d_0, j2d_0, None, dt=1 / 30)
+        flt.record_valid_frame(j3d_1, j2d_1, None, dt=1 / 30)
+
+        # Coast for 800 ms (> old 650 ms limit, <= new 900 ms FLOOR_COAST_MS)
+        for _ in range(24):
+            ok, c3, c2, _ = flt.coast(dt=1 / 30, frame_w=640, frame_h=480)
+            self.assertTrue(ok)
+            self.assertLessEqual(c2[1][1], 476, "Floor coasting must not push spine off the bottom border")
+
+    def test_anisotropic_warm_reacquire_works_in_1p_and_4p_and_bypasses_entry_confirm(self):
+        import numpy as np
+        from skalitz.engine.tracker import SkalitzTracker
+        from skalitz.types import RawPoseDetection
+
+        class _StubBackend:
+            def __init__(self):
+                self.dets = []
+
+            def detect_video(self, *_a, **_k):
+                return list(self.dets)
+
+            def close(self):
+                pass
+
+        # 4P elastic (PS4 Camera): dancer standing at y=0.32 drops to floor at y=0.80 and blinks
+        tr4 = SkalitzTracker(backend=_StubBackend(), max_players=4, cfg={"stereo_mode": "disabled"})
+        tr4._remember_warm_anchor(_standing_pose(0.50, 0.44), 100.0, slot_idx=0)
+        anchors = tr4._warm_reacquire_anchors_mp(101.0)
+        self.assertIsNotNone(anchors)
+        floor_lm = _horizontal_floor_pose(cx=0.54, cy=0.80, sh_w=0.05, facing_down=True)
+        det = RawPoseDetection(world_landmarks=[(0.0, 0.0, 0.0)] * 33, norm_landmarks=floor_lm, segmentation_mask=None)
+        strict, _, _, _ = tr4._extract_valid_candidates([det], 1280, 800, acquiring=True)
+        self.assertEqual(strict, [])
+        warm, _, _, _ = tr4._extract_valid_candidates([det], 1280, 800, acquiring=True, warm_anchor=anchors)
+        self.assertEqual(len(warm), 1, "4P warm re-acquire must recover a dancer who dropped to the floor")
+
+        # 1P webcam: warm re-acquire reconnects on frame 1 even with entry_confirm_frames=4
+        be1 = _StubBackend()
+        tr1 = SkalitzTracker(
+            backend=be1,
+            max_players=1,
+            cfg={"stereo_mode": "disabled", "entry_confirm_frames": 4, "dancer_lock_enabled": True},
+        )
+        tr1._remember_warm_anchor(_standing_pose(0.50, 0.44), 100.0, slot_idx=0)
+        world_lm = _standing_pose(0.50, 0.44)
+        det1 = RawPoseDetection(world_landmarks=world_lm, norm_landmarks=floor_lm, segmentation_mask=None)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        res = tr1._finalize_detections(
+            result=[det1],
+            frame_bgr=frame,
+            frame_left=None,
+            sample_bgr=frame,
+            primary_eye="right",
+            w=640,
+            h=480,
+            roi_box=None,
+            dt_infer=1 / 30,
+            now_perf=101.0,
+            capture_ts=None,
+            t_infer_start=101.0,
+            is_acquiring_empty_room=True,
+        )
+        self.assertTrue(res.any_tracked, "1P warm re-acquire on floor must reconnect on the 1st frame")
+
+    def test_multi_player_associator_keeps_p1_in_slot_0_on_rapid_floor_drop(self):
+        import numpy as np
+        from skalitz.engine.player_slot import PlayerSlotState
+        from skalitz.vision.player_reid import MultiPlayerAssociator
+
+        assoc = MultiPlayerAssociator()
+        slots = [PlayerSlotState(0), PlayerSlotState(1)]
+        frame = np.full((240, 320, 3), (40, 40, 40), dtype=np.uint8)
+        frame[40:140, 120:200] = (230, 170, 30)   # standing shirt
+        frame[160:240, :] = (30, 80, 140)         # floor color
+
+        for k in range(4):
+            assign, _ = assoc.match(slots, [_standing_pose(0.50, 0.42)], frame, dt=1 / 30, now=10.0 + k / 30)
+            self.assertEqual(assign, {0: 0})
+
+        # Rapid vertical drop straight to the floor (dy ~ 0.40 + different background color)
+        assign_floor, _ = assoc.match(
+            slots,
+            [_horizontal_floor_pose(cx=0.52, cy=0.82, sh_w=0.05)],
+            frame,
+            dt=1 / 30,
+            now=10.20,
+        )
+        self.assertEqual(assign_floor, {0: 0}, "Rapid drop to floor must stay in P1 slot instead of spawning P2")

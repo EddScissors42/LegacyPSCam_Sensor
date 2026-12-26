@@ -242,36 +242,48 @@ def _evaluate_plausibility(
     if acquiring and sh_w < 0.045:
         return False, 0.0, f"acq_sh_w={sh_w:.3f}<0.045"
 
-    # Allow deep crouches, floor sweeps & forward torso bends when already tracking.
-    # During empty-room acquisition, reject upside-down/collapsed torso artifacts strictly.
-    if hip_vis >= 0.30:
-        hip_y = (float(hip_l.y) + float(hip_r.y)) * 0.5
-        nose_y = float(norm_landmarks[NOSE].y) if len(norm_landmarks) > NOSE else sh_y
-        if acquiring and hip_y < sh_y - 0.05:
-            return False, 0.0, f"acq_inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
-        is_floor_bend = (sh_y >= 0.42 and sh_max >= 0.35 and sh_w >= 0.04)
-        if not is_floor_bend and hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
-            return False, 0.0, f"inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
-
-    # Check bounding box
+    # Check bounding box & visible point count early so active floor poses can be recognized cleanly
     xs = [float(lm.x) for lm in norm_landmarks if float(getattr(lm, "visibility", 1.0)) >= 0.15]
     ys = [float(lm.y) for lm in norm_landmarks if float(getattr(lm, "visibility", 1.0)) >= 0.15]
     if len(xs) < (8 if acquiring else 6):
         return False, 0.0, f"vis_pts={len(xs)}<{8 if acquiring else 6}"
 
+    hip_y_est = (float(hip_l.y) + float(hip_r.y)) * 0.5 if hip_vis >= 0.30 else sh_y
+    # Active floor posture (lying down, plank, splits, bridge, floor roll) with real human anatomy:
+    # strictly disabled during empty-room acquisition (`acquiring=True`) and requires strong shoulders
+    # plus hips/head + >=8 visible landmarks so flat furniture artifacts remain rejected.
+    floor_human = (
+        (not acquiring)
+        and max(sh_y, hip_y_est) >= 0.50
+        and sh_max >= 0.45
+        and (hip_vis >= 0.45 or nose_vis >= 0.45)
+        and len(xs) >= 8
+    )
+
+    # Allow deep crouches, floor sweeps & forward torso bends when already tracking.
+    # During empty-room acquisition, reject upside-down/collapsed torso artifacts strictly.
+    if hip_vis >= 0.30:
+        hip_y = hip_y_est
+        nose_y = float(norm_landmarks[NOSE].y) if len(norm_landmarks) > NOSE else sh_y
+        if acquiring and hip_y < sh_y - 0.05:
+            return False, 0.0, f"acq_inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
+        is_floor_bend = floor_human or (sh_y >= 0.42 and sh_max >= 0.35 and sh_w >= 0.04)
+        if not is_floor_bend and hip_y < sh_y - 0.14 and hip_y < nose_y - 0.10:
+            return False, 0.0, f"inverted(hip_y={hip_y:.2f},sh_y={sh_y:.2f})"
+
     bbox_w = max(xs) - min(xs)
     bbox_h = max(ys) - min(ys)
 
-    # A crouching dancer still occupies at least 12% frame height; a tall 90° sideways profile spin
-    # (pirouette with arms tucked) can narrow to ~0.8% width while maintaining >= 24% height.
-    min_bbox_h = 0.22 if acquiring else 0.12
+    # A crouching dancer occupies >= 12% height, while a horizontal floor plank/side-lie can compress
+    # to ~8% height; a tall 90° sideways profile spin can narrow to ~0.8% width while >= 24% tall.
+    min_bbox_h = 0.22 if acquiring else (0.08 if floor_human else 0.12)
     min_bbox_w = 0.06 if acquiring else (0.008 if bbox_h >= 0.24 else 0.05)
     if bbox_h < min_bbox_h:
         return False, 0.0, f"bbox_h={bbox_h:.2f}<{min_bbox_h:.2f}"
     if bbox_w < min_bbox_w:
         return False, 0.0, f"bbox_w={bbox_w:.3f}<{min_bbox_w:.3f}"
 
-    if sh_w < 0.028 and bbox_h < 0.24:
+    if sh_w < 0.028 and bbox_h < 0.24 and not floor_human:
         return False, 0.0, f"narrow(sh_w={sh_w:.3f},bh={bbox_h:.2f})"
     if acquiring and (sh_w / max(0.22, bbox_h)) < 0.11:
         return False, 0.0, f"acq_stick_ratio(sh_w={sh_w:.3f},bh={bbox_h:.2f})"
@@ -294,13 +306,21 @@ def _evaluate_plausibility(
             return False, 0.0, f"acq_no_head(face_pts={len(strong_face_pts)},bh={bbox_h:.2f},sh_w={sh_w:.2f})"
 
     # Aspect ratio check in physical pixels (accounts for 16:10 PS4 Camera 1280x800).
-    # Wide arm extensions / desk framing with a clear human upper body can dip to ~0.23..0.28,
-    # while flat horizontal furniture/artifacts without face+shoulders sit below 0.28.
+    # Wide arm extensions / desk framing with a clear human upper body can dip to ~0.22..0.28,
+    # active floor poses (plank / lying sideways / rolling) can dip to ~0.11,
+    # while flat horizontal furniture/artifacts without human anatomy sit below 0.28.
     strong_upper_body = (nose_vis >= 0.45 and sh_min >= 0.45 and sh_w >= 0.08)
     px_w = bbox_w * float(w) if (w and h) else bbox_w
     px_h = bbox_h * float(h) if (w and h) else bbox_h
     aspect = px_h / max(1e-3, px_w)
-    min_aspect = (0.35 if acquiring else (0.22 if strong_upper_body else 0.28))
+    if acquiring:
+        min_aspect = 0.35
+    elif floor_human:
+        min_aspect = 0.08
+    elif strong_upper_body:
+        min_aspect = 0.22
+    else:
+        min_aspect = 0.28
     if aspect < min_aspect:
         return False, 0.0, f"aspect={aspect:.2f}<{min_aspect:.2f}"
 
@@ -323,6 +343,8 @@ def _evaluate_plausibility(
         min_score = 4.6
     elif strong_upper_body:
         min_score = 1.75
+    elif floor_human:
+        min_score = 2.0
     elif tall_profile_spin:
         min_score = 2.6
     else:
@@ -1010,7 +1032,9 @@ class MultiPlayerAssociator:
                 return 0.65  # Neutral unassigned slot cost
 
             pred_x, pred_y = prof.predict_position(dt=dt)
-            dist = math.hypot(cx - pred_x, cy - pred_y)
+            # Anisotropic distance (dy weighted at 0.45): dropping rapidly to the floor stays in the
+            # dancer's vertical column and must not split into a phantom P2 slot.
+            dist = math.hypot(cx - pred_x, (cy - pred_y) * 0.45)
             sim = prof.similarity_to(sig)
             app_cost = 1.0 - sim
             scale_cost = abs(math.log(max(0.25, min(4.0, max(sh_w, 1e-3) / max(prof.sh_w, 1e-3)))))
@@ -1068,14 +1092,14 @@ class MultiPlayerAssociator:
             d_idx, feat = det_feats[0]
             cx, cy, sh_w, bbox, sig = feat
             if p0_mem and not p1_mem:
-                dist0 = math.hypot(cx - p0.cx, cy - p0.cy)
+                dist0 = math.hypot(cx - p0.cx, (cy - p0.cy) * 0.45)
                 sim0 = p0.similarity_to(sig)
                 if p0.active and dist0 > 0.38 and sim0 < 0.42:
                     chosen_slot = 1
                 else:
                     chosen_slot = 0
             elif p1_mem and not p0_mem:
-                dist1 = math.hypot(cx - p1.cx, cy - p1.cy)
+                dist1 = math.hypot(cx - p1.cx, (cy - p1.cy) * 0.45)
                 sim1 = p1.similarity_to(sig)
                 if p1.active and dist1 > 0.38 and sim1 < 0.42:
                     chosen_slot = 0
@@ -1086,8 +1110,10 @@ class MultiPlayerAssociator:
                 # from stealing a surviving detection from an active nearby slot (stops 2P
                 # alternating dropouts when MediaPipe momentarily drops to 1 pose), while still
                 # allowing a visually distinct returning player (e.g. Orange vs Blue) to re-claim.
-                d0_pred = math.hypot(cx - p0.predict_position(dt=dt)[0], cy - p0.predict_position(dt=dt)[1])
-                d1_pred = math.hypot(cx - p1.predict_position(dt=dt)[0], cy - p1.predict_position(dt=dt)[1])
+                p0_px, p0_py = p0.predict_position(dt=dt)
+                p1_px, p1_py = p1.predict_position(dt=dt)
+                d0_pred = math.hypot(cx - p0_px, (cy - p0_py) * 0.45)
+                d1_pred = math.hypot(cx - p1_px, (cy - p1_py) * 0.45)
                 sim0 = p0.similarity_to(sig)
                 sim1 = p1.similarity_to(sig)
                 if (
