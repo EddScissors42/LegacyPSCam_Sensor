@@ -248,7 +248,7 @@ class ExperimentalPage(QWidget):
 
         row_en = SettingRow(
             "Energy Scale",
-            "Lower it if gentle moves fill the energy bar. 1.00 sends your moves unchanged.",
+            "How much light moves are reduced (fast moves less). Lower it if gentle moves fill the energy bar; 1.00 sends your moves unchanged.",
             font_heading=self.font_heading,
             font_body=self.font_body,
             show_divider=False,

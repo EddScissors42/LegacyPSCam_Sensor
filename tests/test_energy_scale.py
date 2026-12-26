@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from skalitz.kinematics.energy_scale import LimbEnergyScaler
+from skalitz.kinematics.energy_scale import FAST_KEEP, LimbEnergyScaler, adaptive_energy_scale
 from tests.test_skeleton_estimator import _body, _joints, _wave
 
 
@@ -23,10 +23,18 @@ def _run(scale, motion, seconds=6.0, fps=30):
     return np.array(out)[fps:]
 
 
-def _bent_wave(t):
-    a = math.radians(70) * math.sin(2 * math.pi * 1.0 * t)
+def _bent_wave(t, hz=1.0, deg=70):
+    a = math.radians(deg) * math.sin(2 * math.pi * hz * t)
     fore = (math.sin(a), -math.cos(a) * .3 + .6, -.3)
     return _body(left=((-.3, -.9, -.1), fore))
+
+
+def _slow_wave(t):
+    return _bent_wave(t, hz=0.8, deg=25)      # hand ~0.3 m/s: a light move
+
+
+def _fast_wave(t):
+    return _bent_wave(t, hz=2.0, deg=80)      # hand well above 2 m/s: a strong move
 
 
 class TestEnergyScale(unittest.TestCase):
@@ -36,13 +44,28 @@ class TestEnergyScale(unittest.TestCase):
             j = _joints(_wave(i / 30))
             self.assertEqual(sc.apply(j, 1 / 30, 1.0), j)
 
-    def test_articulation_speed_shrinks_with_the_scale(self):
-        full, half = _run(1.0, _bent_wave), _run(0.7, _bent_wave)
+    @staticmethod
+    def _elbow_speed_ratio(scale, motion):
         def speed(tr):
             return float(np.abs(np.diff([_elbow(p, 4, 5, 6) for p in tr])).mean())
-        ratio = speed(half) / speed(full)
-        self.assertGreater(ratio, .55)
-        self.assertLess(ratio, .82)
+        return speed(_run(scale, motion)) / speed(_run(1.0, motion))
+
+    def test_light_moves_shrink_by_the_scale(self):
+        ratio = self._elbow_speed_ratio(0.5, _slow_wave)
+        self.assertGreater(ratio, .38)
+        self.assertLess(ratio, .62)
+
+    def test_strong_moves_keep_most_of_their_swing(self):
+        slow, fast = self._elbow_speed_ratio(0.5, _slow_wave), self._elbow_speed_ratio(0.5, _fast_wave)
+        self.assertGreater(fast, slow + .15)
+        self.assertGreater(fast, .7)
+
+    def test_the_speed_curve(self):
+        self.assertAlmostEqual(adaptive_energy_scale(0.3, .5), .5)
+        self.assertAlmostEqual(adaptive_energy_scale(3.0, .5), 1 - .5 * FAST_KEEP)
+        self.assertAlmostEqual(adaptive_energy_scale(2.5, 1.0), 1.0)
+        mids = [adaptive_energy_scale(v, .5) for v in (0.6, 1.0, 1.4, 1.8, 2.0)]
+        self.assertEqual(mids, sorted(mids))
 
     def test_bones_and_place_are_kept(self):
         full, scaled = _run(1.0, _bent_wave), _run(0.7, _bent_wave)
@@ -148,11 +171,15 @@ def _hand_acc(t):
                      -.1 * (2 * math.pi * 1.1) ** 2 * math.sin(2 * math.pi * 1.1 * t)])
 
 
+_LAST_CAL = []
+
+
 def _calibrate(gain, hand_idx=11, noise=.004, still=False, scale=1.0, seconds=30):
     """Phone in the hand (turning, 100 Hz, with gravity); camera at 30 Hz, 120 ms late, motion × gain."""
     from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
     rng = np.random.default_rng(3)
     cal, status = PhoneEnergyCalibrator(), None
+    _LAST_CAL[:] = [cal]
     for k in range(seconds * 100):
         t = k / 100
         turn = .8 * math.sin(2 * math.pi * .9 * t)
@@ -171,20 +198,25 @@ def _calibrate(gain, hand_idx=11, noise=.004, still=False, scale=1.0, seconds=30
 
 
 class TestPhoneEnergyCalibrator(unittest.TestCase):
-    def test_suggests_the_inverse_of_the_cameras_extra_motion(self):
+    def test_suggests_the_scale_whose_curve_undoes_the_cameras_extra_motion(self):
         st = _calibrate(1.3)
         self.assertTrue(st["ready"])
         self.assertEqual(st["hand"], "right")
-        self.assertAlmostEqual(st["suggested"], 1 / 1.3, delta=.05)
+        v_in = float(np.median([v for v, _ in _LAST_CAL[0]._targets]))
+        self.assertAlmostEqual(adaptive_energy_scale(v_in, st["suggested"]), 1 / 1.3, delta=.05)
+        self.assertLess(st["suggested"], 1 / 1.3 + .01, "light-move scale at or below the matching scale")
 
     def test_matching_motion_suggests_about_one_and_finds_the_left_hand(self):
         st = _calibrate(1.0, hand_idx=7)
         self.assertEqual(st["hand"], "left")
         self.assertGreater(st["suggested"], .93)
 
-    def test_the_current_scale_is_taken_into_account(self):
-        st = _calibrate(1.3 * .9, scale=.9)
-        self.assertAlmostEqual(st["suggested"], 1 / 1.3, delta=.05)
+    def test_the_fit_recovers_the_curve_from_mixed_light_and_strong_windows(self):
+        from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
+        cal = PhoneEnergyCalibrator()
+        for v in (0.4, 0.5, 0.9, 1.3, 1.7, 2.1, 2.4, 3.0):
+            cal._targets.append((v, adaptive_energy_scale(v, .52)))
+        self.assertAlmostEqual(cal._fit_slow_scale(1.0), .52, delta=.011)
 
     def test_standing_still_gives_no_suggestion(self):
         st = _calibrate(1.0, still=True)

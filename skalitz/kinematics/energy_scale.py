@@ -6,6 +6,11 @@ in Legacy Lab.exe). With `energy_scale` < 1 each limb bone's direction is pulled
 the last AVERAGE_TAU_S, so the articulation angles move `scale` times as much and the energy drops with them,
 while bone lengths and the dancer's place stay. 1.0 (the default) leaves the skeleton untouched.
 
+The scale depends on how fast each limb moves (`adaptive_energy_scale`): a phone-in-hand session showed the camera
+inflating slow, light moves about 2x while fast, strong moves came out about right, so `energy_scale` is the scale
+of slow moves (hand or ankle below V_SLOW relative to its shoulder or hip) and moves above V_FAST keep only
+FAST_KEEP of that reduction.
+
 Caveat: the camera scoring takes Perfect away below an energy factor of 0.4 (JD2022 `scoringcameraparams`), so
 weak moves may lose Perfects below 1.0.
 
@@ -32,6 +37,23 @@ _CHAINS = (
     ((16, 17, (18, 19)), (17, 18, (19,)), (18, 19, ())),
 )
 _BONES = [b for chain in _CHAINS for b in chain]
+_BONE_CHAIN = [ci for ci, chain in enumerate(_CHAINS) for _ in chain]
+# (root, end) whose relative speed tells how fast each chain moves: shoulder→hand, hip→ankle
+_CHAIN_SPEED = ((4, 7), (8, 11), (12, 14), (16, 18))
+
+# Measured with a phone in hand at energy_scale 0.40 (2026-12-26): the scale that made the camera hand match the
+# phone was ~0.5 below 0.7 m/s of hand speed (relative to the shoulder), ~0.6 at 1.2-1.5 m/s, ~0.8 above 1.8 m/s
+V_SLOW = 0.6     # m/s: at or below, the full `energy_scale`
+V_FAST = 2.0     # m/s: at or above, only FAST_KEEP of the reduction
+FAST_KEEP = 0.4
+
+
+def adaptive_energy_scale(speed: float, slow_scale: float) -> float:
+    """Scale for a limb moving at `speed` m/s: `slow_scale` when slow, easing to 1 - (1 - slow_scale)·FAST_KEEP."""
+    s = min(1.0, max(0.0, float(slow_scale)))
+    s_fast = 1.0 - (1.0 - s) * FAST_KEEP
+    t = min(1.0, max(0.0, (float(speed) - V_SLOW) / (V_FAST - V_SLOW)))
+    return s + (s_fast - s) * t * t * (3.0 - 2.0 * t)
 
 
 def _slerp_unit(u0: np.ndarray, u1: np.ndarray, t: float) -> np.ndarray:
@@ -52,14 +74,19 @@ def _slerp_unit(u0: np.ndarray, u1: np.ndarray, t: float) -> np.ndarray:
 
 class LimbEnergyScaler:
     AVERAGE_TAU_S = 0.8
+    SPEED_TAU_S = 0.3       # smoothing of each chain's speed, so the scale glides instead of pumping
 
     def __init__(self) -> None:
         self._mean: Optional[np.ndarray] = None       # average direction per bone
         self._prev_dir: Optional[np.ndarray] = None   # last published unit direction per bone (angular deadzone)
+        self._prev_rel: Optional[np.ndarray] = None   # end-minus-root per chain on the last frame
+        self.chain_speed = np.zeros(len(_CHAINS))     # smoothed m/s per chain (input skeleton)
 
     def reset(self) -> None:
         self._mean = None
         self._prev_dir = None
+        self._prev_rel = None
+        self.chain_speed = np.zeros(len(_CHAINS))
 
     def apply(
         self,
@@ -83,10 +110,15 @@ class LimbEnergyScaler:
         s_z_rel = 1.0 if z_scale is None else max(0.0, float(z_scale))
         dz = max(0.0, float(deadzone_rad))
         if (s_xy >= 0.999 and s_z_rel >= 0.999 and dz <= 1e-6) or len(joints) < 25:
-            self._mean = None
-            self._prev_dir = None
+            self.reset()
             return list(joints)
         p = np.array([j[:3] for j in joints], dtype=np.float64)
+        rel = np.array([p[e] - p[r] for r, e in _CHAIN_SPEED])
+        if self._prev_rel is not None and dt > 1e-4:
+            raw = np.minimum(np.linalg.norm(rel - self._prev_rel, axis=1) / dt, 8.0)
+            k = 1.0 - math.exp(-dt / self.SPEED_TAU_S)
+            self.chain_speed += k * (raw - self.chain_speed)
+        self._prev_rel = rel
         dirs = np.zeros((len(_BONES), 3))
         lengths = np.zeros(len(_BONES))
         for k, (a, b, _) in enumerate(_BONES):
@@ -103,12 +135,13 @@ class LimbEnergyScaler:
         self._mean = np.where(norms > 1e-6, self._mean / np.maximum(norms, 1e-6), dirs)
         if self._prev_dir is None:
             self._prev_dir = dirs.copy()
-        s_z = s_xy * s_z_rel
-        axis_scale = np.array([s_xy, s_xy, s_z], dtype=np.float64)
+        chain_scale = [adaptive_energy_scale(v, s_xy) for v in self.chain_speed]
         out = p.copy()
         for k, (a, b, carried) in enumerate(_BONES):
             if lengths[k] <= 1e-6:
                 continue
+            s_c = chain_scale[_BONE_CHAIN[k]]
+            axis_scale = np.array([s_c, s_c, s_c * s_z_rel], dtype=np.float64)
             want = self._mean[k] + axis_scale * (dirs[k] - self._mean[k])
             n = float(np.linalg.norm(want))
             if n < 1e-6:
@@ -155,7 +188,9 @@ class PhoneEnergyCalibrator:
     acceleration| - g. Every UPDATE_S the last WINDOW_S are resampled at GRID_HZ, smoothed alike, aligned by the
     best lag (the phone arrives before the camera frame) and checked on both hands: the hand that matches the phone
     best gives the window's ratio phone RMS / camera RMS. Windows where the phone barely moves or the shapes do not
-    match are skipped. The suggestion is `current scale × median ratio`, clamped to 0.30-1.00.
+    match are skipped. Each window also records the hand's speed relative to its shoulder, so the scale it was
+    played at (`adaptive_energy_scale`) and the scale that would have matched the phone are known; the suggestion
+    is the `energy_scale` whose curve fits those targets best, clamped to 0.30-1.00.
     """
 
     WINDOW_S = 6.0
@@ -180,6 +215,7 @@ class PhoneEnergyCalibrator:
             self._body: Deque[Tuple[float, np.ndarray]] = deque(maxlen=1200)
             self._ratios: Deque[float] = deque(maxlen=self.MAX_WINDOWS)
             self._hands: Deque[str] = deque(maxlen=self.MAX_WINDOWS)
+            self._targets: Deque[Tuple[float, float]] = deque(maxlen=self.MAX_WINDOWS)   # (input speed, scale)
             self._last_update = 0.0
             self._last: Dict[str, Any] = {}
             self._windows_seen = 0
@@ -191,7 +227,8 @@ class PhoneEnergyCalibrator:
     def feed_body(self, t: float, joints: Optional[Sequence[Sequence[float]]], tracked: bool = True) -> None:
         if not tracked or not joints or len(joints) < 12:
             return
-        hands = np.array([[float(c) for c in joints[i][:3]] for _, i in _HANDS], dtype=np.float64)
+        hands = np.array([[float(c) for c in joints[i][:3]] for _, i in _HANDS]
+                         + [[float(c) for c in joints[i][:3]] for i in (4, 8)], dtype=np.float64)
         with self._lock:
             self._body.append((float(t), hands))
 
@@ -209,6 +246,13 @@ class PhoneEnergyCalibrator:
             self._ratios.append(result["ratio"])
             self._hands.append(result["hand"])
             self._last = result
+            # the scale this window was played at, from the hand speed before scaling (output speed / scale)
+            v_out = float(result.get("hand_speed", 0.0))
+            s_eff = adaptive_energy_scale(v_out, current_scale)
+            for _ in range(4):
+                s_eff = adaptive_energy_scale(v_out / max(s_eff, 0.05), current_scale)
+            v_in = v_out / max(s_eff, 0.05)
+            self._targets.append((v_in, s_eff * result["ratio"]))
         return self.status(current_scale)
 
     def status(self, current_scale: float = 1.0) -> Dict[str, Any]:
@@ -217,10 +261,20 @@ class PhoneEnergyCalibrator:
         if n:
             ratio = float(np.median(np.array(self._ratios)))
             out.update(ratio=ratio, hand=max(set(self._hands), key=list(self._hands).count),
-                       suggested=round(min(1.0, max(0.30, float(current_scale) * ratio)), 2),
+                       suggested=self._fit_slow_scale(float(current_scale) * ratio),
                        corr=self._last.get("corr", 0.0), phone_rms=self._last.get("phone_rms", 0.0),
                        camera_rms=self._last.get("camera_rms", 0.0))
         return out
+
+    def _fit_slow_scale(self, fallback: float) -> float:
+        """The energy_scale whose speed curve best matches the per-window target scales (least squares)."""
+        if not self._targets:
+            return round(min(1.0, max(0.30, fallback)), 2)
+        v = np.array([t[0] for t in self._targets])
+        target = np.clip(np.array([t[1] for t in self._targets]), 0.0, 1.5)
+        grid = np.arange(0.30, 1.0001, 0.01)
+        err = [float(np.sum((np.array([adaptive_energy_scale(x, g) for x in v]) - target) ** 2)) for g in grid]
+        return round(float(grid[int(np.argmin(err))]), 2)
 
     def _compare(self, phone, body, now: float) -> Optional[Dict[str, Any]]:
         t1 = now - self.CAMERA_DELAY_S
@@ -264,11 +318,16 @@ class PhoneEnergyCalibrator:
                 corr = float(np.mean(p * c) / (p_rms * c_rms))
                 if best is None or corr > best["corr"]:
                     best = {"hand": name, "lag_s": lag * dt, "corr": corr, "phone_rms": p_rms, "camera_rms": c_rms,
-                            "_acc": acc[core]}
+                            "_acc": acc[core], "_h": h}
         if best is None or best["phone_rms"] < self.MIN_PHONE_RMS or best["corr"] < self.MIN_CORR:
             return None
         # |g + k·a| - g is not linear in k: find the gain k that gives the camera signal the phone's RMS
         acc = best.pop("_acc")
+        h = best.pop("_h")
+        if bh.shape[1] >= 4:
+            rel = np.stack([np.interp(grid, bt, bh[:, h, c] - bh[:, 2 + h, c]) for c in range(3)], axis=1)
+            rel = _gauss_smooth(rel, self.SMOOTH_SIGMA)
+            best["hand_speed"] = float(np.mean(np.linalg.norm(np.diff(rel[core], axis=0), axis=1)) / dt)
         lo, hi = 0.05, 4.0
         for _ in range(30):
             mid = 0.5 * (lo + hi)
@@ -290,4 +349,4 @@ class PhoneEnergyCalibrator:
         return sig, float(np.sqrt(np.mean(sig * sig)))
 
 
-__all__ = ["LimbEnergyScaler", "PhoneEnergyCalibrator"]
+__all__ = ["LimbEnergyScaler", "PhoneEnergyCalibrator", "adaptive_energy_scale"]

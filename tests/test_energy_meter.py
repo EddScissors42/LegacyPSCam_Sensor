@@ -100,7 +100,8 @@ class TestArticulationEnergyMeter(unittest.TestCase):
             scaled = scaler.apply(raw, 1.0 / 30.0, 0.6)
             s_full = m_full.update(raw, dt=1.0 / 30.0)
             s_scaled = m_scaled.update(scaled, dt=1.0 / 30.0)
-        self.assertLess(s_scaled.energy_factor, 0.80 * s_full.energy_factor)
+        # a 1 Hz wave is a fast move: the speed-dependent scale reduces it less than the 0.6 set for slow moves
+        self.assertLess(s_scaled.energy_factor, 0.90 * s_full.energy_factor)
         self.assertGreater(s_scaled.energy_factor, 0.35 * s_full.energy_factor)
 
     def test_debug_overlay_renders_8_articulation_hud_normal_and_pip(self):
