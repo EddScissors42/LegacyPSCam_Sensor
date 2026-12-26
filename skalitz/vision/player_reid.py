@@ -894,6 +894,11 @@ class MultiPlayerAssociator:
     AUDIT_SWAP_MARGIN = 0.10
     AUDIT_CONFIRM_FRAMES = 2
     CURRENT_SLOT_INERTIA_BONUS = 0.22
+    # 3P/4P: an empty slot must not take a pose that a dancer's slot plausibly owns (a fast move, a crouch or a
+    # light change can raise that slot's cost past the empty slot's neutral 0.65, and a dancer coming back after
+    # a short loss pays the appearance-heavy re-entry cost), or one person shows up as a second player. A lost
+    # slot with memory must not take an active dancer's pose either. Same rules as the 2-slot single-pose case.
+    UNTRACKED_STEAL_PENALTY = 2.0
 
     def __init__(self, max_players: int = 2):
         self.max_players = max(1, min(4, int(max_players)))
@@ -1269,14 +1274,40 @@ class MultiPlayerAssociator:
                 if best_s is not None and best_d < 0.25:
                     closest_active_for_det[j] = best_s
 
+            # Per detection: the closest active slot (distance to its prediction, similarity), and whether any slot
+            # with memory (active, or lost within its re-entry window) plausibly owns it
+            active_claim: List[Optional[Tuple[float, float]]] = [None] * n_dets
+            owned = [False] * n_dets
+            for j, (_, feat) in enumerate(det_feats):
+                for s_idx, slot in enumerate(slots):
+                    prof = slot.identity_profile
+                    if not prof.has_valid_memory(now=now_t):
+                        continue
+                    d_m = math.hypot(feat[0] - preds[s_idx][0], feat[1] - preds[s_idx][1])
+                    sim_m = prof.similarity_to(feat[4])
+                    owned[j] = owned[j] or d_m <= 0.38 or sim_m >= 0.42
+                    if prof.active and (active_claim[j] is None or d_m < active_claim[j][0]):
+                        active_claim[j] = (d_m, sim_m)
+
             cost_matrix: List[List[float]] = []
             for s_idx in range(n_slots):
                 row: List[float] = []
+                prof = slots[s_idx].identity_profile
                 for j, (_, feat) in enumerate(det_feats):
                     c = float(pair_cost_fn(s_idx, feat, crowded=prev_crowded[s_idx]))
                     if closest_active_for_det[j] == s_idx:
                         bonus_scale = 1.0 if prev_crowded[s_idx] else 0.55
                         c = max(0.0, c - self.CURRENT_SLOT_INERTIA_BONUS * bonus_scale)
+                    if not prof.has_valid_memory(now=now_t):
+                        steals = owned[j]
+                    elif not prof.active and active_claim[j] is not None:
+                        d_a, sim_a = active_claim[j]
+                        d_s = math.hypot(feat[0] - prof.cx, feat[1] - prof.cy)
+                        steals = d_a < 0.22 and d_s > d_a + 0.12 and (prof.similarity_to(feat[4]) - sim_a) < 0.18
+                    else:
+                        steals = False
+                    if steals:
+                        c += self.UNTRACKED_STEAL_PENALTY
                     row.append(c)
                 cost_matrix.append(row)
 
