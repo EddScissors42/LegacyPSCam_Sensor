@@ -34,18 +34,57 @@ _CHAINS = (
 _BONES = [b for chain in _CHAINS for b in chain]
 
 
+def _slerp_unit(u0: np.ndarray, u1: np.ndarray, t: float) -> np.ndarray:
+    """Spherical linear interpolation between two unit 3D vectors."""
+    dot = max(-1.0, min(1.0, float(np.dot(u0, u1))))
+    if dot > 0.999999:
+        return u1
+    theta = math.acos(dot)
+    sin_t = math.sin(theta)
+    if sin_t < 1e-6:
+        out = u0 + t * (u1 - u0)
+        n = float(np.linalg.norm(out))
+        return out / n if n > 1e-6 else u1
+    out = (math.sin((1.0 - t) * theta) * u0 + math.sin(t * theta) * u1) / sin_t
+    n = float(np.linalg.norm(out))
+    return out / n if n > 1e-6 else u1
+
+
 class LimbEnergyScaler:
     AVERAGE_TAU_S = 0.8
 
     def __init__(self) -> None:
-        self._mean: Optional[np.ndarray] = None   # average direction per bone
+        self._mean: Optional[np.ndarray] = None       # average direction per bone
+        self._prev_dir: Optional[np.ndarray] = None   # last published unit direction per bone (angular deadzone)
 
     def reset(self) -> None:
         self._mean = None
+        self._prev_dir = None
 
-    def apply(self, joints: Sequence[Joint], dt: float, scale: float) -> List[Joint]:
-        if scale >= 0.999 or len(joints) < 25:
+    def apply(
+        self,
+        joints: Sequence[Joint],
+        dt: float,
+        scale: float,
+        z_scale: Optional[float] = None,
+        deadzone_rad: float = 0.0,
+    ) -> List[Joint]:
+        """
+        Applies optional limb-swing shaping on the 8 energy articulations while preserving exact bone lengths
+        and torso position:
+          - `scale` (0.30..1.00): scales XY (and Z when `z_scale` is None) swing around the recent 0.8 s mean.
+          - `z_scale` (0.30..1.00, optional): additional selective depth-axis (Z) swing multiplier so excess
+            monocular/stereo Z energy can be trimmed without reducing XY amplitude or hurting Perfect scoring.
+          - `deadzone_rad` (>= 0): C1-smooth per-bone angular deadzone on frame-to-frame direction steps
+            (`step / deadzone_rad` below threshold, 100% pass-through above) to suppress resting/calm angular
+            tremor without shrinking real dance moves.
+        """
+        s_xy = max(0.0, float(scale))
+        s_z_rel = 1.0 if z_scale is None else max(0.0, float(z_scale))
+        dz = max(0.0, float(deadzone_rad))
+        if (s_xy >= 0.999 and s_z_rel >= 0.999 and dz <= 1e-6) or len(joints) < 25:
             self._mean = None
+            self._prev_dir = None
             return list(joints)
         p = np.array([j[:3] for j in joints], dtype=np.float64)
         dirs = np.zeros((len(_BONES), 3))
@@ -56,21 +95,36 @@ class LimbEnergyScaler:
             dirs[k] = d / lengths[k] if lengths[k] > 1e-6 else 0.0
         if self._mean is None:
             self._mean = dirs.copy()
+            self._prev_dir = dirs.copy()
             return list(joints)
         alpha = 1.0 - math.exp(-max(0.0, dt) / self.AVERAGE_TAU_S)
         self._mean += alpha * (dirs - self._mean)
         norms = np.linalg.norm(self._mean, axis=1, keepdims=True)
         self._mean = np.where(norms > 1e-6, self._mean / np.maximum(norms, 1e-6), dirs)
-        s = max(0.0, float(scale))
+        if self._prev_dir is None:
+            self._prev_dir = dirs.copy()
+        s_z = s_xy * s_z_rel
+        axis_scale = np.array([s_xy, s_xy, s_z], dtype=np.float64)
         out = p.copy()
         for k, (a, b, carried) in enumerate(_BONES):
             if lengths[k] <= 1e-6:
                 continue
-            want = self._mean[k] + s * (dirs[k] - self._mean[k])
+            want = self._mean[k] + axis_scale * (dirs[k] - self._mean[k])
             n = float(np.linalg.norm(want))
             if n < 1e-6:
                 continue
-            target = out[a] + want / n * lengths[k]
+            u_want = want / n
+            if dz > 1e-6:
+                u_prev = self._prev_dir[k]
+                pn = float(np.linalg.norm(u_prev))
+                if pn > 1e-6:
+                    u_prev_n = u_prev / pn
+                    dot = max(-1.0, min(1.0, float(np.dot(u_prev_n, u_want))))
+                    step_ang = math.acos(dot)
+                    if step_ang < dz:
+                        u_want = _slerp_unit(u_prev_n, u_want, step_ang / dz)
+            self._prev_dir[k] = u_want
+            target = out[a] + u_want * lengths[k]
             shift = target - out[b]
             out[b] = target
             for c in carried:

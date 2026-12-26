@@ -53,8 +53,84 @@ class TestEnergyScale(unittest.TestCase):
         self.assertLess(float(np.abs(scaled[:, 6].mean(0) - full[:, 6].mean(0)).max()), .06, "average pose stays")
 
     def test_config_key_and_range(self):
-        from sensor.config_manager import DEFAULT_CONFIG
+        from sensor.config_manager import DEFAULT_CONFIG, ConfigManager
         self.assertEqual(DEFAULT_CONFIG["energy_scale"], 1.0)
+        self.assertEqual(DEFAULT_CONFIG["energy_z_scale"], 1.0)
+        self.assertEqual(DEFAULT_CONFIG["energy_deadzone_deg"], 0.0)
+        sanitized = ConfigManager._sanitize_loaded_config({
+            "energy_z_scale": 0.1,
+            "energy_deadzone_deg": 25.0,
+        })
+        self.assertAlmostEqual(sanitized["energy_z_scale"], 0.30)
+        self.assertAlmostEqual(sanitized["energy_deadzone_deg"], 12.0)
+
+    def test_z_scale_trims_depth_swing_while_preserving_xy_amplitude_and_bones(self):
+        def _depth_and_xy_wave(t):
+            a = math.radians(45) * math.sin(2 * math.pi * 1.0 * t)
+            fore = (0.35 * math.sin(a), -0.65, -0.25 + 0.65 * math.cos(2 * math.pi * 1.2 * t))
+            return _body(left=((-.25, -.90, -.15), fore))
+
+        sc_full, sc_z, sc_global = LimbEnergyScaler(), LimbEnergyScaler(), LimbEnergyScaler()
+        tr_full, tr_z, tr_global = [], [], []
+        for i in range(180):
+            j = _joints(_depth_and_xy_wave(i / 30))
+            tr_full.append(np.array([q[:3] for q in sc_full.apply(j, 1 / 30, 1.0)]))
+            tr_z.append(np.array([q[:3] for q in sc_z.apply(j, 1 / 30, 1.0, z_scale=0.55)]))
+            tr_global.append(np.array([q[:3] for q in sc_global.apply(j, 1 / 30, 0.55)]))
+        tr_full = np.array(tr_full)[30:]
+        tr_z = np.array(tr_z)[30:]
+        tr_global = np.array(tr_global)[30:]
+
+        z_spd_full = float(np.abs(np.diff(tr_full[:, 6, 2])).mean())
+        z_spd_z = float(np.abs(np.diff(tr_z[:, 6, 2])).mean())
+        xy_spd_full = float(np.linalg.norm(np.diff(tr_full[:, 6, :2], axis=0), axis=1).mean())
+        xy_spd_z = float(np.linalg.norm(np.diff(tr_z[:, 6, :2], axis=0), axis=1).mean())
+        xy_spd_global = float(np.linalg.norm(np.diff(tr_global[:, 6, :2], axis=0), axis=1).mean())
+
+        self.assertLess(z_spd_z, 0.72 * z_spd_full, "z_scale must trim depth swing")
+        self.assertGreater(xy_spd_z, 0.80 * xy_spd_full, "XY swing stays largely preserved")
+        self.assertGreater(xy_spd_z, 1.25 * xy_spd_global, "z_scale preserves much more XY motion than global scale")
+        # Exact bone lengths preserved
+        self.assertAlmostEqual(
+            float(np.linalg.norm(tr_z[-1, 6] - tr_z[-1, 5])),
+            float(np.linalg.norm(tr_full[-1, 6] - tr_full[-1, 5])),
+            places=5,
+        )
+
+    def test_angular_deadzone_suppresses_tremor_without_shrinking_real_waves(self):
+        rng = np.random.default_rng(11)
+        sc_raw, sc_dz = LimbEnergyScaler(), LimbEnergyScaler()
+        dz_rad = math.radians(4.0)
+
+        # 1) Small +/-1.5 deg frame-to-frame tremor while resting
+        trem_raw, trem_dz = [], []
+        for _ in range(150):
+            ang = math.radians(1.5) * rng.normal()
+            fore = (-0.2 + math.sin(ang), -0.95 * math.cos(ang), -0.1)
+            j = _joints(_body(left=((-.2, -.95, -.1), fore)))
+            trem_raw.append(np.array([q[:3] for q in sc_raw.apply(j, 1 / 30, 1.0)]))
+            trem_dz.append(np.array([q[:3] for q in sc_dz.apply(j, 1 / 30, 1.0, deadzone_rad=dz_rad)]))
+        trem_raw, trem_dz = np.array(trem_raw)[30:], np.array(trem_dz)[30:]
+        spd_raw = float(np.abs(np.diff([_elbow(p, 4, 5, 6) for p in trem_raw])).mean())
+        spd_dz = float(np.abs(np.diff([_elbow(p, 4, 5, 6) for p in trem_dz])).mean())
+        self.assertLess(spd_dz, 0.55 * spd_raw, "Angular deadzone must suppress resting tremor")
+
+        # 2) Real wide arm wave keeps >= 90% of its angular speed
+        sc_w_raw, sc_w_dz = LimbEnergyScaler(), LimbEnergyScaler()
+        w_raw, w_dz = [], []
+        for i in range(180):
+            j = _joints(_bent_wave(i / 30))
+            w_raw.append(np.array([q[:3] for q in sc_w_raw.apply(j, 1 / 30, 1.0)]))
+            w_dz.append(np.array([q[:3] for q in sc_w_dz.apply(j, 1 / 30, 1.0, deadzone_rad=dz_rad)]))
+        w_raw, w_dz = np.array(w_raw)[30:], np.array(w_dz)[30:]
+        w_spd_raw = float(np.abs(np.diff([_elbow(p, 4, 5, 6) for p in w_raw])).mean())
+        w_spd_dz = float(np.abs(np.diff([_elbow(p, 4, 5, 6) for p in w_dz])).mean())
+        self.assertGreater(w_spd_dz, 0.90 * w_spd_raw, "Real wide waves must keep full speed")
+        self.assertAlmostEqual(
+            float(np.linalg.norm(w_dz[-1, 6] - w_dz[-1, 5])),
+            float(np.linalg.norm(w_raw[-1, 6] - w_raw[-1, 5])),
+            places=5,
+        )
 
 
 

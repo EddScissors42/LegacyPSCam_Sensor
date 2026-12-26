@@ -130,6 +130,32 @@ class TestSkalitzIsolation(unittest.TestCase):
             tracker.close()
             self.assertTrue(mock_backend.closed)
 
+    def test_skalitz_tracker_modular_mixins_and_reexports(self):
+        from skalitz.engine.crop_scheduler import PendingRelayJob, TrackerCropSchedulerMixin
+        from skalitz.engine.game_slots import TrackerGameSlotsMixin, _partial_pose_inside
+        from skalitz.engine.second_player_probe import TrackerProbeAndIdleMixin
+        from skalitz.engine.tracker import (
+            PendingRelayJob as ReexportedJob,
+            SkalitzTracker,
+            _partial_pose_inside as reexported_partial,
+        )
+
+        self.assertTrue(issubclass(SkalitzTracker, TrackerCropSchedulerMixin))
+        self.assertTrue(issubclass(SkalitzTracker, TrackerGameSlotsMixin))
+        self.assertTrue(issubclass(SkalitzTracker, TrackerProbeAndIdleMixin))
+        self.assertIs(ReexportedJob, PendingRelayJob)
+        self.assertIs(reexported_partial, _partial_pose_inside)
+        for attr in (
+            "_compute_parallel_2p_crops",
+            "_rescue_lost_partner",
+            "_admit_for_game",
+            "_release_duplicate_slots",
+            "_to_game_slots",
+            "_maybe_probe_second_player",
+            "_idle_skip_search",
+        ):
+            self.assertTrue(hasattr(SkalitzTracker, attr), f"Missing delegated method {attr}")
+
 
 if __name__ == "__main__":
     unittest.main()

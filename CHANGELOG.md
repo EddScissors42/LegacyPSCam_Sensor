@@ -7,6 +7,10 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Modular `SkalitzTracker` & selective energy shaping (`energy_z_scale`, `energy_deadzone_deg`)
+- **Tracker monolith split (`skalitz/engine/crop_scheduler.py`, `game_slots.py`, `second_player_probe.py`):** extracted 2P–4P crop scheduling / partner rescue / close-dancer padding, game admission / duplicate-slot release / stable Kinect v2 slot mapping, and the newcomer probe / static-ghost memory / idle mode into three focused mixin modules (`tracker.py` shrunk from 3,246 to ~1,845 lines with 100% API and test compatibility).
+- **Z-selective scaling & smooth angular deadzone (`skalitz/kinematics/energy_scale.py`):** `LimbEnergyScaler` now supports optional `energy_z_scale` (`0.30–1.00`, default `1.0`) to trim excess monocular/stereo depth-axis energy without shrinking XY pose amplitude, plus optional `energy_deadzone_deg` (`0.0–12.0°`, default `0.0°`) for a C¹-smooth per-bone frame-to-frame angular deadzone that suppresses resting angular tremor while passing real dance moves at full speed.
+
 ### Compressed 5-session log history (`logs/previous_sessions.zip`)
 - **Last 5 sessions archived in one zip (`sensor/session_logger.py`):** only the active session's logs (`session.log`, `session_telemetry.csv`, `session_telemetry_phone.csv`) stay loose in `logs/`; previous runs are atomically packed into timestamped subfolders inside `logs/previous_sessions.zip` (retaining the last 5 sessions FIFO, migrating any legacy loose `*_previous.*` backups on first boot, and recovering cleanly if an archive is corrupted). Prevents losing support diagnostics when a user reopens the app several times before reporting an issue.
 

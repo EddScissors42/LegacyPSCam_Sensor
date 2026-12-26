@@ -1018,7 +1018,21 @@ class PlayerSlotState:
             energy_scale = float(self.cfg.get("energy_scale", 1.0))
         except (TypeError, ValueError):
             energy_scale = 1.0
-        smoothed_kinect = self.energy_scaler.apply(smoothed_kinect, dt_infer or (1.0 / 30.0), energy_scale)
+        try:
+            energy_z_scale = float(self.cfg.get("energy_z_scale", 1.0))
+        except (TypeError, ValueError):
+            energy_z_scale = 1.0
+        try:
+            energy_deadzone_deg = float(self.cfg.get("energy_deadzone_deg", 0.0))
+        except (TypeError, ValueError):
+            energy_deadzone_deg = 0.0
+        smoothed_kinect = self.energy_scaler.apply(
+            smoothed_kinect,
+            dt_infer or (1.0 / 30.0),
+            energy_scale,
+            z_scale=energy_z_scale,
+            deadzone_rad=math.radians(max(0.0, energy_deadzone_deg)),
+        )
 
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
