@@ -30,6 +30,7 @@
     "energy_scale": 1.0,
     "energy_z_scale": 1.0,
     "energy_deadzone_deg": 0.0,
+    "limb_angle_filter_enabled": true,
     "auto_calibrate": true,
     "launch_pscam_tray": true,
     "show_hud": true,
