@@ -410,6 +410,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
 
     # 1. Acquire process-wide singleton IPC Shared Memory Bridge (Pose V1/V2, Image V1/V2 & CoachX)
     bridge = get_kinect_bridge()
+    bridge.set_pose_pacing(bool(config.get("body_output_pacing", True)))
 
     # 1.1 Always run KinectEmulatorDaemon (Zero-File-Replacement Mode, always active)
     local_kinect_emulator = None

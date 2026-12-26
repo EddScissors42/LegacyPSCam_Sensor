@@ -8,6 +8,7 @@ Provides atomic seqlock buffers consumed by tools/Legacy20.dll / Legacy20_x64.dl
 import struct
 import threading
 import time
+from collections import deque
 from typing import Optional
 import cv2
 import numpy as np
@@ -631,6 +632,162 @@ class KinectCoachXSharedMemory:
                 self.is_connected = False
 
 
+class Body25Pacer:
+    """
+    Publishes the skeleton to `Local\\LegacyWebcamKinectBody25` at a steady pace, interpolated between frames.
+
+    Legacy20*.dll hands the game the latest body on its own exact 30 Hz tick. Poses finish inference 17-51 ms
+    apart (2026-12-26 recording) although the camera captured them evenly, so on ~12 % of the ticks the game got
+    the same pose twice and then a double step: a stop-and-jolt that read as 1.5x the real acceleration on any
+    move, so even soft dancing filled the Just Sweat bar. Each pose is placed on a regular timeline (a slow
+    phase-locked loop on the arrival times at the measured frame period) and every `TICK_S` the pose for
+    `now - delay_s` is written, the delay being the 90th percentile of how late poses land on that timeline.
+    A pose set that changes which slots are tracked is never blended. With no new pose for `STALE_S` writes
+    stop, so the DLL's stale-writer check still sees a stalled pipeline.
+    """
+
+    TICK_S = 0.005
+    STALE_S = 0.30
+    GAP_S = 0.25            # an arrival gap this long starts a fresh timeline
+    MAX_DELAY_S = 0.060
+    TIMELINE_GAIN = 0.02    # how much of each arrival's offset from the predicted slot moves the timeline
+    MAX_EXTRAPOLATE = 0.6   # periods past the newest pose the output may run on before it holds
+
+    def __init__(self, writer: "KinectBody25SharedMemory") -> None:
+        self._writer = writer
+        self._cond = threading.Condition()
+        self._frames: deque = deque(maxlen=8)       # (timeline_s, tracked_mask, slots, floor_y, head_uv)
+        self._intervals: deque = deque(maxlen=300)  # ~10 s: a short window lets the timeline wander by ms
+        self._lateness: deque = deque(maxlen=90)
+        self._last_arrival: Optional[float] = None
+        self._last_timeline: Optional[float] = None
+        self._last_key = None
+        self._thread: Optional[threading.Thread] = None
+        self._running = False
+        self.period_s = 1.0 / 30.0
+        self.delay_s = 0.0
+
+    def push(self, slots, tracked_mask: int, floor_y: float, head_uv, now: Optional[float] = None) -> None:
+        now = time.perf_counter() if now is None else float(now)
+        with self._cond:
+            if self._last_arrival is not None and now - self._last_arrival < self.GAP_S:
+                self._intervals.append(now - self._last_arrival)
+                self.period_s = min(1.0 / 15.0, max(1.0 / 120.0, sum(self._intervals) / len(self._intervals)))
+                v = self._last_timeline + self.period_s
+                v += self.TIMELINE_GAIN * (now - v)
+                v = max(v, self._last_timeline + 0.25 * self.period_s)
+            else:
+                v = now
+                self._frames.clear()
+                self._intervals.clear()
+            self._last_arrival = now
+            self._last_timeline = v
+            self._lateness.append(now - v)
+            if len(self._lateness) >= 10:
+                self.delay_s = min(self.MAX_DELAY_S, max(0.0, float(np.percentile(self._lateness, 90)) + 0.002))
+            self._frames.append((v, int(tracked_mask), slots, float(floor_y), head_uv))
+            self._cond.notify()
+
+    def clear(self) -> None:
+        with self._cond:
+            self._frames.clear()
+            self._intervals.clear()
+            self._lateness.clear()
+            self._last_arrival = self._last_timeline = self._last_key = None
+            self.delay_s = 0.0
+
+    @staticmethod
+    def _blend_slot(a, b, u: float):
+        if a is None or b is None or not a.get("joints") or not b.get("joints"):
+            return b if u >= 0.5 else a
+        out = dict(b if u >= 0.5 else a)
+        ja, jb = np.asarray(a["joints"], dtype=np.float64), np.asarray(b["joints"], dtype=np.float64)
+        if ja.shape != jb.shape:
+            return out
+        out["joints"] = (ja + (jb - ja) * u).tolist()
+        oa, ob = a.get("orientations"), b.get("orientations")
+        if oa is not None and ob is not None and len(oa) == len(ob):
+            qa, qb = np.asarray(oa, dtype=np.float64), np.asarray(ob, dtype=np.float64)
+            qb = np.where(((qa * qb).sum(axis=1) < 0.0)[:, None], -qb, qb)
+            q = qa + (qb - qa) * u
+            n = np.linalg.norm(q, axis=1, keepdims=True)
+            out["orientations"] = np.where(n > 1e-9, q / np.maximum(n, 1e-9), qb).tolist()
+        la, lb = a.get("lean"), b.get("lean")
+        if la is not None and lb is not None:
+            out["lean"] = (la[0] + (lb[0] - la[0]) * u, la[1] + (lb[1] - la[1]) * u)
+        return out
+
+    def sample(self, render_t: float):
+        """(key, slots, tracked_mask, floor_y, head_uv) for timeline time `render_t`; None with nothing queued."""
+        with self._cond:
+            frames = self._frames
+            if not frames:
+                return None
+            while len(frames) > 2 and frames[1][0] <= render_t:
+                frames.popleft()
+            f0 = frames[0]
+            if render_t <= f0[0] or len(frames) == 1:
+                f = f0 if render_t <= f0[0] else frames[-1]
+                return (id(f[2]), 0.0), f[2], f[1], f[3], f[4]
+            f1 = frames[1]
+            if f0[1] != f1[1]:
+                f = f0 if render_t < f1[0] else f1
+                return (id(f[2]), 0.0), f[2], f[1], f[3], f[4]
+            # past the newest pose (one ~10 % late): carry on along the last step rather than freeze, which
+            # would be the very stop-and-jolt this class removes
+            u = min(1.0 + self.MAX_EXTRAPOLATE, (render_t - f0[0]) / max(1e-6, f1[0] - f0[0]))
+            slots = [self._blend_slot(a, b, u) for a, b in zip(f0[2], f1[2], strict=False)]
+            head = f1[4] if (f0[4] is None or f1[4] is None) else (
+                f0[4][0] + (f1[4][0] - f0[4][0]) * u, f0[4][1] + (f1[4][1] - f0[4][1]) * u
+            )
+            return (id(f0[2]), round(u, 3)), slots, f0[1], f0[3] + (f1[3] - f0[3]) * u, head
+
+    def start(self) -> None:
+        with self._cond:
+            if self._running:
+                return
+            self._running = True
+            self._thread = threading.Thread(target=self._run, name="Body25Pacer", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._running = False
+            self._cond.notify_all()
+            t = self._thread
+            self._thread = None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=0.5)
+        self.clear()
+
+    def _run(self) -> None:
+        next_t = time.perf_counter()
+        while True:
+            with self._cond:
+                if not self._running:
+                    return
+                now = time.perf_counter()
+                if not self._frames or self._last_arrival is None or now - self._last_arrival > self.STALE_S:
+                    self._cond.wait(0.1)
+                    next_t = time.perf_counter()
+                    continue
+                render_t = now - self.delay_s
+            s = self.sample(render_t)
+            if s is not None and s[0] != self._last_key:
+                self._last_key = s[0]
+                _, slots, mask, floor_y, head_uv = s
+                try:
+                    self._writer.write_bodies(slots, tracked=mask > 0, floor_y=floor_y, head_uv=head_uv)
+                except Exception:
+                    pass
+            next_t += self.TICK_S
+            wait = next_t - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.05:
+                next_t = time.perf_counter()
+
+
 class KinectBridge:
     r"""
     Unified manager handling all shared memory channels for Just Dance PC:
@@ -645,6 +802,20 @@ class KinectBridge:
         self.body25 = KinectBody25SharedMemory()
         self.image = KinectImageSharedMemory()
         self.coach_x = KinectCoachXSharedMemory()
+        self.pacer = Body25Pacer(self.body25)
+        self._pacing = False
+
+    def set_pose_pacing(self, enabled: bool) -> None:
+        """Route `write_pose_only` through `Body25Pacer` (steady interpolated output) or write each pose directly."""
+        enabled = bool(enabled)
+        with self._pose_lock:
+            if enabled == self._pacing:
+                return
+            self._pacing = enabled
+        if enabled:
+            self.pacer.start()
+        else:
+            self.pacer.stop()
 
     @property
     def is_connected(self):
@@ -693,7 +864,11 @@ class KinectBridge:
                     for idx in range(BODY25_MAX_PLAYERS)
                 ]
 
-            b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
+            if self._pacing:
+                self.pacer.push(b25_slots, tracked_mask if any_tracked else 0, floor_y, head_uv)
+                b25_ok = True
+            else:
+                b25_ok = self.body25.write_bodies(b25_slots, tracked=any_tracked, floor_y=floor_y, head_uv=head_uv)
             self.coach_x.write_coach_x(coach_x=0.0, enabled=False)
             return b25_ok
 
@@ -759,6 +934,8 @@ class KinectBridge:
         return pose_ok and img_ok
 
     def write_empty(self):
+        """Session end: stops the pacer (pacing is per session) and writes the empty channels right away."""
+        self.set_pose_pacing(False)
         with self._pose_lock:
             with self._image_lock:
                 b25_ok = self.body25.write_empty()
@@ -767,6 +944,7 @@ class KinectBridge:
                 return b25_ok and i_ok
 
     def close(self):
+        self.set_pose_pacing(False)
         with self._pose_lock:
             with self._image_lock:
                 self.body25.close()
