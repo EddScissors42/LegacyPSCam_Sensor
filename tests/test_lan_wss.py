@@ -460,19 +460,12 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         self.assertEqual(out["ctrl"], b"")
 
     def test_non_ascii_token(self):
-        # Pinned (DIFF G): str compare_digest raises TypeError for a non-ASCII ?t= value in camera and
-        # controller, so the connection drops with no reply and the limiter never counts it.
-        out, logs = {}, {}
+        # A non-ASCII ?t= value is compared as UTF-8 bytes everywhere: 403 and counted by the limiter
         for k in KINDS:
             srv = make_server(k)
-            out[k] = handle(srv, k, http_get("/?t=%C3%A9"))
-            logs[k] = dict(srv._auth_fail_log)
-        self.assertEqual(out["cam"], b"")
-        self.assertEqual(logs["cam"], {})
-        self.assertEqual(out["ctrl"], b"")
-        self.assertEqual(logs["ctrl"], {})
-        self.assertEqual(status_line(out["web"]), "HTTP/1.1 403 Forbidden")
-        self.assertEqual(len(logs["web"]["127.0.0.1"]), 1)
+            resp = handle(srv, k, http_get("/?t=%C3%A9"))
+            self.assertEqual(status_line(resp), "HTTP/1.1 403 Forbidden", k)
+            self.assertEqual(len(srv._auth_fail_log["127.0.0.1"]), 1, k)
 
     def test_valid_get_and_404_shapes(self):
         srv = make_server("ctrl")

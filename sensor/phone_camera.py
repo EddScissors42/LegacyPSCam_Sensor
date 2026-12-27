@@ -54,6 +54,7 @@ from sensor.lan_wss import (
     read_request_head,
     run_accept_loop,
     sniff_tls,
+    token_matches,
     ws_accept,
     ws_switching_protocols,
 )
@@ -945,7 +946,7 @@ class PhoneCameraServer:
             req_token = req.arg("t")
             with self._lock:
                 cur_token = self.session_token
-            token_valid = bool(req_token and secrets.compare_digest(req_token, cur_token))
+            token_valid = token_matches(req_token, cur_token)
             if not token_valid and self._auth_limiter.register_failure(addr[0]):
                 conn.sendall(
                     b"HTTP/1.1 429 Too Many Requests\r\n"
