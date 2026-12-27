@@ -828,6 +828,53 @@ class TestPlayerSlotContracts(unittest.TestCase):
 
 
 
+class TestReidSwapFollowsTheDancer(unittest.TestCase):
+    """After a re-ID swap, a slot must continue exactly as if it had tracked its (new) dancer all along."""
+
+    CFG = dict(BASE_CFG, energy_scale=0.6, energy_deadzone_deg=2.0, small_space_assist_enabled=True)
+
+    @staticmethod
+    def _pose(dancer_id, i):
+        if dancer_id == "x":
+            return dancer(i / 30.0, cx=0.32, per_m=0.42)
+        return dancer(i / 30.0 + 0.37, cx=0.70, hip_y=0.60, per_m=0.36, arm_up=0.4)
+
+    def _out(self, pf):
+        return json.dumps([_f(pf.kinect_joints), _f(pf.body25["orientations"]), _f(pf.pixel_joints)])
+
+    def test_swapped_slot_matches_a_slot_that_always_tracked_that_dancer(self):
+        from skalitz.vision.player_reid import MultiPlayerAssociator
+
+        with mock.patch("time.perf_counter", _Clock()):
+            a, b = PlayerSlotState(0, 0.75, 1.75, dict(self.CFG)), PlayerSlotState(1, 0.75, 1.75, dict(self.CFG))
+            ref_y = PlayerSlotState(0, 0.75, 1.75, dict(self.CFG))   # tracks Y from the start, as slot 0
+            ref_x = PlayerSlotState(1, 0.75, 1.75, dict(self.CFG))   # tracks X from the start, as slot 1
+            for i in range(20):   # inverted labels: slot 0 follows X, slot 1 follows Y
+                _call(a, *self._pose("x", i))
+                _call(b, *self._pose("y", i))
+                _call(ref_y, *self._pose("y", i))
+                _call(ref_x, *self._pose("x", i))
+            MultiPlayerAssociator._swap_slot_kinematics(a, b)
+            for i in range(20, 32):
+                got_a, want_a = _call(a, *self._pose("y", i)), _call(ref_y, *self._pose("y", i))
+                got_b, want_b = _call(b, *self._pose("x", i)), _call(ref_x, *self._pose("x", i))
+                self.assertEqual(self._out(got_a), self._out(want_a), f"slot 0, frame {i}")
+                self.assertEqual(self._out(got_b), self._out(want_b), f"slot 1, frame {i}")
+
+    def test_per_dancer_filters_change_slots(self):
+        from skalitz.vision.player_reid import MultiPlayerAssociator
+
+        a, b = PlayerSlotState(0), PlayerSlotState(1)
+        names = ("energy_scaler", "root_sway", "hand_quat_smoother", "small_space")
+        before = {n: (getattr(a, n), getattr(b, n)) for n in names}
+        MultiPlayerAssociator._swap_slot_kinematics(a, b)
+        for n in names:
+            self.assertIs(getattr(a, n), before[n][1], n)
+            self.assertIs(getattr(b, n), before[n][0], n)
+        # HandAnchorFilter keeps no per-dancer state, so there is nothing of it to swap
+        self.assertEqual(vars(a.hand_filter), vars(b.hand_filter))
+
+
 class TestSilhouetteMaskBuilder(unittest.TestCase):
     """The slot's mask methods are thin wrappers over SilhouetteMaskBuilder (skalitz.vision.body_mask)."""
 

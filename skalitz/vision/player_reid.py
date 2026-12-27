@@ -974,6 +974,9 @@ class MultiPlayerAssociator:
         Swaps transient kinematic state (position, velocity, smoother, calibrator, camera_x_tracker, coasting)
         between two slots when the Post-Separation Re-ID Audit detects that P1 and P2 were inverted
         during a heavy waltz/crossover occlusion, while keeping each slot's permanent `anchor_sig` intact.
+        Every filter that remembers the dancer (energy scale averages, root sway, hand orientations, Small
+        Space limb memory) moves with it, so each slot continues as if it had followed its dancer all along.
+        HandAnchorFilter keeps no per-dancer state and stays.
         """
         pa, pb = slot_a.identity_profile, slot_b.identity_profile
         pa.cx, pb.cx = pb.cx, pa.cx
@@ -991,6 +994,10 @@ class MultiPlayerAssociator:
         slot_a.camera_y_tracker, slot_b.camera_y_tracker = slot_b.camera_y_tracker, slot_a.camera_y_tracker
         slot_a.wrist_flow, slot_b.wrist_flow = slot_b.wrist_flow, slot_a.wrist_flow
         slot_a.arm_ik, slot_b.arm_ik = slot_b.arm_ik, slot_a.arm_ik
+        slot_a.energy_scaler, slot_b.energy_scaler = slot_b.energy_scaler, slot_a.energy_scaler
+        slot_a.root_sway, slot_b.root_sway = slot_b.root_sway, slot_a.root_sway
+        slot_a.hand_quat_smoother, slot_b.hand_quat_smoother = slot_b.hand_quat_smoother, slot_a.hand_quat_smoother
+        slot_a.small_space, slot_b.small_space = slot_b.small_space, slot_a.small_space
         slot_a._last_leg_offsets, slot_b._last_leg_offsets = slot_b._last_leg_offsets, slot_a._last_leg_offsets
         slot_a._stereo_tick, slot_b._stereo_tick = slot_b._stereo_tick, slot_a._stereo_tick
         slot_a._cached_stereo_bg_mask, slot_b._cached_stereo_bg_mask = (
