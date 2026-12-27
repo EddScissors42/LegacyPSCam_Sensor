@@ -416,12 +416,12 @@ def scenario_two_player_pipelined(case: "_CharacterizationBase") -> List[tuple]:
     return case._run(tr, backend, _two_player_script(), relay=True)
 
 
-def scenario_four_player_checkerboard(case: "_CharacterizationBase") -> List[tuple]:
+def scenario_four_player_checkerboard(case: "_CharacterizationBase", *, bgr: bool = True) -> List[tuple]:
     """
     4P: four dancers, joining the game one by one as they dance; crop call 10 misses one box (cooldown only),
-    crop calls 25 and 100 miss both (lane reset).
+    crop calls 25 and 100 miss both (lane reset). `bgr=False`: RGB crops cut from the inference buffer.
     """
-    backend = _ScriptedBackend()
+    backend = _ScriptedBackend(supports_bgr_crops=bgr)
     backend.miss_plan = {10: {1}, 25: {0, 1}, 100: {0, 1}}
     tr = case._make(4, backend)
     people = [
@@ -473,6 +473,7 @@ _GOLDEN = {
     "two_player_rgb_crops": "1c040655e0592f6c7e16838f91f691b93733071b73f509e7317a6a42b783141e",
     "two_player_pipelined": "5afc74634aa49f060426a7ae88c46b3b1bb4185e52a5eb21b87dfafd7724ccf6",
     "four_player_checkerboard": "5527bd4e195864b2813352a6aa7d176b6642b61473c1ae8b82d69c4bf8a1bd3a",
+    "four_player_checkerboard_rgb": "a976fd9ade1b529b7583fa9bef5c97d6629b89da0f24fda1ebd64b4614eeda8d",
     "four_player_seed": "0e0d6f0e739ee645e42836ac80e03573a4647abe104d934c25cbaa479497091d",
     "one_player_stereo": "0a483a21eb7cd53a922f215f3216a97498b6b0fc8b80799fb925a793d9df78bf",
     "two_player_masks_inline": "678d759a3e1a8e0c94fe714db0b87bd6c632d9e67183c49286be5d1c357b0679",
@@ -535,6 +536,12 @@ class TestTrackerGoldenTraces(_CharacterizationBase):
         self.assertEqual(_counts(rows), (11, 0, 139, 0))
         self.assertEqual(_calls(rows), {"detect_video": 11, "detect_video_crops": 141})
         self._check("four_player_checkerboard", rows, _GOLDEN["four_player_checkerboard"])
+
+    def test_four_player_checkerboard_rgb(self):
+        rows = scenario_four_player_checkerboard(self, bgr=False)
+        self.assertEqual(_counts(rows), (11, 0, 139, 0))
+        self.assertFalse(any(c[3] for r in rows for c in r[16] if not isinstance(c, str)), "RGB crops")
+        self._check("four_player_checkerboard_rgb", rows, _GOLDEN["four_player_checkerboard_rgb"])
 
     def test_four_player_seed(self):
         rows = scenario_four_player_seed(self)
