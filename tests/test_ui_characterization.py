@@ -681,6 +681,36 @@ class TestPhoneCamReadout(_WindowTestCase):
         self.assertEqual(win.webapp_slot_titles[0].text(), "P1 • Ana")
 
 
+class TestPhoneCamPresenterHelpers(unittest.TestCase):
+    def test_describe_webapp_slot(self):
+        from ui.controllers.device_controller import DeviceController
+
+        describe = DeviceController.describe_webapp_slot
+        self.assertEqual(
+            describe({"connected": True, "hz": 1.0, "rgb": (1.9, 2, 3), "device_name": "Moto"}, 2),
+            {"title": "P3 • Moto", "sub": "Connected", "connected": True, "active": True, "rgb": (1, 2, 3)},
+        )
+        self.assertEqual(
+            describe({"reserved": True, "hz": 30}, 0),
+            {"title": "P1 • Phone", "sub": "Reconnecting...", "connected": False, "active": True,
+             "rgb": (0, 112, 209)},
+        )
+        self.assertEqual(
+            describe({}, 5),
+            {"title": "P6", "sub": "Empty slot", "connected": False, "active": False, "rgb": None},
+        )
+
+    def test_describe_phone_cam_link(self):
+        from ui.controllers.device_controller import DeviceController
+
+        describe = DeviceController.describe_phone_cam_link
+        self.assertEqual(describe({"info_text": "Given"}), "Given")
+        self.assertEqual(
+            describe({"streaming_active": True, "fps": 0.5, "target_fps": 24, "client_lens": "environment"}),
+            "Smartphone connected (127.0.0.1 • 640x480 @ 24 FPS • Rear Camera)",
+        )
+
+
 class TestSetModeTabMatrix(_WindowTestCase):
     def _snapshot(self) -> dict:
         win = self.win

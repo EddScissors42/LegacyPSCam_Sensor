@@ -327,6 +327,46 @@ class DeviceController:
         }
         return res
 
+    @staticmethod
+    def describe_phone_cam_link(st: Dict[str, Any]) -> str:
+        """Link line shown under a connected phone: `info_text` when the status has one, else built from it."""
+        info_txt = st.get("info_text")
+        if info_txt:
+            return info_txt
+        lens_lbl = "Rear Camera" if st.get("client_lens") == "environment" else "Front Camera"
+        if st.get("streaming_active"):
+            fps_disp = st.get("fps", 0.0) if st.get("fps", 0.0) > 0.5 else float(st.get("target_fps", 30))
+            stream_lbl = f"{st.get('width', 640)}x{st.get('height', 480)} @ {fps_disp:.0f} FPS"
+        else:
+            stream_lbl = "Standby (Cool Mode)"
+        return (
+            f"{st.get('device_name', 'Smartphone')} connected ({st.get('client_ip', '127.0.0.1')} • "
+            f"{stream_lbl} • {lens_lbl})"
+        )
+
+    @staticmethod
+    def describe_webapp_slot(sst: Dict[str, Any], idx: int) -> Dict[str, Any]:
+        """
+        Row text of Phone WebApp player slot `idx` (0-based): title, sub, connected, active
+        (connected or reserved) and rgb (the player colour as an int tuple, None for an empty slot).
+        """
+        connected = bool(sst.get("connected", False))
+        reserved = bool(sst.get("reserved", False))
+        if not (connected or reserved):
+            return {"title": f"P{idx + 1}", "sub": "Empty slot", "connected": False, "active": False, "rgb": None}
+        rgb = sst.get("rgb") or [0, 112, 209]
+        r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+        name = sst.get("profile_name") or sst.get("device_name") or "Phone"
+        hz = float(sst.get("hz", 0.0) or 0.0)
+        hz_s = f" • {hz:.0f} Hz" if hz > 1.0 else ""
+        return {
+            "title": f"P{idx + 1} • {name}",
+            "sub": f"Connected{hz_s}" if connected else "Reconnecting...",
+            "connected": connected,
+            "active": True,
+            "rgb": (r, g, b),
+        }
+
     # =========================================================================
     # PHONE CONTROLLER WEBAPP (WI-FI SMARTPHONE MOTION CONTROLLER -> PS MOVE ZCM2)
     # =========================================================================

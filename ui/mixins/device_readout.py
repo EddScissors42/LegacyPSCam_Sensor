@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
+from ui.controllers.device_controller import DeviceController
 from ui.theme import PALETTE
 
 if TYPE_CHECKING:
@@ -79,82 +80,7 @@ class UIDeviceReadoutMixin:
                 if self.webapp_slots_widget.isHidden() == is_conn:
                     self.webapp_slots_widget.setVisible(is_conn)
             if is_conn and hasattr(self, "webapp_slot_boxes"):
-                slots = st.get("slots") or []
-                for idx in range(min(6, len(self.webapp_slot_boxes))):
-                    sst = slots[idx] if idx < len(slots) else {}
-                    connected = bool(sst.get("connected", False))
-                    reserved = bool(sst.get("reserved", False))
-                    box = self.webapp_slot_boxes[idx]
-                    dot = self.webapp_slot_dots[idx]
-                    lbl_t = self.webapp_slot_titles[idx]
-                    lbl_s = self.webapp_slot_subs[idx]
-                    btn_rm = (
-                        self.webapp_slot_remove_btns[idx]
-                        if hasattr(self, "webapp_slot_remove_btns") and idx < len(self.webapp_slot_remove_btns)
-                        else None
-                    )
-                    if connected or reserved:
-                        rgb = sst.get("rgb") or [0, 112, 209]
-                        r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
-                        name = sst.get("profile_name") or sst.get("device_name") or "Phone"
-                        hz = float(sst.get("hz", 0.0) or 0.0)
-                        hz_s = f" • {hz:.0f} Hz" if hz > 1.0 else ""
-                        sub_txt = (f"Connected{hz_s}" if connected else "Reconnecting...")
-                        self._set_text_if_changed(lbl_t, f"P{idx + 1} • {name}")
-                        self._set_text_if_changed(lbl_s, sub_txt)
-                        bdr = f"rgb({r},{g},{b})" if connected else PALETTE["status_warn"]
-                        sub_col = PALETTE["status_ok"] if connected else PALETTE["status_warn"]
-                        self._set_style_if_changed(
-                            box,
-                            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['bg_card_subtle']}; "
-                            f"border: 1.5px solid {bdr}; border-radius: 12px; }}",
-                        )
-                        self._set_style_if_changed(dot, f"background-color: {bdr}; border: none; border-radius: 5px;")
-                        self._set_style_if_changed(
-                            lbl_t,
-                            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; "
-                            f"color: {PALETTE['text_main']}; background: transparent; border: none;",
-                        )
-                        self._set_style_if_changed(
-                            lbl_s,
-                            f"font-family: '{self.font_body}'; font-size: 10px; font-weight: 600; "
-                            f"color: {sub_col}; background: transparent; border: none;",
-                        )
-                        if btn_rm is not None:
-                            if btn_rm.isHidden():
-                                btn_rm.setVisible(True)
-                            self._set_style_if_changed(
-                                btn_rm,
-                                f"QPushButton {{ background-color: transparent; color: {PALETTE['text_muted']}; "
-                                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 11px; "
-                                f"font-size: 13px; font-weight: 700; padding: 0px; }}"
-                                f"QPushButton:hover {{ background-color: {PALETTE['status_err']}; color: #FFFFFF; "
-                                f"border-color: {PALETTE['status_err']}; }}",
-                            )
-                    else:
-                        if btn_rm is not None and not btn_rm.isHidden():
-                            btn_rm.setVisible(False)
-                        self._set_text_if_changed(lbl_t, f"P{idx + 1}")
-                        self._set_text_if_changed(lbl_s, "Empty slot")
-                        self._set_style_if_changed(
-                            box,
-                            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['input_bg']}; "
-                            f"border: 1px dashed {PALETTE['border_subtle']}; border-radius: 12px; }}",
-                        )
-                        self._set_style_if_changed(
-                            dot,
-                            f"background-color: {PALETTE['border_subtle']}; border: none; border-radius: 5px;",
-                        )
-                        self._set_style_if_changed(
-                            lbl_t,
-                            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; "
-                            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
-                        )
-                        self._set_style_if_changed(
-                            lbl_s,
-                            f"font-family: '{self.font_body}'; font-size: 10px; "
-                            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
-                        )
+                self._update_webapp_slot_rows(st.get("slots") or [])
         else:
             if hasattr(self, "lbl_qr_caption"):
                 self._set_text_if_changed(self.lbl_qr_caption, "Scan with your phone")
@@ -164,41 +90,108 @@ class UIDeviceReadoutMixin:
                 self.webapp_slots_widget.setVisible(False)
 
         if is_conn:
-            info_txt = st.get("info_text")
-            if not info_txt:
-                lens_lbl = "Rear Camera" if st.get("client_lens") == "environment" else "Front Camera"
-                if st.get("streaming_active"):
-                    fps_disp = st.get("fps", 0.0) if st.get("fps", 0.0) > 0.5 else float(st.get("target_fps", 30))
-                    stream_lbl = f"{st.get('width', 640)}x{st.get('height', 480)} @ {fps_disp:.0f} FPS"
-                else:
-                    stream_lbl = "Standby (Cool Mode)"
-                info_txt = (
-                    f"{st.get('device_name', 'Smartphone')} connected ({st.get('client_ip', '127.0.0.1')} • "
-                    f"{stream_lbl} • {lens_lbl})"
-                )
+            info_txt = DeviceController.describe_phone_cam_link(st)
             if hasattr(self, "lbl_phone_cam_ready_info"):
                 self.lbl_phone_cam_ready_info.setText(info_txt)
 
+        self._watch_phone_cam_session(is_conn, prev_conn)
+        self._update_start_button_state()
+
+    def _watch_phone_cam_session(self, is_conn, prev_conn) -> None:
+        """Tracks phone (dis)connects; stops a phone session whose phone stayed away for 6.5 s."""
         if prev_conn != is_conn:
             self._last_phone_cam_conn = is_conn
             if is_conn:
                 self._phone_cam_dc_since = None
             elif self._active_session_mode() == "phone_cam":
-                import time as _t
-                self._phone_cam_dc_since = _t.monotonic()
+                self._phone_cam_dc_since = time.monotonic()
             self._update_video_view_visibility()
         elif (
             not is_conn
             and self._active_session_mode() == "phone_cam"
         ):
-            import time as _t
             dc_since = getattr(self, "_phone_cam_dc_since", None)
             if dc_since is None:
-                self._phone_cam_dc_since = _t.monotonic()
-            elif (_t.monotonic() - dc_since) >= 6.5:
+                self._phone_cam_dc_since = time.monotonic()
+            elif (time.monotonic() - dc_since) >= 6.5:
                 self._phone_cam_dc_since = None
                 self.controller.session.stop_tracking()
-        self._update_start_button_state()
+
+    def _update_webapp_slot_rows(self, slots: list) -> None:
+        """Repaints the 6 Phone WebApp player slot rows from the server's slot list."""
+        remove_btns = getattr(self, "webapp_slot_remove_btns", None)
+        for idx in range(min(6, len(self.webapp_slot_boxes))):
+            sst = slots[idx] if idx < len(slots) else {}
+            row = DeviceController.describe_webapp_slot(sst, idx)
+            box = self.webapp_slot_boxes[idx]
+            dot = self.webapp_slot_dots[idx]
+            lbl_t = self.webapp_slot_titles[idx]
+            lbl_s = self.webapp_slot_subs[idx]
+            btn_rm = remove_btns[idx] if remove_btns is not None and idx < len(remove_btns) else None
+            if row["active"]:
+                self._paint_filled_webapp_slot(idx, row, box, dot, lbl_t, lbl_s, btn_rm)
+            else:
+                self._paint_empty_webapp_slot(idx, row, box, dot, lbl_t, lbl_s, btn_rm)
+
+    def _paint_filled_webapp_slot(self, idx, row, box, dot, lbl_t, lbl_s, btn_rm) -> None:
+        connected = row["connected"]
+        r, g, b = row["rgb"]
+        self._set_text_if_changed(lbl_t, row["title"])
+        self._set_text_if_changed(lbl_s, row["sub"])
+        bdr = f"rgb({r},{g},{b})" if connected else PALETTE["status_warn"]
+        sub_col = PALETTE["status_ok"] if connected else PALETTE["status_warn"]
+        self._set_style_if_changed(
+            box,
+            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['bg_card_subtle']}; "
+            f"border: 1.5px solid {bdr}; border-radius: 12px; }}",
+        )
+        self._set_style_if_changed(dot, f"background-color: {bdr}; border: none; border-radius: 5px;")
+        self._set_style_if_changed(
+            lbl_t,
+            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 700; "
+            f"color: {PALETTE['text_main']}; background: transparent; border: none;",
+        )
+        self._set_style_if_changed(
+            lbl_s,
+            f"font-family: '{self.font_body}'; font-size: 10px; font-weight: 600; "
+            f"color: {sub_col}; background: transparent; border: none;",
+        )
+        if btn_rm is not None:
+            if btn_rm.isHidden():
+                btn_rm.setVisible(True)
+            self._set_style_if_changed(
+                btn_rm,
+                f"QPushButton {{ background-color: transparent; color: {PALETTE['text_muted']}; "
+                f"border: 1px solid {PALETTE['border_subtle']}; border-radius: 11px; "
+                f"font-size: 13px; font-weight: 700; padding: 0px; }}"
+                f"QPushButton:hover {{ background-color: {PALETTE['status_err']}; color: #FFFFFF; "
+                f"border-color: {PALETTE['status_err']}; }}",
+            )
+
+    def _paint_empty_webapp_slot(self, idx, row, box, dot, lbl_t, lbl_s, btn_rm) -> None:
+        if btn_rm is not None and not btn_rm.isHidden():
+            btn_rm.setVisible(False)
+        self._set_text_if_changed(lbl_t, row["title"])
+        self._set_text_if_changed(lbl_s, row["sub"])
+        self._set_style_if_changed(
+            box,
+            f"QFrame#webappSlot{idx} {{ background-color: {PALETTE['input_bg']}; "
+            f"border: 1px dashed {PALETTE['border_subtle']}; border-radius: 12px; }}",
+        )
+        self._set_style_if_changed(
+            dot,
+            f"background-color: {PALETTE['border_subtle']}; border: none; border-radius: 5px;",
+        )
+        self._set_style_if_changed(
+            lbl_t,
+            f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; "
+            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
+        )
+        self._set_style_if_changed(
+            lbl_s,
+            f"font-family: '{self.font_body}'; font-size: 10px; "
+            f"color: {PALETTE['text_dim']}; background: transparent; border: none;",
+        )
 
     @staticmethod
     def _set_style_if_changed(widget, css: str) -> None:
