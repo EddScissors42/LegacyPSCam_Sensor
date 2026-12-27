@@ -113,9 +113,13 @@ class TrackerProbeAndIdleMixin:
         full 2P path (`_duo_hold_until`).
         """
         fut = self._solo_probe_future
-        if fut is None or not fut.done() or (n_fresh >= 2 and self.max_players < 3):
+        if fut is None or not fut.done():
             return
         self._solo_probe_future = None
+        if n_fresh >= 2 and self.max_players < 3:
+            # 2P with both dancers in view: nobody left to look for. Dropped, not kept: read once a dancer
+            # leaves, its old detection would confirm a "newcomer" where they stood and seed it again.
+            return
         try:
             dets = fut.result()
         except Exception:
