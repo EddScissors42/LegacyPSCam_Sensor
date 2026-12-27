@@ -968,7 +968,7 @@ class PhoneCameraServer:
                 conn.close()
                 return
 
-            if req.is_ws_upgrade or req.path.startswith("/ws"):
+            if req.path == "/ws" and req.is_ws_upgrade:
                 self._upgrade_websocket(conn, req, addr, token_valid)
             else:
                 self._send_webapp_page(conn, token_valid)
@@ -1002,6 +1002,7 @@ class PhoneCameraServer:
             return
         ws_key = req.header("sec-websocket-key")
         if not ws_key:
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
             conn.close()
             return
         conn.sendall(ws_switching_protocols(ws_accept(ws_key)))

@@ -417,7 +417,8 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         for k in KINDS:
             srv = make_server(k)
             out[k] = status_line(handle(srv, k, ws_upgrade(f"/wsx?t={srv.session_token}", upgrade=False)))
-        self.assertEqual(out["cam"], "HTTP/1.1 101 Switching Protocols")
+        # Only GET /ws with Upgrade: websocket opens a WebSocket; anything else is a page request
+        self.assertEqual(out["cam"], "HTTP/1.1 200 OK")
         self.assertEqual(out["ctrl"], "HTTP/1.1 404 Not Found")
         self.assertEqual(out["web"], "HTTP/1.1 200 OK")
 
@@ -426,7 +427,7 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         for k in KINDS:
             srv = make_server(k)
             out[k] = handle(srv, k, ws_upgrade(f"/ws?t={srv.session_token}", key=""))
-        self.assertEqual(out["cam"], b"")
+        self.assertEqual(out["cam"], b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
         self.assertEqual(out["ctrl"], b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
         self.assertEqual(status_line(out["web"]), "HTTP/1.1 400 Bad Request")
         self.assertTrue(out["web"].endswith(b"Missing Sec-WebSocket-Key"))
