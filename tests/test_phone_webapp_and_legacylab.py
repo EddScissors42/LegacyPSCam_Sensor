@@ -470,5 +470,63 @@ class TestWebAppTrackingQuality(unittest.TestCase):
             self.assertAlmostEqual(rate, 60.0, delta=1.0)
 
 
+class TestWebAppSessionSetupFailure(unittest.TestCase):
+    """A phone session that fails before its read loop starts must give its slot back."""
+
+    @staticmethod
+    def _serve(srv: PhoneWebAppServer, cid: str) -> None:
+        c1, c2 = socket.socketpair()
+        try:
+            srv._serve_websocket(c2, "127.0.0.1", cid, b"")
+        except Exception:
+            pass
+        finally:
+            c1.close()
+            c2.close()
+
+    def _assert_free(self, slot) -> None:
+        self.assertIsNone(slot.client_sock)
+        self.assertFalse(slot.is_client_connected)
+        self.assertFalse(slot.reserved)
+        self.assertEqual(slot.client_id, "")
+        self.assertIsNone(slot.ll_client)
+        self.assertIsNone(slot.ws_box.owner)
+
+    def test_ensure_legacylab_client_error_releases_the_slot(self):
+        from unittest import mock
+
+        srv = PhoneWebAppServer(port=0)
+        srv.running = True
+        with mock.patch.object(srv, "_ensure_legacylab_client", side_effect=RuntimeError("boom")):
+            for i in range(srv.MAX_SLOTS + 1):
+                self._serve(srv, f"phone{i}")
+        for slot in srv.slots:
+            self._assert_free(slot)
+        self.assertEqual(srv.get_status()["connected_count"], 0)
+
+    def test_legacylab_client_start_error_drops_the_half_built_client(self):
+        from unittest import mock
+
+        srv = PhoneWebAppServer(port=0)
+        srv.running = True
+        fake_cls = mock.MagicMock()
+        fake_cls.return_value.start.side_effect = OSError("no thread")
+        with mock.patch("webapp.server.LegacyLabPhoneClient", fake_cls), \
+                mock.patch.object(srv, "probe_legacylab", return_value=None):
+            self._serve(srv, "phoneA")
+        self._assert_free(srv.slots[0])
+        fake_cls.return_value.stop.assert_called_once_with(wait=False)
+
+    def test_welcome_enqueue_error_releases_the_slot(self):
+        from unittest import mock
+
+        srv = PhoneWebAppServer(port=0)
+        srv.running = True
+        srv._ensure_legacylab_client = lambda slot: mock.MagicMock(get_snapshot=lambda: {})
+        with mock.patch("webapp.server.PhoneWebAppSlot.enqueue_json", side_effect=RuntimeError("boom")):
+            self._serve(srv, "phoneB")
+        self._assert_free(srv.slots[0])
+
+
 if __name__ == "__main__":
     unittest.main()

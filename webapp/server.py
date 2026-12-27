@@ -847,47 +847,56 @@ class PhoneWebAppServer:
 
         box = slot.ws_box
         box.claim(conn)
-        if prev_sock is not None and prev_sock is not conn:
+        session_started = False
+        try:
+            if prev_sock is not None and prev_sock is not conn:
+                try:
+                    prev_sock.close()
+                except Exception:
+                    pass
+
+            # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
+            ll_cli = self._ensure_legacylab_client(slot)
+            snap = self._rewrite_snapshot_assets(ll_cli.get_snapshot())
+            slot.enqueue_json({
+                "t": "welcome",
+                "slot": slot.slot_idx,
+                "dark": self.dark_mode,
+                "default_rgb": list(SLOT_DEFAULT_RGB[slot.slot_idx % len(SLOT_DEFAULT_RGB)]),
+                "ll": snap,
+                "skalitz": bool(self.skalitz_js),
+                "rec": bool(self.pose_record),
+            })
+
+            reader = BufferedWsReader(
+                conn,
+                initial_buf,
+                drain=lambda: box.drain(conn),
+                deadline_s=8.0,
+                reset_deadline_on_progress=True,
+                raise_on_deadline=False,
+                poll_s=lambda: 0.004 if self._wants_fast_poll(slot) else 0.015,
+                min_read=4096,
+            )
+            session_started = True
             try:
-                prev_sock.close()
+                self._ws_read_loop(slot, conn, reader)
             except Exception:
                 pass
-
-        # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
-        ll_cli = self._ensure_legacylab_client(slot)
-        snap = self._rewrite_snapshot_assets(ll_cli.get_snapshot())
-        slot.enqueue_json({
-            "t": "welcome",
-            "slot": slot.slot_idx,
-            "dark": self.dark_mode,
-            "default_rgb": list(SLOT_DEFAULT_RGB[slot.slot_idx % len(SLOT_DEFAULT_RGB)]),
-            "ll": snap,
-            "skalitz": bool(self.skalitz_js),
-            "rec": bool(self.pose_record),
-        })
-
-        reader = BufferedWsReader(
-            conn,
-            initial_buf,
-            drain=lambda: box.drain(conn),
-            deadline_s=8.0,
-            reset_deadline_on_progress=True,
-            raise_on_deadline=False,
-            poll_s=lambda: 0.004 if self._wants_fast_poll(slot) else 0.015,
-            min_read=4096,
-        )
-        try:
-            self._ws_read_loop(slot, conn, reader)
-        except Exception:
-            pass
         finally:
             box.release(conn, clear_frames=False)
             with self._lock:
                 if slot.client_sock is conn:
                     slot.client_sock = None
-                    slot.is_client_connected = False
-                    slot.sensors_active = False
-                    slot.measured_hz = 0.0
+                    if session_started:
+                        # The phone keeps its reservation (and Legacy Lab client) to reconnect
+                        slot.is_client_connected = False
+                        slot.sensors_active = False
+                        slot.measured_hz = 0.0
+                    else:
+                        # Setup failed before the phone got its welcome: free the slot and drop the
+                        # Legacy Lab client, which may be half built
+                        slot.clear()
 
     @staticmethod
     def _wants_fast_poll(slot: PhoneWebAppSlot) -> bool:
