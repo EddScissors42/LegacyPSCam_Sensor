@@ -960,9 +960,10 @@ class PhoneCameraServer:
                 return
 
             # Enforce HTTPS on non-loopback LAN clients via non-cached 302 redirect to our own LAN IP
-            # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
-            if not is_tls and ssl_ctx is not None and addr[0] not in LOOPBACK_ADDRS:
-                if req.path == "/ws" or req.is_ws_upgrade:
+            # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection).
+            # Without TLS the LAN gets no cleartext at all (token and video would travel in the clear).
+            if not is_tls and addr[0] not in LOOPBACK_ADDRS:
+                if ssl_ctx is None or req.path == "/ws" or req.is_ws_upgrade:
                     # A WebSocket client cannot follow a redirect: tell it to use wss://
                     conn.sendall(_HTTP_426)
                 else:

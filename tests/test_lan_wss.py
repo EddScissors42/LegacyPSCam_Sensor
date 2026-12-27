@@ -370,17 +370,17 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         tls = mock.MagicMock()
         expected = {
             # (kind, ctx, peer, request): status line
-            ("cam", None, "127.0.0.1", "get"): ok, ("cam", None, LAN_PEER, "get"): ok,
+            ("cam", None, "127.0.0.1", "get"): ok, ("cam", None, LAN_PEER, "get"): up,
             ("cam", tls, "127.0.0.1", "get"): ok, ("cam", tls, LAN_PEER, "get"): rd,
-            ("cam", None, "127.0.0.1", "ws"): sw, ("cam", None, LAN_PEER, "ws"): sw,
+            ("cam", None, "127.0.0.1", "ws"): sw, ("cam", None, LAN_PEER, "ws"): up,
             ("cam", tls, "127.0.0.1", "ws"): sw, ("cam", tls, LAN_PEER, "ws"): up,
             ("ctrl", None, "127.0.0.1", "get"): ok, ("ctrl", None, LAN_PEER, "get"): up,
             ("ctrl", tls, "127.0.0.1", "get"): ok, ("ctrl", tls, LAN_PEER, "get"): rd,
             ("ctrl", None, "127.0.0.1", "ws"): sw, ("ctrl", None, LAN_PEER, "ws"): up,
             ("ctrl", tls, "127.0.0.1", "ws"): sw, ("ctrl", tls, LAN_PEER, "ws"): up,
-            ("web", None, "127.0.0.1", "get"): ok, ("web", None, LAN_PEER, "get"): ok,
+            ("web", None, "127.0.0.1", "get"): ok, ("web", None, LAN_PEER, "get"): up,
             ("web", tls, "127.0.0.1", "get"): rd, ("web", tls, LAN_PEER, "get"): rd,
-            ("web", None, "127.0.0.1", "ws"): sw, ("web", None, LAN_PEER, "ws"): sw,
+            ("web", None, "127.0.0.1", "ws"): sw, ("web", None, LAN_PEER, "ws"): up,
             ("web", tls, "127.0.0.1", "ws"): up, ("web", tls, LAN_PEER, "ws"): up,
         }
         for (kind, ctx, peer, req), want in expected.items():

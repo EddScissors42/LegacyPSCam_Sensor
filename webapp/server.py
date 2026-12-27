@@ -34,6 +34,7 @@ from webapp.legacylab_bridge import (
 from sensor.lan_wss import (
     HEAD_OK,
     HEAD_TOO_LARGE,
+    LOOPBACK_ADDRS,
     OP_CLOSE,
     OP_PING,
     OP_PONG,
@@ -620,6 +621,10 @@ class PhoneWebAppServer:
                 conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
             except Exception:
                 pass
+            return
+        if not is_tls and client_ip not in LOOPBACK_ADDRS:
+            # TLS is unavailable: never serve the token, pose data or the page in cleartext on the LAN
+            self._send_http(conn, 426, "Upgrade Required", "text/plain", b"TLS Required (HTTPS is unavailable)")
             return
 
         if path == "/favicon.ico":
