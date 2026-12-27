@@ -980,6 +980,12 @@ class TestLegacyLabClientCodecCharacterization(unittest.TestCase):
         hello = [p for op, _, p in srv.client_frames if op == 0x01][0]
         self.assertEqual(json.loads(hello)["root"]["__class"], "JD_PhoneDataCmdHandshakeHello")
 
+    def test_upgrade_reply_head_is_capped_at_16_kib(self):
+        srv = _ScriptedLegacyLab(status=b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: " + b"a" * 20000)
+        cli = self._client(srv)
+        self.assertTrue(poll(lambda: cli.last_error == "Legacy Lab WS upgrade header too large", 3.0))
+        self.assertFalse(cli.connected)
+
     def test_non_101_status_is_rejected(self):
         srv = _ScriptedLegacyLab(status=b"HTTP/1.1 403 Forbidden")
         cli = self._client(srv)

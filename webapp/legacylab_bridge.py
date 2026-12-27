@@ -36,6 +36,7 @@ import urllib.request
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from sensor.lan_wss import (
+    MAX_HEADER_BYTES,
     OP_CLOSE,
     OP_PING,
     OP_PONG,
@@ -425,6 +426,9 @@ class LegacyLabPhoneClient:
         buf = bytearray()
         deadline = time.perf_counter() + 3.0
         while b"\r\n\r\n" not in buf:
+            if len(buf) > MAX_HEADER_BYTES:
+                sock.close()
+                raise ConnectionError("Legacy Lab WS upgrade header too large")
             if time.perf_counter() > deadline:
                 sock.close()
                 raise TimeoutError("Legacy Lab WS upgrade timed out")
@@ -434,6 +438,9 @@ class LegacyLabPhoneClient:
                 raise ConnectionError("Legacy Lab closed during WS upgrade")
             buf.extend(chunk)
 
+        if buf.index(b"\r\n\r\n") > MAX_HEADER_BYTES:
+            sock.close()
+            raise ConnectionError("Legacy Lab WS upgrade header too large")
         sep = buf.index(b"\r\n\r\n") + 4
         hdr_text = bytes(buf[:sep]).decode("utf-8", errors="ignore")
         first_line = hdr_text.splitlines()[0] if hdr_text else ""
