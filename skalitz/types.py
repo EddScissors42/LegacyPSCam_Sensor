@@ -71,7 +71,7 @@ class CropPoseBackend(Protocol):
 
     def detect_video_crops(
         self,
-        image: np.ndarray,
+        image_rgb: np.ndarray,
         timestamp_ms: int,
         crop_boxes: List[CropBox],
         *,
@@ -117,7 +117,7 @@ class RelayPoseBackend(Protocol):
     def set_relay_worker_count(self, count: int) -> None:
         ...
 
-    def set_relay_thread_init(self, cb: Optional[Callable[[int], None]]) -> None:
+    def set_relay_thread_init(self, callback: Optional[Callable[[int], None]]) -> None:
         ...
 
 
