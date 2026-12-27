@@ -4,6 +4,7 @@ Regression tests for SkalitzTracker bookkeeping bugs:
      (old) detection is not read once a dancer leaves.
   2. 3P/4P counts the crop-miss cooldown down once per frame, not twice.
   3. get_turbo_stats() counts the 3P/4P checkerboard frames.
+And a guard: recalibrate() ([C]) mid-song keeps every player in the game and in their game slot.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from unittest import mock
 import numpy as np
 
 from skalitz.engine.tracker import LEFT_SHOULDER, RIGHT_SHOULDER, SkalitzTracker
+from tests import test_refactor_characterization as golden
 
 
 def _dancer(cx: float, vis: float = 0.95, h: float = 0.75):
@@ -210,6 +212,47 @@ class TestTurboStats(unittest.TestCase):
             self.assertEqual(stats["frames_checkerboard_4p"], 0)
         finally:
             tr.close()
+
+
+class TestRecalibrateKeepsTheGame(golden._CharacterizationBase):
+    """
+    recalibrate() resets every engine slot but leaves the admission records and the game-slot map alone on
+    purpose: the next frame ends each record (an in-game player leaves a handover ghost carrying their game
+    slot), so each dancer found again where they stood keeps playing in the same game slot, and the game
+    hold covers the frames in between. Clearing them would drop P2+ until they dance in again, and clearing
+    the game-slot map alone would swap players between game slots (bodies) mid-song.
+    """
+
+    def _step(self, tr, backend, people, f):
+        t = f / golden.FPS
+        self.clock.now = 1000.0 + t
+        backend.people, backend.t = people, t
+        return tr.process_frame_multi(golden._draw_frame(people, t), capture_ts=self.clock.now - 0.012)
+
+    @staticmethod
+    def _dancer_x_by_game_slot(tr):
+        out = {}
+        for e, g in tr._game_slot_of.items():
+            lms = tr.slots[e].last_norm_landmarks
+            out[g] = round(0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x)), 2)
+        return out
+
+    def test_three_players_keep_their_game_slots_through_a_recalibration(self):
+        backend = golden._ScriptedBackend(supports_bgr_crops=True)
+        tr = self._make(3, backend)
+        people = [golden._Dancer(0.18, swing=0.06), golden._Dancer(0.50, swing=0.07), golden._Dancer(0.82, swing=0.08)]
+        f = 0
+        for f in range(250):
+            res = self._step(tr, backend, people, f)
+        self.assertEqual(res.tracked_mask, 0b111, "all three dancers in the game before [C]")
+        before = self._dancer_x_by_game_slot(tr)
+        self.assertEqual(len(before), 3)
+
+        tr.recalibrate()
+        self.assertFalse(any(s.is_currently_tracked for s in tr.slots), "every engine slot starts over")
+        masks = [self._step(tr, backend, people, f + 1 + k).tracked_mask for k in range(60)]
+        self.assertEqual(set(masks), {0b111}, "no player leaves the game")
+        self.assertEqual(self._dancer_x_by_game_slot(tr), before, "each dancer keeps their game slot")
 
 
 if __name__ == "__main__":
