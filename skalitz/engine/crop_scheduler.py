@@ -505,10 +505,38 @@ class TrackerCropSchedulerMixin:
                 return None
             boxes[idx] = box
 
-        for i_pos, ia in enumerate(tracked_indices):
-            for ib in tracked_indices[i_pos + 1:]:
-                if compute_bbox_iou(boxes[ia], boxes[ib]) > self.CB_CROSSOVER_IOU:
-                    return None
+        # Each crop's result goes straight to its slot: a box holding another dancer's shoulders could hand
+        # that slot the other dancer's pose, so it is a crossover too, whatever the IoU
+        centres = {}
+        for idx in tracked_indices:
+            lm = active_slots[idx].last_norm_landmarks
+            centres[idx] = (
+                0.5 * (float(lm[LEFT_SHOULDER].x) + float(lm[RIGHT_SHOULDER].x)),
+                0.5 * (float(lm[LEFT_SHOULDER].y) + float(lm[RIGHT_SHOULDER].y)),
+            )
+
+        def holds(box: Tuple[float, float, float, float], c: Tuple[float, float]) -> bool:
+            return box[0] <= c[0] <= box[2] and box[1] <= c[1] <= box[3]
+
+        crossing = {
+            idx
+            for i_pos, ia in enumerate(tracked_indices)
+            for ib in tracked_indices[i_pos + 1:]
+            if (
+                compute_bbox_iou(boxes[ia], boxes[ib]) > self.CB_CROSSOVER_IOU
+                or holds(boxes[ia], centres[ib])
+                or holds(boxes[ib], centres[ia])
+            )
+            for idx in (ia, ib)
+        }
+        if crossing:
+            # A crossover is decided per frame: the crossing players' boxes start over, so a later frame
+            # builds them from the landmarks again (the hysteresis would keep boxes built with the arms out
+            # frozen while the body stays inside, and this scene on the full picture for good)
+            for idx in crossing:
+                self._slot_stage_rois[idx] = None
+                self._slot_roi_oversize[idx] = 0
+            return None
 
         credit = self._slot_crop_credit
         share = 2.0 / float(len(tracked_indices))

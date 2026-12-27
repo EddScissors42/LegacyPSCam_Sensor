@@ -472,9 +472,9 @@ _GOLDEN = {
     "two_player_bgr_crops": "5c4587e205530593accdf1723a386c10656e49ef1dc7fa4188387dda6c2a7213",
     "two_player_rgb_crops": "1c040655e0592f6c7e16838f91f691b93733071b73f509e7317a6a42b783141e",
     "two_player_pipelined": "5afc74634aa49f060426a7ae88c46b3b1bb4185e52a5eb21b87dfafd7724ccf6",
-    "four_player_checkerboard": "59b0af1efbf00a5069d7342956ee430ef30d981ddf83a49def1b8f0dc3f6b4bd",
-    "four_player_checkerboard_rgb": "53d371beac634a237b0a3d33da21a3997aab39a3f4e2127c86a74746c5796ff5",
-    "four_player_seed": "0e0d6f0e739ee645e42836ac80e03573a4647abe104d934c25cbaa479497091d",
+    "four_player_checkerboard": "37964495ad97f7f230f34b1fe789c19e029f0592caa7be12c4bbed5780d23e61",
+    "four_player_checkerboard_rgb": "815469b8d14d7e3d3cdca0367112a3fae9013b8f6fdea22e6e14217463e3223b",
+    "four_player_seed": "e00a02233bd8d4f16a0dfd201e3c5ce2d1d9e195e4f758ab9375157e26122e3c",
     "one_player_stereo": "0a483a21eb7cd53a922f215f3216a97498b6b0fc8b80799fb925a793d9df78bf",
     "two_player_masks_inline": "678d759a3e1a8e0c94fe714db0b87bd6c632d9e67183c49286be5d1c357b0679",
     "two_player_masks_pose_ready": "5ef93716c133da13ceecc4f6a35b351ad5352d4be523c8919886888ccc95e828",
@@ -534,21 +534,26 @@ class TestTrackerGoldenTraces(_CharacterizationBase):
     def test_four_player_checkerboard(self):
         rows = scenario_four_player_checkerboard(self)
         # Each crop miss gives 4 full-picture frames (the cooldown counts down once per frame). After the
-        # lane reset at crop call 25 the boxes are rebuilt while the arms are out: they overlap past
-        # CB_CROSSOVER_IOU and, frozen by the hysteresis, keep this scene on the full picture.
-        self.assertEqual(_counts(rows), (125, 0, 25, 0))
-        self.assertEqual(_calls(rows), {"detect_video": 125, "detect_video_crops": 26})
+        # lane reset at crop call 25 the boxes are rebuilt while the arms are out and overlap past
+        # CB_CROSSOVER_IOU (or hold a neighbour's shoulders): that crossover is decided per frame (the
+        # crossing boxes start over), so the scene goes back to the checkerboard once the arms come back in.
+        self.assertEqual(_counts(rows), (22, 0, 128, 0))
+        self.assertEqual(_calls(rows), {"detect_video": 22, "detect_video_crops": 130})
+        self.assertGreater(rows[-1][5][2], rows[-2][5][2], "back on the checkerboard at the end of the scene")
         self._check("four_player_checkerboard", rows, _GOLDEN["four_player_checkerboard"])
 
     def test_four_player_checkerboard_rgb(self):
         rows = scenario_four_player_checkerboard(self, bgr=False)
-        self.assertEqual(_counts(rows), (125, 0, 25, 0))
+        self.assertEqual(_counts(rows), (22, 0, 128, 0))
+        self.assertGreater(rows[-1][5][2], rows[-2][5][2], "back on the checkerboard at the end of the scene")
         self.assertFalse(any(c[3] for r in rows for c in r[16] if not isinstance(c, str)), "RGB crops")
         self._check("four_player_checkerboard_rgb", rows, _GOLDEN["four_player_checkerboard_rgb"])
 
     def test_four_player_seed(self):
         rows = scenario_four_player_seed(self)
-        self.assertEqual(_counts(rows), (33, 1, 56, 0))
+        # The newcomer's first box crosses over its neighbour's: decided per frame, not frozen for the scene
+        self.assertEqual(_counts(rows), (12, 1, 77, 0))
+        self.assertGreater(rows[-1][5][2], rows[-2][5][2], "back on the checkerboard at the end of the scene")
         self.assertEqual(dict(rows[-1][6]).get("seed"), 1)
         self._check("four_player_seed", rows, _GOLDEN["four_player_seed"])
 

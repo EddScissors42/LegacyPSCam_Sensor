@@ -167,6 +167,52 @@ class TestFairCropSchedule(unittest.TestCase):
         tr = self._scheduler(3, [0.40, 0.45, 0.83], width=0.37)   # P1 and P2 nearly on top of each other
         self.assertIsNone(tr._compute_checkerboard_crops())
 
+    def test_checkerboard_resumes_after_a_lane_reset_with_the_arms_out(self):
+        # Real stage boxes (no stub): after a lane reset they are rebuilt from the landmarks; built with the
+        # arms out they overlap past CB_CROSSOVER_IOU, and the hysteresis must not keep them frozen once the
+        # arms come back in (the body still inside them), or 4P stays on the full picture for good
+        centers = [0.20, 0.40, 0.60, 0.80]
+        tr = self._scheduler(4, centers, width=0.0)
+        del tr._compute_hysteresis_stage_box
+
+        def pose(cx, arm):
+            lms = [SimpleNamespace(x=cx + (0.04 if i % 2 else -0.04), y=0.30 + 0.6 * i / 32,
+                                   visibility=0.95, presence=0.95) for i in range(33)]
+            for i in (13, 15, 17, 19, 21):
+                lms[i] = SimpleNamespace(x=cx + arm, y=0.40, visibility=0.95, presence=0.95)
+            for i in (14, 16, 18, 20, 22):
+                lms[i] = SimpleNamespace(x=cx - arm, y=0.40, visibility=0.95, presence=0.95)
+            return lms
+
+        def set_arms(arm):
+            for sl, cx in zip(tr.slots, centers, strict=True):
+                sl.last_norm_landmarks = pose(cx, arm)
+
+        set_arms(0.04)
+        self.assertIsNotNone(tr._compute_checkerboard_crops(), "arms in: checkerboard")
+        tr._reset_crop_lanes()
+        set_arms(0.14)
+        for f in range(8):   # 4 cooldown frames, then arms-out boxes that cross over
+            tr.frame_index += 1
+            self.assertIsNone(tr._compute_checkerboard_crops(), f"frame {f}: full picture")
+        set_arms(0.04)
+        for f in range(10):
+            tr.frame_index += 1
+            self.assertIsNotNone(tr._compute_checkerboard_crops(), f"arms back in, frame {f}: checkerboard again")
+
+    def test_a_box_holding_a_neighbours_shoulders_is_a_crossover(self):
+        # Each crop's pose goes straight to its slot: P1's wide box (IoU with P2's well under 0.45) reaches
+        # over P2's shoulders, so it could hand P1 the pose of P2
+        tr = self._scheduler(3, [0.20, 0.45, 0.80], width=0.0)
+        boxes = {0.20: (0.00, 0.2, 0.50, 1.0), 0.45: (0.32, 0.2, 0.58, 1.0), 0.80: (0.66, 0.2, 0.94, 1.0)}
+        tr._compute_hysteresis_stage_box = lambda norm_lm, prev, ov, **_kw: (boxes[float(norm_lm[0].x)], 0)
+        tr._slot_stage_rois = [boxes[0.20], boxes[0.45], boxes[0.80], None]
+        self.assertIsNone(tr._compute_checkerboard_crops())
+        self.assertEqual(tr._slot_stage_rois[:3], [None, None, boxes[0.80]], "the crossing pair starts over")
+
+        boxes[0.20] = (0.00, 0.2, 0.34, 1.0)   # arms back in
+        self.assertIsNotNone(tr._compute_checkerboard_crops())
+
 
 
 def _pose_at(cx, sh_w=0.10):
