@@ -34,7 +34,7 @@ All non-essential overhead has been removed while perfecting the core components
 | Multi-Tier Auto-Height & Vertical Bounce Tracking | Automatic height calibration with progressive upright scale refinement, independent per-leg synthesis, and `CameraSpaceYTracker` for squats, bounces, and jumps. | Implemented |
 | Modern Device Status Cards | Visual connection badges (supersampled error 'X', warning, and success checks) with diagnostic status and integrated action buttons matching the console-inspired sidebar style. | Implemented |
 | 6-Player Coach Selection Support | Expanded lateral tracking range allowing selection of all dancer slots (Slots 1 to 6). | Implemented |
-| 2-Player Tracking (Duo Mode) & Anti-Swap Memory | Simultaneous tracking of 2 dancers (`JDB2` 4976B + `JMI2` indexed mask 1 & 2, P1 Blue / P2 Light Orange) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
+| Multi-Player Tracking (1P–4P Elastic) & Anti-Swap Memory | Elastic tracking of up to 4 dancers on PS4 Camera and 1P–2P on Webcam (`JDB2` 4976B + `JMI2` indexed silhouettes) with long-term appearance & trajectory memory across waltz turns and crossovers (`skalitz/engine/player_slot.py`). | Implemented |
 | Native Durango Face Framing | Exact head-UV face framing integrated directly into `Legacy20.dll` / `Legacy20_x64.dll` without software PTZ cropping overhead. | Implemented |
 | Dark Mode & Unified Settings View | Full live-switching PlayStation Dark Mode (with Windows DWM dark title bar and persisted `dark_mode` preference) housed inside a full-window Settings view (`ui/pages/settings_page.py`: General, Experimental, About) launched from the sidebar. | Implemented |
 | Unified Phone WebApp (Legacy Lab Bridge — Experimental) | Experimental 6-slot HTTPS/WSS server (`webapp/` package: `webapp/server.py` :8445 + `webapp/static/phone_webapp.html`) bridging iOS/Android smartphones directly to `Legacy Lab.exe`'s native WebSocket protocol (`webapp/legacylab_bridge.py`, zero DLL injection) with Hand Tracking & on-device Camera Tracking modes. | Experimental |
@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (--only, --module, --list; 19/19 PASSED)
-├── tests/                      # 78 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, ...)
+├── tests/                      # 84 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -121,16 +121,16 @@ LegacyPSCam_Sensor/
 │   ├── gesture_win32.py        # Isolated Win32 callbacks for raised-arm ENTER gesture
 │   ├── framebus_reader.py      # Direct seqlock IPC reader for PSCam4Win FrameBus YUY2 memory
 │   ├── camera_capture.py       # Zero-latency event-driven LatestFrameCamera (Phone, PS4 WinUSB, FrameBus, MSMF/DSHOW + USB stall recovery)
-│   ├── lan_wss.py              # Shared LAN HTTPS/WSS transport primitives & RFC 6455 codec (used by phone_camera, phone_controller, webapp/server & legacylab_bridge)
+│   ├── lan_wss.py              # Shared LAN HTTPS/WSS transport primitives, Origin validation & RFC 6455 codec (used by phone_camera, phone_controller, webapp/server & legacylab_bridge)
 │   ├── phone_camera.py         # HTTPS/WSS Phone Camera server for iOS & Android smartphones (:8443)
 │   ├── phone_controller.py     # HTTPS/WSS Phone Controller server (iOS/Android IMU -> PS Move ZCM2, :8444)
 │   ├── cpu_scheduler.py        # Windows P/E-core thread priority & affinity scheduler
 │   ├── qr_encoder.py           # Pure-Python ISO/IEC 18004 QR Code encoder
-│   ├── tls_manager.py          # Per-installation RSA-2048 & X.509v3 TLS certificate manager
+│   ├── tls_manager.py          # Per-installation RSA-2048 & X.509v3 TLS certificate manager (0o600 keys on POSIX)
 │   ├── psmove_shared_memory.py # Windows shared memory IPC driver (Local\LegacyPSMoveState, PSM1 128B) & ZCM2 encoder
 │   ├── ds4_controller.py       # Native Bluetooth/USB HID DualShock 4 driver (6-axis IMU -> PS Move ZCM2 + Light Bar sync)
 │   ├── telemetry_benchmark.py  # Comparative telemetry benchmark utilities (CSV parser & cross-correlation)
-│   ├── kinect_emulator.py      # In-memory Kinect & PlayStation Move emulator & Game Process Monitor (x86/x64)
+│   ├── kinect_emulator.py      # In-memory Kinect & PlayStation Move emulator & Game Process Monitor (x86/x64, SHA-256 re-check before LoadLibraryW)
 │   ├── tracking_session.py     # Tracking loop orchestrator (wires MediaPipePoseBackend into SkalitzTracker) and hotkeys
 │   ├── kinect_shared_memory.py # Windows shared memory IPC driver (JDB2, JMI1/2, JXC1)
 │   ├── session_logger.py       # Rotating session diagnostics & async CSV telemetry

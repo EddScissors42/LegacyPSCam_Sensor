@@ -254,6 +254,61 @@ def token_matches(given: str, expected: str) -> bool:
     return secrets.compare_digest(str(given).encode("utf-8"), str(expected).encode("utf-8"))
 
 
+def ws_origin_allowed(
+    origin: str,
+    *,
+    allowed_hosts: Iterable[str] = (),
+    expected_port: Optional[int] = None,
+    require_https: bool = False,
+) -> bool:
+    """
+    Validates a browser WebSocket `Origin` header to block Cross-Site WebSocket Hijacking (CSWSH).
+
+    - Missing/empty `Origin` returns True (non-browser clients and loopback test sockets omit it).
+    - Present `Origin` must use `https` (or `http` when `require_https=False`), match `expected_port`
+      (when > 0), and resolve to loopback, localhost, this machine's hostname (`.local`), or one of
+      `allowed_hosts`.
+    """
+    raw = str(origin or "").strip()
+    if not raw:
+        return True
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    if require_https:
+        if scheme != "https":
+            return False
+    elif scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if expected_port is not None and int(expected_port) > 0 and port != int(expected_port):
+        return False
+
+    valid_hosts = {"localhost", "127.0.0.1", "::1"}
+    try:
+        local_name = socket.gethostname().strip().lower()
+        if local_name:
+            valid_hosts.add(local_name)
+            valid_hosts.add(f"{local_name}.local")
+    except Exception:
+        pass
+    for h in allowed_hosts:
+        h_clean = str(h or "").strip().lower().strip("[]")
+        if h_clean and h_clean not in ("0.0.0.0", "::"):
+            valid_hosts.add(h_clean)
+    return host in valid_hosts
+
+
 def http_response(
     status: int,
     reason: str,

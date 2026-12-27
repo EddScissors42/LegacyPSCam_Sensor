@@ -168,11 +168,14 @@ def run_relay(args) -> int:
     def serve(conn) -> None:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         last_fb = {}
+        stop_ev = threading.Event()
 
         def feedback_loop():
             # PS Move: the game writes bytes 64..127 (its own seq at 64); send them back when they change
-            while True:
+            while not stop_ev.is_set():
                 for cid in (7, 8, 9, 10):
+                    if stop_ev.is_set():
+                        return
                     v = views[cid]
                     s1 = v.seq(PSM_FEEDBACK_OFFSET)
                     if s1 & 1 or last_fb.get(cid) == s1:
@@ -185,26 +188,31 @@ def run_relay(args) -> int:
                         conn.sendall(struct.pack("<4sBII", b"LPSF", cid, PSM_FEEDBACK_OFFSET, 64) + data)
                     except OSError:
                         return
-                time.sleep(0.005)
+                stop_ev.wait(0.005)
 
-        threading.Thread(target=feedback_loop, daemon=True).start()
-        while True:
-            magic, cid, offset, length = struct.unpack("<4sBII", recv_exact(conn, 13))
-            payload = recv_exact(conn, length)
-            if magic != b"LPSR" or cid not in views or offset != 0 or length > views[cid].size:
-                log(f"  bad message ignored: {magic!r} cid={cid} off={offset} len={length}")
-                continue
-            v = views[cid]
-            # Same seqlock as the app: odd while writing, even when consistent
-            seqs[cid] = (seqs[cid] + 1) | 1
-            v.set_seq(seqs[cid])
-            v.write(0, payload[:SEQ_OFFSET])
-            if length > SEQ_OFFSET + 4:
-                v.write(SEQ_OFFSET + 4, payload[SEQ_OFFSET + 4:])
-            seqs[cid] += 1
-            v.set_seq(seqs[cid])
-            stats["msgs"] += 1
-            stats["bytes"] += length
+        fb_thread = threading.Thread(target=feedback_loop, daemon=True)
+        fb_thread.start()
+        try:
+            while True:
+                magic, cid, offset, length = struct.unpack("<4sBII", recv_exact(conn, 13))
+                payload = recv_exact(conn, length)
+                if magic != b"LPSR" or cid not in views or offset != 0 or length > views[cid].size:
+                    log(f"  bad message ignored: {magic!r} cid={cid} off={offset} len={length}")
+                    continue
+                v = views[cid]
+                # Same seqlock as the app: odd while writing, even when consistent
+                seqs[cid] = (seqs[cid] + 1) | 1
+                v.set_seq(seqs[cid])
+                v.write(0, payload[:SEQ_OFFSET])
+                if length > SEQ_OFFSET + 4:
+                    v.write(SEQ_OFFSET + 4, payload[SEQ_OFFSET + 4:])
+                seqs[cid] += 1
+                v.set_seq(seqs[cid])
+                stats["msgs"] += 1
+                stats["bytes"] += length
+        finally:
+            stop_ev.set()
+            fb_thread.join(timeout=0.2)
 
     def accept_loop():
         while True:

@@ -158,6 +158,9 @@ class KinectEmulatorDaemon:
         # Enable SeDebugPrivilege when running elevated so OpenProcess succeeds on launcher/restricted DACLs
         self._se_debug_enabled: bool = self._enable_debug_privilege()
 
+        # Expected SHA-256 digests for staged proxy DLLs (re-verified right before LoadLibraryW injection)
+        self._staged_dll_hashes: Dict[str, str] = {}
+
         # Resolve paths to 32-bit & 64-bit Kinect v2 (Durango 25-joint) and PS Move proxy DLLs
         self.proxy_dll_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy20.dll"), "Legacy20.dll")
         self.proxy_dll_x64_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy20_x64.dll"), "Legacy20_x64.dll")
@@ -424,14 +427,22 @@ class KinectEmulatorDaemon:
 
         return candidate_dirs[0] / dll_name
 
-    @staticmethod
-    def _stage_proxy_dll(src_path: Path, dll_name: Optional[str] = None) -> Path:
+    def _stage_proxy_dll(self, src_path: Path, dll_name: Optional[str] = None) -> Path:
         """
         When running from a PyInstaller --onefile %TEMP%\\_MEI* extraction directory,
         stages the proxy DLL into the persistent %APPDATA%\\LegacyPSCam_Sensor\\tools\\
         folder so Windows 10 Defender does not block LoadLibraryW from %TEMP%.
+        Records the SHA-256 digest of the resolved DLL so `_verify_staged_dll_integrity`
+        can detect tampering before `LoadLibraryW` injection.
         """
         if not src_path.is_file():
+            return src_path
+
+        try:
+            src_bytes = src_path.read_bytes()
+            src_hash = hashlib.sha256(src_bytes).hexdigest()
+            self._record_dll_hash(src_path, src_hash)
+        except Exception:
             return src_path
 
         src_lower = str(src_path).lower()
@@ -450,11 +461,10 @@ class KinectEmulatorDaemon:
             dst_dir.mkdir(parents=True, exist_ok=True)
             dst_path = dst_dir / target_name
 
-            src_bytes = src_path.read_bytes()
-            src_hash = hashlib.sha256(src_bytes).hexdigest()
             if dst_path.is_file():
                 try:
                     if hashlib.sha256(dst_path.read_bytes()).hexdigest() == src_hash:
+                        self._record_dll_hash(dst_path, src_hash)
                         return dst_path
                 except Exception:
                     pass
@@ -471,13 +481,48 @@ class KinectEmulatorDaemon:
                     pass
                 try:
                     if dst_path.is_file() and hashlib.sha256(dst_path.read_bytes()).hexdigest() == src_hash:
+                        self._record_dll_hash(dst_path, src_hash)
                         return dst_path
                 except Exception:
                     pass
                 return src_path
+            self._record_dll_hash(dst_path, src_hash)
             return dst_path
         except Exception:
             return src_path
+
+    def _record_dll_hash(self, dll_path: Path, digest: str) -> None:
+        try:
+            key = str(dll_path.resolve()).lower()
+        except Exception:
+            key = str(dll_path).lower()
+        self._staged_dll_hashes[key] = digest
+
+    def _verify_staged_dll_integrity(self, dll_path: Path, pid: int, diag_key: str) -> bool:
+        """
+        Re-verifies SHA-256 of a staged proxy DLL right before LoadLibraryW injection so a
+        tampered file in user-writable %APPDATA% is never loaded (especially under SeDebugPrivilege).
+        """
+        try:
+            key = str(dll_path.resolve()).lower()
+        except Exception:
+            key = str(dll_path).lower()
+        expected = self._staged_dll_hashes.get(key)
+        if not expected:
+            return True
+        try:
+            actual = hashlib.sha256(dll_path.read_bytes()).hexdigest()
+        except OSError as exc:
+            self._log_diag_once(pid, diag_key, f"Could not read staged proxy DLL '{dll_path}': {exc}")
+            return False
+        if actual != expected:
+            self._log_diag_once(
+                pid,
+                diag_key,
+                f"Refusing to inject '{dll_path}': SHA-256 mismatch (expected {expected[:12]}..., got {actual[:12]}...).",
+            )
+            return False
+        return True
 
     def _get_process_path(self, pid: int) -> Optional[str]:
         """Resolves the executable absolute path of a running process."""
@@ -801,432 +846,267 @@ class KinectEmulatorDaemon:
         matches = self._scan_for_game_processes()
         return matches[0] if matches else None
 
-    def _hook_running_game(self, pid: int, exe_name: str) -> bool:
+    def _iter_remote_modules(self, h_proc, is_64bit: bool) -> List[Tuple[int, str, str]]:
+        """Enumerates loaded modules in `h_proc`, returning `(base_addr, full_lower, basename_lower)` tuples."""
+        h_mods = (wintypes.HMODULE * 1024)()
+        cb_needed = wintypes.DWORD()
+        mod_flag = LIST_MODULES_64BIT if is_64bit else LIST_MODULES_32BIT
+        ok_enum = self._psapi.EnumProcessModulesEx(
+            h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), mod_flag
+        )
+        if not ok_enum or cb_needed.value == 0:
+            if not self._psapi.EnumProcessModulesEx(
+                h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_ALL
+            ):
+                return []
+
+        mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
+        mod_buf = ctypes.create_unicode_buffer(512)
+        modules: List[Tuple[int, str, str]] = []
+        for i in range(mod_count):
+            try:
+                mod_addr = int(h_mods[i] or 0)
+                if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
+                    continue
+                if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
+                    continue
+                fn = mod_buf.value.lower()
+                modules.append((mod_addr, fn, Path(fn).name))
+            except Exception:
+                pass
+        return modules
+
+    def _find_core_modules(
+        self,
+        h_proc,
+        exe_name: str,
+        dll_match: Callable[[str], bool],
+        is_64bit: bool,
+    ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        """Finds `(kernel32_base, exe_base, proxy_base)` for a 32-bit or 64-bit target process."""
+        k32_base = exe_base = proxy_base = None
+        exe_lower = exe_name.lower()
+        for mod_addr, fn, base_name in self._iter_remote_modules(h_proc, is_64bit=is_64bit):
+            if base_name == "kernel32.dll" and (
+                ("system32" in fn) if is_64bit else ("system32" in fn or "syswow64" in fn)
+            ):
+                k32_base = mod_addr
+            elif base_name == exe_lower:
+                exe_base = mod_addr
+            elif dll_match(base_name):
+                proxy_base = mod_addr
+        return k32_base, exe_base, proxy_base
+
+    def _inject_remote_dll(
+        self,
+        h_proc,
+        pid: int,
+        exe_name: str,
+        k32_base: int,
+        dll_path: Path,
+        dll_match: Callable[[str], bool],
+        *,
+        is_64bit: bool,
+        diag_suffix: str = "",
+    ) -> Tuple[Optional[int], bool]:
         """
-        Injects tools/Legacy20.dll into a 32-bit Just Dance Legacy process (Legacy Offline 2018)
-        and patches its Kinect20.dll (Durango 25-joint COM) IAT / Delay-Import IAT entries purely in RAM.
+        Verifies staged SHA-256 and loads `dll_path` into `h_proc` via `CreateRemoteThread(LoadLibraryW)`.
+        Returns `(module_base, thread_finished)`. Retains remote path memory on timeout to avoid UAF.
         """
-        proxy_path = self.proxy_dll_path
+        if not self._verify_staged_dll_integrity(dll_path, pid, f"DLL_INTEGRITY_MISMATCH{diag_suffix}"):
+            return None, False
+
+        loadlib_addr = (
+            self._find_remote_export_64(h_proc, k32_base, b"LoadLibraryW")
+            if is_64bit
+            else self._find_remote_export(h_proc, k32_base, b"LoadLibraryW")
+        )
+        if not loadlib_addr:
+            arch = "64-bit" if is_64bit else "32-bit"
+            self._log_diag_once(
+                pid,
+                f"NO_LOADLIB{diag_suffix}",
+                f"Could not resolve {arch} LoadLibraryW in {exe_name} (PID {pid}, k32={hex(k32_base)}).",
+            )
+            return None, False
+
+        path_bytes = (str(dll_path.resolve()) + "\x00").encode("utf-16le")
+        remote_str = self._k32.VirtualAllocEx(h_proc, None, len(path_bytes), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+        if not remote_str:
+            return None, False
+
+        remote_hmod = 0
+        thread_created = False
+        thread_finished = False
+        try:
+            written = ctypes.c_size_t(0)
+            if not self._k32.WriteProcessMemory(
+                h_proc, ctypes.c_void_p(remote_str), path_bytes, len(path_bytes), ctypes.byref(written)
+            ):
+                return None, False
+            h_thread = self._k32.CreateRemoteThread(
+                h_proc, None, 0, ctypes.c_void_p(loadlib_addr), ctypes.c_void_p(remote_str), 0, None
+            )
+            if not h_thread:
+                arch = "64-bit " if is_64bit else ""
+                self._log_diag_once(
+                    pid,
+                    f"REMOTE_THREAD_FAIL{diag_suffix}",
+                    f"CreateRemoteThread failed on {arch}{exe_name} (PID {pid}), Win32 error {ctypes.get_last_error()}.",
+                )
+                return None, False
+            thread_created = True
+            try:
+                WAIT_OBJECT_0 = 0x00000000
+                thread_finished = self._k32.WaitForSingleObject(h_thread, 4000) == WAIT_OBJECT_0
+                if thread_finished:
+                    exit_code = wintypes.DWORD(0)
+                    if self._k32.GetExitCodeThread(h_thread, ctypes.byref(exit_code)):
+                        if exit_code.value not in (0, 259):  # 259 = STILL_ACTIVE
+                            remote_hmod = int(exit_code.value)
+                else:
+                    self._log_diag_once(
+                        pid,
+                        f"LOADLIB_TIMEOUT{diag_suffix}",
+                        f"LoadLibraryW remote thread timed out in {exe_name} (PID {pid}); retaining remote path string to avoid UAF.",
+                    )
+            finally:
+                self._k32.CloseHandle(h_thread)
+        finally:
+            if not thread_created or thread_finished:
+                self._k32.VirtualFreeEx(h_proc, ctypes.c_void_p(remote_str), 0, MEM_RELEASE)
+
+        for mod_addr, _fn, base_name in self._iter_remote_modules(h_proc, is_64bit=is_64bit):
+            if dll_match(base_name):
+                return mod_addr, thread_finished
+        if not is_64bit and remote_hmod != 0:
+            return remote_hmod, thread_finished
+        return None, thread_finished
+
+    def _write_remote_protected(self, h_proc, addr: int, payload: bytes) -> bool:
+        """Temporarily marks `addr` PAGE_READWRITE, writes `payload`, and restores original protection."""
+        old_protect = wintypes.DWORD()
+        if not self._k32.VirtualProtectEx(
+            h_proc, ctypes.c_void_p(addr), len(payload), PAGE_READWRITE, ctypes.byref(old_protect)
+        ):
+            return False
+        written = ctypes.c_size_t(0)
+        ok_write = self._k32.WriteProcessMemory(
+            h_proc, ctypes.c_void_p(addr), payload, len(payload), ctypes.byref(written)
+        )
+        self._k32.VirtualProtectEx(
+            h_proc, ctypes.c_void_p(addr), len(payload), old_protect, ctypes.byref(old_protect)
+        )
+        return bool(ok_write and written.value == len(payload))
+
+    def _hook_kinect_process(self, pid: int, exe_name: str, *, is_64bit: bool) -> bool:
+        """Unified 32-bit/64-bit Kinect20.dll (Durango 25-joint COM) injector and IAT/Delay-IAT patcher."""
+        proxy_path = self.proxy_dll_x64_path if is_64bit else self.proxy_dll_path
+        sfx = "_64" if is_64bit else ""
+        arch_label = "64-bit" if is_64bit else "32-bit"
+        ptr_size = 8 if is_64bit else 4
         if not proxy_path.exists():
-            self._log_diag_once(pid, "DLL_MISSING", f"32-bit Kinect20 proxy DLL not found at {proxy_path}")
+            self._log_diag_once(pid, f"DLL{sfx}_MISSING", f"{arch_label} Kinect20 proxy DLL not found at {proxy_path}")
             return False
 
         h_proc = self._open_target_process_for_hook(pid, exe_name)
         if not h_proc:
             return False
 
+        dll_match = (lambda b: "legacy20_x64" in b) if is_64bit else (lambda b: b == "legacy20.dll")
         try:
-            h_mods = (wintypes.HMODULE * 1024)()
-            cb_needed = wintypes.DWORD()
-            # Prefer LIST_MODULES_32BIT (0x01) so 64-bit WoW64 system DLLs never shadow 32-bit kernel32.dll on Win10
-            ok_enum = self._psapi.EnumProcessModulesEx(
-                h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_32BIT
-            )
-            if not ok_enum or cb_needed.value == 0:
-                if not self._psapi.EnumProcessModulesEx(
-                    h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_ALL
-                ):
-                    return False
-
-            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-            mod_buf = ctypes.create_unicode_buffer(512)
-            k32_base = None
-            exe_base = None
-            proxy_base = None
-            exe_lower = exe_name.lower()
-
-            for i in range(mod_count):
-                try:
-                    mod_addr = int(h_mods[i] or 0)
-                    # Strictly enforce 32-bit address space (< 4 GB) to reject 64-bit WoW64 modules
-                    if mod_addr == 0 or mod_addr >= 0x100000000:
-                        continue
-                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                        continue
-                    fn = mod_buf.value.lower()
-                    base_name = Path(fn).name
-                    if base_name == "kernel32.dll" and ("system32" in fn or "syswow64" in fn):
-                        k32_base = mod_addr
-                    elif base_name == exe_lower:
-                        exe_base = mod_addr
-                    elif base_name == "legacy20.dll":
-                        proxy_base = mod_addr
-                except Exception:
-                    pass
-
+            k32_base, exe_base, proxy_base = self._find_core_modules(h_proc, exe_name, dll_match, is_64bit=is_64bit)
             if not k32_base or not exe_base:
                 return False
 
-            # If proxy DLL is not yet loaded in the game, inject it via CreateRemoteThread(LoadLibraryW)
             if not proxy_base:
-                loadlib_addr = self._find_remote_export(h_proc, k32_base, b"LoadLibraryW")
-                if not loadlib_addr:
-                    self._log_diag_once(
-                        pid,
-                        "NO_LOADLIB",
-                        f"Could not resolve 32-bit LoadLibraryW in {exe_name} (PID {pid}, k32={hex(k32_base)}).",
-                    )
-                    return False
-
-                dll_path_str = str(proxy_path.resolve())
-                path_bytes = (dll_path_str + "\x00").encode("utf-16le")
-                remote_str = self._k32.VirtualAllocEx(h_proc, None, len(path_bytes), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
-                if not remote_str:
-                    return False
-
-                remote_hmod = 0
-                thread_created = False
-                thread_finished = False
-                try:
-                    written_path = ctypes.c_size_t(0)
-                    if not self._k32.WriteProcessMemory(
-                        h_proc, ctypes.c_void_p(remote_str), path_bytes, len(path_bytes), ctypes.byref(written_path)
-                    ):
-                        return False
-                    h_thread = self._k32.CreateRemoteThread(
-                        h_proc, None, 0, ctypes.c_void_p(loadlib_addr), ctypes.c_void_p(remote_str), 0, None
-                    )
-                    if not h_thread:
-                        self._log_diag_once(
-                            pid,
-                            "REMOTE_THREAD_FAIL",
-                            f"CreateRemoteThread failed on {exe_name} (PID {pid}), Win32 error {ctypes.get_last_error()}.",
-                        )
-                        return False
-                    thread_created = True
-                    try:
-                        WAIT_OBJECT_0 = 0x00000000
-                        wait_res = self._k32.WaitForSingleObject(h_thread, 4000)
-                        thread_finished = (wait_res == WAIT_OBJECT_0)
-                        if thread_finished:
-                            exit_code = wintypes.DWORD(0)
-                            if self._k32.GetExitCodeThread(h_thread, ctypes.byref(exit_code)):
-                                if exit_code.value not in (0, 259):  # 259 = STILL_ACTIVE
-                                    remote_hmod = int(exit_code.value)
-                        else:
-                            self._log_diag_once(
-                                pid,
-                                "LOADLIB_TIMEOUT",
-                                f"LoadLibraryW remote thread timed out in {exe_name} (PID {pid}); retaining remote path string to avoid UAF.",
-                            )
-                    finally:
-                        self._k32.CloseHandle(h_thread)
-                finally:
-                    # Only free remote string if thread never started or cleanly finished
-                    if not thread_created or thread_finished:
-                        self._k32.VirtualFreeEx(h_proc, ctypes.c_void_p(remote_str), 0, MEM_RELEASE)
-
-                # Re-enumerate 32-bit modules to locate the injected proxy DLL base address
-                if self._psapi.EnumProcessModulesEx(
-                    h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_32BIT
-                ):
-                    mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-                    for i in range(mod_count):
-                        try:
-                            mod_addr = int(h_mods[i] or 0)
-                            if mod_addr == 0 or mod_addr >= 0x100000000:
-                                continue
-                            if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                                continue
-                            fn_base = os.path.basename(mod_buf.value).lower()
-                            if fn_base == "legacy20.dll":
-                                proxy_base = mod_addr
-                                break
-                        except Exception:
-                            pass
-
-                # Fallback: LoadLibraryW's 32-bit return value IS the loaded HMODULE base address
-                if not proxy_base and remote_hmod != 0:
-                    proxy_base = remote_hmod
-
+                proxy_base, _ = self._inject_remote_dll(
+                    h_proc, pid, exe_name, k32_base, proxy_path, dll_match, is_64bit=is_64bit, diag_suffix=sfx
+                )
             if not proxy_base:
                 self._log_diag_once(
                     pid,
-                    "LOADLIB_RETURNED_NULL",
-                    f"Legacy20.dll failed to load into {exe_name} (PID {pid}) from '{proxy_path}'. Check Windows Defender / antivirus exclusions.",
+                    f"LOADLIB_RETURNED_NULL{sfx}",
+                    f"{proxy_path.name} failed to load into {exe_name} (PID {pid}) from '{proxy_path}'. Check Windows Defender / antivirus exclusions.",
                 )
                 return False
 
-            exports_by_ord, exports_by_name = self._get_dll_exports(h_proc, proxy_base)
+            exports_by_ord, exports_by_name = (
+                self._get_dll_exports_64(h_proc, proxy_base)
+                if is_64bit
+                else self._get_dll_exports(h_proc, proxy_base)
+            )
             if not exports_by_name and not exports_by_ord:
-                self._log_diag_once(pid, "NO_EXPORTS", f"Could not read exports from Legacy20.dll in {exe_name} (PID {pid}).")
+                self._log_diag_once(pid, f"NO_EXPORTS{sfx}", f"Could not read exports from {proxy_path.name} in {exe_name} (PID {pid}).")
                 return False
 
-            # Search both standard Import Table and Delay Import Table exclusively for Kinect20.dll
-            targets_32: List[Tuple[str, int, int, Optional[int]]] = []
-            ilt_rva, iat_rva = self._find_kinect_iat_descriptor(h_proc, exe_base)
-            if ilt_rva and iat_rva:
-                targets_32.append(("IAT", ilt_rva, iat_rva, None))
-            d_int, d_iat, d_hmod = self._find_kinect_delay_iat_descriptor(h_proc, exe_base)
-            if d_int and d_iat:
-                targets_32.append(("Delay-IAT", d_int, d_iat, d_hmod))
+            targets: List[Tuple[str, int, int, Optional[int]]] = []
+            ilt_rva, iat_rva = (
+                self._find_kinect_iat_descriptor_64(h_proc, exe_base)
+                if is_64bit
+                else self._find_kinect_iat_descriptor(h_proc, exe_base)
+            )
+            if iat_rva and ilt_rva:
+                targets.append(("IAT", ilt_rva, iat_rva, None))
+            d_int, d_iat, d_hmod = (
+                self._find_kinect_delay_iat_descriptor_64(h_proc, exe_base)
+                if is_64bit
+                else self._find_kinect_delay_iat_descriptor(h_proc, exe_base)
+            )
+            if d_iat and d_int:
+                targets.append(("Delay-IAT", d_int, d_iat, d_hmod))
 
-            if not targets_32:
+            if not targets:
                 self._log_diag_once(
                     pid,
-                    "NO_KINECT20_IAT",
-                    f"Kinect20.dll import/delay-import descriptor not found in 32-bit {exe_name} (PID {pid}).",
+                    f"NO_KINECT20_IAT{sfx}",
+                    f"Kinect20.dll import/delay-import descriptor not found in {arch_label} {exe_name} (PID {pid}).",
                 )
                 return False
 
+            resolve_fn = self._resolve_iat_via_ilt_64 if is_64bit else self._resolve_iat_via_ilt
             patched_any = False
-            for label, lookup_rva, target_iat_rva, hmod_rva in targets_32:
-                new_iat_pointers = self._resolve_iat_via_ilt(
-                    h_proc, exe_base, lookup_rva, exports_by_ord, exports_by_name
-                )
-                if not new_iat_pointers:
+            for label, lookup_rva, target_iat_rva, hmod_rva in targets:
+                new_ptrs = resolve_fn(h_proc, exe_base, lookup_rva, exports_by_ord, exports_by_name)
+                if not new_ptrs:
                     continue
-
-                iat_addr = exe_base + target_iat_rva
-                iat_bytes = bytearray()
-                for ptr in new_iat_pointers:
-                    iat_bytes.extend(ptr.to_bytes(4, "little"))
-
-                old_protect = wintypes.DWORD()
-                if self._k32.VirtualProtectEx(
-                    h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), PAGE_READWRITE, ctypes.byref(old_protect)
-                ):
-                    written = ctypes.c_size_t(0)
-                    ok_write = self._k32.WriteProcessMemory(
-                        h_proc, ctypes.c_void_p(iat_addr), bytes(iat_bytes), len(iat_bytes), ctypes.byref(written)
-                    )
-                    self._k32.VirtualProtectEx(
-                        h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), old_protect, ctypes.byref(old_protect)
-                    )
-                    if ok_write and written.value == len(iat_bytes):
-                        if hmod_rva:
-                            hmod_addr = exe_base + hmod_rva
-                            hmod_bytes = int(proxy_base).to_bytes(4, "little")
-                            old_hp = wintypes.DWORD()
-                            if self._k32.VirtualProtectEx(
-                                h_proc, ctypes.c_void_p(hmod_addr), 4, PAGE_READWRITE, ctypes.byref(old_hp)
-                            ):
-                                self._k32.WriteProcessMemory(
-                                    h_proc, ctypes.c_void_p(hmod_addr), hmod_bytes, 4, None
-                                )
-                                self._k32.VirtualProtectEx(
-                                    h_proc, ctypes.c_void_p(hmod_addr), 4, old_hp, ctypes.byref(old_hp)
-                                )
-                        print(
-                            f"[KINECT-EMU] Attached to 32-bit {exe_name} (PID {pid}): patched {len(new_iat_pointers)} Kinect20 (Durango 25-joint) {label} entries via {proxy_path.name}"
+                iat_bytes = b"".join(ptr.to_bytes(ptr_size, "little") for ptr in new_ptrs)
+                if self._write_remote_protected(h_proc, exe_base + target_iat_rva, iat_bytes):
+                    if hmod_rva:
+                        self._write_remote_protected(
+                            h_proc, exe_base + hmod_rva, int(proxy_base).to_bytes(ptr_size, "little")
                         )
-                        patched_any = True
+                    print(
+                        f"[KINECT-EMU] Attached to {arch_label} {exe_name} (PID {pid}): patched {len(new_ptrs)} Kinect20 (Durango 25-joint) {label} entries via {proxy_path.name}"
+                    )
+                    patched_any = True
 
             if patched_any:
                 with self._lock:
                     self.kinect_hooked = True
                 return True
 
-            self._log_diag_once(pid, "IAT_PATCH_FAIL", f"Failed to patch 32-bit Kinect20 IAT in {exe_name} (PID {pid}).")
+            self._log_diag_once(pid, f"IAT_PATCH_FAIL{sfx}", f"Failed to patch {arch_label} Kinect20 IAT in {exe_name} (PID {pid}).")
             return False
-
         except Exception as exc:
-            self._log_diag_once(pid, "HOOK_EXCEPTION", f"Exception hooking {exe_name} (PID {pid}): {exc}")
+            self._log_diag_once(pid, f"HOOK_EXCEPTION{sfx}", f"Exception hooking {arch_label} {exe_name} (PID {pid}): {exc}")
             return False
         finally:
             self._k32.CloseHandle(h_proc)
+
+    def _hook_running_game(self, pid: int, exe_name: str) -> bool:
+        """
+        Injects tools/Legacy20.dll into a 32-bit Just Dance Legacy process (Legacy Offline 2018)
+        and patches its Kinect20.dll (Durango 25-joint COM) IAT / Delay-Import IAT entries purely in RAM.
+        """
+        return self._hook_kinect_process(pid, exe_name, is_64bit=False)
 
     def _hook_running_game_64(self, pid: int, exe_name: str) -> bool:
         """
         Injects tools/Legacy20_x64.dll into a 64-bit Just Dance process (Legacy Lab / Legacy Lab Offline)
         and patches its Kinect20.dll (Durango 25-joint COM) IAT / Delay-Import IAT entries purely in RAM.
-        64-bit Legacy Lab targets are hooked exclusively via Kinect20.dll (never Kinect10.dll).
         """
-        proxy_path = self.proxy_dll_x64_path
-        if not proxy_path.exists():
-            self._log_diag_once(pid, "DLL64_MISSING", f"64-bit Kinect20 proxy DLL not found at {proxy_path}")
-            return False
-
-        h_proc = self._open_target_process_for_hook(pid, exe_name)
-        if not h_proc:
-            return False
-
-        try:
-            h_mods = (wintypes.HMODULE * 1024)()
-            cb_needed = wintypes.DWORD()
-            ok_enum = self._psapi.EnumProcessModulesEx(
-                h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_64BIT
-            )
-            if not ok_enum or cb_needed.value == 0:
-                if not self._psapi.EnumProcessModulesEx(
-                    h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_ALL
-                ):
-                    return False
-
-            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-            mod_buf = ctypes.create_unicode_buffer(512)
-            k32_base = None
-            exe_base = None
-            proxy_base = None
-            exe_lower = exe_name.lower()
-
-            for i in range(mod_count):
-                try:
-                    mod_addr = int(h_mods[i] or 0)
-                    if mod_addr == 0:
-                        continue
-                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                        continue
-                    fn = mod_buf.value.lower()
-                    base_name = Path(fn).name
-                    if base_name == "kernel32.dll" and "system32" in fn:
-                        k32_base = mod_addr
-                    elif base_name == exe_lower:
-                        exe_base = mod_addr
-                    elif "legacy20_x64" in base_name:
-                        proxy_base = mod_addr
-                except Exception:
-                    pass
-
-            if not k32_base or not exe_base:
-                return False
-
-            # Inject tools/Legacy20_x64.dll via 64-bit CreateRemoteThread(LoadLibraryW)
-            if not proxy_base:
-                loadlib_addr = self._find_remote_export_64(h_proc, k32_base, b"LoadLibraryW")
-                if not loadlib_addr:
-                    self._log_diag_once(
-                        pid,
-                        "NO_LOADLIB_64",
-                        f"Could not resolve 64-bit LoadLibraryW in {exe_name} (PID {pid}, k32={hex(k32_base)}).",
-                    )
-                    return False
-
-                dll_path_str = str(proxy_path.resolve())
-                path_bytes = (dll_path_str + "\x00").encode("utf-16le")
-                remote_str = self._k32.VirtualAllocEx(h_proc, None, len(path_bytes), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
-                if not remote_str:
-                    return False
-
-                thread_created = False
-                thread_finished = False
-                try:
-                    written_path = ctypes.c_size_t(0)
-                    if not self._k32.WriteProcessMemory(
-                        h_proc, ctypes.c_void_p(remote_str), path_bytes, len(path_bytes), ctypes.byref(written_path)
-                    ):
-                        return False
-                    h_thread = self._k32.CreateRemoteThread(
-                        h_proc, None, 0, ctypes.c_void_p(loadlib_addr), ctypes.c_void_p(remote_str), 0, None
-                    )
-                    if not h_thread:
-                        self._log_diag_once(
-                            pid,
-                            "REMOTE_THREAD_FAIL_64",
-                            f"CreateRemoteThread failed on 64-bit {exe_name} (PID {pid}), Win32 error {ctypes.get_last_error()}.",
-                        )
-                        return False
-                    thread_created = True
-                    try:
-                        WAIT_OBJECT_0 = 0x00000000
-                        wait_res = self._k32.WaitForSingleObject(h_thread, 4000)
-                        thread_finished = (wait_res == WAIT_OBJECT_0)
-                        if not thread_finished:
-                            self._log_diag_once(
-                                pid,
-                                "LOADLIB_TIMEOUT_64",
-                                f"64-bit LoadLibraryW remote thread timed out in {exe_name} (PID {pid}); retaining remote path string.",
-                            )
-                    finally:
-                        self._k32.CloseHandle(h_thread)
-                finally:
-                    if not thread_created or thread_finished:
-                        self._k32.VirtualFreeEx(h_proc, ctypes.c_void_p(remote_str), 0, MEM_RELEASE)
-
-                # Re-enumerate 64-bit modules to get full 64-bit HMODULE base address
-                if self._psapi.EnumProcessModulesEx(
-                    h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_64BIT
-                ):
-                    mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-                    for i in range(mod_count):
-                        try:
-                            mod_addr = int(h_mods[i] or 0)
-                            if mod_addr == 0:
-                                continue
-                            if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                                continue
-                            if "legacy20_x64" in mod_buf.value.lower():
-                                proxy_base = mod_addr
-                                break
-                        except Exception:
-                            pass
-
-            if not proxy_base:
-                self._log_diag_once(
-                    pid,
-                    "LOADLIB_RETURNED_NULL_64",
-                    f"Legacy20_x64.dll failed to load into {exe_name} (PID {pid}) from '{proxy_path}'.",
-                )
-                return False
-
-            exports_by_ord, exports_by_name = self._get_dll_exports_64(h_proc, proxy_base)
-            if not exports_by_name and not exports_by_ord:
-                self._log_diag_once(pid, "NO_EXPORTS_64", f"Could not read exports from Legacy20_x64.dll in {exe_name} (PID {pid}).")
-                return False
-
-            # Search both standard Import Table and Delay Import Table exclusively for Kinect20.dll (Durango)
-            targets = []
-            std_ilt, std_iat = self._find_kinect_iat_descriptor_64(h_proc, exe_base)
-            if std_iat:
-                targets.append(("IAT", std_ilt, std_iat, None))
-            dly_ilt, dly_iat, dly_hmod = self._find_kinect_delay_iat_descriptor_64(h_proc, exe_base)
-            if dly_iat:
-                targets.append(("Delay-IAT", dly_ilt, dly_iat, dly_hmod))
-
-            if not targets:
-                self._log_diag_once(
-                    pid,
-                    "NO_KINECT20_IAT_64",
-                    f"Kinect20.dll import/delay-import descriptor not found in 64-bit {exe_name} (PID {pid}).",
-                )
-                return False
-
-            patched_total = 0
-            for label, ilt_rva, iat_rva, hmod_rva in targets:
-                if not ilt_rva:
-                    continue
-                new_ptrs = self._resolve_iat_via_ilt_64(h_proc, exe_base, ilt_rva, exports_by_ord, exports_by_name)
-                if not new_ptrs:
-                    continue
-                iat_bytes = bytearray()
-                for ptr in new_ptrs:
-                    iat_bytes.extend(ptr.to_bytes(8, "little"))
-
-                iat_addr = exe_base + iat_rva
-                old_protect = wintypes.DWORD()
-                if self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), PAGE_READWRITE, ctypes.byref(old_protect)):
-                    written = ctypes.c_size_t(0)
-                    ok_write = self._k32.WriteProcessMemory(
-                        h_proc, ctypes.c_void_p(iat_addr), bytes(iat_bytes), len(iat_bytes), ctypes.byref(written)
-                    )
-                    self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(iat_addr), len(iat_bytes), old_protect, ctypes.byref(old_protect))
-                    if ok_write and written.value == len(iat_bytes):
-                        patched_total += len(new_ptrs)
-                        # Also update Delay-Load HMODULE cache slot so __delayLoadHelper2 never re-binds system Kinect20.dll
-                        if hmod_rva:
-                            hmod_addr = exe_base + hmod_rva
-                            hmod_old = wintypes.DWORD()
-                            hmod_bytes = proxy_base.to_bytes(8, "little")
-                            if self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(hmod_addr), 8, PAGE_READWRITE, ctypes.byref(hmod_old)):
-                                self._k32.WriteProcessMemory(h_proc, ctypes.c_void_p(hmod_addr), hmod_bytes, 8, None)
-                                self._k32.VirtualProtectEx(h_proc, ctypes.c_void_p(hmod_addr), 8, hmod_old, ctypes.byref(hmod_old))
-                        print(
-                            f"[KINECT-EMU] Attached to 64-bit {exe_name} (PID {pid}): patched {len(new_ptrs)} Kinect20 (Durango 25-joint) {label} entries via {proxy_path.name}"
-                        )
-
-            if patched_total > 0:
-                with self._lock:
-                    self.kinect_hooked = True
-                return True
-
-            self._log_diag_once(pid, "IAT_PATCH_FAIL_64", f"Failed to patch 64-bit Kinect20 IAT in {exe_name} (PID {pid}).")
-            return False
-
-        except Exception as exc:
-            self._log_diag_once(pid, "HOOK_EXCEPTION_64", f"Exception hooking 64-bit {exe_name} (PID {pid}): {exc}")
-            return False
-        finally:
-            self._k32.CloseHandle(h_proc)
+        return self._hook_kinect_process(pid, exe_name, is_64bit=True)
 
     def _hook_psmove_only(self, pid: int, exe_name: str, is_64bit: bool) -> bool:
         """
@@ -1245,43 +1125,9 @@ class KinectEmulatorDaemon:
             return False
 
         try:
-            h_mods = (wintypes.HMODULE * 1024)()
-            cb_needed = wintypes.DWORD()
-            mod_flag = LIST_MODULES_64BIT if is_64bit else LIST_MODULES_32BIT
-            ok_enum = self._psapi.EnumProcessModulesEx(
-                h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), mod_flag
-            )
-            if not ok_enum or cb_needed.value == 0:
-                if not self._psapi.EnumProcessModulesEx(
-                    h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), LIST_MODULES_ALL
-                ):
-                    return False
-
-            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-            mod_buf = ctypes.create_unicode_buffer(512)
-            k32_base = None
-            for i in range(mod_count):
-                try:
-                    mod_addr = int(h_mods[i] or 0)
-                    if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
-                        continue
-                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                        continue
-                    fn = mod_buf.value.lower()
-                    base_name = Path(fn).name
-                    if base_name == "kernel32.dll":
-                        if is_64bit and "system32" in fn:
-                            k32_base = mod_addr
-                            break
-                        if (not is_64bit) and ("system32" in fn or "syswow64" in fn):
-                            k32_base = mod_addr
-                            break
-                except Exception:
-                    pass
-
+            k32_base, _exe_base, _ = self._find_core_modules(h_proc, exe_name, lambda _b: False, is_64bit=is_64bit)
             if not k32_base:
                 return False
-
             return self._inject_psmove_dll(h_proc, k32_base, pid, exe_name, is_64bit=is_64bit)
         except Exception as exc:
             self._log_diag_once(pid, "PSMOVE_HOOK_EXCEPTION", f"Exception attaching PS Move proxy to {exe_name} (PID {pid}): {exc}")
@@ -1300,93 +1146,19 @@ class KinectEmulatorDaemon:
             return False
 
         tag_token = "legacymove_x64" if is_64bit else "legacymove.dll"
-        h_mods = (wintypes.HMODULE * 1024)()
-        cb_needed = wintypes.DWORD()
-        mod_flag = LIST_MODULES_64BIT if is_64bit else LIST_MODULES_32BIT
-        if self._psapi.EnumProcessModulesEx(h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), mod_flag):
-            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-            mod_buf = ctypes.create_unicode_buffer(512)
-            for i in range(mod_count):
-                mod_addr = int(h_mods[i] or 0)
-                if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
-                    continue
-                try:
-                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                        continue
-                    if tag_token in mod_buf.value.lower():
-                        with self._lock:
-                            self.psmove_hooked = True
-                        return True
-                except Exception:
-                    pass
+        dll_match = lambda b: tag_token in b  # noqa: E731
+        for _addr, _fn, base_name in self._iter_remote_modules(h_proc, is_64bit=is_64bit):
+            if dll_match(base_name):
+                with self._lock:
+                    self.psmove_hooked = True
+                return True
 
-        loadlib_addr = (
-            self._find_remote_export_64(h_proc, k32_base, b"LoadLibraryW")
-            if is_64bit
-            else self._find_remote_export(h_proc, k32_base, b"LoadLibraryW")
+        mod_base, thread_finished = self._inject_remote_dll(
+            h_proc, pid, exe_name, k32_base, dll_path, dll_match, is_64bit=is_64bit, diag_suffix="_PSMOVE"
         )
-        if not loadlib_addr:
-            return False
-
-        dll_path_str = str(dll_path.resolve())
-        path_bytes = (dll_path_str + "\x00").encode("utf-16le")
-        remote_str = self._k32.VirtualAllocEx(h_proc, None, len(path_bytes), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
-        if not remote_str:
-            return False
-
-        thread_created = False
-        thread_finished = False
-        remote_hmod = 0
-        try:
-            written = ctypes.c_size_t(0)
-            if not self._k32.WriteProcessMemory(
-                h_proc, ctypes.c_void_p(remote_str), path_bytes, len(path_bytes), ctypes.byref(written)
-            ):
-                return False
-            h_thread = self._k32.CreateRemoteThread(
-                h_proc, None, 0, ctypes.c_void_p(loadlib_addr), ctypes.c_void_p(remote_str), 0, None
-            )
-            if not h_thread:
-                return False
-            thread_created = True
-            try:
-                WAIT_OBJECT_0 = 0x00000000
-                wait_res = self._k32.WaitForSingleObject(h_thread, 4000)
-                thread_finished = (wait_res == WAIT_OBJECT_0)
-                if thread_finished:
-                    exit_code = wintypes.DWORD(0)
-                    if self._k32.GetExitCodeThread(h_thread, ctypes.byref(exit_code)):
-                        remote_hmod = int(exit_code.value)
-            finally:
-                self._k32.CloseHandle(h_thread)
-        finally:
-            if not thread_created or thread_finished:
-                self._k32.VirtualFreeEx(h_proc, ctypes.c_void_p(remote_str), 0, MEM_RELEASE)
-
         if not thread_finished:
             return False
-
-        # Verify LoadLibraryW actually loaded the module (avoid false ATTACHED if AV blocked it)
-        module_loaded = False
-        if self._psapi.EnumProcessModulesEx(h_proc, h_mods, ctypes.sizeof(h_mods), ctypes.byref(cb_needed), mod_flag):
-            mod_count = min(1024, cb_needed.value // ctypes.sizeof(wintypes.HMODULE))
-            mod_buf = ctypes.create_unicode_buffer(512)
-            for i in range(mod_count):
-                mod_addr = int(h_mods[i] or 0)
-                if mod_addr == 0 or (not is_64bit and mod_addr >= 0x100000000):
-                    continue
-                try:
-                    if not self._psapi.GetModuleFileNameExW(h_proc, h_mods[i], mod_buf, 512):
-                        continue
-                    if tag_token in os.path.basename(mod_buf.value).lower():
-                        module_loaded = True
-                        break
-                except Exception:
-                    pass
-        if not module_loaded and not is_64bit and remote_hmod != 0:
-            module_loaded = True
-
-        if module_loaded:
+        if mod_base:
             with self._lock:
                 self.psmove_hooked = True
             print(f"[PSMOVE-EMU] Attached {dll_path.name} to {exe_name} (PID {pid})")

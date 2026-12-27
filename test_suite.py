@@ -934,7 +934,13 @@ def test_project_structure():
             assert hasattr(win, "btn_settings"), "Unified sidebar Settings button must exist"
             assert "Settings" in win.btn_settings.text(), "Sidebar Settings button must be labeled Settings"
             assert hasattr(win, "settings_page"), "Full-window SettingsPage must exist in root_stack"
-            assert win.root_stack.count() == 3, "root_stack must hold main_shell, settings_page, and play_space_wizard"
+            from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+            if play_space_calibration_enabled():
+                assert win.root_stack.count() == 3, "root_stack must hold main_shell, settings_page, and play_space_wizard"
+                assert win.play_space_wizard is not None, "play_space_wizard must be built when enabled"
+            else:
+                assert win.root_stack.count() == 2, "root_stack must hold main_shell and settings_page until Play Space wizard is enabled"
+                assert win.play_space_wizard is None, "play_space_wizard must stay lazy (None) when disabled"
             assert win.settings_page.btn_back.text() == "<", "SettingsPage must have '<' back button"
             assert win.settings_page.tab_stack.count() == 4, "SettingsPage must contain 4 tabs (General, Experimental, Shenanigans, About)"
             assert hasattr(win.settings_page, "btn_tab_shenanigans"), "Settings must expose Shenanigans 4th tab"

@@ -14,7 +14,7 @@ Features:
 import sys
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -56,7 +56,6 @@ from ui.widgets import (
     FestiveSidebarFrame,
 )
 from ui.pages import UIPagesMixin, SettingsPage
-from ui.play_space_wizard import PlaySpaceWizardPage
 from ui.styles import build_main_stylesheet
 from ui.mixins import (
     UIDeviceReadoutMixin,
@@ -94,9 +93,13 @@ from assets import (
     ICON_DOTS_PATH,
 )
 from version import WINDOW_TITLE, VERSION_STRING
+from sensor import platform_support as _platform_support
 from sensor.config_manager import ConfigManager
 from sensor.kinect_shared_memory import get_kinect_bridge
 from .controllers import SensorAppController
+
+if TYPE_CHECKING:
+    from ui.play_space_wizard import PlaySpaceWizardPage
 
 
 class LegacySensorQtGUI(
@@ -213,7 +216,7 @@ class LegacySensorQtGUI(
         self._connect_ui_signals()
 
         # Initial mode setup (already calls _update_pscam_status for camera modes)
-        initial_mode = self.cfg.get("camera_mode", "pscam")
+        initial_mode = self._resolve_supported_mode(self.cfg.get("camera_mode", "pscam"))
         self._set_mode(initial_mode, animate=False, persist=False)
         if initial_mode in ("ds4", "phone_ctrl"):
             self._update_pscam_status()
@@ -224,6 +227,17 @@ class LegacySensorQtGUI(
         else:
             self.timer_periodic = None
             self.timer_device_readout = None
+
+    @staticmethod
+    def _resolve_supported_mode(mode: str) -> str:
+        """Falls back to a supported device mode when the persisted mode is unavailable on this OS."""
+        caps = _platform_support.CAPABILITIES
+        m = str(mode or "pscam").strip().lower()
+        if m == "pscam" and not caps.ps4_camera:
+            return "webcam" if caps.webcam else "phone_cam"
+        if m == "ds4" and not caps.ds4_hid:
+            return "webcam" if caps.webcam else "phone_cam"
+        return m
 
     def _normalize_startup_preset(self) -> None:
         """Maps the saved tracking preset to a known one and applies its model/quality settings to cfg."""
@@ -633,16 +647,11 @@ class LegacySensorQtGUI(
         )
         self.root_stack.addWidget(self.settings_page)
 
-        # Root View 2: Full-Window Play Space Calibration Wizard
-        self.play_space_wizard = PlaySpaceWizardPage(
-            self.root_stack,
-            font_title=self.font_title,
-            font_heading=self.font_heading,
-            font_body=self.font_body,
-            on_saved=self._on_play_space_saved,
-            on_back=self._close_play_space_wizard,
-        )
-        self.root_stack.addWidget(self.play_space_wizard)
+        # Root View 2: Full-Window Play Space Calibration Wizard (lazy-loaded unless feature is enabled)
+        self.play_space_wizard: Optional[PlaySpaceWizardPage] = None
+        from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+        if play_space_calibration_enabled():
+            self._ensure_play_space_wizard()
 
         # Clean references to embedded Settings tabs & controls
         self.experimental_page = self.settings_page.experimental_tab
@@ -655,6 +664,22 @@ class LegacySensorQtGUI(
         # Enforce themed palette on all combobox popup views preserving their native style
         self._refresh_combobox_views()
         self._apply_webapp_controller_sidebar_mode(bool(self.cfg.get("webapp_controller_enabled", True)))
+
+    def _ensure_play_space_wizard(self) -> "PlaySpaceWizardPage":
+        """Lazily imports and instantiates PlaySpaceWizardPage inside root_stack."""
+        if self.play_space_wizard is None:
+            from ui.play_space_wizard import PlaySpaceWizardPage
+
+            self.play_space_wizard = PlaySpaceWizardPage(
+                self.root_stack,
+                font_title=self.font_title,
+                font_heading=self.font_heading,
+                font_body=self.font_body,
+                on_saved=self._on_play_space_saved,
+                on_back=self._close_play_space_wizard,
+            )
+            self.root_stack.addWidget(self.play_space_wizard)
+        return self.play_space_wizard
 
     def _refresh_combobox_views(self) -> None:
         popup_css = (
@@ -702,6 +727,9 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(self.lbl_cameras_hdr)
         sidebar_layout.addSpacing(8)
 
+        cam_cards_lay = QVBoxLayout()
+        cam_cards_lay.setContentsMargins(0, 0, 0, 0)
+        cam_cards_lay.setSpacing(7)
         camera_nav_specs = [
             ("card_pscam", "PlayStation®Camera", "USB Adapter", self.pix_ps_act, self.pix_ps_inact, "pscam"),
             ("card_webcam", "Standard Webcam", "USB or Built-in", self.pix_web_act, self.pix_web_inact, "webcam"),
@@ -712,10 +740,10 @@ class LegacySensorQtGUI(
             card.set_icons(pix_a, pix_i)
             card.clicked.connect(lambda m=mode_key: self._set_mode(m))
             setattr(self, attr, card)
-            sidebar_layout.addWidget(card)
-            sidebar_layout.addSpacing(7)
+            cam_cards_lay.addWidget(card)
+        sidebar_layout.addLayout(cam_cards_lay)
+        sidebar_layout.addSpacing(13)
 
-        sidebar_layout.addSpacing(6)
         self.sidebar_group_div = QFrame(self.sidebar_frame)
         self.sidebar_group_div.setFrameShape(QFrame.Shape.HLine)
         self.sidebar_group_div.setStyleSheet(f"background-color: {PALETTE['border_subtle']}; max-height: 1px; border: none;")
@@ -729,6 +757,9 @@ class LegacySensorQtGUI(
         sidebar_layout.addWidget(self.lbl_controllers_hdr)
         sidebar_layout.addSpacing(8)
 
+        ctrl_cards_lay = QVBoxLayout()
+        ctrl_cards_lay.setContentsMargins(0, 0, 0, 0)
+        ctrl_cards_lay.setSpacing(7)
         controller_nav_specs = [
             ("card_ds4", "DualShock 4", "Wireless or USB", self.pix_ds4_act, self.pix_ds4_inact, "ds4"),
             ("card_phone_ctrl", "Phone Controller", "iPhone or Android (1P–4P)", self.pix_phone_ctrl_act, self.pix_phone_ctrl_inact, "phone_ctrl"),
@@ -738,8 +769,9 @@ class LegacySensorQtGUI(
             card.set_icons(pix_a, pix_i)
             card.clicked.connect(lambda m=mode_key: self._set_mode(m))
             setattr(self, attr, card)
-            sidebar_layout.addWidget(card)
-            sidebar_layout.addSpacing(7)
+            ctrl_cards_lay.addWidget(card)
+        sidebar_layout.addLayout(ctrl_cards_lay)
+        sidebar_layout.addSpacing(7)
 
         sidebar_layout.addStretch()
 
@@ -785,7 +817,8 @@ class LegacySensorQtGUI(
             self.settings_page.switch_tab(tab_id, animate=False)
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(1)
-        self._refresh_ps4_driver_info_async()
+        if _platform_support.CAPABILITIES.ps4_camera:
+            self._refresh_ps4_driver_info_async()
 
     def _close_settings_page(self) -> None:
         """Slides back from Settings to the main application shell."""
@@ -965,8 +998,20 @@ class LegacySensorQtGUI(
             )
         if hasattr(self, "webapp_legacy_notice_box"):
             self.webapp_legacy_notice_box.setVisible(val)
+        caps = _platform_support.CAPABILITIES
+        if hasattr(self, "card_pscam"):
+            self.card_pscam.setVisible(bool(caps.ps4_camera))
+        ds4_visible = bool(caps.ds4_hid)
+        phone_ctrl_visible = (not val) and bool(caps.phone)
+        if hasattr(self, "card_ds4"):
+            self.card_ds4.setVisible(ds4_visible)
         if hasattr(self, "card_phone_ctrl"):
-            self.card_phone_ctrl.setVisible(not val)
+            self.card_phone_ctrl.setVisible(phone_ctrl_visible)
+        has_any_controller = ds4_visible or phone_ctrl_visible
+        if hasattr(self, "sidebar_group_div"):
+            self.sidebar_group_div.setVisible(has_any_controller)
+        if hasattr(self, "lbl_controllers_hdr"):
+            self.lbl_controllers_hdr.setVisible(has_any_controller)
         if val and self.cfg.get("camera_mode") == "phone_ctrl":
             self._set_mode("phone_cam")
         elif self.cfg.get("camera_mode") == "phone_cam":
@@ -1129,7 +1174,7 @@ class LegacySensorQtGUI(
             )
             self.settings_page.set_dark_mode_checked(bool(dark_mode))
             self.settings_page.refresh_theme()
-        if hasattr(self, "play_space_wizard"):
+        if getattr(self, "play_space_wizard", None) is not None:
             self.play_space_wizard.refresh_theme()
         if hasattr(self, "_refresh_page_themes"):
             self._refresh_page_themes()

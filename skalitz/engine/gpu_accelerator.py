@@ -389,9 +389,17 @@ class GPUAccelerator:
                     pass
                 self.caps.active_backend = "cpu_fallback"
                 if self.caps.bench_ran:
-                    self.caps.status_reason = (
-                        f"GPU exceeded safe aux budget ({self.caps.bench_gpu_ms:.2f} ms > {max_aux_ms:.1f} ms); using CPU"
-                    )
+                    if self.caps.bench_gpu_ms > max_aux_ms:
+                        self.caps.status_reason = (
+                            f"GPU exceeded safe aux budget ({self.caps.bench_gpu_ms:.2f} ms > {max_aux_ms:.1f} ms); using CPU"
+                        )
+                    elif self.caps.bench_gpu_ms > 0.0 and self.caps.bench_speedup < self.AUX_MIN_SPEEDUP:
+                        self.caps.status_reason = (
+                            f"GPU slower than CPU ({self.caps.bench_gpu_ms:.2f} ms vs "
+                            f"{self.caps.bench_cpu_ms:.2f} ms CPU, {self.caps.bench_speedup:.2f}x); using CPU"
+                        )
+                    else:
+                        self.caps.status_reason = "OpenCL benchmark returned invalid timing; using CPU"
                 else:
                     self.caps.status_reason = "OpenCL benchmark did not succeed; using CPU"
 

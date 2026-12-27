@@ -262,12 +262,14 @@ def set_high_resolution_timer(enable=True):
 
 
 # Latest phone energy calibration result of the running session (read by the Experimental page)
+_ENERGY_CALIBRATION_LOCK = threading.Lock()
 _ENERGY_CALIBRATION_STATUS: dict = {}
 
 
 def get_energy_calibration_status() -> dict:
     """Copy of the phone energy calibration status: empty when no phone is paired for it."""
-    return dict(_ENERGY_CALIBRATION_STATUS)
+    with _ENERGY_CALIBRATION_LOCK:
+        return dict(_ENERGY_CALIBRATION_STATUS)
 
 
 def _sync_energy_scale(config, tracker, applied):
@@ -289,9 +291,10 @@ def _publish_energy_calibration(calibrator, current_scale, session_logger) -> No
     status = calibrator.update(time.perf_counter(), current_scale if current_scale is not None else 1.0)
     if status is None:
         return
-    _ENERGY_CALIBRATION_STATUS.update(status)
-    _ENERGY_CALIBRATION_STATUS["active"] = True
-    _ENERGY_CALIBRATION_STATUS["energy_scale"] = current_scale
+    with _ENERGY_CALIBRATION_LOCK:
+        _ENERGY_CALIBRATION_STATUS.update(status)
+        _ENERGY_CALIBRATION_STATUS["active"] = True
+        _ENERGY_CALIBRATION_STATUS["energy_scale"] = current_scale
     if status.get("ready"):
         try:
             session_logger.log_throttled(
@@ -880,7 +883,8 @@ class _CameraTrackingSession:
         # record synchronized IMU samples into `session_telemetry_phone.csv` sharing the exact same epoch.
         self.phone_ref_srv = None
         self.energy_cal = None
-        _ENERGY_CALIBRATION_STATUS.clear()
+        with _ENERGY_CALIBRATION_LOCK:
+            _ENERGY_CALIBRATION_STATUS.clear()
         session_logger = self.session_logger
         try:
             import sys as _sys
@@ -899,7 +903,8 @@ class _CameraTrackingSession:
                     session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
                     from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
                     _energy_cal = self.energy_cal = PhoneEnergyCalibrator()
-                    _ENERGY_CALIBRATION_STATUS.update(active=True, device_name=_dev_name, windows=0, ready=False)
+                    with _ENERGY_CALIBRATION_LOCK:
+                        _ENERGY_CALIBRATION_STATUS.update(active=True, device_name=_dev_name, windows=0, ready=False)
 
                     # Runs on the phone server thread: it closes over locals, never over the session object.
                     def _on_phone_ref_imu(slot_idx, dev_name, accel_g, gyro_rad_s, hz, btns):
@@ -1412,7 +1417,8 @@ class _CameraTrackingSession:
             self.phone_ref_srv = None
         if self.pose_worker is not None:
             self.pose_worker.body_observer = None
-        _ENERGY_CALIBRATION_STATUS["active"] = False
+        with _ENERGY_CALIBRATION_LOCK:
+            _ENERGY_CALIBRATION_STATUS["active"] = False
 
     def _stop_workers(self) -> None:
         # Stop async workers in dependency order before closing bridge, camera, or tracker

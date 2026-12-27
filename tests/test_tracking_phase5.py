@@ -465,7 +465,8 @@ class TestCreditsAndInfoDialog(unittest.TestCase):
         self.assertFalse(hasattr(win, "btn_credits_info"))
         self.assertFalse(hasattr(win, "btn_experimental"))
         self.assertTrue(hasattr(win, "root_stack"))
-        self.assertEqual(win.root_stack.count(), 3)
+        from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+        self.assertEqual(win.root_stack.count(), 3 if play_space_calibration_enabled() else 2)
         self.assertTrue(hasattr(win, "settings_page"))
         self.assertEqual(win.settings_page.btn_back.text(), "<")
         self.assertEqual(win.settings_page.tab_stack.count(), 4)

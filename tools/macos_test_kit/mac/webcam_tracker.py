@@ -93,7 +93,7 @@ def main() -> int:
                 time.sleep(0.005)
                 continue
             t_inf = time.perf_counter()
-            res = tracker.process_frame_multi(frame, capture_ts=time.time())   # RAW frame, never mirrored
+            res = tracker.process_frame_multi(frame, capture_ts=t_inf)   # RAW frame, never mirrored
             infer_ms_sum += (time.perf_counter() - t_inf) * 1000.0
             players_3d = [pf.kinect_joints if (pf is not None and pf.tracked) else None for pf in res.players]
             players_b25 = [pf.body25 if (pf is not None and pf.tracked) else None for pf in res.players]

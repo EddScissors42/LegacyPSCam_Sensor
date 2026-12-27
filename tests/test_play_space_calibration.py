@@ -134,9 +134,11 @@ class TestPlaySpaceCalibrationReleaseSwitch(unittest.TestCase):
             self.assertTrue(win.btn_tab_room_calib.isHidden())
             win._switch_tab("room_calib")
             self.assertNotEqual(getattr(win, "active_tab", ""), "room_calib")
-            with mock.patch.object(win.play_space_wizard, "start_wizard") as m_start:
+            self.assertIsNone(win.play_space_wizard)
+            with mock.patch.object(win, "_ensure_play_space_wizard") as m_ensure:
                 win._open_play_space_wizard()
-                m_start.assert_not_called()
+                m_ensure.assert_not_called()
+            self.assertIsNone(win.play_space_wizard)
         finally:
             win._quit_requested = True
             win.controller.cleanup()

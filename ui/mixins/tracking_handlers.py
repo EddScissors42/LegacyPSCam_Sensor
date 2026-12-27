@@ -81,7 +81,7 @@ class UITrackingHandlersMixin:
     two_player_warn_box: QFrame
     row_webcam_players: SettingRow
     root_stack: SlidingStackedWidget
-    play_space_wizard: PlaySpaceWizardPage
+    play_space_wizard: Optional[PlaySpaceWizardPage]
     # Optional (only read behind hasattr/getattr guards):
     _is_closing: bool
     _is_preparing_tracking: bool
@@ -902,7 +902,7 @@ class UITrackingHandlersMixin:
             self.lbl_room_calib_tip.setVisible(False)
 
     def _open_play_space_wizard(self) -> None:
-        if not hasattr(self, "play_space_wizard") or not hasattr(self, "root_stack"):
+        if not hasattr(self, "root_stack"):
             return
         from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
         if not play_space_calibration_enabled():
@@ -913,13 +913,17 @@ class UITrackingHandlersMixin:
         if getattr(self, "is_tracking_active", False) or getattr(self, "_is_preparing_tracking", False):
             return
 
+        wizard = getattr(self, "play_space_wizard", None)
+        if wizard is None:
+            wizard = self._ensure_play_space_wizard()
+
         prewarmed = None
         try:
             prewarmed = self.controller.camera.take_prewarmed_camera(wait_s=0.25)
         except Exception:
             prewarmed = None
 
-        self.play_space_wizard.start_wizard(
+        wizard.start_wizard(
             cfg=self.cfg,
             camera_mode=mode,
             camera_index=idx,
@@ -927,11 +931,12 @@ class UITrackingHandlersMixin:
             camera_label=label,
             prewarmed_camera=prewarmed,
         )
-        self.root_stack.slide_to_index(2)
+        self.root_stack.slide_to_index(self.root_stack.indexOf(wizard))
 
     def _close_play_space_wizard(self) -> None:
-        if hasattr(self, "play_space_wizard"):
-            self.play_space_wizard.stop_wizard()
+        wizard = getattr(self, "play_space_wizard", None)
+        if wizard is not None:
+            wizard.stop_wizard()
         if hasattr(self, "root_stack"):
             self.root_stack.slide_to_index(0)
         self._refresh_play_space_calib_ui()

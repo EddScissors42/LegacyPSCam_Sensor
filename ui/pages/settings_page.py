@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sensor import platform_support as _platform_support
 from ui.credits_dialog import CreditsInfoPage
 from ui.pages.experimental_page import ExperimentalPage
 from ui.theme import PALETTE
@@ -452,6 +453,7 @@ class SettingsPage(QWidget):
         self._general_theme_widgets.append(row_ps4_maint)
         ps4_drv_lay.addWidget(row_ps4_maint)
         col.addWidget(self.general_ps4_driver_card)
+        self.general_ps4_driver_card.setVisible(bool(_platform_support.CAPABILITIES.ps4_camera))
 
         # Card 4 — Diagnostics & Updates
         self.general_diag_card = QFrame(col_widget)

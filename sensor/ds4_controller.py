@@ -1284,6 +1284,318 @@ class DS4Controller:
                 except Exception:
                     pass
 
+    def _read_hid_report(
+        self,
+        buf: ctypes.Array,
+        buf_len: int,
+        bytes_read: wintypes.DWORD,
+        read_ov: OVERLAPPED,
+    ) -> Tuple[str, bytes]:
+        """Reads a single overlapped HID input report (200 ms timeout).
+
+        Returns a ``(status, data)`` tuple where *status* is one of
+        ``"ok"``, ``"timeout"``, ``"short"``, or ``"disconnect"``.
+        """
+        with self._lock:
+            h_cur = self._handle
+            ev_cur = self._read_event
+        if not h_cur:
+            return "disconnect", b""
+        bytes_read.value = 0
+        read_ov.Internal = 0
+        read_ov.InternalHigh = 0
+        read_ov.Offset = 0
+        read_ov.OffsetHigh = 0
+        read_ov.hEvent = ev_cur
+        if ev_cur:
+            _kernel32.ResetEvent(ev_cur)
+        res = _kernel32.ReadFile(
+            h_cur, ctypes.byref(buf), buf_len, ctypes.byref(bytes_read), ctypes.byref(read_ov)
+        )
+        if not res:
+            err = ctypes.get_last_error()
+            if err == ERROR_IO_PENDING and ev_cur:
+                w = _kernel32.WaitForSingleObject(ev_cur, 200)
+                if w == WAIT_TIMEOUT:
+                    _kernel32.CancelIoEx(h_cur, ctypes.byref(read_ov))
+                    _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), True)
+                    return "timeout", b""
+                if w != WAIT_OBJECT_0:
+                    return "disconnect", b""
+                ok = _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), False)
+                if not ok or bytes_read.value == 0:
+                    return "disconnect", b""
+            else:
+                return "disconnect", b""
+        elif bytes_read.value == 0:
+            return "disconnect", b""
+
+        data = bytes(buf[: bytes_read.value])
+        if len(data) < 8:
+            return "short", b""
+        return "ok", data
+
+    @classmethod
+    def _parse_hid_report_layout(
+        cls,
+        data: bytes,
+        is_dualsense: bool,
+    ) -> Tuple[Dict[str, bool], int, int, bool, int]:
+        """Extracts buttons, analog R2 trigger, battery percent/charging, and default IMU offset."""
+        rep_id = data[0]
+        if (rep_id == 0x01 and is_dualsense and len(data) >= 54) or (rep_id == 0x31 and len(data) >= 55):
+            # DualSense full report: same body, shifted one byte by the Bluetooth sequence tag.
+            # (Its short Bluetooth 0x01 report matches the DS4 basic layout below.)
+            base = 1 if rep_id == 0x01 else 2
+            dpad_byte = data[base + 7]
+            btn_byte1 = data[base + 8]
+            btn_byte2 = data[base + 9]
+            r2_analog_raw = data[base + 5]
+            batt_byte = data[base + 52]
+            default_offset = base + 15
+        elif rep_id == 0x01:
+            # Standard USB / Bluetooth basic report
+            dpad_byte = data[5] if len(data) > 5 else 0x08
+            btn_byte1 = data[6] if len(data) > 6 else 0
+            btn_byte2 = data[7] if len(data) > 7 else 0
+            r2_analog_raw = data[9] if len(data) > 9 else -1
+            batt_byte = data[30] if len(data) > 30 else 0
+            default_offset = 13
+        elif 0x11 <= rep_id < 0x20:
+            # Extended Bluetooth reports (0x11 through 0x19)
+            dpad_byte = data[7] if len(data) > 7 else 0x08
+            btn_byte1 = data[8] if len(data) > 8 else 0
+            btn_byte2 = data[9] if len(data) > 9 else 0
+            r2_analog_raw = data[11] if len(data) > 11 else -1
+            batt_byte = data[32] if len(data) > 32 else 0
+            default_offset = 15
+        elif len(data) >= 64:
+            # Raw report without Report ID (data[0] is Stick X)
+            dpad_byte = data[4] if len(data) > 4 else 0x08
+            btn_byte1 = data[5] if len(data) > 5 else 0
+            btn_byte2 = data[6] if len(data) > 6 else 0
+            r2_analog_raw = data[8] if len(data) > 8 else -1
+            batt_byte = data[29] if len(data) > 29 else 0
+            default_offset = 12
+        else:
+            # Truncated basic Bluetooth report (e.g. 9 or 10 bytes)
+            dpad_byte = data[5] if len(data) > 5 else 0x08
+            btn_byte1 = data[6] if len(data) > 6 else 0
+            btn_byte2 = data[7] if len(data) > 7 else 0
+            r2_analog_raw = -1
+            batt_byte = 0
+            default_offset = -1
+
+        dpad_dict = cls.DPAD_MAP.get(dpad_byte & 0x0F, cls.DPAD_MAP[8])
+        btn_r2 = bool(btn_byte1 & 0x08)
+        trigger_val = r2_analog_raw if r2_analog_raw >= 0 else (255 if btn_r2 else 0)
+        if btn_r2 and trigger_val < 200:
+            trigger_val = 255
+
+        curr_buttons = {
+            "cross": bool(dpad_byte & 0x20),
+            "circle": bool(dpad_byte & 0x40),
+            "square": bool(dpad_byte & 0x10),
+            "triangle": bool(dpad_byte & 0x80),
+            "dpad_up": dpad_dict["up"],
+            "dpad_down": dpad_dict["down"],
+            "dpad_left": dpad_dict["left"],
+            "dpad_right": dpad_dict["right"],
+            "l1": bool(btn_byte1 & 0x01),
+            "r1": bool(btn_byte1 & 0x02),
+            "l2": bool(btn_byte1 & 0x04),
+            "r2": btn_r2,
+            "share": bool(btn_byte1 & 0x10),
+            "options": bool(btn_byte1 & 0x20),
+            "ps": bool(btn_byte2 & 0x01),
+            "touchpad": bool(btn_byte2 & 0x02),
+        }
+        batt_level = min(100, (batt_byte & 0x0F) * 10)
+        is_charging = bool(batt_byte & 0x10)
+        return curr_buttons, trigger_val, batt_level, is_charging, default_offset
+
+    def _publish_psmove_sample(
+        self,
+        psmove_bridge,
+        imu_lpf: "DS4ImuAntiAliasFilter",
+        dpad_flick: DS4DpadFlickController,
+        raw_accel: Tuple[float, float, float],
+        gyro_rad: Tuple[float, float, float],
+        curr_buttons: Dict[str, bool],
+        trigger_val: int,
+        batt_level: int,
+        is_charging: bool,
+        now: float,
+        conn_vid: int,
+        conn_pid: int,
+        pub_state: dict,
+    ) -> None:
+        """Streams anti-aliased 6-axis IMU + native PS Move buttons + D-Pad flicks to Shared Memory."""
+        filt_accel, filt_gyro = imu_lpf.update(raw_accel, gyro_rad, now)
+        dpad_dir = dpad_flick.extract_dpad_dir(curr_buttons)
+        flick_override = dpad_flick.update(dpad_dir, now)
+        batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
+
+        if flick_override is not None:
+            f_acc, f_gyro, f_btn, f_trig = flick_override
+            pub_state["last_psmove_pub"] = now
+            pub_state["last_psmove_btn_mask"] = f_btn
+            pub_state["last_psmove_trig"] = f_trig
+            pub_state["last_psmove_batt"] = batt_code
+            psmove_bridge.write_state(
+                active=True,
+                accel_counts=f_acc,
+                gyro_counts=f_gyro,
+                buttons_mask=f_btn,
+                trigger_analog=f_trig,
+                battery_code=batt_code,
+                flags=PSMOVE_FLAG_HIDE_DS4,
+                hide_vid=conn_vid,
+                hide_pid=conn_pid,
+            )
+            return
+
+        # Physical DS4 is hidden from game DirectInput/HID via PSMOVE_FLAG_HIDE_DS4,
+        # so full native PS Move face/system buttons are safely enabled with zero double-firing.
+        btn_mask = buttons_dict_to_psmove_mask(
+            curr_buttons,
+            trigger_analog=trigger_val,
+            include_menu_face_buttons=True,
+        )
+        state_edge = (
+            btn_mask != pub_state["last_psmove_btn_mask"]
+            or abs(trigger_val - pub_state["last_psmove_trig"]) >= 4
+            or batt_code != pub_state["last_psmove_batt"]
+        )
+        if state_edge or (now - pub_state["last_psmove_pub"]) >= 0.005:
+            pub_state["last_psmove_pub"] = now
+            pub_state["last_psmove_btn_mask"] = btn_mask
+            pub_state["last_psmove_trig"] = trigger_val
+            pub_state["last_psmove_batt"] = batt_code
+            acc_counts, gyro_counts = ds4_to_psmove_imu(
+                filt_accel,
+                filt_gyro,
+                grip=self.psmove_grip,
+            )
+            pub_state["last_acc_counts"] = acc_counts
+            psmove_bridge.write_state(
+                active=True,
+                accel_counts=acc_counts,
+                gyro_counts=gyro_counts,
+                buttons_mask=btn_mask,
+                trigger_analog=trigger_val,
+                battery_code=batt_code,
+                flags=PSMOVE_FLAG_HIDE_DS4,
+                hide_vid=conn_vid,
+                hide_pid=conn_pid,
+            )
+
+    def _log_rumble_transition(
+        self,
+        now: float,
+        game_rumble_now: int,
+        ctrl_rumble_now: int,
+        fb_seq: int,
+        out_reports: int,
+        fb_state: dict,
+    ) -> None:
+        """Tracks pulse duration/peaks and logs DS4 rumble state changes to the session logger."""
+        prev_g = fb_state["prev_log_game_rumble"]
+        prev_c = fb_state["prev_log_ctrl_rumble"]
+        if game_rumble_now == prev_g and ctrl_rumble_now == prev_c:
+            return
+
+        pulse_dur_ms = None
+        peak_g = None
+        peak_c = None
+        was_active = prev_g > 0 or prev_c > 0
+        is_active = game_rumble_now > 0 or ctrl_rumble_now > 0
+        if not was_active and is_active:
+            fb_state["rumble_pulse_start_t"] = now
+            fb_state["rumble_peak_game"] = game_rumble_now
+            fb_state["rumble_peak_ctrl"] = ctrl_rumble_now
+        elif was_active and is_active:
+            fb_state["rumble_peak_game"] = max(fb_state["rumble_peak_game"], game_rumble_now)
+            fb_state["rumble_peak_ctrl"] = max(fb_state["rumble_peak_ctrl"], ctrl_rumble_now)
+        elif was_active and not is_active:
+            start_t = fb_state["rumble_pulse_start_t"]
+            pulse_dur_ms = (now - start_t) * 1000.0 if start_t > 0.0 else 0.0
+            peak_g = fb_state["rumble_peak_game"]
+            peak_c = fb_state["rumble_peak_ctrl"]
+            fb_state["rumble_pulse_start_t"] = 0.0
+            fb_state["rumble_peak_game"] = 0
+            fb_state["rumble_peak_ctrl"] = 0
+
+        try:
+            from sensor.session_logger import get_session_logger
+            get_session_logger().log_rumble_event(
+                source="ds4",
+                game_rumble=game_rumble_now,
+                ctrl_rumble=ctrl_rumble_now,
+                prev_game_rumble=prev_g,
+                prev_ctrl_rumble=prev_c,
+                duration_ms=pulse_dur_ms,
+                peak_game=peak_g,
+                peak_ctrl=peak_c,
+                rgb=self.state.psmove_sphere_rgb,
+                slot=1,
+                fb_seq=fb_seq,
+                output_reports=out_reports,
+            )
+        except Exception:
+            pass
+        fb_state["prev_log_game_rumble"] = game_rumble_now
+        fb_state["prev_log_ctrl_rumble"] = ctrl_rumble_now
+
+    def _poll_and_sync_psmove_feedback(self, psmove_bridge, now: float, fb_state: dict) -> None:
+        """Polls Game -> Sensor feedback (~60 Hz) to sync PS Move sphere RGB & rumble to DS4."""
+        fb = psmove_bridge.read_feedback()
+        game_conn = bool(fb.get("game_connected", False))
+        fb_seq = int(fb.get("fb_seq", 0))
+        out_reports = int(fb.get("output_reports", 0))
+        sphere_rgb = tuple(fb.get("led_rgb", self.DEFAULT_LED_RGB))
+        rumble_val = int(fb.get("rumble", 0))
+        game_rumble_now = rumble_val if game_conn else 0
+
+        self.state.psmove_game_connected = game_conn
+        self.state.psmove_rumble = game_rumble_now
+        if game_conn and any(c > 0 for c in sphere_rgb):
+            self.state.psmove_sphere_rgb = sphere_rgb
+        elif not game_conn:
+            self.state.psmove_sphere_rgb = self.DEFAULT_LED_RGB
+
+        if self.sync_lightbar:
+            if game_conn and fb_seq != fb_state["last_fb_seq"]:
+                fb_state["last_fb_seq"] = fb_seq
+                lr, lg, lb = sphere_rgb if any(c > 0 for c in sphere_rgb) else self.DEFAULT_LED_RGB
+                target_out = (lr, lg, lb, rumble_val)
+                if target_out != fb_state["last_applied_output"]:
+                    fb_state["last_applied_output"] = target_out
+                    self.led_r, self.led_g, self.led_b = lr, lg, lb
+                    with self._lock:
+                        if self._handle and not self._stop_event.is_set():
+                            self._send_output_report(
+                                r=lr,
+                                g=lg,
+                                b=lb,
+                                rumble_small=rumble_val,
+                                rumble_large=rumble_val,
+                            )
+            elif fb_state["last_game_connected"] and not game_conn:
+                # Game closed PS Move handle -> restore PlayStation Blue & stop rumble
+                dr, dg, db = self.DEFAULT_LED_RGB
+                self.led_r, self.led_g, self.led_b = dr, dg, db
+                fb_state["last_applied_output"] = (dr, dg, db, 0)
+                with self._lock:
+                    if self._handle and not self._stop_event.is_set():
+                        self._send_output_report(r=dr, g=dg, b=db, rumble_small=0, rumble_large=0)
+
+        last_out = fb_state["last_applied_output"]
+        ctrl_rumble_now = int(last_out[3]) if (game_conn and self.sync_lightbar and last_out is not None) else 0
+        self.state.psmove_rumble_applied = ctrl_rumble_now
+        self._log_rumble_transition(now, game_rumble_now, ctrl_rumble_now, fb_seq, out_reports, fb_state)
+        fb_state["last_game_connected"] = game_conn
+
     def _run_worker_poll_loop(self) -> None:
         buf_len = max(64, self._input_len)
         buf = (ctypes.c_ubyte * buf_len)()
@@ -1293,9 +1605,6 @@ class DS4Controller:
         last_out_refresh = time.perf_counter()
         last_wake_poke = time.perf_counter()
         last_fb_poll = time.perf_counter()
-        last_fb_seq = -1
-        last_game_connected = False
-        last_applied_output: Tuple[int, int, int, int] = (self.led_r, self.led_g, self.led_b, 0)
 
         samples_count = 0
         samples_time_start = time.perf_counter()
@@ -1321,142 +1630,58 @@ class DS4Controller:
         dpad_flick = DS4DpadFlickController()
         conn_vid, conn_pid = extract_vid_pid_from_path(self._device_path)
         is_dualsense = conn_vid == SONY_VID and conn_pid in DUALSENSE_PIDS
-        last_acc_counts: Optional[Tuple[int, int, int]] = None
         stall_neutralized = False
-        last_psmove_pub = 0.0
-        last_psmove_btn_mask = -1
-        last_psmove_trig = -1
-        last_psmove_batt = -1
-        prev_log_game_rumble = 0
-        prev_log_ctrl_rumble = 0
-        rumble_pulse_start_t = 0.0
-        rumble_peak_game = 0
-        rumble_peak_ctrl = 0
+        pub_state = {
+            "last_acc_counts": None,
+            "last_psmove_pub": 0.0,
+            "last_psmove_btn_mask": -1,
+            "last_psmove_trig": -1,
+            "last_psmove_batt": -1,
+        }
+        fb_state = {
+            "last_fb_seq": -1,
+            "last_game_connected": False,
+            "last_applied_output": (self.led_r, self.led_g, self.led_b, 0),
+            "prev_log_game_rumble": 0,
+            "prev_log_ctrl_rumble": 0,
+            "rumble_pulse_start_t": 0.0,
+            "rumble_peak_game": 0,
+            "rumble_peak_ctrl": 0,
+        }
 
         self.state.connected = True
         self.state.is_usb = self.is_usb
 
         read_ov = OVERLAPPED()
         while not self._stop_event.is_set():
-            with self._lock:
-                h_cur = self._handle
-                ev_cur = self._read_event
-            if not h_cur:
+            read_status, data = self._read_hid_report(buf, buf_len, bytes_read, read_ov)
+            if read_status == "disconnect":
                 break
-            bytes_read.value = 0
-            read_ov.Internal = 0
-            read_ov.InternalHigh = 0
-            read_ov.Offset = 0
-            read_ov.OffsetHigh = 0
-            read_ov.hEvent = ev_cur
-            if ev_cur:
-                _kernel32.ResetEvent(ev_cur)
-            res = _kernel32.ReadFile(
-                h_cur, ctypes.byref(buf), buf_len, ctypes.byref(bytes_read), ctypes.byref(read_ov)
-            )
-            if not res:
-                err = ctypes.get_last_error()
-                if err == ERROR_IO_PENDING and ev_cur:
-                    w = _kernel32.WaitForSingleObject(ev_cur, 200)
-                    if w == WAIT_TIMEOUT:
-                        _kernel32.CancelIoEx(h_cur, ctypes.byref(read_ov))
-                        _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), True)
-                        # Link stalled for 200 ms: stop the game from replaying the last swing's gyro
-                        if self._psmove_streaming and last_acc_counts is not None and not stall_neutralized:
-                            stall_neutralized = True
-                            last_psmove_btn_mask = -1
-                            psmove_bridge.write_state(
-                                active=True,
-                                accel_counts=last_acc_counts,
-                                gyro_counts=(0, 0, 0),
-                                buttons_mask=0,
-                                trigger_analog=0,
-                                battery_code=max(0, last_psmove_batt),
-                                flags=PSMOVE_FLAG_HIDE_DS4,
-                                hide_vid=conn_vid,
-                                hide_pid=conn_pid,
-                            )
-                        continue
-                    if w != WAIT_OBJECT_0:
-                        break
-                    ok = _kernel32.GetOverlappedResult(h_cur, ctypes.byref(read_ov), ctypes.byref(bytes_read), False)
-                    if not ok or bytes_read.value == 0:
-                        break
-                else:
-                    # Device disconnected or error
-                    break
-            elif bytes_read.value == 0:
-                break
-
-            data = bytes(buf[: bytes_read.value])
-            if len(data) < 8:
+            if read_status == "timeout":
+                # Link stalled for 200 ms: stop the game from replaying the last swing's gyro
+                if self._psmove_streaming and pub_state["last_acc_counts"] is not None and not stall_neutralized:
+                    stall_neutralized = True
+                    pub_state["last_psmove_btn_mask"] = -1
+                    psmove_bridge.write_state(
+                        active=True,
+                        accel_counts=pub_state["last_acc_counts"],
+                        gyro_counts=(0, 0, 0),
+                        buttons_mask=0,
+                        trigger_analog=0,
+                        battery_code=max(0, pub_state["last_psmove_batt"]),
+                        flags=PSMOVE_FLAG_HIDE_DS4,
+                        hide_vid=conn_vid,
+                        hide_pid=conn_pid,
+                    )
+                continue
+            if read_status == "short":
                 continue
 
             now = time.perf_counter()
-            rep_id = data[0]
             stall_neutralized = False
-
-            # Determine button/trigger offsets and default motion offset based on report ID
-            if (rep_id == 0x01 and is_dualsense and len(data) >= 54) or (rep_id == 0x31 and len(data) >= 55):
-                # DualSense full report: same body, shifted one byte by the Bluetooth sequence tag.
-                # (Its short Bluetooth 0x01 report matches the DS4 basic layout below.)
-                base = 1 if rep_id == 0x01 else 2
-                dpad_byte = data[base + 7]
-                btn_byte1 = data[base + 8]
-                btn_byte2 = data[base + 9]
-                r2_analog_raw = data[base + 5]
-                batt_byte = data[base + 52]
-                default_offset = base + 15
-            elif rep_id == 0x01:
-                # Standard USB / Bluetooth basic report
-                dpad_byte = data[5] if len(data) > 5 else 0x08
-                btn_byte1 = data[6] if len(data) > 6 else 0
-                btn_byte2 = data[7] if len(data) > 7 else 0
-                r2_analog_raw = data[9] if len(data) > 9 else -1
-                batt_byte = data[30] if len(data) > 30 else 0
-                default_offset = 13
-            elif rep_id in range(0x11, 0x20):
-                # Extended Bluetooth reports (0x11 through 0x19)
-                dpad_byte = data[7] if len(data) > 7 else 0x08
-                btn_byte1 = data[8] if len(data) > 8 else 0
-                btn_byte2 = data[9] if len(data) > 9 else 0
-                r2_analog_raw = data[11] if len(data) > 11 else -1
-                batt_byte = data[32] if len(data) > 32 else 0
-                default_offset = 15
-            elif len(data) >= 64:
-                # Raw report without Report ID (data[0] is Stick X)
-                dpad_byte = data[4] if len(data) > 4 else 0x08
-                btn_byte1 = data[5] if len(data) > 5 else 0
-                btn_byte2 = data[6] if len(data) > 6 else 0
-                r2_analog_raw = data[8] if len(data) > 8 else -1
-                batt_byte = data[29] if len(data) > 29 else 0
-                default_offset = 12
-            else:
-                # Truncated basic Bluetooth report (e.g. 9 or 10 bytes)
-                dpad_byte = data[5] if len(data) > 5 else 0x08
-                btn_byte1 = data[6] if len(data) > 6 else 0
-                btn_byte2 = data[7] if len(data) > 7 else 0
-                r2_analog_raw = -1
-                batt_byte = 0
-                default_offset = -1
-
-            dpad_val = dpad_byte & 0x0F
-            dpad_dict = self.DPAD_MAP.get(dpad_val, self.DPAD_MAP[8])
-
-            btn_square = bool(dpad_byte & 0x10)
-            btn_cross = bool(dpad_byte & 0x20)
-            btn_circle = bool(dpad_byte & 0x40)
-            btn_triangle = bool(dpad_byte & 0x80)
-
-            btn_l1 = bool(btn_byte1 & 0x01)
-            btn_r1 = bool(btn_byte1 & 0x02)
-            btn_l2 = bool(btn_byte1 & 0x04)
-            btn_r2 = bool(btn_byte1 & 0x08)
-            btn_share = bool(btn_byte1 & 0x10)
-            btn_options = bool(btn_byte1 & 0x20)
-
-            btn_ps = bool(btn_byte2 & 0x01)
-            btn_touch = bool(btn_byte2 & 0x02)
+            curr_buttons, trigger_val, batt_level, is_charging, default_offset = self._parse_hid_report_layout(
+                data, is_dualsense
+            )
 
             (
                 gyro_x, gyro_y, gyro_z, acc_x, acc_y, acc_z, raw_mag,
@@ -1483,32 +1708,29 @@ class DS4Controller:
 
             # If controller is streaming zeroes (sleeping IMU on BT clone),
             # trigger Feature Report 0x02 and output report poke every 0.8s to wake it up!
-            if consecutive_zero_accel >= 15:
-                if now - last_wake_poke > 0.8:
-                    last_wake_poke = now
-                    def _wake_poke():
-                        with self._lock:
-                            if self._handle and not self._stop_event.is_set():
-                                self._activate_operational_mode()
-                                self._send_output_report(self.led_r, self.led_g, self.led_b)
-                    threading.Thread(target=_wake_poke, daemon=True).start()
+            if consecutive_zero_accel >= 15 and (now - last_wake_poke) > 0.8:
+                last_wake_poke = now
+
+                def _wake_poke():
+                    with self._lock:
+                        if self._handle and not self._stop_event.is_set():
+                            self._activate_operational_mode()
+                            self._send_output_report(self.led_r, self.led_g, self.led_b)
+
+                threading.Thread(target=_wake_poke, daemon=True).start()
 
             # Hardware scaling into calibrated G-forces
             raw_ax = (acc_x / detected_scale_lsb) * self.sensitivity
             raw_ay = (acc_y / detected_scale_lsb) * self.sensitivity
             raw_az = (acc_z / detected_scale_lsb) * self.sensitivity
-
-            accel_ax = round(raw_ax, 4)
-            accel_ay = round(raw_ay, 4)
-            accel_az = round(raw_az, 4)
+            accel_ax, accel_ay, accel_az = round(raw_ax, 4), round(raw_ay, 4), round(raw_az, 4)
 
             accel_mag = math.sqrt(accel_ax * accel_ax + accel_ay * accel_ay + accel_az * accel_az)
             if accel_mag < 0.05:
                 if consecutive_zero_accel >= 40 and not self.state.imu_frozen:
                     self.state.imu_frozen = True
-            else:
-                if self.state.imu_frozen:
-                    self.state.imu_frozen = False
+            elif self.state.imu_frozen:
+                self.state.imu_frozen = False
 
             # Resting gyroscope zero-bias calibration (auto-locks after ~50 still samples)
             if not gyro_bias_locked:
@@ -1527,207 +1749,31 @@ class DS4Controller:
             gy_rad = ((gyro_y - gyro_bias[1]) / DS4_GYRO_LSB_PER_RAD_S) * self.sensitivity
             gz_rad = ((gyro_z - gyro_bias[2]) / DS4_GYRO_LSB_PER_RAD_S) * self.sensitivity
 
-            trigger_val = r2_analog_raw if r2_analog_raw >= 0 else (255 if btn_r2 else 0)
-            if btn_r2 and trigger_val < 200:
-                trigger_val = 255
-
-            curr_buttons = {
-                "cross": btn_cross,
-                "circle": btn_circle,
-                "square": btn_square,
-                "triangle": btn_triangle,
-                "dpad_up": dpad_dict["up"],
-                "dpad_down": dpad_dict["down"],
-                "dpad_left": dpad_dict["left"],
-                "dpad_right": dpad_dict["right"],
-                "l1": btn_l1,
-                "r1": btn_r1,
-                "l2": btn_l2,
-                "r2": btn_r2,
-                "share": btn_share,
-                "options": btn_options,
-                "ps": btn_ps,
-                "touchpad": btn_touch,
-            }
-
             # Edge triggering for button press callbacks & session log
             for btn_name, is_pressed in curr_buttons.items():
-                was_pressed = self._prev_buttons.get(btn_name, False)
-                if is_pressed and not was_pressed:
+                if is_pressed and not self._prev_buttons.get(btn_name, False):
                     self._handle_button_press(btn_name)
-
             self._prev_buttons = curr_buttons
 
-            # Battery level parsing
-            batt_level = min(100, (batt_byte & 0x0F) * 10)
-            is_charging = bool(batt_byte & 0x10)
-
-            # Stream anti-aliased 6-axis IMU + full native PS Move buttons + D-Pad flicks to Shared Memory
             if self._psmove_streaming:
-                filt_accel, filt_gyro = imu_lpf.update(
+                self._publish_psmove_sample(
+                    psmove_bridge,
+                    imu_lpf,
+                    dpad_flick,
                     (raw_ax, raw_ay, raw_az),
                     (gx_rad, gy_rad, gz_rad),
+                    curr_buttons,
+                    trigger_val,
+                    batt_level,
+                    is_charging,
                     now,
+                    conn_vid,
+                    conn_pid,
+                    pub_state,
                 )
-                dpad_dir = dpad_flick.extract_dpad_dir(curr_buttons)
-                flick_override = dpad_flick.update(dpad_dir, now)
-                batt_code = encode_psmove_battery(batt_level, is_charging=is_charging)
-
-                if flick_override is not None:
-                    f_acc, f_gyro, f_btn, f_trig = flick_override
-                    last_psmove_pub = now
-                    last_psmove_btn_mask = f_btn
-                    last_psmove_trig = f_trig
-                    last_psmove_batt = batt_code
-                    psmove_bridge.write_state(
-                        active=True,
-                        accel_counts=f_acc,
-                        gyro_counts=f_gyro,
-                        buttons_mask=f_btn,
-                        trigger_analog=f_trig,
-                        battery_code=batt_code,
-                        flags=PSMOVE_FLAG_HIDE_DS4,
-                        hide_vid=conn_vid,
-                        hide_pid=conn_pid,
-                    )
-                else:
-                    # Physical DS4 is hidden from game DirectInput/HID via PSMOVE_FLAG_HIDE_DS4,
-                    # so full native PS Move face/system buttons are safely enabled with zero double-firing.
-                    btn_mask = buttons_dict_to_psmove_mask(
-                        curr_buttons,
-                        trigger_analog=trigger_val,
-                        include_menu_face_buttons=True,
-                    )
-                    state_edge = (
-                        btn_mask != last_psmove_btn_mask
-                        or abs(trigger_val - last_psmove_trig) >= 4
-                        or batt_code != last_psmove_batt
-                    )
-                    if state_edge or (now - last_psmove_pub) >= 0.005:
-                        last_psmove_pub = now
-                        last_psmove_btn_mask = btn_mask
-                        last_psmove_trig = trigger_val
-                        last_psmove_batt = batt_code
-                        acc_counts, gyro_counts = ds4_to_psmove_imu(
-                            filt_accel,
-                            filt_gyro,
-                            grip=self.psmove_grip,
-                        )
-                        last_acc_counts = acc_counts
-                        psmove_bridge.write_state(
-                            active=True,
-                            accel_counts=acc_counts,
-                            gyro_counts=gyro_counts,
-                            buttons_mask=btn_mask,
-                            trigger_analog=trigger_val,
-                            battery_code=batt_code,
-                            flags=PSMOVE_FLAG_HIDE_DS4,
-                            hide_vid=conn_vid,
-                            hide_pid=conn_pid,
-                        )
-
-                # Poll Game -> Sensor feedback (~60 Hz) to sync PS Move sphere RGB & rumble to DS4
                 if (now - last_fb_poll) >= 0.016:
                     last_fb_poll = now
-                    fb = psmove_bridge.read_feedback()
-                    game_conn = bool(fb.get("game_connected", False))
-                    fb_seq = int(fb.get("fb_seq", 0))
-                    out_reports = int(fb.get("output_reports", 0))
-                    sphere_rgb = tuple(fb.get("led_rgb", self.DEFAULT_LED_RGB))
-                    rumble_val = int(fb.get("rumble", 0))
-                    game_rumble_now = rumble_val if game_conn else 0
-
-                    self.state.psmove_game_connected = game_conn
-                    self.state.psmove_rumble = game_rumble_now
-                    if game_conn and any(c > 0 for c in sphere_rgb):
-                        self.state.psmove_sphere_rgb = sphere_rgb
-                    elif not game_conn:
-                        self.state.psmove_sphere_rgb = self.DEFAULT_LED_RGB
-
-                    if self.sync_lightbar:
-                        if game_conn and fb_seq != last_fb_seq:
-                            last_fb_seq = fb_seq
-                            lr, lg, lb = sphere_rgb if any(c > 0 for c in sphere_rgb) else self.DEFAULT_LED_RGB
-                            target_out = (lr, lg, lb, rumble_val)
-                            if target_out != last_applied_output:
-                                last_applied_output = target_out
-                                self.led_r, self.led_g, self.led_b = lr, lg, lb
-                                with self._lock:
-                                    if self._handle and not self._stop_event.is_set():
-                                        self._send_output_report(
-                                            r=lr,
-                                            g=lg,
-                                            b=lb,
-                                            rumble_small=rumble_val,
-                                            rumble_large=rumble_val,
-                                        )
-                        elif last_game_connected and not game_conn:
-                            # Game closed PS Move handle -> restore PlayStation Blue & stop rumble
-                            dr, dg, db = self.DEFAULT_LED_RGB
-                            self.led_r, self.led_g, self.led_b = dr, dg, db
-                            last_applied_output = (dr, dg, db, 0)
-                            with self._lock:
-                                if self._handle and not self._stop_event.is_set():
-                                    self._send_output_report(r=dr, g=dg, b=db, rumble_small=0, rumble_large=0)
-
-                    ctrl_rumble_now = (
-                        int(last_applied_output[3])
-                        if (game_conn and self.sync_lightbar and last_applied_output is not None)
-                        else 0
-                    )
-                    self.state.psmove_rumble_applied = ctrl_rumble_now
-
-                    if (
-                        game_rumble_now != prev_log_game_rumble
-                        or ctrl_rumble_now != prev_log_ctrl_rumble
-                    ):
-                        pulse_dur_ms = None
-                        peak_g = None
-                        peak_c = None
-                        was_active = prev_log_game_rumble > 0 or prev_log_ctrl_rumble > 0
-                        is_active = game_rumble_now > 0 or ctrl_rumble_now > 0
-                        if not was_active and is_active:
-                            rumble_pulse_start_t = now
-                            rumble_peak_game = game_rumble_now
-                            rumble_peak_ctrl = ctrl_rumble_now
-                        elif was_active and is_active:
-                            if game_rumble_now > rumble_peak_game:
-                                rumble_peak_game = game_rumble_now
-                            if ctrl_rumble_now > rumble_peak_ctrl:
-                                rumble_peak_ctrl = ctrl_rumble_now
-                        elif was_active and not is_active:
-                            pulse_dur_ms = (
-                                (now - rumble_pulse_start_t) * 1000.0
-                                if rumble_pulse_start_t > 0.0
-                                else 0.0
-                            )
-                            peak_g = rumble_peak_game
-                            peak_c = rumble_peak_ctrl
-                            rumble_pulse_start_t = 0.0
-                            rumble_peak_game = 0
-                            rumble_peak_ctrl = 0
-                        try:
-                            from sensor.session_logger import get_session_logger
-                            get_session_logger().log_rumble_event(
-                                source="ds4",
-                                game_rumble=game_rumble_now,
-                                ctrl_rumble=ctrl_rumble_now,
-                                prev_game_rumble=prev_log_game_rumble,
-                                prev_ctrl_rumble=prev_log_ctrl_rumble,
-                                duration_ms=pulse_dur_ms,
-                                peak_game=peak_g,
-                                peak_ctrl=peak_c,
-                                rgb=self.state.psmove_sphere_rgb,
-                                slot=1,
-                                fb_seq=fb_seq,
-                                output_reports=out_reports,
-                            )
-                        except Exception:
-                            pass
-                        prev_log_game_rumble = game_rumble_now
-                        prev_log_ctrl_rumble = ctrl_rumble_now
-
-                    last_game_connected = game_conn
+                    self._poll_and_sync_psmove_feedback(psmove_bridge, now, fb_state)
 
             # Update sample rate counter
             samples_count += 1
@@ -1756,7 +1802,7 @@ class DS4Controller:
                 with self._lock:
                     if self._handle and not self._stop_event.is_set():
                         # Carry the active rumble, or the keepalive would cut it short
-                        hb_rumble = int(last_applied_output[3])
+                        hb_rumble = int(fb_state["last_applied_output"][3])
                         self._send_output_report(
                             self.led_r, self.led_g, self.led_b, rumble_small=hb_rumble, rumble_large=hb_rumble
                         )

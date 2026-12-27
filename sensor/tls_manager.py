@@ -247,12 +247,34 @@ def _get_tls_storage_dir() -> Path:
         return fallback
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def _enforce_private_permissions(path: Path) -> None:
+    """Restricts private key files to owner read/write (0o600) on POSIX platforms."""
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _atomic_write_text(path: Path, content: str, *, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
-        tmp_path.write_text(content, encoding="ascii")
+        if private and os.name != "nt":
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            fd = os.open(str(tmp_path), flags, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as fh:
+                    fh.write(content)
+            except Exception:
+                raise
+            _enforce_private_permissions(tmp_path)
+        else:
+            tmp_path.write_text(content, encoding="ascii")
         os.replace(tmp_path, path)
+        if private:
+            _enforce_private_permissions(path)
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -290,6 +312,7 @@ def _get_or_create_installation_rsa_key() -> Tuple[int, int, int, int, int, int,
         key_path = _get_tls_storage_dir() / "device_key.pem"
         if key_path.is_file():
             try:
+                _enforce_private_permissions(key_path)
                 parsed = _parse_pkcs1_rsa_pem(key_path.read_text(encoding="ascii"))
                 if parsed is not None:
                     _CACHED_RSA_KEY = parsed
@@ -299,7 +322,7 @@ def _get_or_create_installation_rsa_key() -> Tuple[int, int, int, int, int, int,
 
         params = _generate_rsa_2048_params()
         try:
-            _atomic_write_text(key_path, _encode_pkcs1_rsa_pem(params))
+            _atomic_write_text(key_path, _encode_pkcs1_rsa_pem(params), private=True)
         except Exception:
             pass
         _CACHED_RSA_KEY = params
@@ -482,7 +505,7 @@ class SelfSignedTLSManager:
             if not reused:
                 cert_pem, key_pem = cls.build_self_signed_pem(lan_ip, extra_ips=extra_ips)
                 _atomic_write_text(cert_path, cert_pem)
-                _atomic_write_text(key_path, key_pem)
+                _atomic_write_text(key_path, key_pem, private=True)
                 meta_payload = json.dumps(
                     {
                         "ips": target_ips,

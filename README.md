@@ -6,10 +6,10 @@ This application is written in Python with zero bloatware to deliver low-latency
 
 - **PlayStation 4 Camera (PS4 Camera / OV580):** Native user-space WinUSB driver (`sensor/ps4_backend/`) with automatic firmware upload, 60 FPS dual-eye streaming, built-in Stereo Vision depth (`PyrLK`).
 - **Standard Webcam (USB / Integrated):** DirectShow low-latency capture with asynchronous frame polling (`LatestFrameCamera`).
-- **Smartphone Camera (Wi-Fi WebApp):** Use any Android or iOS browser as a 30/60 FPS wireless camera via QR Code pairing over self-signed TLS/WSS (no APK/IPA required).
-- **DualShock 4 (USB / Bluetooth HID → Native PS Move ZCM2):** Native Windows HID driver with 500+ Hz 6-axis IMU readout, battery monitoring, vertical thumbs-up grip alignment, 1:1 PS Move button mapping, and live sphere RGB Light Bar & Gold Move rumble feedback.
-- **Phone Controller (iOS / Android Wi-Fi Motion → Native PS Move ZCM2):** Turn any iPhone (Safari) or Android (Chrome) into a wireless 6-axis motion controller via QR Code over self-signed HTTPS/WSS (`sensor/phone_controller.py`, no app install required), with virtual PS Move buttons, Dance Lock, live player sphere color, and Android haptic feedback.
-- **2-Player [Experimental] (2P Duo) Tracking:** Full 2-player body tracking with anti-swap identity memory and `JDB2` / `JMI2` shared memory channels.
+- **Unified Phone WebApp (Legacy Lab — up to 6 Players):** Scan a single QR Code (`webapp/`, HTTPS/WSS `:8445`, Legacy Lab UDP discovery `:6000`) to use Android or iOS phones as either a 6-axis Hand Controller or an on-device Camera Sensor powered by **Skalitz JS Lite** (no APK/IPA required). Classic standalone **Phone Camera** (`:8443`) and **Phone Controller** (`:8444`) modes remain available in *Settings → General*.
+- **DualShock 4 / DualSense (USB / Bluetooth HID → Native PS Move ZCM2):** Native Windows HID driver with 500+ Hz 6-axis IMU readout, battery monitoring, vertical thumbs-up grip alignment, 1:1 PS Move button mapping, and live sphere RGB Light Bar & Gold Move rumble feedback.
+- **Multi-Player Body Tracking (1P–4P Elastic on PS4 Camera / 1P–2P on Webcam):** Automatic elastic player detection with anti-swap `PlayerReID` identity memory, `JDB2` (25-joint Kinect v2, 6 slots) and `JMI2` indexed player silhouettes.
+- **Background Mode (System Tray):** Optional tray mode (*Settings → General*) that waits idle with cameras closed and automatically starts/stops tracking when Just Dance opens or closes.
 
 ### Skalitz Tracking Engine
 
@@ -17,7 +17,7 @@ Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skali
 
 - **Small Space Assist (optional):** For dancing about 1.1-1.6 m from the camera: completes arms and legs that leave the picture, adds lateral reach and uses the full field of view (Tracking page).
 - **Kinematics & Low-Latency Filtering:** Combines `UnifiedSkeletonEstimator` (fixed-bone skeleton fit with per-measurement uncertainty, joint limits and prediction by the measured latency), `HandAnchorFilter` (3D/2D forearm extrapolation), `WristOpticalFlowTracker`, `SkeletonCalibrator` (3-tier metric Kinect coordinate calibration), and `SessionBodyCache` (soft rigid-limb proportions).
-- **Computer Vision & Multi-Player:** Includes `StereoVisionEngine` (sub-pixel `PyrLK` depth for PS4 Camera), `PersonLock` (inertial coasting & HSV identity lock), `PlayerReID` (anti-swap memory for 2P Duo), and `body_mask` (320×240 anatomical and *Retro Pixelated* silhouettes for the in-game HUD).
+- **Computer Vision & Multi-Player:** Includes `StereoVisionEngine` (sub-pixel `PyrLK` depth for PS4 Camera), `PersonLock` (inertial coasting & HSV identity lock), `PlayerReID` (anti-swap memory for multi-player 1P–4P), and `body_mask` (320×240 anatomical and *Retro Pixelated* silhouettes for the in-game HUD).
 - **Multi-Core Async Pipeline:** Decouples camera capture, pose inference, zero-copy `FrameBufferPool` shared-memory IPC, and optional OpenCL **GPU Assist** preprocessing so frame I/O never stalls tracking.
 
 ### Zero-File-Replacement In-Memory Emulation (Kinect & PlayStation Move)
@@ -35,7 +35,7 @@ Camera-based body tracking is powered by the **Skalitz Tracking Engine** (`skali
 
 #### Camera Tracking (PlayStation 4 Camera, Webcam, or Phone Camera)
 
-| Component | Minimum (1P and ~30 FPS) | Recommended (1P - 60 FPS or 2P Duo) |
+| Component | Minimum (1P and ~30 FPS) | Recommended (1P - 60 FPS or Multi-Player 2P–4P) |
 | :--- | :--- | :--- |
 | **OS** | Windows 10 / Windows 11 (64-bit) | Windows 10 / Windows 11 (64-bit) |
 | **CPU** | Intel Core i3 8th Gen or any 4-core x86-64 CPU with **AVX2** | Intel Core i5 10th Gen / AMD Ryzen 5 3600+ (6+ cores, **AVX2**) |

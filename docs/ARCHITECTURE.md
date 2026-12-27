@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/; --only, --module, --list)
-├── tests/                      # 78 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, ...)
+├── tests/                      # 84 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
 │   ├── legacy_pscam_sensor.spec
@@ -75,15 +75,15 @@ LegacyPSCam_Sensor/
 │   ├── gesture_win32.py        # Callbacks Win32 isolados para gesto de braço levantado (SendInput ENTER e detecção de janela/processo)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
 │   ├── camera_capture.py       # LatestFrameCamera: captura assíncrona multi-backend com event-wakeup, MSMF->DSHOW fallback e USB stall recovery
-│   ├── lan_wss.py              # Primitivas compartilhadas de transporte LAN HTTPS/WSS e codec RFC 6455 (usado por phone_camera, phone_controller, webapp/server e webapp/legacylab_bridge)
+│   ├── lan_wss.py              # Primitivas compartilhadas de transporte LAN HTTPS/WSS, validação de Origin e codec RFC 6455 (usado por phone_camera, phone_controller, webapp/server e webapp/legacylab_bridge)
 │   ├── phone_camera.py         # Servidor WebApp HTTPS/WSS para câmera de smartphone via Wi-Fi (:8443)
 │   ├── phone_controller.py     # Servidor WebApp HTTPS/WSS para Phone Controller (IMU iOS/Android -> PS Move ZCM2, :8444)
 │   ├── qr_encoder.py           # Codificador QR Code ISO/IEC 18004 puro em Python (GF(256) + Pillow)
-│   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro
+│   ├── tls_manager.py          # Gerador de certificados TLS X.509v3 autoassinados em ASN.1 DER puro (chaves 0o600 em POSIX)
 │   ├── psmove_shared_memory.py # Ponte IPC seqlock (Local\LegacyPSMoveState, PSM1 128B) e codificador ZCM2 49B
 │   ├── telemetry_benchmark.py  # Utilitários de benchmark comparativo de telemetria CSV e alinhamento temporal
 │   ├── ds4_controller.py       # Driver Bluetooth/USB HID nativo DualShock 4 (500+ Hz, IMU -> PS Move ZCM2, RGB & vibração)
-│   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20.dll x86 / Legacy20_x64.dll x64) e PS Move (LegacyMove*.dll)
+│   ├── kinect_emulator.py      # Emulador in-memory de Kinect v2 / Durango (Legacy20*.dll) e PS Move (LegacyMove*.dll) com revalidação SHA-256 antes do LoadLibraryW
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDB2, JMI1/2, JXC1)
 │   ├── ipc_names.py            # Nome efetivo de cada canal: o do contrato, ou com sufixo de teste (LEGACYPSCAM_IPC_NAMESPACE)
 │   ├── cpu_scheduler.py        # Escalonador anti-contenção Windows (detecção P/E-cores, prioridade por thread e afinidade de threads auxiliares)
@@ -230,6 +230,7 @@ flowchart TD
 
 ### 2. `gui_qt.py`, `ui/mixins/` e `ui/pages/` — Interface do Usuário (Painel de Controle PlayStation em Qt 6)
 - **Responsabilidade:** Interface visual moderna desenvolvida em **PySide6 (Qt 6)**, dividida entre a casca principal da janela (`gui_qt.py`), os 6 mixins de eventos e readouts (`ui/mixins/`), o pacote declarativo de páginas (`ui/pages/`: `video_page.py`, `tracking_page.py`, `ds4_page.py` e `phone_ctrl_page.py` expostos via `UIPagesMixin`, além de `settings_page.py` em janela inteira no `root_stack` unificando as 3 abas **General**, **Experimental** via `experimental_page.py` e **About** via `credits_dialog.py`) e os componentes reutilizáveis (`widgets.py`, incluindo `SettingBlock`). Conta com animações fluidas de transição (`SlidingStackedWidget`), layout dividido com barra lateral estilizada de seleção dos 5 dispositivos (PlayStation 4 Camera, Webcam Padrão, DualShock 4, Phone Camera e Phone Controller), abas superiores centralizadas ("Video Settings", "Tracking", "Controller Settings"), paleta PlayStation com **Light Mode e Dark Mode ao vivo** (incluindo barra de título nativa escura via DWM no Windows 10/11), cards com bordas sutis e ícones vetoriais anti-aliased. Permite selecionar entre os 4 Quality Presets de rastreamento (**Performance**, **Balanced [RECOMMENDED]**, **High** e **Custom** ativado automaticamente ao alterar qualquer controle manual de `Tracking Detail`, `Body Silhouette` ou `Dancer Lock`), conta com calibração automática, cartão **Just Dance Motion Link (PlayStation Move ZCM2)** integrado para DualShock 4 e Phone Controller, e botão único **Settings** (ícone `dots.png`) no rodapé da barra lateral abrindo a janela cheia de configurações com 3 abas (**General** com *Display Stats Overlay*, *Open Logs Folder* e *Check for Updates*; **Experimental** com *Dark Mode* e *GPU Assist*; e **About** com créditos e versões de runtime).
+- **Guardas de Plataforma & Carregamento Preguiçoso (`PlatformCapabilities` / `_ensure_play_space_wizard`):** A janela lê dinamicamente `sensor.platform_support.CAPABILITIES` para ocultar recursos exclusivos do Windows (cards de PS4 Camera, DualShock 4 e o cartão de manutenção de driver WinUSB em *Settings → General*) e fazer fallback automático do modo inicial em plataformas como macOS. Além disso, `PlaySpaceWizardPage` só é importada e instanciada sob demanda quando `play_space_calibration_enabled()` está ativo, mantendo o startup enxuto.
 - **Ciclo de Vida do Driver e Hotplug Reativo:** Monitora a cada 1.0 segundo o hardware PnP e o ciclo de vida da PS4 Camera (`NOT_INSTALLED`, `DISCONNECTED`, `DRIVER_STOPPED`, `BOOTLOADER_UPLOADING`, `WAITING_VCAM`, `READY`).
 - **Threading Não-Bloqueante:** Tanto a enumeração de câmeras do OpenCV quanto o desligamento de câmeras pré-aquecidas em standby (`CameraController.cancel_warmup(sync=False)` com thread `CameraPrewarmCloser` serializada) e a sessão de rastreamento executam em threads assíncronas dedicadas, mantendo a janela do Qt 6 totalmente fluida a 60 FPS e sem congelamentos ao trocar de modo (ex.: `Webcam → DualShock 4` ou `Phone Camera`).
 

@@ -59,6 +59,7 @@ from sensor.lan_wss import (
     sniff_tls,
     token_matches,
     ws_accept,
+    ws_origin_allowed,
     ws_switching_protocols,
 )
 from sensor.phone_camera import PhoneCameraServer, load_webapp_html
@@ -642,6 +643,27 @@ class PhoneWebAppServer:
 
         # 1. WebSocket upgrade (/ws)
         if path == "/ws" and req.is_ws_upgrade:
+            ws_origin = req.header("origin")
+            if ws_origin:
+                allowed_hosts = [self.get_active_ip()]
+                try:
+                    allowed_hosts.extend(
+                        item["ip"] for item in PhoneCameraServer.list_local_lan_ips() if item.get("ip")
+                    )
+                except Exception:
+                    pass
+                try:
+                    allowed_hosts.append(conn.getsockname()[0])
+                except Exception:
+                    pass
+                if not ws_origin_allowed(
+                    ws_origin,
+                    allowed_hosts=allowed_hosts,
+                    expected_port=self.actual_port,
+                    require_https=is_tls,
+                ):
+                    self._send_http(conn, 403, "Forbidden", "text/plain", b"Untrusted WebSocket Origin")
+                    return
             ws_key = req.header("sec-websocket-key")
             if not ws_key or not ws_key.isascii():
                 self._send_http(conn, 400, "Bad Request", "text/plain", b"Missing Sec-WebSocket-Key")

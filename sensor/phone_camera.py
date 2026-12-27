@@ -58,6 +58,7 @@ from sensor.lan_wss import (
     sniff_tls,
     token_matches,
     ws_accept,
+    ws_origin_allowed,
     ws_switching_protocols,
 )
 from sensor.qr_encoder import QRCodeGenerator
@@ -974,7 +975,7 @@ class PhoneCameraServer:
                 return
 
             if req.path == "/ws" and req.is_ws_upgrade:
-                self._upgrade_websocket(conn, req, addr, token_valid)
+                self._upgrade_websocket(conn, req, addr, token_valid, is_tls=is_tls)
             else:
                 self._send_webapp_page(conn, token_valid)
         except Exception as e:
@@ -993,7 +994,15 @@ class PhoneCameraServer:
             except Exception:
                 pass
 
-    def _upgrade_websocket(self, conn: socket.socket, req: HttpRequest, addr: Tuple[str, int], token_valid: bool) -> None:
+    def _upgrade_websocket(
+        self,
+        conn: socket.socket,
+        req: HttpRequest,
+        addr: Tuple[str, int],
+        token_valid: bool,
+        *,
+        is_tls: bool = False,
+    ) -> None:
         if not token_valid:
             resp = (
                 "HTTP/1.1 403 Forbidden\r\n"
@@ -1005,6 +1014,29 @@ class PhoneCameraServer:
             conn.sendall(resp.encode("ascii"))
             conn.close()
             return
+        ws_origin = req.header("origin")
+        if ws_origin:
+            allowed_hosts = [self.get_active_ip()]
+            try:
+                allowed_hosts.extend(item["ip"] for item in self.list_local_lan_ips() if item.get("ip"))
+            except Exception:
+                pass
+            try:
+                allowed_hosts.append(conn.getsockname()[0])
+            except Exception:
+                pass
+            if not ws_origin_allowed(
+                ws_origin,
+                allowed_hosts=allowed_hosts,
+                expected_port=self.actual_port,
+                require_https=is_tls,
+            ):
+                conn.sendall(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
+                    b"Connection: close\r\n\r\nUntrusted WebSocket Origin"
+                )
+                conn.close()
+                return
         ws_key = req.header("sec-websocket-key")
         if not ws_key or not ws_key.isascii():
             conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
