@@ -405,7 +405,8 @@ class PhoneWebAppServer:
             self._ssl_ctx = None
             self._tls_san_ips = []
 
-    def start(self) -> bool:
+    def start(self, *, bind_host: str = "0.0.0.0") -> bool:
+        """Binds and serves. `bind_host='127.0.0.1'` keeps the listener off the LAN (tests)."""
         with self._lock:
             if self.running:
                 return True
@@ -419,9 +420,9 @@ class PhoneWebAppServer:
                 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             bound_port = self.preferred_port
             try:
-                srv.bind(("0.0.0.0", bound_port))
+                srv.bind((bind_host, bound_port))
             except OSError:
-                srv.bind(("0.0.0.0", 0))
+                srv.bind((bind_host, 0))
             bound_port = srv.getsockname()[1]
             srv.listen(16)
             srv.settimeout(0.5)

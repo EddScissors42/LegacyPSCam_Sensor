@@ -330,7 +330,7 @@ class TestPhoneWebAppAndLegacyLab(unittest.TestCase):
     def test_phone_webapp_server_http_auth_and_html_asset(self):
         self.assertTrue(WEBAPP_PHONE_WEBAPP_HTML_PATH.is_file())
         srv = PhoneWebAppServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             self.assertIsNotNone(srv._ssl_ctx, "PhoneWebAppServer must serve HTTPS for iOS/Android sensors & camera")
             scheme = "https"

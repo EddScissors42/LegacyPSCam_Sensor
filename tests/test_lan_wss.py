@@ -1360,6 +1360,24 @@ class TestLanWssModule(unittest.TestCase):
         self.assertNotEqual(srv.actual_port, busy.getsockname()[1])
         self.assertNotIn(srv.actual_port, (8443, 8444, 8445))
 
+    def test_controller_and_webapp_bind_loopback_on_request(self):
+        import inspect
+
+        from sensor.phone_controller import PhoneControllerServer
+        from webapp.server import PhoneWebAppServer
+
+        for cls in (PhoneControllerServer, PhoneWebAppServer):
+            param = inspect.signature(cls.start).parameters["bind_host"]
+            self.assertEqual(param.default, "0.0.0.0", cls.__name__)  # production default: every interface
+            self.assertEqual(param.kind, inspect.Parameter.KEYWORD_ONLY, cls.__name__)
+            srv = cls(port=0)
+            self.assertTrue(srv.start(bind_host="127.0.0.1"))
+            try:
+                self.assertEqual(srv._server_sock.getsockname()[0], "127.0.0.1", cls.__name__)
+                self.assertGreater(srv.actual_port, 0)
+            finally:
+                srv.stop()
+
     def test_accept_loop_permits(self):
         from sensor.lan_wss import run_accept_loop
 

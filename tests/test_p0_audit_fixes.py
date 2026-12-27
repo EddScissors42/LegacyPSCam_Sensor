@@ -129,7 +129,7 @@ class TestP0AuditFixes(unittest.TestCase):
             # Starting PhoneWebAppServer and calling cleanup() MUST stop it cleanly
             srv = pweb_mod.get_phone_webapp_server(port=0)
             self.assertFalse(srv.is_client_connected)
-            self.assertTrue(srv.start())
+            self.assertTrue(srv.start(bind_host="127.0.0.1"))
             try:
                 self.assertTrue(srv.running)
                 ctrl.cleanup()
@@ -297,7 +297,7 @@ class TestP0AuditFixes(unittest.TestCase):
 
         # HTTPS redirect on cleartext HTTP + 429 rate-limit on brute-force auth failures
         srv = PhoneWebAppServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             # 1. Plain HTTP -> 302 redirect to https://
             with socket.create_connection(("127.0.0.1", srv.actual_port), timeout=3.0) as s:

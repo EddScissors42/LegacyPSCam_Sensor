@@ -49,7 +49,7 @@ class TestSkalitzJS(unittest.TestCase):
 
     def test_served_page_inlines_the_engine_and_every_script_parses(self):
         srv = PhoneWebAppServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             ctx = ssl._create_unverified_context()
             url = f"https://127.0.0.1:{srv.actual_port}/?t={srv.session_token}"

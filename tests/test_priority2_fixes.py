@@ -74,7 +74,7 @@ class TestPriority2Block2ANetworkAndTLS(unittest.TestCase):
         from sensor.phone_controller import PhoneControllerServer
 
         srv = PhoneControllerServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             # 1. Expired token returns 403 + security headers
             with socket.create_connection(("127.0.0.1", srv.actual_port), timeout=2.0) as s:
@@ -128,7 +128,7 @@ class TestPriority2Block2ANetworkAndTLS(unittest.TestCase):
         from sensor.phone_controller import PhoneControllerServer
 
         srv = PhoneControllerServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             key = base64.b64encode(b"0123456789abcdef").decode("ascii")
             upgrade = (

@@ -256,7 +256,7 @@ class TestPhoneController(unittest.TestCase):
         srv = PhoneControllerServer(port=0)
         shm = PSMoveSharedMemory(name=f"Local\\LegacyPSMoveState_PhoneCtrlTest_{os.getpid()}")
         try:
-            self.assertTrue(srv.start())
+            self.assertTrue(srv.start(bind_host="127.0.0.1"))
             self.assertGreater(srv.actual_port, 0)
             qr = srv.generate_qr_matrix()
             self.assertGreaterEqual(len(qr), 21)
@@ -548,7 +548,7 @@ class TestPhoneController(unittest.TestCase):
             self.assertIn(token_name, html_src)
 
         srv = PhoneControllerServer(port=0)
-        self.assertTrue(srv.start())
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
         try:
             scheme = "https" if srv._ssl_ctx is not None else "http"
             ssl_ctx = ssl._create_unverified_context() if scheme == "https" else None

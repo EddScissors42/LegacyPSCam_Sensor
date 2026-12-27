@@ -1343,7 +1343,8 @@ class PhoneControllerServer:
             }
 
     # --- Server Lifecycle ---
-    def start(self) -> bool:
+    def start(self, *, bind_host: str = "0.0.0.0") -> bool:
+        """Binds and serves. `bind_host='127.0.0.1'` keeps the listener off the LAN (tests)."""
         if self.running:
             return True
         with self._lock:
@@ -1364,7 +1365,7 @@ class PhoneControllerServer:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 else:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                s.bind(("0.0.0.0", p))
+                s.bind((bind_host, p))
                 s.listen(16)
                 s.settimeout(0.5)
                 self.actual_port = s.getsockname()[1]
