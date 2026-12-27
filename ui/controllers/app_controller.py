@@ -57,6 +57,102 @@ class SensorAppController(QObject):
         self.pscam_state_changed.emit(info)
 
     # =========================================================================
+    # PRESENTER DECISIONS (pure, no Qt types)
+    # =========================================================================
+    _START_TOOLTIPS = {
+        "ds4": (
+            "Start motion tracking with DualShock 4 controller",
+            "DualShock 4 not connected. Connect via USB cable or pair via Bluetooth.",
+        ),
+        "pscam": (
+            "Start tracking with PlayStation Camera (60 FPS)",
+            "PlayStation Camera not connected. Connect via USB 3.0 to start tracking.",
+        ),
+        "webcam": (
+            "Start tracking with selected Webcam",
+            "No webcam detected. Connect a camera to start tracking.",
+        ),
+        "phone_cam": (
+            "Start tracking with connected Smartphone Camera",
+            "Smartphone not connected. Scan the QR code to connect your phone.",
+        ),
+    }
+
+    @staticmethod
+    def start_button_state(
+        mode: str,
+        *,
+        ready: bool,
+        tracking_active: bool,
+        preparing: bool,
+        has_preview_window: bool,
+        phone_ctrl_connected: bool,
+        unified_webapp: bool,
+    ) -> dict:
+        """
+        Decides what the primary START button (and the shared phone DISCONNECT button) shows.
+
+        Keys: text, enabled, visible, cursor ('pointing' | 'forbidden' | 'wait'), tooltip, and
+        show_disconnect (visibility of the DISCONNECT button). A missing key means "leave that
+        property alone", and the keys are listed in the order the window applies them.
+        """
+        if tracking_active:
+            if not has_preview_window:
+                # No OpenCV preview window to press Q in (macOS): the menu button stops the session.
+                return {
+                    "text": "STOP TRACKING",
+                    "enabled": True,
+                    "cursor": "pointing",
+                    "tooltip": "Stop the dance tracking session.",
+                }
+            return {
+                "text": "TRACKING IN PROGRESS...",
+                "enabled": False,
+                "cursor": "forbidden",
+                "tooltip": "Dance tracking is currently active.",
+            }
+        if preparing:
+            return {
+                "text": "PREPARING DEVICE...",
+                "enabled": False,
+                "cursor": "wait",
+                "tooltip": "Preparing selected sensor before starting tracking...",
+            }
+
+        if mode == "phone_ctrl":
+            if ready:
+                cursor, tip = "pointing", "Start wireless motion play with connected Phone Controller"
+            elif phone_ctrl_connected:
+                cursor, tip = "forbidden", "Tap 'Enable Motion Sensors' on your phone to start."
+            else:
+                cursor, tip = "forbidden", "Scan the QR code with your phone to connect."
+            return {
+                "text": "START PHONE CONTROLLER",
+                "enabled": ready,
+                "visible": phone_ctrl_connected,
+                "show_disconnect": phone_ctrl_connected,
+                "cursor": cursor,
+                "tooltip": tip,
+            }
+        if mode == "phone_cam" and unified_webapp:
+            # Unified Phone WebApp connects directly to Legacy Lab; no desktop Start Tracking or Disconnect needed
+            return {"visible": False, "enabled": False, "show_disconnect": False}
+
+        key = mode if mode in ("ds4", "pscam", "phone_cam") else "webcam"
+        tip_ready, tip_missing = SensorAppController._START_TOOLTIPS[key]
+        state = {
+            "text": "START CONTROLLER (DS4)" if key == "ds4" else "START TRACKING",
+            "enabled": ready,
+            "visible": ready,
+            "cursor": "pointing" if ready else "forbidden",
+            "tooltip": tip_ready if ready else tip_missing,
+        }
+        if key == "phone_cam":
+            state["show_disconnect"] = ready
+            return state
+        return {"show_disconnect": False, **state}
+
+    # =========================================================================
     # HIGH-LEVEL FACADE ACTIONS
     # =========================================================================
     def save_settings(self) -> bool:

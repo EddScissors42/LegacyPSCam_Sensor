@@ -332,6 +332,28 @@ class TestStartButtonMatrix(unittest.TestCase):
                 log = _start_button_trace(with_visible=False, **kwargs)
                 self.assertTrue(log)
 
+    def test_controller_decision_is_qt_free(self):
+        from ui.controllers.app_controller import SensorAppController
+
+        allowed = {"text", "enabled", "visible", "cursor", "tooltip", "show_disconnect"}
+        for mode in ("pscam", "webcam", "ds4", "phone_cam", "phone_ctrl", "unknown"):
+            for flags in (
+                dict(tracking_active=True, preparing=False, has_preview_window=True),
+                dict(tracking_active=True, preparing=False, has_preview_window=False),
+                dict(tracking_active=False, preparing=True, has_preview_window=True),
+                dict(tracking_active=False, preparing=False, has_preview_window=True),
+            ):
+                for ready in (True, False):
+                    for unified in (True, False):
+                        state = SensorAppController.start_button_state(
+                            mode, ready=ready, phone_ctrl_connected=ready, unified_webapp=unified, **flags
+                        )
+                        self.assertLessEqual(set(state), allowed)
+                        self.assertIn(state.get("cursor", "pointing"), ("pointing", "forbidden", "wait"))
+                        if flags["tracking_active"] or flags["preparing"]:
+                            self.assertNotIn("visible", state)
+                            self.assertNotIn("show_disconnect", state)
+
     def test_no_start_button_means_no_work(self):
         from ui.mixins.camera_handlers import UICameraHandlersMixin
 

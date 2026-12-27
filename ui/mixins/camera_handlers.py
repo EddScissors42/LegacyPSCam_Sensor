@@ -21,14 +21,21 @@ from sensor.config_manager import (
 )
 from sensor.platform_support import CAPABILITIES as _PLATFORM_CAPS
 from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled as _play_space_enabled
+from ui.controllers.app_controller import SensorAppController
 from ui.theme import PALETTE
+
+# Cursor keys returned by SensorAppController.start_button_state
+_START_CURSORS = {
+    "pointing": Qt.CursorShape.PointingHandCursor,
+    "forbidden": Qt.CursorShape.ForbiddenCursor,
+    "wait": Qt.CursorShape.WaitCursor,
+}
 
 if TYPE_CHECKING:
     from PySide6.QtCore import SignalInstance
     from PySide6.QtGui import QPixmap
     from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QLabel, QProgressBar, QPushButton
 
-    from ui.controllers import SensorAppController
     from ui.widgets import DeviceNavCard, SlidingStackedWidget
 
 
@@ -160,111 +167,52 @@ class UICameraHandlersMixin:
         Dynamically updates the enabled state, text, cursor and tooltip of the primary CTA
         button (btn_start) based on whether tracking is currently active and whether the
         hardware/stream required for the active mode is fully connected and ready.
+        The decision itself lives in SensorAppController.start_button_state.
         """
         if not hasattr(self, "btn_start"):
             return
 
-        if getattr(self, "is_tracking_active", False):
-            if not _PLATFORM_CAPS.opencv_window_thread:
-                # No OpenCV preview window to press Q in (macOS): the menu button stops the session.
-                self.btn_start.setText("STOP TRACKING")
-                self.btn_start.setEnabled(True)
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Stop the dance tracking session.")
-                return
-            self.btn_start.setText("TRACKING IN PROGRESS...")
-            self.btn_start.setEnabled(False)
-            self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-            self.btn_start.setToolTip("Dance tracking is currently active.")
-            return
+        tracking = bool(getattr(self, "is_tracking_active", False))
+        preparing = bool(getattr(self, "_is_preparing_tracking", False))
+        idle = not (tracking or preparing)
+        mode = self.cfg.get("camera_mode", "pscam") if idle else ""
+        ready = False
+        pctrl_connected = False
+        if idle:
+            ready = self.is_device_ready_for_tracking(mode)
+            if mode == "phone_ctrl":
+                try:
+                    pctrl_connected = bool(self.controller.devices.get_phone_ctrl_status().get("connected", False))
+                except Exception:
+                    pctrl_connected = False
 
-        if getattr(self, "_is_preparing_tracking", False):
-            self.btn_start.setText("PREPARING DEVICE...")
-            self.btn_start.setEnabled(False)
-            self.btn_start.setCursor(Qt.CursorShape.WaitCursor)
-            self.btn_start.setToolTip("Preparing selected sensor before starting tracking...")
-            return
+        state = SensorAppController.start_button_state(
+            mode,
+            ready=ready,
+            tracking_active=tracking,
+            preparing=preparing,
+            has_preview_window=bool(_PLATFORM_CAPS.opencv_window_thread) if tracking else True,
+            phone_ctrl_connected=pctrl_connected,
+            unified_webapp=bool(self.cfg.get("webapp_controller_enabled", True)) if mode == "phone_cam" else False,
+        )
+        self._apply_start_button_state(state)
 
-        mode = self.cfg.get("camera_mode", "pscam")
-        ready = self.is_device_ready_for_tracking(mode)
-
-        if mode == "ds4":
-            if hasattr(self, "btn_bottom_disconnect_phone"):
-                self.btn_bottom_disconnect_phone.setVisible(False)
-            self.btn_start.setText("START CONTROLLER (DS4)")
-            self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(ready)
-            if ready:
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Start motion tracking with DualShock 4 controller")
-            else:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("DualShock 4 not connected. Connect via USB cable or pair via Bluetooth.")
-        elif mode == "phone_ctrl":
-            try:
-                pctrl_connected = bool(self.controller.devices.get_phone_ctrl_status().get("connected", False))
-            except Exception:
-                pctrl_connected = False
-            self.btn_start.setText("START PHONE CONTROLLER")
-            self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(pctrl_connected)
-            if hasattr(self, "btn_bottom_disconnect_phone"):
-                self.btn_bottom_disconnect_phone.setVisible(pctrl_connected)
-            if ready:
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Start wireless motion play with connected Phone Controller")
-            elif pctrl_connected:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("Tap 'Enable Motion Sensors' on your phone to start.")
-            else:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("Scan the QR code with your phone to connect.")
-        elif mode == "pscam":
-            if hasattr(self, "btn_bottom_disconnect_phone"):
-                self.btn_bottom_disconnect_phone.setVisible(False)
-            self.btn_start.setText("START TRACKING")
-            self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(ready)
-            if ready:
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Start tracking with PlayStation Camera (60 FPS)")
-            else:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("PlayStation Camera not connected. Connect via USB 3.0 to start tracking.")
-        elif mode == "phone_cam":
-            is_unified = bool(self.cfg.get("webapp_controller_enabled", True))
-            if is_unified:
-                # Unified Phone WebApp connects directly to Legacy Lab; no desktop Start Tracking or Disconnect needed
-                self.btn_start.setVisible(False)
-                self.btn_start.setEnabled(False)
-                if hasattr(self, "btn_bottom_disconnect_phone"):
-                    self.btn_bottom_disconnect_phone.setVisible(False)
-            else:
-                self.btn_start.setText("START TRACKING")
-                self.btn_start.setEnabled(ready)
-                self.btn_start.setVisible(ready)
-                if ready:
-                    self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                    self.btn_start.setToolTip("Start tracking with connected Smartphone Camera")
-                    if hasattr(self, "btn_bottom_disconnect_phone"):
-                        self.btn_bottom_disconnect_phone.setVisible(True)
-                else:
-                    self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                    self.btn_start.setToolTip("Smartphone not connected. Scan the QR code to connect your phone.")
-                    if hasattr(self, "btn_bottom_disconnect_phone"):
-                        self.btn_bottom_disconnect_phone.setVisible(False)
-        else:  # webcam
-            if hasattr(self, "btn_bottom_disconnect_phone"):
-                self.btn_bottom_disconnect_phone.setVisible(False)
-            self.btn_start.setText("START TRACKING")
-            self.btn_start.setEnabled(ready)
-            self.btn_start.setVisible(ready)
-            if ready:
-                self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.btn_start.setToolTip("Start tracking with selected Webcam")
-            else:
-                self.btn_start.setCursor(Qt.CursorShape.ForbiddenCursor)
-                self.btn_start.setToolTip("No webcam detected. Connect a camera to start tracking.")
+    def _apply_start_button_state(self, state: dict) -> None:
+        """Applies a SensorAppController.start_button_state() dict, key by key, in its order."""
+        btn = self.btn_start
+        for key, value in state.items():
+            if key == "text":
+                btn.setText(value)
+            elif key == "enabled":
+                btn.setEnabled(value)
+            elif key == "visible":
+                btn.setVisible(value)
+            elif key == "cursor":
+                btn.setCursor(_START_CURSORS[value])
+            elif key == "tooltip":
+                btn.setToolTip(value)
+            elif key == "show_disconnect" and hasattr(self, "btn_bottom_disconnect_phone"):
+                self.btn_bottom_disconnect_phone.setVisible(value)
 
     def _disabled_tab_css(self) -> str:
         return f"""
