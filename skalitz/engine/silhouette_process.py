@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import threading
+from collections import OrderedDict
 from multiprocessing import shared_memory
 from typing import Any, List, Optional, Sequence, Tuple
 
@@ -80,7 +81,9 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
     probs = bgs = outs = None
     try:
         probs, bgs, outs = _slot_views(shm.buf, max_slots)
-        slots: dict = {}
+        # one builder per state key (see SilhouetteProcess.build); a reset slot sends a new key, so the
+        # least recently used builders beyond twice the slot count are dropped
+        builders: "OrderedDict[int, Any]" = OrderedDict()
         conn.send(("ready",))
         while True:
             try:
@@ -91,10 +94,14 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
                 break
             seq, items = msg
             done: List[bool] = []
-            for k, slot_idx, has_seg, has_bg, lms, others, crowded in items:
-                builder = slots.get(slot_idx)
+            for k, state_key, has_seg, has_bg, lms, others, crowded in items:
+                builder = builders.get(state_key)
                 if builder is None:
-                    builder = slots[slot_idx] = SilhouetteMaskBuilder()
+                    builder = builders[state_key] = SilhouetteMaskBuilder()
+                    while len(builders) > 2 * max_slots:
+                        builders.popitem(last=False)
+                else:
+                    builders.move_to_end(state_key)
                 norm_lm = [_Landmark(*p) for p in lms] if lms is not None else None
                 other_list = [[_Landmark(*p) for p in o] for o in others] if others else None
                 try:
@@ -179,11 +186,12 @@ class SilhouetteProcess:
             self._failed = True
             self.close()
 
-    def build(self, items: Sequence[Tuple[int, Any, Any, Any, bool, Optional[np.ndarray]]]) -> Optional[List[Optional[np.ndarray]]]:
+    def build(self, items: Sequence[Tuple[Any, ...]]) -> Optional[List[Optional[np.ndarray]]]:
         """
-        `items`: `(slot_index, seg_view, norm_lm, other_lms, is_crowded, stereo_bg_mask)` per player,
-        `seg_view` a 2-D float probability map of any size or None. Returns one 320x240 uint8 mask (or
-        None) per item, or None when the process is not available and the caller must build them itself.
+        `items`: `(slot_index, seg_view, norm_lm, other_lms, is_crowded, stereo_bg_mask[, state_key])` per
+        player, `seg_view` a 2-D float probability map of any size or None. The child keeps one temporal
+        state per `state_key` (default: the slot index). Returns one 320x240 uint8 mask (or None) per item,
+        or None when the process is not available and the caller must build them itself.
         """
         if not self.ready or not items or len(items) > self.max_slots:
             return None
@@ -192,7 +200,9 @@ class SilhouetteProcess:
                 return None
             probs, bgs, outs = self._views
             msg_items = []
-            for k, (slot_idx, seg_view, norm_lm, other_lms, crowded, bg) in enumerate(items):
+            for k, item in enumerate(items):
+                slot_idx, seg_view, norm_lm, other_lms, crowded, bg = item[:6]
+                state_key = item[6] if len(item) > 6 else slot_idx
                 has_seg = seg_view is not None
                 if has_seg:
                     if seg_view.shape == (MASK_H, MASK_W):
@@ -206,7 +216,7 @@ class SilhouetteProcess:
                     else:
                         cv2.resize(bg, (MASK_W, MASK_H), dst=bgs[k], interpolation=cv2.INTER_LINEAR)
                 others = [p for p in (_pack_landmarks(o) for o in (other_lms or [])) if p is not None]
-                msg_items.append((k, int(slot_idx), has_seg, has_bg, _pack_landmarks(norm_lm), others, bool(crowded)))
+                msg_items.append((k, int(state_key), has_seg, has_bg, _pack_landmarks(norm_lm), others, bool(crowded)))
             self._seq += 1
             seq = self._seq
             try:

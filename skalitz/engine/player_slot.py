@@ -420,7 +420,7 @@ class PlayerSlotState:
         self.camera_y_tracker.reset()
         self.person_lock.reset()
         with self._mask_lock:
-            self._seg_prob_ema = None
+            self.mask_builder.reset()
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
@@ -445,7 +445,7 @@ class PlayerSlotState:
         self.camera_y_tracker.reset(preserve_baseline=True)
         self.person_lock.reset(preserve_identity=True)
         with self._mask_lock:
-            self._seg_prob_ema = None
+            self.mask_builder.reset()
         self.last_norm_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
@@ -1707,7 +1707,11 @@ def compose_player_index_mask(
 
 
 def _remote_mask_item(slot: "PlayerSlotState", args: Optional[tuple]) -> Optional[tuple]:
-    """The `SilhouetteProcess.build` item for an "accurate" job with a probability map, else None."""
+    """
+    The `SilhouetteProcess.build` item for an "accurate" job with a probability map, else None. Its last
+    field, the slot's `mask_builder.state_key`, picks the child's temporal state, so that state follows a
+    re-ID swap and restarts when the slot resets, like the slot's own.
+    """
     if args is None:
         return None
     seg_mask_obj, norm_lm, mw, mh, _fn, other_norm_lm, is_crowded, stereo_bg_mask, segmentation_mode = args
@@ -1721,7 +1725,10 @@ def _remote_mask_item(slot: "PlayerSlotState", args: Optional[tuple]) -> Optiona
         return None
     if seg_view.ndim == 3:
         seg_view = seg_view[:, :, 0]
-    return (slot.slot_index, seg_view, norm_lm, slot._unpack_other_lms(other_norm_lm), bool(is_crowded), stereo_bg_mask)
+    return (
+        slot.slot_index, seg_view, norm_lm, slot._unpack_other_lms(other_norm_lm), bool(is_crowded), stereo_bg_mask,
+        slot.mask_builder.state_key,
+    )
 
 
 def compose_mask_jobs(

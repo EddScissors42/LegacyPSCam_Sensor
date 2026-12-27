@@ -875,6 +875,58 @@ class TestReidSwapFollowsTheDancer(unittest.TestCase):
         self.assertEqual(vars(a.hand_filter), vars(b.hand_filter))
 
 
+class TestSilhouetteChildFollowsTheSlot(unittest.TestCase):
+    """The silhouette child process's temporal state must follow the slot's: across a re-ID swap and a reset."""
+
+    @staticmethod
+    def _jobs(slots, frame, dancers):
+        from skalitz.engine.player_slot import PlayerFrame
+
+        jobs = []
+        for slot, who in zip(slots, dancers, strict=True):
+            _, norm = dancer(frame / 30.0, cx=0.44 if who == "x" else 0.58, per_m=0.42 if who == "x" else 0.36)
+            seg = _Seg(cv2.GaussianBlur(seg_for([norm]), (21, 21), 0))
+            args = (seg, norm, 320, 240, build_body_mask, None, False, None, "accurate")
+            jobs.append((slot, PlayerFrame(slot_index=slot.slot_index, tracked=True), args))
+        return jobs
+
+    def test_child_masks_match_the_thread_after_swap_and_reset(self):
+        from skalitz.engine.player_slot import compose_mask_jobs
+        from skalitz.engine.silhouette_process import SilhouetteProcess
+        from skalitz.vision.player_reid import MultiPlayerAssociator
+
+        sp = SilhouetteProcess(max_slots=2)
+        sp.start_async()
+        try:
+            for _ in range(3000):
+                if sp.ready or sp._failed:
+                    break
+                import time
+                time.sleep(0.02)
+            self.assertTrue(sp.ready, "child process started")
+            remote = [PlayerSlotState(0), PlayerSlotState(1)]
+            local = [PlayerSlotState(0), PlayerSlotState(1)]
+            order = ("x", "y")
+            for frame in range(18):
+                if frame == 6:
+                    for pair in (remote, local):
+                        MultiPlayerAssociator._swap_slot_kinematics(pair[0], pair[1])
+                    order = ("y", "x")
+                if frame == 12:
+                    remote[0].reset_transient()
+                    local[0].reset_transient()
+                    order = ("x", "x")
+                r_jobs, l_jobs = self._jobs(remote, frame, order), self._jobs(local, frame, order)
+                compose_mask_jobs(r_jobs, silhouette_process=sp)
+                compose_mask_jobs(l_jobs, silhouette_process=None)
+                for k in range(2):
+                    np.testing.assert_array_equal(r_jobs[k][1].body_mask, l_jobs[k][1].body_mask,
+                                                  f"frame {frame}, slot {k}")
+            self.assertGreaterEqual(sp.jobs_done, 18, "the child built them")
+        finally:
+            sp.close()
+
+
 class TestSilhouetteMaskBuilder(unittest.TestCase):
     """The slot's mask methods are thin wrappers over SilhouetteMaskBuilder (skalitz.vision.body_mask)."""
 

@@ -5,6 +5,7 @@ tested independently and reused across 1P/2P tracking pipelines at 60 FPS.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from typing import Any, Callable, List, Optional
 
@@ -30,6 +31,9 @@ from skalitz.kinematics.landmarks import (
     LEFT_FOOT_INDEX,
     RIGHT_FOOT_INDEX,
 )
+
+# Gives every builder (and every reset of one) its own key for the silhouette child process's state
+_STATE_KEYS = itertools.count(1)
 
 MORPH_KERNEL_SMALL = np.ones((3, 3), np.uint8)
 MORPH_KERNEL_LARGE = np.ones((7, 7), np.uint8)
@@ -334,6 +338,8 @@ class SilhouetteMaskBuilder:
     One dancer's 320x240 silhouette from MediaPipe's segmentation probability map: "geometric" (anatomical
     capsules only), "fast" (80x60 retro pixel blocks) or "accurate" (full-detail cutout). Holds that dancer's
     temporal probability EMA, so each tracked slot (and the silhouette child process, per slot) owns one.
+    `state_key` names that EMA for the child process: it moves with the builder (a re-ID swap swaps the
+    builders) and changes on `reset`, so the child's copy of the EMA always follows this one.
     """
     _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     _ELLIPSE_15X15 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
@@ -345,9 +351,11 @@ class SilhouetteMaskBuilder:
     def __init__(self) -> None:
         self._seg_prob_ema: Optional[np.ndarray] = None
         self._warned_seg_err: bool = False
+        self.state_key: int = next(_STATE_KEYS)
 
     def reset(self) -> None:
         self._seg_prob_ema = None
+        self.state_key = next(_STATE_KEYS)
 
     def build(
         self,

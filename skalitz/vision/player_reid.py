@@ -1005,12 +1005,13 @@ class MultiPlayerAssociator:
             slot_a._cached_stereo_bg_mask,
         )
         # Acquire both slots' mask locks in canonical index order so off-thread
-        # AsyncBridgeImageWorker.execute_mask_job() never races on person_lock or _seg_prob_ema.
+        # AsyncBridgeImageWorker.execute_mask_job() never races on person_lock or the silhouette EMA.
         first, second = (slot_a, slot_b) if slot_a.slot_index <= slot_b.slot_index else (slot_b, slot_a)
         with first._mask_lock:
             with second._mask_lock:
                 slot_a.person_lock, slot_b.person_lock = slot_b.person_lock, slot_a.person_lock
-                slot_a._seg_prob_ema, slot_b._seg_prob_ema = slot_b._seg_prob_ema, slot_a._seg_prob_ema
+                # the silhouette's temporal EMA, with the key the silhouette child process keeps it under
+                slot_a.mask_builder, slot_b.mask_builder = slot_b.mask_builder, slot_a.mask_builder
         slot_a.last_norm_landmarks, slot_b.last_norm_landmarks = slot_b.last_norm_landmarks, slot_a.last_norm_landmarks
 
     def match(
