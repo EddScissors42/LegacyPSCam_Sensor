@@ -315,6 +315,156 @@ def relay_worker_count(logical_cores: int) -> int:
     return 2
 
 
+def _resolve_camera_index(mode: str, cam_idx: int) -> int:
+    """Camera index of the session: a negative index (auto) picks the first PS Camera (pscam) or the first camera."""
+    if cam_idx < 0 and mode != "phone_cam":
+        cams = CameraManager.enumerate_cameras()
+        ps_cams = [c for c in cams if c.is_pscam]
+        if mode == "pscam" and ps_cams:
+            return ps_cams[0].index
+        if cams:
+            return cams[0].index
+        return 0
+    return cam_idx
+
+
+def _preset_for_mode(config, mode: str) -> str:
+    """Resolution/FPS preset string configured for the camera mode."""
+    if mode == "pscam":
+        return config.get("pscam_preset", "1280x800 @ 60 FPS")
+    if mode == "phone_cam":
+        return config.get("phone_cam_preset", "640x480 @ 30 FPS")
+    return config.get("webcam_preset", "640x480 @ 30 FPS")
+
+
+def _compute_ipc_caps(config, low_end_mode: bool) -> Tuple[float, float, float]:
+    """(tracking_fps_cap, bgra_fps_cap, silhouette_hz) for the pose and image workers."""
+    # Tracking runs at a steady 30 frames/s by default; the PS4 Camera still captures at 60 (stereo and
+    # exposure unchanged) and every second frame is used. 0 = every camera frame.
+    tracking_fps_cap = max(0.0, min(120.0, float(config.get("tracking_fps_cap", 30.0) or 0.0)))
+    raw_bgra_cap = float(config.get("ipc_bgra_fps_cap", 30.0))
+    bgra_fps_cap = 12.0 if low_end_mode else max(0.0, raw_bgra_cap)
+    silhouette_hz = max(0.0, min(60.0, float(config.get("ipc_silhouette_hz", 30.0))))
+    if silhouette_hz > 0.0 and bgra_fps_cap >= silhouette_hz:
+        # The silhouette is already paced at or below the image cap: every paced frame carries the image
+        # (the cap would otherwise drop the image from frames that arrive a few ms early on the grid).
+        bgra_fps_cap = 0.0
+    return tracking_fps_cap, bgra_fps_cap, silhouette_hz
+
+
+def _should_enable_1p_relay(config, low_end_mode: bool, target_fps, logical_cores: int) -> bool:
+    """
+    The relay pipelines 1-pose MediaPipe calls on parallel workers: always for 1P, and for 2P-4P while
+    only one dancer is in view (the tracker switches to the 2P and 3P/4P paths as dancers join).
+    """
+    return (
+        (not low_end_mode)
+        and bool(config.get("relay_1p_enabled", True))
+        and float(target_fps) >= 50.0
+        and logical_cores >= 6
+    )
+
+
+def _room_calibration_values(tracker):
+    """(pitch_deg, floor_y_norm) of player 1 worth persisting (>= 20 samples each); None where not converged."""
+    p0_slot = tracker.slots[0] if getattr(tracker, "slots", None) else None
+    if p0_slot is None:
+        return None, None
+    p0_cal = getattr(p0_slot, "calibrator", None)
+    p0_bc = getattr(p0_slot, "body_cache", None)
+    save_pitch = (
+        float(p0_cal.camera_pitch_deg)
+        if (p0_cal is not None and len(getattr(p0_cal, "_pitch_samples", ())) >= 20)
+        else None
+    )
+    save_floor = (
+        float(p0_bc.floor_y_norm)
+        if (
+            p0_bc is not None
+            and getattr(p0_bc, "floor_y_norm", None) is not None
+            and int(getattr(p0_bc, "_floor_samples", 0)) >= 20
+        )
+        else None
+    )
+    return save_pitch, save_floor
+
+
+def _has_wizard_room_profile(config, room_key: str) -> bool:
+    """True when the live config holds an explicit Skalitz Tuner calibration for this camera (never overwritten)."""
+    _existing_rc = config.get("room_calibration_cache")
+    _existing_re = _existing_rc.get(room_key) if isinstance(_existing_rc, dict) else None
+    from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
+    return (
+        play_space_calibration_enabled()
+        and isinstance(_existing_re, dict)
+        and bool(_existing_re.get("calibrated_via_wizard"))
+    )
+
+
+def _log_tuner_profile(session_logger, session_cfg, room_key: str) -> None:
+    """Logs whether the Skalitz Tuner profile of this camera is applied or skipped by the safety gate."""
+    try:
+        from skalitz.kinematics.play_space_calibrator import (
+            compute_play_space_score,
+            is_room_calibration_usable,
+            play_space_calibration_enabled,
+        )
+        _rc = session_cfg.get("room_calibration_cache")
+        _re = _rc.get(room_key) if isinstance(_rc, dict) else None
+        if play_space_calibration_enabled() and isinstance(_re, dict) and _re.get("calibrated_via_wizard"):
+            if is_room_calibration_usable(_re):
+                _rep = compute_play_space_score(_re)
+                session_logger.log_event(
+                    "INFO",
+                    "TUNER",
+                    f"Applied Skalitz Tuner profile '{room_key}': Z={_re.get('baseline_z_m')}m, "
+                    f"span={_re.get('span_x_m')}m, center_x={_re.get('center_x_offset_norm')}, "
+                    f"floor_y={_re.get('floor_y_norm')}, pitch={_re.get('pitch_deg')}deg, "
+                    f"wall_z={_re.get('empty_room_z_m')}m (Score {_rep.score}/100 - {_rep.rating})",
+                )
+            else:
+                session_logger.log_event(
+                    "INFO",
+                    "TUNER",
+                    f"Skipped Skalitz Tuner profile '{room_key}' via safety gate "
+                    f"(too close / bust framing: Z={_re.get('baseline_z_m')}m, framing={_re.get('body_framing')})",
+                )
+    except Exception:
+        pass
+
+
+def _build_telemetry_summary(
+    dur, total_frames, preview_frames, cv2_threads, image_worker, camera, gpu_snap, gpu_aux_worker, turbo_stats,
+    pool_stats,
+) -> dict:
+    """Session summary metrics handed to `stop_telemetry_tracking`."""
+    pool_allocs, pool_reuses = pool_stats
+    return {
+        "duration_s": dur,
+        "total_frames": total_frames,
+        "preview_frames": preview_frames,
+        "avg_fps": round(total_frames / max(1.0, dur), 1),
+        "cv2_threads": cv2_threads,
+        "ipc_img_writes": image_worker.writes_completed,
+        "ipc_bgra_writes": int(getattr(image_worker, "bgra_writes", 0)),
+        "ipc_mask_only_writes": int(getattr(image_worker, "mask_only_writes", 0)),
+        "ipc_img_dropped": image_worker.dropped_stale,
+        "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
+        "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),
+        "frame_pool_allocs": pool_allocs,
+        "frame_pool_reuses": pool_reuses,
+        "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
+        "relay_1p_pct": turbo_stats.get("relay_1p_pct", 0.0),
+        "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
+        "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
+        "gpu_aux_jobs": gpu_aux_worker.jobs_completed if gpu_aux_worker else 0,
+        "gpu_aux_hits": gpu_aux_worker.cache_hits if gpu_aux_worker else 0,
+        "gpu_aux_ema_ms": round(gpu_aux_worker.gpu_ms_ema, 2) if gpu_aux_worker else 0.0,
+        "gpu_preproc_ema_ms": gpu_snap.get("preproc_ms_ema", 0.0),
+        "infer_ema_ms": gpu_snap.get("infer_ms_ema", 0.0),
+    }
+
+
 def run_tracking_session(config, on_close_callback=None, stop_event=None, prewarmed_camera=None, headless=False):
     """
     Starts the live tracking loop (supports 1 Player Solo and 2 Players Duo).
@@ -340,23 +490,8 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             config, on_close_callback=on_close_callback, stop_event=stop_event, headless=headless
         )
 
-    cam_idx = config.get("camera_index", 0)
-    if cam_idx < 0 and mode != "phone_cam":
-        cams = CameraManager.enumerate_cameras()
-        ps_cams = [c for c in cams if c.is_pscam]
-        if mode == "pscam" and ps_cams:
-            cam_idx = ps_cams[0].index
-        elif cams:
-            cam_idx = cams[0].index
-        else:
-            cam_idx = 0
-    if mode == "pscam":
-        preset_str = config.get("pscam_preset", "1280x800 @ 60 FPS")
-    elif mode == "phone_cam":
-        preset_str = config.get("phone_cam_preset", "640x480 @ 30 FPS")
-    else:
-        preset_str = config.get("webcam_preset", "640x480 @ 30 FPS")
-    w, h, target_fps = parse_preset(preset_str)
+    cam_idx = _resolve_camera_index(mode, config.get("camera_index", 0))
+    w, h, target_fps = parse_preset(_preset_for_mode(config, mode))
     smoothing_alpha = config.get("smoothing_alpha", 0.75)
     det_conf = config.get("detection_confidence", 0.45)
     target_height = config.get("target_height_m", 1.75)
@@ -605,34 +740,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             f"fourcc={getattr(camera, '_webcam_fourcc', '') or 'native'}",
         )
         # Log Skalitz Tuner profile integration state for this camera
-        try:
-            from skalitz.kinematics.play_space_calibrator import (
-                compute_play_space_score,
-                is_room_calibration_usable,
-                play_space_calibration_enabled,
-            )
-            _rc = session_cfg.get("room_calibration_cache")
-            _re = _rc.get(room_key) if isinstance(_rc, dict) else None
-            if play_space_calibration_enabled() and isinstance(_re, dict) and _re.get("calibrated_via_wizard"):
-                if is_room_calibration_usable(_re):
-                    _rep = compute_play_space_score(_re)
-                    session_logger.log_event(
-                        "INFO",
-                        "TUNER",
-                        f"Applied Skalitz Tuner profile '{room_key}': Z={_re.get('baseline_z_m')}m, "
-                        f"span={_re.get('span_x_m')}m, center_x={_re.get('center_x_offset_norm')}, "
-                        f"floor_y={_re.get('floor_y_norm')}, pitch={_re.get('pitch_deg')}deg, "
-                        f"wall_z={_re.get('empty_room_z_m')}m (Score {_rep.score}/100 - {_rep.rating})",
-                    )
-                else:
-                    session_logger.log_event(
-                        "INFO",
-                        "TUNER",
-                        f"Skipped Skalitz Tuner profile '{room_key}' via safety gate "
-                        f"(too close / bust framing: Z={_re.get('baseline_z_m')}m, framing={_re.get('body_framing')})",
-                    )
-        except Exception:
-            pass
+        _log_tuner_profile(session_logger, session_cfg, room_key)
         session_logger.map_active_controller(
             controller_type="camera",
             name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
@@ -702,14 +810,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
     res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
     logical_cores = os.cpu_count() or 4
-    # The relay pipelines 1-pose MediaPipe calls on parallel workers: always for 1P, and for 2P-4P while
-    # only one dancer is in view (the tracker switches to the 2P and 3P/4P paths as dancers join)
-    enable_1p_relay = (
-        (not low_end_mode)
-        and bool(config.get("relay_1p_enabled", True))
-        and float(target_fps) >= 50.0
-        and logical_cores >= 6
-    )
+    enable_1p_relay = _should_enable_1p_relay(config, low_end_mode, target_fps, logical_cores)
     relay_workers = relay_worker_count(logical_cores)
     if enable_1p_relay and getattr(tracker, "backend", None) is not None:
         if hasattr(tracker.backend, "set_relay_worker_count"):
@@ -751,16 +852,7 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         except Exception:
             pass
 
-    # Tracking runs at a steady 30 frames/s by default; the PS4 Camera still captures at 60 (stereo and
-    # exposure unchanged) and every second frame is used. 0 = every camera frame.
-    tracking_fps_cap = max(0.0, min(120.0, float(config.get("tracking_fps_cap", 30.0) or 0.0)))
-    raw_bgra_cap = float(config.get("ipc_bgra_fps_cap", 30.0))
-    bgra_fps_cap = 12.0 if low_end_mode else max(0.0, raw_bgra_cap)
-    silhouette_hz = max(0.0, min(60.0, float(config.get("ipc_silhouette_hz", 30.0))))
-    if silhouette_hz > 0.0 and bgra_fps_cap >= silhouette_hz:
-        # The silhouette is already paced at or below the image cap: every paced frame carries the image
-        # (the cap would otherwise drop the image from frames that arrive a few ms early on the grid).
-        bgra_fps_cap = 0.0
+    tracking_fps_cap, bgra_fps_cap, silhouette_hz = _compute_ipc_caps(config, low_end_mode)
     image_worker = AsyncBridgeImageWorker(
         bridge,
         gpu_aux_worker=gpu_aux_worker,
@@ -1132,77 +1224,33 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             )
             gpu_snap = gpu_accel.get_telemetry_snapshot()
             turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}
-            pool_allocs, pool_reuses = (
+            pool_stats = (
                 pose_worker.get_frame_pool_stats() if hasattr(pose_worker, "get_frame_pool_stats") else (0, 0)
             )
             session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
-            session_logger.stop_telemetry_tracking({
-                "duration_s": dur,
-                "total_frames": total_frames,
-                "preview_frames": preview_frames,
-                "avg_fps": round(total_frames / max(1.0, dur), 1),
-                "cv2_threads": _active_cv2_threads,
-                "ipc_img_writes": image_worker.writes_completed,
-                "ipc_bgra_writes": int(getattr(image_worker, "bgra_writes", 0)),
-                "ipc_mask_only_writes": int(getattr(image_worker, "mask_only_writes", 0)),
-                "ipc_img_dropped": image_worker.dropped_stale,
-                "ipc_img_ema_ms": round(image_worker.write_ms_ema, 2),
-                "mask_offload_ema_ms": round(getattr(image_worker, "mask_build_ms_ema", 0.0), 2),
-                "frame_pool_allocs": pool_allocs,
-                "frame_pool_reuses": pool_reuses,
-                "parallel_2p_pct": turbo_stats.get("parallel_2p_pct", 0.0),
-                "relay_1p_pct": turbo_stats.get("relay_1p_pct", 0.0),
-                "webcam_recoveries": int(getattr(camera, "_stall_recovery_count", 0)),
-                "gpu_backend": gpu_snap.get("active_backend", "cpu_disabled"),
-                "gpu_aux_jobs": gpu_aux_worker.jobs_completed if gpu_aux_worker else 0,
-                "gpu_aux_hits": gpu_aux_worker.cache_hits if gpu_aux_worker else 0,
-                "gpu_aux_ema_ms": round(gpu_aux_worker.gpu_ms_ema, 2) if gpu_aux_worker else 0.0,
-                "gpu_preproc_ema_ms": gpu_snap.get("preproc_ms_ema", 0.0),
-                "infer_ema_ms": gpu_snap.get("infer_ms_ema", 0.0),
-            })
+            session_logger.stop_telemetry_tracking(_build_telemetry_summary(
+                dur, total_frames, preview_frames, _active_cv2_threads, image_worker, camera, gpu_snap,
+                gpu_aux_worker, turbo_stats, pool_stats,
+            ))
         except Exception:
             pass
         # Persist fixed-room camera geometry (pitch + floor_y) when converged during a valid session
         # (Never overwrite an explicit Skalitz Tuner calibration with passive session drift)
-        _existing_rc = config.get("room_calibration_cache")
-        _existing_re = _existing_rc.get(room_key) if isinstance(_existing_rc, dict) else None
-        from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled
-        _has_wizard_profile = (
-            play_space_calibration_enabled()
-            and isinstance(_existing_re, dict)
-            and bool(_existing_re.get("calibrated_via_wizard"))
-        )
+        _has_wizard_profile = _has_wizard_room_profile(config, room_key)
         if bool(config.get("room_memory_enabled", True)) and total_frames >= 60 and not _has_wizard_profile:
             try:
-                p0_slot = tracker.slots[0] if getattr(tracker, "slots", None) else None
-                if p0_slot is not None:
-                    p0_cal = getattr(p0_slot, "calibrator", None)
-                    p0_bc = getattr(p0_slot, "body_cache", None)
-                    save_pitch = (
-                        float(p0_cal.camera_pitch_deg)
-                        if (p0_cal is not None and len(getattr(p0_cal, "_pitch_samples", ())) >= 20)
-                        else None
+                save_pitch, save_floor = _room_calibration_values(tracker)
+                if save_pitch is not None or save_floor is not None:
+                    from sensor.config_manager import ConfigManager
+                    cm = ConfigManager()
+                    cm.update_room_calibration(
+                        room_key,
+                        pitch_deg=save_pitch,
+                        floor_y_norm=save_floor,
                     )
-                    save_floor = (
-                        float(p0_bc.floor_y_norm)
-                        if (
-                            p0_bc is not None
-                            and getattr(p0_bc, "floor_y_norm", None) is not None
-                            and int(getattr(p0_bc, "_floor_samples", 0)) >= 20
-                        )
-                        else None
-                    )
-                    if save_pitch is not None or save_floor is not None:
-                        from sensor.config_manager import ConfigManager
-                        cm = ConfigManager()
-                        cm.update_room_calibration(
-                            room_key,
-                            pitch_deg=save_pitch,
-                            floor_y_norm=save_floor,
-                        )
-                        # Sync back into caller's live config dict so GUI save() never erases it
-                        if isinstance(config, dict):
-                            config["room_calibration_cache"] = dict(cm.config.get("room_calibration_cache") or {})
+                    # Sync back into caller's live config dict so GUI save() never erases it
+                    if isinstance(config, dict):
+                        config["room_calibration_cache"] = dict(cm.config.get("room_calibration_cache") or {})
             except Exception:
                 pass
         if local_kinect_emulator is not None and started_emulator_locally:

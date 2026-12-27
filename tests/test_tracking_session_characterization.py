@@ -1493,5 +1493,78 @@ class TestPhoneReference(unittest.TestCase):
         self.assertEqual(h.tracker.slots[0].cfg["energy_scale"], 0.8)
 
 
+class TestPureHelpers(unittest.TestCase):
+    def test_compute_ipc_caps(self):
+        self.assertEqual(ts._compute_ipc_caps({}, False), (30.0, 0.0, 30.0))
+        self.assertEqual(ts._compute_ipc_caps({}, True), (30.0, 12.0, 30.0))
+        self.assertEqual(ts._compute_ipc_caps({"low_end_mode": True, "ipc_silhouette_hz": 10}, True), (30.0, 0.0, 10.0))
+        self.assertEqual(ts._compute_ipc_caps({"tracking_fps_cap": 500, "ipc_silhouette_hz": 99}, False), (120.0, 30.0, 60.0))
+        self.assertEqual(ts._compute_ipc_caps({"tracking_fps_cap": 0, "ipc_silhouette_hz": 0}, False), (0.0, 30.0, 0.0))
+
+    def test_should_enable_1p_relay(self):
+        self.assertTrue(ts._should_enable_1p_relay({}, False, 60, 6))
+        self.assertTrue(ts._should_enable_1p_relay({}, False, 50, 16))
+        self.assertFalse(ts._should_enable_1p_relay({}, True, 60, 16))
+        self.assertFalse(ts._should_enable_1p_relay({}, False, 49, 16))
+        self.assertFalse(ts._should_enable_1p_relay({}, False, 60, 5))
+        self.assertFalse(ts._should_enable_1p_relay({"relay_1p_enabled": False}, False, 60, 16))
+
+    def test_preset_for_mode(self):
+        self.assertEqual(ts._preset_for_mode({}, "pscam"), "1280x800 @ 60 FPS")
+        self.assertEqual(ts._preset_for_mode({}, "phone_cam"), "640x480 @ 30 FPS")
+        self.assertEqual(ts._preset_for_mode({}, "webcam"), "640x480 @ 30 FPS")
+        self.assertEqual(ts._preset_for_mode({"webcam_preset": "x"}, "other"), "x")
+        self.assertEqual(ts._preset_for_mode({"pscam_preset": "p", "webcam_preset": "w"}, "pscam"), "p")
+
+    def test_resolve_camera_index(self):
+        with mock.patch.object(ts, "CameraManager") as cm:
+            cm.enumerate_cameras.return_value = [SimpleNamespace(index=1, is_pscam=False), SimpleNamespace(index=4, is_pscam=True)]
+            self.assertEqual(ts._resolve_camera_index("pscam", -1), 4)
+            self.assertEqual(ts._resolve_camera_index("webcam", -1), 1)
+            self.assertEqual(ts._resolve_camera_index("webcam", 3), 3)
+            self.assertEqual(ts._resolve_camera_index("phone_cam", -1), -1)
+            self.assertEqual(cm.enumerate_cameras.call_count, 2)
+            cm.enumerate_cameras.return_value = []
+            self.assertEqual(ts._resolve_camera_index("pscam", -1), 0)
+
+    def test_room_calibration_values_tolerates_missing_attributes(self):
+        self.assertEqual(ts._room_calibration_values(SimpleNamespace()), (None, None))
+        self.assertEqual(ts._room_calibration_values(SimpleNamespace(slots=[])), (None, None))
+        self.assertEqual(ts._room_calibration_values(SimpleNamespace(slots=[SimpleNamespace()])), (None, None))
+        slot = SimpleNamespace(
+            calibrator=SimpleNamespace(camera_pitch_deg=3, _pitch_samples=[0] * 20),
+            body_cache=SimpleNamespace(floor_y_norm=0.8),  # no _floor_samples: 0
+        )
+        self.assertEqual(ts._room_calibration_values(SimpleNamespace(slots=[slot])), (3.0, None))
+
+    def test_has_wizard_room_profile(self):
+        cfg = {"room_calibration_cache": {"k": {"calibrated_via_wizard": True}}}
+        target = "skalitz.kinematics.play_space_calibrator.play_space_calibration_enabled"
+        with mock.patch(target, return_value=True):
+            self.assertTrue(ts._has_wizard_room_profile(cfg, "k"))
+            self.assertFalse(ts._has_wizard_room_profile(cfg, "other"))
+            self.assertFalse(ts._has_wizard_room_profile({"room_calibration_cache": []}, "k"))
+            self.assertFalse(ts._has_wizard_room_profile({}, "k"))
+        with mock.patch(target, return_value=False):
+            self.assertFalse(ts._has_wizard_room_profile(cfg, "k"))
+
+    def test_build_telemetry_summary_rounding(self):
+        image = SimpleNamespace(writes_completed=5, dropped_stale=1, write_ms_ema=1.23456, bgra_writes=3, mask_build_ms_ema=2.555)
+        aux = SimpleNamespace(jobs_completed=2, cache_hits=1, gpu_ms_ema=0.987)
+        out = ts._build_telemetry_summary(
+            10.0, 300, 120, 4, image, SimpleNamespace(_stall_recovery_count=2), {"preproc_ms_ema": 0.4}, aux,
+            {"relay_1p_pct": 55.0}, (7, 9),
+        )
+        self.assertEqual(out["avg_fps"], 30.0)
+        self.assertEqual(out["ipc_img_ema_ms"], 1.23)
+        self.assertEqual(out["mask_offload_ema_ms"], round(2.555, 2))
+        self.assertEqual((out["frame_pool_allocs"], out["frame_pool_reuses"]), (7, 9))
+        self.assertEqual(out["gpu_backend"], "cpu_disabled")
+        self.assertEqual(out["gpu_aux_ema_ms"], 0.99)
+        self.assertEqual(out["relay_1p_pct"], 55.0)
+        self.assertEqual(out["webcam_recoveries"], 2)
+        self.assertEqual(out["ipc_mask_only_writes"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
