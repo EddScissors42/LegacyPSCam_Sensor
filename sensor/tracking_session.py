@@ -499,6 +499,10 @@ class _CameraTrackingSession:
 
     `run()` keeps the original order: setup phases, then `_loop()` inside try/except/finally with
     `_teardown()` in the finally. The former locals of `run_tracking_session` are attributes.
+
+    Every resource taken during setup has an ownership flag. A release step clears its flag before it
+    runs and never stops the steps after it, so a setup failure (`_abort_setup`) or a failing release
+    still releases everything that was acquired, each exactly once.
     """
 
     PHONE_RECONNECT_GRACE_S = 6.0
@@ -510,6 +514,29 @@ class _CameraTrackingSession:
         self.headless = headless
         self.mode = config.get("camera_mode", "pscam")
         self.window_name = "Legacy PSCam Sensor"
+        # Resources acquired by the setup phases (None / False until acquired)
+        self.session_logger = None
+        self.bridge = None
+        self.local_kinect_emulator = None
+        self.started_emulator_locally = False
+        self.camera = None
+        self.tracker = None
+        self.cpu_scheduler = None
+        self.phone_ref_srv = None
+        self.energy_cal = None
+        self.gpu_aux_worker = None
+        self.image_worker = None
+        self.pose_worker = None
+        self.prev_cv2_threads = None
+        self._timer_on = False
+        self._qos_on = False
+        self._bridge_owned = False
+        self._camera_owned = False
+        self._tracker_owned = False
+        self._window_owned = False
+        self._scheduler_owned = False
+        self._telemetry_owned = False
+        self._close_pending = bool(on_close_callback)
 
     # ------------------------------------------------------------------------------------------------
     # Lifecycle
@@ -517,22 +544,12 @@ class _CameraTrackingSession:
     def run(self, prewarmed_camera=None) -> bool:
         self._resolve_settings()
         self._print_banner()
-        self._apply_process_tuning()
-        self._prepare_ps4_camera()
-        self._open_bridge_and_emulator()
-        self._init_logger_and_gpu()
-        if not self._open_camera(prewarmed_camera):
-            return False
-        if not self._create_tracker():
-            return False
-        self._init_overlay_and_gesture()
-        self._create_preview_window()
-        self._init_session_counters()
-        self._log_session_start()
-        self._attach_phone_reference()
-        self._configure_scheduler_and_relay()
-        self._start_workers()
-        self._init_loop_state()
+        try:
+            if not self._setup(prewarmed_camera):
+                return False
+        except BaseException:
+            self._abort_setup()
+            raise
         try:
             self._loop()
         except Exception as e:
@@ -550,6 +567,26 @@ class _CameraTrackingSession:
     # ------------------------------------------------------------------------------------------------
     # Setup
     # ------------------------------------------------------------------------------------------------
+    def _setup(self, prewarmed_camera) -> bool:
+        """Acquires everything the loop needs. False when the camera or the tracker cannot start (cleaned up)."""
+        self._apply_process_tuning()
+        self._prepare_ps4_camera()
+        self._open_bridge_and_emulator()
+        self._init_logger_and_gpu()
+        if not self._open_camera(prewarmed_camera):
+            return False
+        if not self._create_tracker():
+            return False
+        self._init_overlay_and_gesture()
+        self._create_preview_window()
+        self._init_session_counters()
+        self._log_session_start()
+        self._attach_phone_reference()
+        self._configure_scheduler_and_relay()
+        self._start_workers()
+        self._init_loop_state()
+        return True
+
     def _resolve_settings(self) -> None:
         config = self.config
         mode = self.mode
@@ -589,7 +626,9 @@ class _CameraTrackingSession:
         low_core_guard_active = self.low_end_mode or (logical_cores_init <= 4)
 
         # Enable Windows 1ms high-precision timer + Windows 11 EcoQoS opt-out (with Low-Core Guard on <= 4T)
+        self._timer_on = True
         set_high_resolution_timer(True)
+        self._qos_on = True
         set_realtime_process_qos(True, low_core_guard=low_core_guard_active)
         from skalitz.engine.async_pipeline import compute_optimal_opencv_threads
         self.prev_cv2_threads = None
@@ -613,6 +652,7 @@ class _CameraTrackingSession:
         config = self.config
         # 1. Acquire process-wide singleton IPC Shared Memory Bridge (Pose V1/V2, Image V1/V2 & CoachX)
         bridge = self.bridge = get_kinect_bridge()
+        self._bridge_owned = True
         bridge.set_pose_pacing(bool(config.get("body_output_pacing", True)))
 
         # 1.1 Always run KinectEmulatorDaemon (Zero-File-Replacement Mode, always active)
@@ -639,23 +679,15 @@ class _CameraTrackingSession:
 
     def _cleanup_early(self, cam_obj=None) -> None:
         """Undoes the setup done so far when the camera or the tracker cannot start."""
-        if self.prev_cv2_threads is not None:
-            try:
-                cv2.setNumThreads(self.prev_cv2_threads)
-            except Exception:
-                pass
-        set_realtime_process_qos(False)
-        set_high_resolution_timer(False)
-        if self.local_kinect_emulator is not None and self.started_emulator_locally:
-            self.local_kinect_emulator.stop()
+        self._restore_cv2_threads()
+        self._release_once("_qos_on", "process QoS", lambda: set_realtime_process_qos(False))
+        self._release_once("_timer_on", "high-resolution timer", lambda: set_high_resolution_timer(False))
+        self._stop_local_emulator()
         if cam_obj is not None:
-            try:
-                cam_obj.release()
-            except Exception:
-                pass
-        self.bridge.write_empty()
-        if self.on_close_callback:
-            self.on_close_callback()
+            self._release_once("_camera_owned", "camera", cam_obj.release)
+        self._release_once("_tracker_owned", "tracker", lambda: self.tracker.close())
+        self._release_once("_bridge_owned", "bridge", lambda: self.bridge.write_empty())
+        self._notify_closed()
 
     def _camera_kwargs(self) -> dict:
         mode = self.mode
@@ -680,6 +712,7 @@ class _CameraTrackingSession:
             and getattr(prewarmed_camera, "is_compatible", lambda **kw: True)(**self._camera_kwargs())
         ):
             self.camera = prewarmed_camera
+            self._camera_owned = True
             self.camera.activate_live()
             print(f"[CAMERA] Instância pré-aquecida adotada instantaneamente: {self.w}x{self.h}@{self.target_fps}fps")
             return True
@@ -690,6 +723,7 @@ class _CameraTrackingSession:
                 pass
         try:
             self.camera = LatestFrameCamera(**self._camera_kwargs())
+            self._camera_owned = True
         except Exception as e:
             print(f"[ERROR] Failed to start camera: {e}")
             self._cleanup_early()
@@ -727,6 +761,7 @@ class _CameraTrackingSession:
                 model_variant=pose_model,
                 max_players=self.max_players,
             )
+            self._tracker_owned = True
             # Stereo Vision is always active by default on PlayStation 4 Camera
             if mode == "pscam" and getattr(tracker, "stereo_mode", "disabled") == "disabled":
                 tracker.stereo_mode = "sparse_metric"
@@ -768,6 +803,7 @@ class _CameraTrackingSession:
         self.normal_win_size = fit_window_size(self.w, self.h)
         self.window_hwnd = None
         if not self.headless:
+            self._window_owned = True
             cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
             cv2.resizeWindow(window_name, self.normal_win_size[0], self.normal_win_size[1])
             apply_window_icon(window_name)
@@ -826,6 +862,7 @@ class _CameraTrackingSession:
                 name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
                 details=cfg_summary,
             )
+            self._telemetry_owned = True
             session_logger.start_telemetry_tracking(
                 source="camera",
                 song_name="DanceSession",
@@ -856,6 +893,7 @@ class _CameraTrackingSession:
                 )
                 if _active_slot is not None:
                     _dev_name = str(_active_slot.get("device_name") or "Smartphone")
+                    self._telemetry_owned = True
                     session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
                     from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
                     _energy_cal = self.energy_cal = PhoneEnergyCalibrator()
@@ -891,6 +929,7 @@ class _CameraTrackingSession:
         # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
         from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor, build_cpu_partition_plan
         cpu_scheduler = self.cpu_scheduler = CpuScheduler(build_cpu_partition_plan(low_end_mode=self.low_end_mode))
+        self._scheduler_owned = True
         cpu_scheduler.configure_current_thread("preview")
         self.res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
 
@@ -1319,6 +1358,43 @@ class _CameraTrackingSession:
         self._save_room_calibration()
         self._release_resources()
 
+    def _abort_setup(self) -> None:
+        """Releases what a failed setup acquired, in teardown order; the caller re-raises the setup error."""
+        self._detach_phone_reference()
+        self._stop_workers()
+        self._restore_process_tuning()
+        self._release_once("_telemetry_owned", "telemetry", lambda: self.session_logger.stop_telemetry_tracking())
+        self._release_session_objects()
+        self._release_once("_window_owned", "preview window", lambda: _safe_destroy_window(self.window_name))
+        self._notify_closed()
+
+    def _release_once(self, flag: str, label: str, action) -> None:
+        """Runs one release step if its resource is still owned; a failure is reported and never skips the next step."""
+        if not getattr(self, flag):
+            return
+        setattr(self, flag, False)
+        try:
+            action()
+        except Exception as e:
+            print(f"[WARN] Tracking session cleanup ({label}) failed: {e}")
+
+    def _restore_cv2_threads(self) -> None:
+        prev, self.prev_cv2_threads = self.prev_cv2_threads, None
+        if prev is not None:
+            try:
+                cv2.setNumThreads(prev)
+            except Exception:
+                pass
+
+    def _stop_local_emulator(self) -> None:
+        if self.local_kinect_emulator is not None:
+            self._release_once("started_emulator_locally", "kinect emulator", self.local_kinect_emulator.stop)
+
+    def _notify_closed(self) -> None:
+        if self._close_pending:
+            self._close_pending = False
+            self.on_close_callback()
+
     def _detach_phone_reference(self) -> None:
         # Detach passive Phone IMU telemetry observer before stopping & flushing CSVs
         if self.phone_ref_srv is not None:
@@ -1327,38 +1403,25 @@ class _CameraTrackingSession:
             except Exception:
                 pass
             self.phone_ref_srv = None
-        self.pose_worker.body_observer = None
+        if self.pose_worker is not None:
+            self.pose_worker.body_observer = None
         _ENERGY_CALIBRATION_STATUS["active"] = False
 
     def _stop_workers(self) -> None:
         # Stop async workers in dependency order before closing bridge, camera, or tracker
-        try:
-            self.pose_worker.stop(timeout=2.0)
-        except Exception:
-            pass
-        try:
-            self.image_worker.stop(timeout=1.5)
-        except Exception:
-            pass
-        if self.gpu_aux_worker is not None:
-            try:
-                self.gpu_aux_worker.stop(timeout=1.5)
-            except Exception:
-                pass
+        for worker, timeout in ((self.pose_worker, 2.0), (self.image_worker, 1.5), (self.gpu_aux_worker, 1.5)):
+            if worker is not None:
+                try:
+                    worker.stop(timeout=timeout)
+                except Exception:
+                    pass
         self.total_frames = int(getattr(self.pose_worker, "total_frames", 0))
 
     def _restore_process_tuning(self) -> None:
-        if self.prev_cv2_threads is not None:
-            try:
-                cv2.setNumThreads(self.prev_cv2_threads)
-            except Exception:
-                pass
-        try:
-            self.cpu_scheduler.restore_current_thread()
-        except Exception:
-            pass
-        set_realtime_process_qos(False)
-        set_high_resolution_timer(False)
+        self._restore_cv2_threads()
+        self._release_once("_scheduler_owned", "thread scheduler", lambda: self.cpu_scheduler.restore_current_thread())
+        self._release_once("_qos_on", "process QoS", lambda: set_realtime_process_qos(False))
+        self._release_once("_timer_on", "high-resolution timer", lambda: set_high_resolution_timer(False))
 
     def _log_session_summary(self) -> None:
         """Body-cache summaries, the pipeline summary and the telemetry stop: one unit (any error skips the rest)."""
@@ -1416,7 +1479,10 @@ class _CameraTrackingSession:
         room_key = self.room_key
         # Persist fixed-room camera geometry (pitch + floor_y) when converged during a valid session
         # (Never overwrite an explicit Skalitz Tuner calibration with passive session drift)
-        _has_wizard_profile = _has_wizard_room_profile(config, room_key)
+        try:
+            _has_wizard_profile = _has_wizard_room_profile(config, room_key)
+        except Exception:
+            return  # unknown: never risk overwriting an explicit Tuner calibration
         if bool(config.get("room_memory_enabled", True)) and self.total_frames >= 60 and not _has_wizard_profile:
             try:
                 save_pitch, save_floor = _room_calibration_values(self.tracker)
@@ -1434,16 +1500,19 @@ class _CameraTrackingSession:
             except Exception:
                 pass
 
+    def _release_session_objects(self) -> None:
+        """Emulator (when started here), bridge, camera and tracker, in this order."""
+        self._stop_local_emulator()
+        self._release_once("_bridge_owned", "bridge", lambda: self.bridge.write_empty())
+        self._release_once("_camera_owned", "camera", lambda: self.camera.release())
+        self._release_once("_tracker_owned", "tracker", lambda: self.tracker.close())
+
     def _release_resources(self) -> None:
-        if self.local_kinect_emulator is not None and self.started_emulator_locally:
-            self.local_kinect_emulator.stop()
-        self.bridge.write_empty()
-        self.camera.release()
-        self.tracker.close()
+        self._release_session_objects()
+        self._window_owned = False
         _safe_destroy_window(self.window_name)
         print("[INFO] Tracking session ended.")
-        if self.on_close_callback:
-            self.on_close_callback()
+        self._notify_closed()
 
 
 class _DS4AutoReconnect:

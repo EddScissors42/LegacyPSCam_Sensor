@@ -62,6 +62,7 @@ class _FakeTracker:
         self.stereo_mode = "disabled"
         self.backend = mock.MagicMock()
         self.seg_mode = "accurate"
+        self.close_raises = False
 
     def _effective_segmentation_mode(self):
         if isinstance(self.seg_mode, Exception):
@@ -70,6 +71,8 @@ class _FakeTracker:
 
     def close(self) -> None:
         self.events.append("tracker.close")
+        if self.close_raises:
+            raise RuntimeError("close failed")
 
 
 class _FakeCamera:
@@ -110,6 +113,8 @@ class _FakeImageWorker:
 
     def start(self) -> None:
         self.h.events.append("image.start")
+        if "image.start" in self.h.fail:
+            raise self.h.fail["image.start"]
 
     def stop(self, timeout=None) -> None:
         self.h.events.append(("image.stop", timeout))
@@ -151,6 +156,8 @@ class _FakePoseWorker:
     def start(self) -> None:
         self.body_observer_at_start = self.body_observer
         self.h.events.append("pose.start")
+        if "pose.start" in self.h.fail:
+            raise self.h.fail["pose.start"]
 
     def set_preview_visibility(self, fg, bg) -> None:
         self.visibility.append((fg, bg))
@@ -253,6 +260,8 @@ class _Harness:
         self.window_rect = (0, 0, 640, 480)
         self.play_space_enabled = False
         self.num_threads_error = None
+        self.fail = {}
+        self.play_space_error = None
         self.stop_event = None
         self.prewarmed = None
         self.phone_module = types.ModuleType("sensor.phone_controller")
@@ -349,7 +358,29 @@ class _Harness:
 
     def _new_overlay(self, **kwargs):
         self.overlay_kwargs = kwargs
+        if "overlay" in self.fail:
+            raise self.fail["overlay"]
         return self.overlay
+
+    def _play_space_enabled(self):
+        if self.play_space_error is not None:
+            raise self.play_space_error
+        return self.play_space_enabled
+
+    def _get_bridge(self):
+        if "bridge" in self.fail:
+            raise self.fail["bridge"]
+        return self.bridge
+
+    def _new_scheduler(self, *args, **kwargs):
+        if "scheduler" in self.fail:
+            raise self.fail["scheduler"]
+        return self.scheduler
+
+    def _named_window(self, *args):
+        self.events.append("namedWindow")
+        if "namedWindow" in self.fail:
+            raise self.fail["namedWindow"]
 
     def _wait_key(self, _delay):
         return self.keys.pop(0) if self.keys else ESC
@@ -381,7 +412,7 @@ class _Harness:
         with contextlib.ExitStack() as st:
             p = st.enter_context
             p(mock.patch.object(ts, "LatestFrameCamera", side_effect=self._new_camera))
-            p(mock.patch.object(ts, "get_kinect_bridge", return_value=self.bridge))
+            p(mock.patch.object(ts, "get_kinect_bridge", side_effect=self._get_bridge))
             p(mock.patch.object(
                 ts, "set_high_resolution_timer",
                 side_effect=lambda enable=True: h.events.append(("timer", enable)),
@@ -413,19 +444,19 @@ class _Harness:
             p(mock.patch("skalitz.engine.async_pipeline.compute_optimal_opencv_threads", return_value=3))
             p(mock.patch("sensor.session_logger.get_session_logger", return_value=self.logger))
             p(mock.patch("skalitz.engine.gpu_accelerator.get_gpu_accelerator", return_value=self.gpu))
-            self.m_sched_cls = p(mock.patch("sensor.cpu_scheduler.CpuScheduler", return_value=self.scheduler))
+            self.m_sched_cls = p(mock.patch("sensor.cpu_scheduler.CpuScheduler", side_effect=self._new_scheduler))
             p(mock.patch("sensor.cpu_scheduler.ProcessResourceMonitor", return_value=self.monitor))
             p(mock.patch("sensor.psmove_shared_memory.get_psmove_bridge", return_value=self.psmove))
             self.m_clear_snap = p(mock.patch("skalitz.kinematics.body_cache.SessionBodyCache.clear_session_snapshot"))
             self.m_cm_cls = p(mock.patch("sensor.config_manager.ConfigManager", return_value=self.config_manager))
             p(mock.patch(
                 "skalitz.kinematics.play_space_calibrator.play_space_calibration_enabled",
-                side_effect=lambda: h.play_space_enabled,
+                side_effect=self._play_space_enabled,
             ))
             self.m_get_emu = p(mock.patch("sensor.kinect_emulator.get_kinect_emulator", return_value=self.emulator))
             p(mock.patch("skalitz.kinematics.energy_scale.PhoneEnergyCalibrator", return_value=self.calibrator))
             p(mock.patch.dict(sys.modules, {"sensor.phone_controller": self.phone_module}))
-            self.m_named = p(mock.patch.object(ts.cv2, "namedWindow"))
+            self.m_named = p(mock.patch.object(ts.cv2, "namedWindow", side_effect=self._named_window))
             self.m_resize = p(mock.patch.object(ts.cv2, "resizeWindow"))
             p(mock.patch.object(ts.cv2, "imshow", side_effect=self._imshow))
             self.m_wait = p(mock.patch.object(ts.cv2, "waitKey", side_effect=self._wait_key))
@@ -1492,6 +1523,231 @@ class TestPhoneReference(unittest.TestCase):
         self.assertEqual(seen[0]["energy_scale"], 0.8)
         self.assertEqual(h.tracker.slots[0].cfg["energy_scale"], 0.8)
 
+
+_RELEASES = (
+    ("cv2_threads", 7), "scheduler.restore", ("qos", False, False), ("timer", False), "emulator.stop",
+    "bridge.write_empty", "camera.release", "tracker.close", "destroyWindow", "on_close",
+)
+
+
+class TestSetupFailureCleanup(unittest.TestCase):
+    """A setup failure after resources were acquired releases each of them exactly once, then re-raises."""
+
+    def _released(self, h):
+        return [e for e in h.events if e in _RELEASES or (isinstance(e, tuple) and e[0] in ("pose.stop", "image.stop", "gpu.stop"))]
+
+    def _assert_once(self, h, names):
+        for name in names:
+            self.assertEqual(h.events.count(name), 1, f"{name} released {h.events.count(name)}x: {h.events}")
+        for name in set(_RELEASES) - set(names):
+            self.assertNotIn(name, h.events, f"{name} released but never acquired: {h.events}")
+
+    def test_ps4_bring_up_failure_restores_process_tuning(self):
+        h = _Harness({"camera_mode": "pscam"})
+        h.camera_manager.initialize_ps4_camera.side_effect = RuntimeError("firmware")
+        with self.assertRaisesRegex(RuntimeError, "firmware"):
+            h.run()
+        self._assert_once(h, [("cv2_threads", 7), ("qos", False, False), ("timer", False), "on_close"])
+
+    def test_bridge_failure_restores_process_tuning(self):
+        h = _Harness()
+        h.fail["bridge"] = RuntimeError("mmap")
+        with self.assertRaisesRegex(RuntimeError, "mmap"):
+            h.run()
+        self._assert_once(h, [("cv2_threads", 7), ("qos", False, False), ("timer", False), "on_close"])
+
+    def test_emulator_start_failure_stops_it_and_blanks_bridge(self):
+        h = _Harness({"emulate_kinect_enabled": True})
+
+        def boom():
+            h.events.append("emulator.start")
+            raise RuntimeError("inject")
+
+        h.emulator.start.side_effect = boom
+        with self.assertRaisesRegex(RuntimeError, "inject"):
+            h.run()
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "emulator.stop", "bridge.write_empty", "on_close",
+        ])
+
+    def test_overlay_failure_releases_camera_tracker_bridge(self):
+        h = _Harness({"emulate_kinect_enabled": True})
+        h.fail["overlay"] = RuntimeError("overlay")
+        with self.assertRaisesRegex(RuntimeError, "overlay"):
+            h.run()
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "emulator.stop", "bridge.write_empty",
+            "camera.release", "tracker.close", "on_close",
+        ])
+        # same release order as the normal teardown
+        self.assertTrue(h.subsequence([
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "emulator.stop", "bridge.write_empty",
+            "camera.release", "tracker.close", "on_close",
+        ]))
+
+    def test_window_failure_destroys_the_window(self):
+        h = _Harness()
+        h.fail["namedWindow"] = RuntimeError("gui")
+        with self.assertRaisesRegex(RuntimeError, "gui"):
+            h.run()
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "bridge.write_empty", "camera.release",
+            "tracker.close", "destroyWindow", "on_close",
+        ])
+
+    def test_headless_setup_failure_leaves_windows_alone(self):
+        h = _Harness(headless=True)
+        h.fail["scheduler"] = RuntimeError("sched")
+        with self.assertRaisesRegex(RuntimeError, "sched"):
+            h.run()
+        h.m_destroy.assert_not_called()
+        self.assertNotIn("scheduler.restore", h.events)
+        self.assertEqual(h.closed, 1)
+
+    def test_scheduler_pin_failure_restores_the_thread(self):
+        h = _Harness(headless=True)
+        h.scheduler.configure_current_thread.side_effect = RuntimeError("pin")
+        with self.assertRaisesRegex(RuntimeError, "pin"):
+            h.run()
+        self._assert_once(h, [
+            ("cv2_threads", 7), "scheduler.restore", ("qos", False, False), ("timer", False), "bridge.write_empty",
+            "camera.release", "tracker.close", "on_close",
+        ])
+
+    def test_worker_start_failures_stop_started_workers(self):
+        for point in ("image.start", "pose.start"):
+            with self.subTest(point=point):
+                h = _Harness(headless=True)
+                h.gpu.is_opencl_aux_active = True
+                h.fail[point] = RuntimeError(point)
+                with self.assertRaisesRegex(RuntimeError, point):
+                    h.run()
+                stops = [e for e in h.events if isinstance(e, tuple) and e[0].endswith(".stop")]
+                expected = [("image.stop", 1.5), ("gpu.stop", 1.5)]
+                if point == "pose.start":
+                    expected = [("pose.stop", 2.0)] + expected
+                self.assertEqual(stops, expected)
+                self._assert_once(h, [
+                    ("cv2_threads", 7), "scheduler.restore", ("qos", False, False), ("timer", False),
+                    "bridge.write_empty", "camera.release", "tracker.close", "on_close",
+                ])
+                h.logger.stop_telemetry_tracking.assert_called_once_with()
+
+    def test_late_failure_detaches_phone_observer(self):
+        h = _Harness(headless=True)
+        srv = mock.MagicMock()
+        srv.running = True
+        srv.get_status.return_value = {"slots": [{"connected": True, "device_name": "Pixel"}]}
+        h.phone_module._GLOBAL_PHONE_CTRL_SERVER = srv
+        h.fail["pose.start"] = RuntimeError("pose")
+        with self.assertRaises(RuntimeError):
+            h.run()
+        self.assertEqual(srv.set_imu_observer.call_count, 2)
+        self.assertIsNone(srv.set_imu_observer.call_args.args[0])
+        self.assertIsNone(h.pose_worker.body_observer)
+        self.assertFalse(ts.get_energy_calibration_status()["active"])
+
+    def test_tracker_post_init_failure_closes_tracker(self):
+        h = _Harness({"camera_mode": "pscam"})
+
+        class _StereoFails(_FakeTracker):
+            @property
+            def stereo_mode(self):
+                return "disabled"
+
+            @stereo_mode.setter
+            def stereo_mode(self, value):
+                if value != "disabled":
+                    raise RuntimeError("stereo")
+
+        h.tracker = _StereoFails(h.events)
+        self.assertFalse(h.run())
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "bridge.write_empty", "camera.release",
+            "tracker.close", "on_close",
+        ])
+
+    def test_early_cleanup_survives_bridge_error(self):
+        h = _Harness()
+        h.tracker_error = RuntimeError("no model")
+
+        def boom():
+            h.events.append("bridge.write_empty")
+            raise RuntimeError("bridge")
+
+        h.bridge.write_empty.side_effect = boom
+        self.assertFalse(h.run())
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "bridge.write_empty", "camera.release", "on_close",
+        ])
+
+    def test_close_callback_error_does_not_repeat_cleanup(self):
+        h = _Harness()
+        h.tracker_error = RuntimeError("no model")
+
+        def on_close_boom():
+            h.closed += 1
+            h.events.append("on_close")
+            raise RuntimeError("callback")
+
+        h._on_close = on_close_boom
+        with self.assertRaisesRegex(RuntimeError, "callback"):
+            h.run()
+        self._assert_once(h, [
+            ("cv2_threads", 7), ("qos", False, False), ("timer", False), "bridge.write_empty", "camera.release", "on_close",
+        ])
+
+
+class TestTeardownGuards(unittest.TestCase):
+    """A failing release step in the normal teardown never skips the steps after it."""
+
+    def _ended_cleanly(self, h):
+        self.assertTrue(h.run())
+        for name in ("bridge.write_empty", "camera.release", "tracker.close", "destroyWindow", "on_close"):
+            self.assertEqual(h.events.count(name), 1, f"{name}: {h.events}")
+        self.assertIn("[INFO] Tracking session ended.", h.stdout)
+
+    def test_camera_release_error(self):
+        h = _Harness()
+        h.camera.release_raises = True
+        self._ended_cleanly(h)
+        self.assertIn("camera", h.stdout.split("[WARN]", 1)[1])
+
+    def test_bridge_error(self):
+        h = _Harness()
+
+        def boom():
+            h.events.append("bridge.write_empty")
+            raise RuntimeError("bridge")
+
+        h.bridge.write_empty.side_effect = boom
+        self._ended_cleanly(h)
+
+    def test_tracker_close_error(self):
+        h = _Harness()
+        h.tracker.close_raises = True
+        self._ended_cleanly(h)
+
+    def test_emulator_stop_error(self):
+        h = _Harness({"emulate_kinect_enabled": True})
+
+        def boom():
+            h.events.append("emulator.stop")
+            raise RuntimeError("emu")
+
+        h.emulator.stop.side_effect = boom
+        self._ended_cleanly(h)
+        self.assertEqual(h.events.count("emulator.stop"), 1)
+
+    def test_wizard_profile_check_error_skips_the_save(self):
+        h = _Harness()
+        h.total_frames = 100
+        slot = h.tracker.slots[0]
+        slot.calibrator.camera_pitch_deg = 7.5
+        slot.calibrator._pitch_samples = [0.0] * 20
+        h.play_space_error = RuntimeError("flag")
+        self._ended_cleanly(h)
+        h.m_cm_cls.assert_not_called()
 
 class TestPureHelpers(unittest.TestCase):
     def test_compute_ipc_caps(self):
