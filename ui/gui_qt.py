@@ -11,7 +11,6 @@ Features:
   `ui/pages/`, stylesheets in `ui/styles.py`, event/readout handlers in `ui/mixins/`,
   and hardware/session coordination in `ui/controllers/`.
 """
-import math
 import os
 import sys
 import time
@@ -32,12 +31,12 @@ try:
 except Exception:
     pass
 
-from PySide6.QtCore import Qt, QTimer, QSize, QPointF, QUrl, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QFrame, QMessageBox
 )
-from PySide6.QtGui import QPixmap, QIcon, QPainter, QPainterPath, QPen, QColor, QDesktopServices
+from PySide6.QtGui import QPixmap, QIcon, QDesktopServices
 
 from ui.theme import (
     PALETTE, CALIB_PRESETS,
@@ -55,6 +54,7 @@ from ui.widgets import (
     DeviceNavCard,
     WeatherBalloonCard,
     SettingBlock,
+    FestiveSidebarFrame,
 )
 from ui.pages import UIPagesMixin, SettingsPage
 from ui.play_space_wizard import PlaySpaceWizardPage
@@ -98,150 +98,6 @@ from version import WINDOW_TITLE, VERSION_STRING
 from sensor.config_manager import ConfigManager
 from sensor.kinect_shared_memory import get_kinect_bridge
 from .controllers import SensorAppController
-
-
-class FestiveSidebarFrame(QFrame):
-    """Sidebar container with a subtle, low-opacity holiday backdrop."""
-
-    @staticmethod
-    def _draw_snowflake(painter: QPainter, cx: float, cy: float, radius: float, color: QColor) -> None:
-        pen = QPen(color, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for i in range(6):
-            angle = math.radians(i * 60.0 - 90.0)
-            cos_a = math.cos(angle)
-            sin_a = math.sin(angle)
-            ex = cx + cos_a * radius
-            ey = cy + sin_a * radius
-            painter.drawLine(QPointF(cx, cy), QPointF(ex, ey))
-            if radius >= 7.0:
-                bx = cx + cos_a * (radius * 0.58)
-                by = cy + sin_a * (radius * 0.58)
-                twig = radius * 0.30
-                for delta in (-40.0, 40.0):
-                    a2 = angle + math.radians(delta)
-                    painter.drawLine(
-                        QPointF(bx, by),
-                        QPointF(bx + math.cos(a2) * twig, by + math.sin(a2) * twig),
-                    )
-
-    @staticmethod
-    def _draw_gift_box(
-        painter: QPainter,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        fill: QColor,
-        stroke: QColor,
-    ) -> None:
-        """Draws a minimalist gift box with cross ribbon and small bow."""
-        pen = QPen(stroke, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(fill)
-
-        # Box body
-        body = QPainterPath()
-        body.addRoundedRect(x, y, width, height, 2.5, 2.5)
-        painter.drawPath(body)
-
-        # Vertical & horizontal ribbons
-        mid_x = x + width * 0.5
-        mid_y = y + height * 0.45
-        painter.drawLine(QPointF(mid_x, y), QPointF(mid_x, y + height))
-        painter.drawLine(QPointF(x, mid_y), QPointF(x + width, mid_y))
-
-        # Minimalist twin-loop bow on top
-        bow_w = width * 0.28
-        bow_h = max(3.5, height * 0.24)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        left_loop = QPainterPath()
-        left_loop.moveTo(mid_x, y)
-        left_loop.cubicTo(mid_x - bow_w, y - bow_h * 1.4, mid_x - bow_w * 1.3, y + 1.0, mid_x, y)
-        painter.drawPath(left_loop)
-
-        right_loop = QPainterPath()
-        right_loop.moveTo(mid_x, y)
-        right_loop.cubicTo(mid_x + bow_w, y - bow_h * 1.4, mid_x + bow_w * 1.3, y + 1.0, mid_x, y)
-        painter.drawPath(right_loop)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        w = float(self.width())
-        h = float(self.height())
-        if w < 120 or h < 200:
-            return
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        # Minimalist 3-tier Christmas tree silhouette in the bottom-right backdrop
-        tx = w - 58.0
-        base_y = h - 18.0
-        tree_fill = QColor(142, 142, 147, 26)
-        tree_stroke = QColor(142, 142, 147, 44)
-
-        tree_path = QPainterPath()
-        # Top tier
-        tree_path.moveTo(tx, base_y - 108.0)
-        tree_path.lineTo(tx + 20.0, base_y - 76.0)
-        tree_path.lineTo(tx + 10.0, base_y - 76.0)
-        # Middle tier
-        tree_path.lineTo(tx + 30.0, base_y - 44.0)
-        tree_path.lineTo(tx + 17.0, base_y - 44.0)
-        # Bottom tier
-        tree_path.lineTo(tx + 40.0, base_y - 12.0)
-        tree_path.lineTo(tx - 40.0, base_y - 12.0)
-        tree_path.lineTo(tx - 17.0, base_y - 44.0)
-        tree_path.lineTo(tx - 30.0, base_y - 44.0)
-        tree_path.lineTo(tx - 10.0, base_y - 76.0)
-        tree_path.lineTo(tx - 20.0, base_y - 76.0)
-        tree_path.closeSubpath()
-
-        painter.setPen(QPen(tree_stroke, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(tree_fill)
-        painter.drawPath(tree_path)
-
-        # Trunk
-        trunk_path = QPainterPath()
-        trunk_path.addRoundedRect(tx - 6.0, base_y - 12.0, 12.0, 12.0, 2.0, 2.0)
-        painter.drawPath(trunk_path)
-
-        # Small 4-point star above the treetop
-        sx, sy = tx, base_y - 117.0
-        star = QPainterPath()
-        star.moveTo(sx, sy - 6.0)
-        star.lineTo(sx + 2.0, sy - 2.0)
-        star.lineTo(sx + 6.0, sy)
-        star.lineTo(sx + 2.0, sy + 2.0)
-        star.lineTo(sx, sy + 6.0)
-        star.lineTo(sx - 2.0, sy + 2.0)
-        star.lineTo(sx - 6.0, sy)
-        star.lineTo(sx - 2.0, sy - 2.0)
-        star.closeSubpath()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(142, 142, 147, 54))
-        painter.drawPath(star)
-
-        # Small gifts tucked on the left side of the tree base
-        self._draw_gift_box(painter, tx - 64.0, base_y - 19.0, 20.0, 19.0, tree_fill, tree_stroke)
-        self._draw_gift_box(painter, tx - 86.0, base_y - 13.0, 16.0, 13.0, tree_fill, tree_stroke)
-
-        # Subtle geometric snowflakes: 2 near the brand title + cluster around the tree
-        flakes = (
-            (w - 22.0, 22.0, 8.0, 42),
-            (w - 46.0, 48.0, 5.5, 36),
-            (w - 116.0, h - 104.0, 10.0, 46),
-            (w - 24.0, h - 134.0, 8.0, 42),
-            (w - 142.0, h - 56.0, 7.5, 38),
-            (w - 92.0, h - 140.0, 5.5, 36),
-            (w - 18.0, h - 72.0, 5.5, 38),
-        )
-        for fx, fy, rad, alpha in flakes:
-            self._draw_snowflake(painter, fx, fy, rad, QColor(142, 142, 147, alpha))
-
-        painter.end()
 
 
 class LegacySensorQtGUI(
