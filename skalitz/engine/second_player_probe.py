@@ -118,7 +118,9 @@ class TrackerProbeAndIdleMixin:
         self._solo_probe_future = None
         if n_fresh >= 2 and self.max_players < 3:
             # 2P with both dancers in view: nobody left to look for. Dropped, not kept: read once a dancer
-            # leaves, its old detection would confirm a "newcomer" where they stood and seed it again.
+            # leaves, its old detection would confirm a "newcomer" where they stood and seed it again. The
+            # streak goes too: a hit from before both were tracked must not let one later hit confirm.
+            self._probe_streak = 0
             return
         try:
             dets = fut.result()

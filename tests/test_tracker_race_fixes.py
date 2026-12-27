@@ -79,6 +79,30 @@ class TestStaleProbeIn2P(unittest.TestCase):
         self.assertEqual(tr._squad_seed_frames, 0)
         self.assertLess(tr._duo_hold_until, time.perf_counter())
 
+    def test_the_drop_also_clears_the_probe_streak(self):
+        tr = self.tracker
+        stale: Future = Future()
+        stale.set_result([_dancer(0.70)])
+        tr._solo_probe_future = stale
+        tr._probe_streak = 1   # an earlier probe hit waits for its confirmation
+        for i, cx in enumerate((0.30, 0.70)):
+            tr.slots[i].last_norm_landmarks = _dancer(cx).norm_landmarks
+            tr.slots[i]._dt_since_detection = 0.0
+        self.assertFalse(tr._solo_2p_relay_allowed())
+        self.assertEqual(tr._probe_streak, 0, "the hit from before both were tracked goes with the probe")
+
+        # P2 leaves, then a single probe hit arrives (an object or edge pose): one hit alone must not confirm
+        tr.slots[1].reset(reset_identity=True)
+        tr._duo_hold_until = 0.0
+        one: Future = Future()
+        one.set_result([_dancer(0.90)])
+        tr._solo_probe_future = one
+        self.assertTrue(tr._solo_2p_relay_allowed())
+        self.assertEqual(tr._probe_streak, 1)
+        self.assertEqual(tr._path_counts["probe_hits"], 0)
+        self.assertEqual(tr._squad_seed, [])
+        self.assertEqual(tr._squad_seed_frames, 0)
+
     def test_a_probe_still_running_is_kept(self):
         tr = self.tracker
         running: Future = Future()
