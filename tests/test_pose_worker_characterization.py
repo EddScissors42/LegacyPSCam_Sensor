@@ -545,15 +545,64 @@ class TestTypeErrorCascade(PoseWorkerHarness):
         self.assertEqual(len(pose), 1)
         self.assertEqual(pose[0][3], (539 / 640.0, 51 / 480.0))
 
-    def test_genuine_type_error_reprocesses_the_frame_three_times(self):
-        tracker = FakeTracker(self.trace, raise_exc=TypeError("boom inside the tracker"))
+    def test_genuine_type_error_is_not_retried_with_older_signatures(self):
+        err = TypeError("boom inside the tracker")
+        tracker = FakeTracker(self.trace, raise_exc=err)
+        self.build([(make_frame(1), 30.0), (make_frame(2), 30.0)], tracker=tracker)
+        self.run_loop()
+        self.assertIs(self.worker.last_error, err)
+        # Processed once, like any other tracker error: no second or third pass over the same frame
+        calls = self.names("process_frame_multi")
+        self.assertEqual([c[1] for c in calls], [1])
+        self.assertEqual([c[5:] for c in calls], [(True, True)])
+        self.assertEqual(self.names("write_pose_only"), [])
+
+    def test_transient_type_error_does_not_process_the_frame_twice(self):
+        tracker = FakeTracker(self.trace)
+        real = tracker.process_frame_multi
+        runs = []
+
+        def flaky(frame, **kw):
+            runs.append(frame_tag(frame))
+            if len(runs) == 1:
+                raise TypeError("unsupported operand type(s) for +: 'NoneType' and 'float'")
+            return real(frame, **kw)
+
+        tracker.process_frame_multi = flaky
+        self.build([(make_frame(1), 30.0), (make_frame(2), 30.0)], tracker=tracker)
+        self.run_loop()
+        self.assertIsInstance(self.worker.last_error, TypeError)
+        self.assertEqual(runs, [1])
+
+    def test_type_error_inside_an_older_tracker_is_not_retried(self):
+        tracker = TrackerNoOffload(self.trace)
+        runs = []
+
+        def pfm(frame, frame_left=None, primary_eye="right", capture_ts=None, on_pose_ready=None):
+            runs.append(frame_tag(frame))
+            raise TypeError("boom inside the older tracker")
+
+        tracker.process_frame_multi = pfm
         self.build([(make_frame(1), 30.0)], tracker=tracker)
         self.run_loop()
         self.assertIsInstance(self.worker.last_error, TypeError)
-        calls = self.names("process_frame_multi")
-        self.assertEqual(len(calls), 3)
-        self.assertEqual([c[5:] for c in calls], [(True, True), (True, False), (False, False)])
-        self.assertEqual(self.names("write_pose_only"), [])
+        self.assertEqual(runs, [1])
+
+    def test_rejected_keyword_detection(self):
+        def oldest(frame, frame_left=None, primary_eye="right", capture_ts=None):
+            return None
+
+        for kw, names, expected in (
+            ({"on_pose_ready": None, "offload_mask": False}, ("offload_mask", "on_pose_ready"), True),
+            ({"offload_mask": False}, ("offload_mask", "on_pose_ready"), True),
+            ({"on_pose_ready": None}, ("on_pose_ready",), True),
+            ({"on_pose_ready": None}, ("offload_mask",), False),
+        ):
+            with self.assertRaises(TypeError) as ctx:
+                oldest(None, **kw)
+            self.assertIs(ap._rejects_keyword(ctx.exception, names), expected)
+        self.assertFalse(ap._rejects_keyword(TypeError("'offload_mask' is not callable"), ("offload_mask",)))
+        self.assertFalse(ap._rejects_keyword(TypeError("boom"), ("offload_mask", "on_pose_ready")))
 
 
 class TestRelayFifo(PoseWorkerHarness):

@@ -822,6 +822,12 @@ def _arm_telemetry_sample(kinect_joints):
     return h_pos, s_r, e_r, w_r, j_count
 
 
+def _rejects_keyword(exc: TypeError, names: Tuple[str, ...]) -> bool:
+    """True when `exc` is a call rejecting one of the keyword arguments `names` (an older signature)."""
+    msg = str(exc)
+    return "keyword argument" in msg and any(f"'{name}'" in msg for name in names)
+
+
 @dataclass
 class _PoseLoopState:
     """Per-run state of `AsyncPoseWorker._loop`, owned by the pose thread only (reset on every start())."""
@@ -1258,7 +1264,11 @@ class AsyncPoseWorker:
         on_pose_ready: Optional[Callable[[Any, int], None]],
         offload: bool,
     ) -> Any:
-        """process_frame_multi with fallbacks for trackers without `offload_mask` / `on_pose_ready`."""
+        """process_frame_multi with fallbacks for trackers without `offload_mask` / `on_pose_ready`.
+
+        Falls back only when the call itself rejects one of those keywords: a TypeError raised while the
+        tracker runs propagates, so the frame is never processed twice.
+        """
         try:
             return self._tracker.process_frame_multi(
                 frame,
@@ -1268,19 +1278,23 @@ class AsyncPoseWorker:
                 on_pose_ready=on_pose_ready,
                 offload_mask=offload,
             )
-        except TypeError:
-            try:
-                return self._tracker.process_frame_multi(
-                    frame,
-                    frame_left=frame_secondary,
-                    primary_eye=self._ps4_eye,
-                    capture_ts=capture_ts,
-                    on_pose_ready=on_pose_ready,
-                )
-            except TypeError:
-                return self._tracker.process_frame_multi(
-                    frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
-                )
+        except TypeError as exc:
+            if not _rejects_keyword(exc, ("offload_mask", "on_pose_ready")):
+                raise
+        try:
+            return self._tracker.process_frame_multi(
+                frame,
+                frame_left=frame_secondary,
+                primary_eye=self._ps4_eye,
+                capture_ts=capture_ts,
+                on_pose_ready=on_pose_ready,
+            )
+        except TypeError as exc:
+            if not _rejects_keyword(exc, ("on_pose_ready",)):
+                raise
+        return self._tracker.process_frame_multi(
+            frame, frame_left=frame_secondary, primary_eye=self._ps4_eye, capture_ts=capture_ts
+        )
 
     def _make_pose_ready_cb(
         self, st: _PoseLoopState, fw: int, fh: int, published_flag: List[bool]
