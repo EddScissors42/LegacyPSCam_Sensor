@@ -248,6 +248,65 @@ class TestBackendSurface(unittest.TestCase):
         self.assertIsInstance(MediaPipePoseBackend.name, str)
 
 
+class TestProbeHelpers(unittest.TestCase):
+    """skalitz.types probe helpers match the inline expressions they replace, for every kind of double."""
+
+    def _doubles(self):
+        return [
+            None,
+            SimpleNamespace(),
+            mock.MagicMock(),
+            SimpleNamespace(detector="d", supports_bgr_crops=True, detect_video_crops=lambda *a, **k: [],
+                            relay_worker_count=3, crops_ready=lambda: False),
+            SimpleNamespace(supports_bgr_crops=1, relay_worker_count=0, crops_ready=lambda: 0),
+            SimpleNamespace(relay_worker_count=None),
+            SimpleNamespace(relay_worker_count=7),
+            SimpleNamespace(relay_worker_count="3"),
+        ]
+
+    def test_helpers_match_the_old_inline_expressions(self):
+        from skalitz import types as t
+
+        for be in self._doubles():
+            with self.subTest(backend=type(be).__name__):
+                self.assertIs(t.backend_detector_handle(be), getattr(be, "detector", be))
+                self.assertIs(t.backend_takes_bgr_crops(be), getattr(be, "supports_bgr_crops", False) is True)
+                self.assertIs(t.backend_has_crops(be), hasattr(be, "detect_video_crops"))
+                self.assertEqual(
+                    t.backend_relay_lanes(be), max(2, min(4, int(getattr(be, "relay_worker_count", 2) or 2)))
+                )
+                ready = getattr(be, "crops_ready", None)
+                self.assertIs(t.backend_crops_ready(be), True if ready is None else bool(ready()))
+
+    def test_crop_lane_ensurer_prefers_the_public_name(self):
+        from skalitz.types import backend_crop_lane_ensurer
+
+        def pub(n):
+            return True
+
+        def priv(n):
+            return False
+
+        self.assertIsNone(backend_crop_lane_ensurer(None))
+        self.assertIsNone(backend_crop_lane_ensurer(SimpleNamespace()))
+        self.assertIs(backend_crop_lane_ensurer(SimpleNamespace(_ensure_crop_lanes=priv)), priv)
+        self.assertIs(backend_crop_lane_ensurer(SimpleNamespace(ensure_crop_lanes=pub)), pub)
+        self.assertIs(backend_crop_lane_ensurer(SimpleNamespace(ensure_crop_lanes=pub, _ensure_crop_lanes=priv)), pub)
+        self.assertIsNotNone(backend_crop_lane_ensurer(mock.MagicMock()))
+
+    def test_capability_protocols_are_exported_and_core_protocol_unchanged(self):
+        import skalitz
+        from skalitz import types as t
+
+        for name in ("PoseBackendFactory", "CropPoseBackend", "PipelinedCropBackend", "RelayPoseBackend",
+                     "SecondPlayerProbeBackend", "LowFpsTrackingBackend"):
+            self.assertIs(getattr(skalitz, name), getattr(t, name))
+            self.assertIn(name, t.__all__)
+        fn = lambda *a, **k: None  # noqa: E731
+        core = SimpleNamespace(name="n", model_variant="full", detect_video=fn, reconfigure=fn, close=fn)
+        self.assertIsInstance(core, t.PoseBackend, "the core Protocol still needs only its 5 members")
+
+
 class TestDefaultFactoryCall(unittest.TestCase):
     CFG = {"low_end_mode": True, "segmentation_mode": "fast", "stereo_mode": "disabled"}
 

@@ -18,6 +18,12 @@ _LAZY_EXPORTS = {
     # Contracts & logging
     "RawPoseDetection": (".types", "RawPoseDetection"),
     "PoseBackend": (".types", "PoseBackend"),
+    "PoseBackendFactory": (".types", "PoseBackendFactory"),
+    "CropPoseBackend": (".types", "CropPoseBackend"),
+    "PipelinedCropBackend": (".types", "PipelinedCropBackend"),
+    "RelayPoseBackend": (".types", "RelayPoseBackend"),
+    "SecondPlayerProbeBackend": (".types", "SecondPlayerProbeBackend"),
+    "LowFpsTrackingBackend": (".types", "LowFpsTrackingBackend"),
     "set_logger_sink": (".logging_bridge", "set_logger_sink"),
     # Engine
     "SkalitzTracker": (".engine.tracker", "SkalitzTracker"),
