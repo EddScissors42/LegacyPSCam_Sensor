@@ -170,5 +170,65 @@ class TestSuiteRunnerCli(unittest.TestCase):
         self.assertEqual(default.args, (None,))
 
 
+class _FakeRunningServer:
+    def __init__(self, port):
+        self.running = True
+        self.actual_port = port
+        self.stop_calls = 0
+
+    def stop(self):
+        self.stop_calls += 1
+        self.running = False
+
+
+class TestIsolatedEnvironmentHermeticity(unittest.TestCase):
+    def test_no_camera_warmup_or_ps4_init_inside_and_restored_after(self):
+        from sensor.camera_manager import CameraManager
+        from ui.controllers.camera_controller import CameraController
+
+        orig_init = CameraManager.__dict__["initialize_ps4_camera"]
+        orig_fired = CameraController.__dict__["_warmup_timer_fired"]
+        with _runner()._isolated_test_environment():
+            ok, msg = CameraManager.initialize_ps4_camera()
+            self.assertFalse(ok)
+            self.assertIn("disabled", msg)
+            self.assertIsNot(CameraController.__dict__["_warmup_timer_fired"], orig_fired)
+
+            class _Probe:
+                started = False
+
+                def start_warmup_async(self):
+                    self.started = True
+
+            probe = _Probe()
+            CameraController._warmup_timer_fired(probe)
+            self.assertFalse(probe.started)
+        self.assertIs(CameraManager.__dict__["initialize_ps4_camera"], orig_init)
+        self.assertIs(CameraController.__dict__["_warmup_timer_fired"], orig_fired)
+
+    def test_every_phone_server_singleton_is_stopped_and_fixed_ports_reported(self):
+        from unittest import mock
+
+        import sensor.phone_camera as cam_mod
+        import sensor.phone_controller as ctrl_mod
+        import webapp.server as web_mod
+
+        cam = _FakeRunningServer(0)
+        ctrl = _FakeRunningServer(51234)
+        web = _FakeRunningServer(8445)
+        out = io.StringIO()
+        with mock.patch.object(cam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", cam), \
+                mock.patch.object(ctrl_mod, "_GLOBAL_PHONE_CTRL_SERVER", ctrl), \
+                mock.patch.object(web_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", web), \
+                contextlib.redirect_stdout(out):
+            with _runner()._isolated_test_environment():
+                pass
+        self.assertEqual((cam.stop_calls, ctrl.stop_calls, web.stop_calls), (1, 1, 1))
+        report = out.getvalue()
+        self.assertIn("[HERMETIC] WARNING", report)
+        self.assertIn("8445", report)
+        self.assertNotIn("51234", report)
+
+
 if __name__ == "__main__":
     unittest.main()

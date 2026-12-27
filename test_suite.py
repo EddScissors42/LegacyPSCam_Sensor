@@ -2886,7 +2886,54 @@ def test_multi_player_tracking():
     print("  -> Multi-Player (2P Duo) Pose Engine, Anti-Swap Memory & JDB2/JMI2 IPC PASSED")
 
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+
+# Ports the product listens on by default (phone camera, phone controller, webapp). A test run must not hold them.
+_PRODUCT_PORTS = (8443, 8444, 8445)
+_PHONE_SERVER_SINGLETONS = (
+    ("sensor.phone_camera", "_GLOBAL_PHONE_CAMERA_SERVER"),
+    ("sensor.phone_controller", "_GLOBAL_PHONE_CTRL_SERVER"),
+    ("webapp.server", "_GLOBAL_PHONE_WEBAPP_SERVER"),
+)
+
+
+def _start_hermetic_hardware_patches(stack: ExitStack) -> None:
+    """No timer-driven camera warm-up and no PS4 Camera driver/firmware work while the suites run.
+
+    Every main window built in pscam/webcam mode arms a warm-up QTimer that would open a real camera
+    (and, in pscam mode, install the WinUSB driver or upload OV580 firmware) if it fired. Tests that cover
+    the warm-up call ``start_warmup_async()`` directly with a fake camera, so they keep their coverage.
+    """
+    from unittest import mock
+
+    stack.enter_context(mock.patch.object(
+        CameraManager, "initialize_ps4_camera",
+        staticmethod(lambda: (False, "PlayStation 4 Camera initialization is disabled during the test run")),
+    ))
+    try:
+        from ui.controllers.camera_controller import CameraController
+    except ImportError:
+        return
+    stack.enter_context(mock.patch.object(CameraController, "_warmup_timer_fired", lambda self: None))
+
+
+def _stop_phone_server_singletons() -> None:
+    """Stops any phone camera / phone controller / webapp singleton a test left running.
+
+    A module that was never imported cannot hold a running server, so nothing is imported just for teardown.
+    """
+    for module_name, attr in _PHONE_SERVER_SINGLETONS:
+        module = sys.modules.get(module_name)
+        srv = getattr(module, attr, None) if module is not None else None
+        if srv is None or not getattr(srv, "running", False):
+            continue
+        port = getattr(srv, "actual_port", None)
+        if port in _PRODUCT_PORTS:
+            print(f"[HERMETIC] WARNING: {module_name}.{attr} was listening on fixed port {port} during the test run")
+        try:
+            srv.stop()
+        except Exception:
+            pass
 
 
 @contextmanager
@@ -2894,6 +2941,8 @@ def _isolated_test_environment():
     """
     Isolates %APPDATA% into a temporary directory for the full test run so the user's real
     %APPDATA%/LegacyPSCam_Sensor/config.json, logs, TLS keys, and TCP port 8443 are never touched.
+    Also keeps the run away from physical cameras (no timer-driven warm-up, no PS4 Camera init) and
+    stops every phone server singleton at the end, the webapp one included.
     """
     import json
     import tempfile
@@ -2914,21 +2963,13 @@ def _isolated_test_environment():
         seed_cfg["phone_ctrl_port"] = 0  # Ephemeral OS port prevents colliding with real port 8444
         (app_dir / "config.json").write_text(json.dumps(seed_cfg, indent=2), encoding="utf-8")
 
+        hermetic = ExitStack()
         try:
+            _start_hermetic_hardware_patches(hermetic)
             yield app_dir
         finally:
-            try:
-                from sensor.phone_camera import _GLOBAL_PHONE_CAMERA_SERVER
-                if _GLOBAL_PHONE_CAMERA_SERVER is not None and _GLOBAL_PHONE_CAMERA_SERVER.running:
-                    _GLOBAL_PHONE_CAMERA_SERVER.stop()
-            except Exception:
-                pass
-            try:
-                from sensor.phone_controller import _GLOBAL_PHONE_CTRL_SERVER
-                if _GLOBAL_PHONE_CTRL_SERVER is not None and _GLOBAL_PHONE_CTRL_SERVER.running:
-                    _GLOBAL_PHONE_CTRL_SERVER.stop()
-            except Exception:
-                pass
+            _stop_phone_server_singletons()
+            hermetic.close()
             if prev_appdata is None:
                 os.environ.pop("APPDATA", None)
             else:
