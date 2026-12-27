@@ -1003,7 +1003,7 @@ class PhoneCameraServer:
             conn.close()
             return
         ws_key = req.header("sec-websocket-key")
-        if not ws_key:
+        if not ws_key or not ws_key.isascii():
             conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
             conn.close()
             return

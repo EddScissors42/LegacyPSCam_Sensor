@@ -431,6 +431,19 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         self.assertEqual(status_line(out["web"]), "HTTP/1.1 400 Bad Request")
         self.assertTrue(out["web"].endswith(b"Missing Sec-WebSocket-Key"))
 
+    def test_non_ascii_ws_key(self):
+        out = {}
+        for k in KINDS:
+            srv = make_server(k)
+            req = ws_upgrade(f"/ws?t={srv.session_token}", key="").replace(
+                b"Sec-WebSocket-Version", b"Sec-WebSocket-Key: \xe9" + RFC_KEY.encode() + b"\r\nSec-WebSocket-Version"
+            )
+            out[k] = status_line(handle(srv, k, req))
+        self.assertEqual(out["cam"], "HTTP/1.1 400 Bad Request")
+        self.assertEqual(out["ctrl"], "HTTP/1.1 400 Bad Request")
+        # utf-8 errors=ignore drops the byte before the key is checked
+        self.assertEqual(out["web"], "HTTP/1.1 101 Switching Protocols")
+
     def test_bad_token_ws_reply_shapes(self):
         out = {k: handle(make_server(k), k, ws_upgrade("/ws?t=nope")) for k in KINDS}
         self.assertEqual(

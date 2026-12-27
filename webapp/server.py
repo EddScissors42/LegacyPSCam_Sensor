@@ -635,7 +635,7 @@ class PhoneWebAppServer:
         # 1. WebSocket upgrade (/ws)
         if path == "/ws" and req.is_ws_upgrade:
             ws_key = req.header("sec-websocket-key")
-            if not ws_key:
+            if not ws_key or not ws_key.isascii():
                 self._send_http(conn, 400, "Bad Request", "text/plain", b"Missing Sec-WebSocket-Key")
                 return
             conn.sendall(ws_switching_protocols(ws_accept(ws_key)))

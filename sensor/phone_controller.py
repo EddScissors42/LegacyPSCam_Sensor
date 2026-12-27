@@ -1525,7 +1525,7 @@ class PhoneControllerServer:
                 conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                 return
             ws_key = req.header("sec-websocket-key")
-            if not ws_key:
+            if not ws_key or not ws_key.isascii():
                 conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
                 return
             conn.sendall(ws_switching_protocols(ws_accept(ws_key)))
