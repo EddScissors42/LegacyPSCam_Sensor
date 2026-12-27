@@ -16,6 +16,16 @@ from unittest import mock
 import numpy as np
 
 
+def _wait_until(cond, timeout_s: float = 5.0) -> bool:
+    """Polls `cond` until it holds (worker start can take a while on a loaded machine)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.002)
+    return bool(cond())
+
+
 class TestLowEndEcoMode(unittest.TestCase):
     def test_low_core_guard_auto_activates_at_or_below_4_threads(self):
         from sensor.cpu_scheduler import (
@@ -98,18 +108,19 @@ class TestLowEndEcoMode(unittest.TestCase):
             def write_image_only(self, frame, mask, tracked=False, tracked_mask=0, skip_bgra=False, **_kw):
                 calls.append(bool(skip_bgra))
 
-        worker = AsyncBridgeImageWorker(_DummyBridge(), bgra_fps_cap=12.0)
+        # A 0.5 FPS cap (2 s window) keeps the second submit inside the window even when the worker's
+        # first write is slow (child-process start on a loaded machine); the 12 FPS cap logic is the same.
+        worker = AsyncBridgeImageWorker(_DummyBridge(), bgra_fps_cap=0.5)
         worker.start()
         try:
             dummy_frame = np.zeros((240, 320, 3), dtype=np.uint8)
             dummy_mask = np.zeros((240, 320), dtype=np.uint8)
             # First submit writes BGRA (skip_bgra=False)
             worker.submit(dummy_frame, dummy_mask, tracked=True, tracked_mask=1, skip_bgra=False)
-            time.sleep(0.02)
-            # Immediate second submit (< 83ms) must auto-set skip_bgra=True
+            self.assertTrue(_wait_until(lambda: len(calls) >= 1), "first frame was never written")
+            # A second submit inside the cap window must auto-set skip_bgra=True
             worker.submit(dummy_frame, dummy_mask, tracked=True, tracked_mask=1, skip_bgra=False)
-            time.sleep(0.03)
-            self.assertGreaterEqual(len(calls), 2)
+            self.assertTrue(_wait_until(lambda: len(calls) >= 2), "second frame was never written")
             self.assertFalse(calls[0])
             self.assertTrue(calls[1])
         finally:

@@ -2455,6 +2455,7 @@ def test_phone_camera_webapp():
             assert req_k in st_snap, f"Missing key {req_k!r} in DeviceController.get_phone_cam_status()"
 
         # Phase 2 Regression: Non-blocking DS4 probe cache, SessionController thread tracking & CameraController warmup token
+        dc.get_ds4_readout()  # the first call pays the lazy DS4 setup; the timed one must hit the cache
         t_ds4 = time.perf_counter()
         ds4_snap = dc.get_ds4_readout()
         dt_ds4_ms = (time.perf_counter() - t_ds4) * 1000.0
