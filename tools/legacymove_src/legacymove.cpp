@@ -140,6 +140,15 @@ static_assert(offsetof(PSMoveSharedState, fb_seq) == 64, "Feedback block must st
 #define STATUS_PENDING ((ULONG_PTR)0x00000103u)
 #endif
 
+#ifndef ERROR_INVALID_USER_BUFFER
+#define ERROR_INVALID_USER_BUFFER 1784L
+#endif
+
+// Final NTSTATUS stored in OVERLAPPED::Internal, as the I/O manager does for a real HID read
+static constexpr ULONG_PTR kNtStatusSuccess            = (ULONG_PTR)0x00000000u;
+static constexpr ULONG_PTR kNtStatusCancelled          = (ULONG_PTR)0xC0000120u; // ERROR_OPERATION_ABORTED
+static constexpr ULONG_PTR kNtStatusDeviceNotConnected = (ULONG_PTR)0xC000009Du; // ERROR_DEVICE_NOT_CONNECTED
+
 static constexpr LONG kHidpStatusSuccess = 0x00110000L;
 
 static const GUID kHidClassGuid = {
@@ -318,6 +327,15 @@ struct TrackedDevInfo {
 static constexpr int kMaxDevInfo = 32;
 static TrackedDevInfo g_devInfos[kMaxDevInfo] = {};
 
+struct PendingRead {
+    uint8_t*     buf;
+    DWORD        bufLen;
+    LPOVERLAPPED ov;
+};
+
+// A real HID handle accepts several overlapped reads at once and completes them in order, one per report
+static constexpr int kMaxPendingReads = 16;
+
 struct VirtualHandleSlot {
     bool         inUse;
     bool         closing;       // True while Hook_CloseHandle is draining PacerThreadProc
@@ -326,13 +344,10 @@ struct VirtualHandleSlot {
     bool         isStreaming;   // Opened with GENERIC_READ
     bool         isOverlapped;
 
-    // Pending overlapped read state (protected by g_lock)
-    bool         readPending;
-    uint8_t*     readBuf;
-    DWORD        readBufLen;
-    LPOVERLAPPED readOv;
-    DWORD        lastCompletedBytes;
-    DWORD        lastError;
+    // Pending overlapped reads, oldest first (protected by g_lock). Each read completes through its own
+    // OVERLAPPED: final NTSTATUS in Internal, byte count in InternalHigh.
+    PendingRead  pending[kMaxPendingReads];
+    int          pendingCount;
 
     // Report sequencing & QPC drift-free 100.0 Hz (10.000 ms) pacing
     uint8_t      seq4;
@@ -780,6 +795,54 @@ static VirtualHandleSlot* FindVirtHandleLocked(HANDLE h) {
     return nullptr;
 }
 
+static int FindPendingReadLocked(const VirtualHandleSlot& slot, LPOVERLAPPED ov) {
+    if (!ov) return -1;
+    for (int i = 0; i < slot.pendingCount; ++i) {
+        if (slot.pending[i].ov == ov) return i;
+    }
+    return -1;
+}
+
+static void RemovePendingReadLocked(VirtualHandleSlot& slot, int idx) {
+    if (idx < 0 || idx >= slot.pendingCount) return;
+    for (int i = idx + 1; i < slot.pendingCount; ++i) {
+        slot.pending[i - 1] = slot.pending[i];
+    }
+    --slot.pendingCount;
+    memset(&slot.pending[slot.pendingCount], 0, sizeof(PendingRead));
+}
+
+// Stores the final status of a read in its OVERLAPPED; returns its event, to be set after g_lock is released.
+static HANDLE FinishOverlappedLocked(LPOVERLAPPED ov, ULONG_PTR status, DWORD bytes) {
+    ov->InternalHigh = bytes;
+    ov->Internal = status;
+    return ov->hEvent;
+}
+
+// Fails every pending read of the slot with `status` (cancel, close, device gone).
+static int FailAllPendingReadsLocked(VirtualHandleSlot& slot, ULONG_PTR status, HANDLE* outEvents) {
+    int n = 0;
+    for (int i = 0; i < slot.pendingCount; ++i) {
+        HANDLE ev = FinishOverlappedLocked(slot.pending[i].ov, status, 0);
+        if (ev) outEvents[n++] = ev;
+    }
+    memset(slot.pending, 0, sizeof(slot.pending));
+    slot.pendingCount = 0;
+    return n;
+}
+
+static void SetEvents(HANDLE* events, int count) {
+    for (int i = 0; i < count; ++i) {
+        SetEvent(events[i]);
+    }
+}
+
+static DWORD Win32ErrorFromStatus(ULONG_PTR status) {
+    if (status == kNtStatusCancelled) return ERROR_OPERATION_ABORTED;
+    if (status == kNtStatusDeviceNotConnected) return ERROR_DEVICE_NOT_CONNECTED;
+    return ERROR_GEN_FAILURE;
+}
+
 static DWORD WINAPI PacerThreadProc(LPVOID param) {
     int slotIdx = (int)(intptr_t)param;
     timeBeginPeriod(1);
@@ -797,7 +860,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         {
             VirtualHandleSlot& slotCheck = g_virtHandles[slotIdx];
             hStop = slotCheck.hStopEvent;
-            if (slotCheck.readPending && slotCheck.readOv != nullptr) {
+            if (slotCheck.pendingCount > 0) {
                 LONGLONG rem = slotCheck.nextReportQpc - nowQpc;
                 if (rem <= 0) {
                     waitMs = 0u;
@@ -827,8 +890,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         {
             VirtualHandleSlot& slotCheck = g_virtHandles[slotIdx];
             playerSlot = slotCheck.playerSlot;
-            if (slotCheck.readPending && slotCheck.readOv != nullptr &&
-                nowQpc >= slotCheck.nextReportQpc) {
+            if (slotCheck.pendingCount > 0 && nowQpc >= slotCheck.nextReportQpc) {
                 needService = true;
             }
         }
@@ -842,7 +904,8 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         bool okSnap = ReadSharedSnapshot(playerSlot, &snap);
         bool active = okSnap && (snap.active != 0u);
 
-        HANDLE eventToSignal = nullptr;
+        HANDLE eventsToSignal[kMaxPendingReads] = {};
+        int eventCount = 0;
         bool delivered = false;
 
         EnterCriticalSection(&g_lock);
@@ -851,15 +914,13 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
             LeaveCriticalSection(&g_lock);
             break;
         }
-        if (slot.readPending && slot.readOv != nullptr) {
+        if (slot.pendingCount > 0) {
             if (!active) {
-                slot.readPending = false;
-                slot.lastCompletedBytes = 0;
-                slot.lastError = ERROR_DEVICE_NOT_CONNECTED;
-                slot.readOv->Internal = 0;
-                slot.readOv->InternalHigh = 0;
-                eventToSignal = slot.readOv->hEvent;
+                eventCount = FailAllPendingReadsLocked(slot, kNtStatusDeviceNotConnected, eventsToSignal);
             } else {
+                // One report per period completes the oldest pending read
+                PendingRead head = slot.pending[0];
+                RemovePendingReadLocked(slot, 0);
                 LONGLONG deliverQpc = QueryQpcNow();
                 slot.nextReportQpc += slot.periodQpc;
                 // Guard against burst catch-up if game stalled > 50 ms
@@ -868,13 +929,10 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
                 }
                 slot.seq4 = (uint8_t)((slot.seq4 + 1u) & 0x0Fu);
                 slot.ts16 = ComputeZcm2Ts16(deliverQpc, slot.startQpc, slot.qpcFreq);
-                PackZcm2InputReport(slot.readBuf, slot.readBufLen, snap, slot.seq4, slot.ts16);
-                slot.readPending = false;
-                slot.lastCompletedBytes = (slot.readBufLen >= kReportLen) ? kReportLen : slot.readBufLen;
-                slot.lastError = 0;
-                slot.readOv->Internal = 0;
-                slot.readOv->InternalHigh = slot.lastCompletedBytes;
-                eventToSignal = slot.readOv->hEvent;
+                PackZcm2InputReport(head.buf, head.bufLen, snap, slot.seq4, slot.ts16);
+                const DWORD bytes = (head.bufLen >= kReportLen) ? kReportLen : head.bufLen;
+                HANDLE ev = FinishOverlappedLocked(head.ov, kNtStatusSuccess, bytes);
+                if (ev) eventsToSignal[eventCount++] = ev;
                 delivered = true;
             }
         }
@@ -883,9 +941,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
         if (delivered) {
             BumpInputReportCounter(playerSlot);
         }
-        if (eventToSignal != nullptr) {
-            SetEvent(eventToSignal);
-        }
+        SetEvents(eventsToSignal, eventCount);
     }
 
     timeEndPeriod(1);
@@ -1331,8 +1387,12 @@ static BOOL WINAPI Hook_ReadFile(
         return FALSE;
     }
 
-    // Immediate completion if >= 10.000 ms QPC schedule reached (or synchronous read)
-    if (nowQpc >= slot->nextReportQpc || lpOverlapped == nullptr) {
+    // Re-issuing an OVERLAPPED that is still pending replaces its own earlier request
+    RemovePendingReadLocked(*slot, FindPendingReadLocked(*slot, lpOverlapped));
+
+    // Immediate completion if >= 10.000 ms QPC schedule reached (or synchronous read). An overlapped
+    // read never overtakes reads already pending: those get the next reports first.
+    if (lpOverlapped == nullptr || (slot->pendingCount == 0 && nowQpc >= slot->nextReportQpc)) {
         slot->nextReportQpc += slot->periodQpc;
         if (nowQpc - slot->nextReportQpc > slot->periodQpc * 5LL) {
             slot->nextReportQpc = nowQpc + slot->periodQpc;
@@ -1340,18 +1400,12 @@ static BOOL WINAPI Hook_ReadFile(
         slot->seq4 = (uint8_t)((slot->seq4 + 1u) & 0x0Fu);
         slot->ts16 = ComputeZcm2Ts16(nowQpc, slot->startQpc, slot->qpcFreq);
         PackZcm2InputReport(reinterpret_cast<uint8_t*>(lpBuffer), nNumberOfBytesToRead, snap, slot->seq4, slot->ts16);
-        slot->readPending = false;
-        slot->readOv = lpOverlapped;
-        slot->lastCompletedBytes = kReportLen;
-        slot->lastError = 0;
         if (lpNumberOfBytesRead != nullptr) {
             *lpNumberOfBytesRead = kReportLen;
         }
         HANDLE ev = nullptr;
         if (lpOverlapped != nullptr) {
-            lpOverlapped->Internal = 0;
-            lpOverlapped->InternalHigh = kReportLen;
-            ev = lpOverlapped->hEvent;
+            ev = FinishOverlappedLocked(lpOverlapped, kNtStatusSuccess, kReportLen);
         }
         LeaveCriticalSection(&g_lock);
         BumpInputReportCounter(playerSlot);
@@ -1360,13 +1414,17 @@ static BOOL WINAPI Hook_ReadFile(
         return TRUE;
     }
 
-    // Otherwise pend asynchronously; the 100 Hz pacer thread completes & signals hEvent
-    slot->readPending = true;
-    slot->readBuf = reinterpret_cast<uint8_t*>(lpBuffer);
-    slot->readBufLen = nNumberOfBytesToRead;
-    slot->readOv = lpOverlapped;
-    slot->lastCompletedBytes = 0;
-    slot->lastError = 0;
+    if (slot->pendingCount >= kMaxPendingReads) {
+        LeaveCriticalSection(&g_lock);
+        SetLastError(ERROR_INVALID_USER_BUFFER); // Too many outstanding asynchronous reads
+        return FALSE;
+    }
+
+    // Otherwise queue it; the 100 Hz pacer thread completes pending reads in order & signals hEvent
+    PendingRead& pend = slot->pending[slot->pendingCount++];
+    pend.buf = reinterpret_cast<uint8_t*>(lpBuffer);
+    pend.bufLen = nNumberOfBytesToRead;
+    pend.ov = lpOverlapped;
     lpOverlapped->Internal = STATUS_PENDING;
     lpOverlapped->InternalHigh = 0;
     LeaveCriticalSection(&g_lock);
@@ -1437,50 +1495,47 @@ static BOOL WINAPI Hook_GetOverlappedResult(
         return g_origGetOverlappedResult(hFile, lpOverlapped, lpNumberOfBytesTransferred, bWait);
     }
 
-    // Write overlapped operations complete synchronously inside Hook_WriteFile
-    if (lpOverlapped != nullptr && lpOverlapped != slot->readOv) {
-        DWORD xfer = (DWORD)lpOverlapped->InternalHigh;
+    if (lpOverlapped == nullptr) {
         LeaveCriticalSection(&g_lock);
-        if (lpNumberOfBytesTransferred != nullptr) {
-            *lpNumberOfBytesTransferred = xfer;
-        }
-        SetLastError(ERROR_SUCCESS);
-        return TRUE;
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
     }
 
-    if (slot->readPending) {
+    if (FindPendingReadLocked(*slot, lpOverlapped) >= 0) {
         if (!bWait) {
             LeaveCriticalSection(&g_lock);
             SetLastError(ERROR_IO_INCOMPLETE);
             return FALSE;
         }
-        HANDLE ev = (lpOverlapped != nullptr) ? lpOverlapped->hEvent : nullptr;
+        HANDLE ev = lpOverlapped->hEvent;
         LeaveCriticalSection(&g_lock);
         if (ev != nullptr) {
             WaitForSingleObject(ev, 500);
         }
         EnterCriticalSection(&g_lock);
         slot = FindVirtHandleLocked(hFile);
-        if (!slot) {
-            LeaveCriticalSection(&g_lock);
-            SetLastError(ERROR_INVALID_HANDLE);
-            return FALSE;
-        }
-        if (slot->readPending) {
+        if (slot != nullptr && FindPendingReadLocked(*slot, lpOverlapped) >= 0) {
             LeaveCriticalSection(&g_lock);
             if (lpNumberOfBytesTransferred != nullptr) *lpNumberOfBytesTransferred = 0;
             SetLastError(ERROR_IO_INCOMPLETE);
             return FALSE;
         }
+        // Completed (or aborted by CancelIoEx / CloseHandle) while waiting: report its own status
     }
 
-    DWORD err = slot->lastError;
-    DWORD bytes = slot->lastCompletedBytes;
+    // Reads and writes both leave their final status in the OVERLAPPED (writes complete inside Hook_WriteFile)
+    const ULONG_PTR status = lpOverlapped->Internal;
+    const DWORD bytes = (DWORD)lpOverlapped->InternalHigh;
     LeaveCriticalSection(&g_lock);
 
-    if (err != 0) {
+    if (status == STATUS_PENDING) {
         if (lpNumberOfBytesTransferred != nullptr) *lpNumberOfBytesTransferred = 0;
-        SetLastError(err);
+        SetLastError(ERROR_IO_INCOMPLETE);
+        return FALSE;
+    }
+    if (status != kNtStatusSuccess) {
+        if (lpNumberOfBytesTransferred != nullptr) *lpNumberOfBytesTransferred = 0;
+        SetLastError(Win32ErrorFromStatus(status));
         return FALSE;
     }
     if (lpNumberOfBytesTransferred != nullptr) {
@@ -1501,22 +1556,22 @@ static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
         return g_origCancelIoEx ? g_origCancelIoEx(hFile, lpOverlapped) : FALSE;
     }
 
-    HANDLE evToSignal = nullptr;
-    if (slot->readPending && (lpOverlapped == nullptr || lpOverlapped == slot->readOv)) {
-        slot->readPending = false;
-        slot->lastCompletedBytes = 0;
-        slot->lastError = ERROR_OPERATION_ABORTED;
-        if (slot->readOv != nullptr) {
-            slot->readOv->Internal = 0;
-            slot->readOv->InternalHigh = 0;
-            evToSignal = slot->readOv->hEvent;
+    // lpOverlapped == nullptr cancels every pending read of the handle, otherwise only that one
+    HANDLE eventsToSignal[kMaxPendingReads] = {};
+    int eventCount = 0;
+    if (lpOverlapped == nullptr) {
+        eventCount = FailAllPendingReadsLocked(*slot, kNtStatusCancelled, eventsToSignal);
+    } else {
+        int idx = FindPendingReadLocked(*slot, lpOverlapped);
+        if (idx >= 0) {
+            HANDLE ev = FinishOverlappedLocked(lpOverlapped, kNtStatusCancelled, 0);
+            RemovePendingReadLocked(*slot, idx);
+            if (ev) eventsToSignal[eventCount++] = ev;
         }
     }
     LeaveCriticalSection(&g_lock);
 
-    if (evToSignal != nullptr) {
-        SetEvent(evToSignal);
-    }
+    SetEvents(eventsToSignal, eventCount);
     SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
@@ -1531,6 +1586,8 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
     int closingPlayerSlot = -1;
     bool wasStreaming = false;
     bool isVirt = false;
+    HANDLE abortedEvents[kMaxPendingReads] = {};
+    int abortedCount = 0;
 
     EnterCriticalSection(&g_lock);
     VirtualHandleSlot* slot = FindVirtHandleLocked(hObject);
@@ -1541,11 +1598,8 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         wasStreaming = slot->isStreaming;
         hStop = slot->hStopEvent;
         hThread = slot->hPacerThread;
-        if (slot->readPending && slot->readOv && slot->readOv->hEvent) {
-            slot->readPending = false;
-            slot->lastError = ERROR_OPERATION_ABORTED;
-            SetEvent(slot->readOv->hEvent);
-        }
+        // Closing a handle aborts all of its pending reads
+        abortedCount = FailAllPendingReadsLocked(*slot, kNtStatusCancelled, abortedEvents);
         // Keep inUse=true while draining PacerThreadProc so Hook_CreateFileW cannot
         // reuse/memset this slot underneath the exiting thread.
         slot->closing = true;
@@ -1557,6 +1611,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         return SafeCloseHandle(hObject);
     }
 
+    SetEvents(abortedEvents, abortedCount);
     if (hStop != nullptr) {
         SetEvent(hStop);
     }

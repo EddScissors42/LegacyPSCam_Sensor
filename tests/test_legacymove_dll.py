@@ -117,6 +117,35 @@ class _LegacyMoveOverlappedIo:
         # 1 report at once, then one every 10 ms
         self.assertGreaterEqual(out["single_ms"], 150, out)
 
+    def test_two_pending_reads_both_complete_in_order(self) -> None:
+        # The second pending read used to replace the first, which then never completed
+        out = self.run_scenario("concurrent")
+        self.assertEqual(out["r1_issue_ret"], 1, out)
+        self.assertEqual(out["r2_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["r3_issue_err"], ERROR_IO_PENDING, out)
+        for name in ("r1", "r2", "r3"):
+            self.assert_delivered(out, name)
+        self.assertEqual(out["r2_seq4"], (out["r1_seq4"] + 1) & 0x0F, f"reports out of order: {out}")
+        self.assertEqual(out["r3_seq4"], (out["r2_seq4"] + 1) & 0x0F, f"reports out of order: {out}")
+
+    def test_cancel_all_aborts_every_pending_read(self) -> None:
+        out = self.run_scenario("cancel_all")
+        self.assertEqual(out["cancel_ret"], 1, out)
+        self.assert_aborted(out, "r2")
+        self.assert_aborted(out, "r3")
+
+    def test_cancel_one_leaves_the_other_read_pending(self) -> None:
+        out = self.run_scenario("cancel_one")
+        self.assertEqual(out["cancel_ret"], 1, out)
+        self.assert_aborted(out, "r3")
+        self.assert_delivered(out, "r2")
+
+    def test_close_aborts_every_pending_read(self) -> None:
+        out = self.run_scenario("close_pending")
+        self.assertEqual(out["close_ret"], 1, out)
+        self.assert_aborted(out, "r2")
+        self.assert_aborted(out, "r3")
+
 
 class TestLegacyMoveOverlappedIoX64(_LegacyMoveOverlappedIo, unittest.TestCase):
     ZIG_TARGET = "x86_64-windows-gnu"
