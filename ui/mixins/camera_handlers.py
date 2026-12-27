@@ -41,6 +41,14 @@ if TYPE_CHECKING:
     from ui.widgets import DeviceNavCard, SlidingStackedWidget
 
 
+def _is_dir(path: str) -> bool:
+    """Like os.path.isdir: any OSError or ValueError means not a folder (Path.is_dir raises some of them)."""
+    try:
+        return Path(path).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 class UICameraHandlersMixin:
     """Mixin handling mode switching, tab gating, PS4 Camera state and driver (install, and the
     Settings -> General info/folder/repair/uninstall actions), and Webcam controls.
@@ -937,11 +945,11 @@ class UICameraHandlersMixin:
     def _on_settings_open_ps4_driver_folder(self) -> None:
         info = getattr(getattr(self, "settings_page", None), "_ps4_driver_info", {}) or {}
         target = str(info.get("driver_path") or "").strip()
-        if not target or not Path(target).is_dir():
+        if not target or not _is_dir(target):
             fw = str(info.get("firmware_path") or "").strip()
             if fw:
                 target = str(Path(fw).parent)
-        if not target or not Path(target).is_dir():
+        if not target or not _is_dir(target):
             QMessageBox.information(
                 self,
                 "Driver Folder Not Found",

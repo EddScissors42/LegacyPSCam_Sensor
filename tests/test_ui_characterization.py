@@ -881,6 +881,7 @@ class TestPS4DriverSettingsHandlers(_WindowTestCase):
         ):
             self.win._on_settings_repair_ps4_driver()
             self.assertTrue(_pump(lambda: box_warn.called))
+            self.assertTrue(_pump(lambda: self.win.settings_page._ps4_driver_info.get("status_label") == "Broken"))
         fix.assert_called_once_with(force_reinstall=True)
         self.assertEqual(box_warn.call_args.args[1:], ("PS4 Camera Driver Repair", "Driver repair failed."))
 
