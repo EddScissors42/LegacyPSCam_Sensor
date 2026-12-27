@@ -5,6 +5,8 @@ individual slot removal (`×`), and live Just Dance Motion Link status.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import QMessageBox
@@ -12,9 +14,49 @@ from PySide6.QtWidgets import QMessageBox
 from ui.theme import PALETTE
 from ui.widgets import pil_to_qpixmap
 
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QLabel, QPushButton
+
+    from ui.controllers import SensorAppController
+
 
 class UIPhoneCtrlHandlersMixin:
-    """Mixin handling 1P-4P Phone Controller server, modal QR dialog, slot pills, and readout."""
+    """Mixin handling 1P-4P Phone Controller server, modal QR dialog, slot pills, and readout.
+
+    Host methods it calls: `_set_text_if_changed`, `_set_style_if_changed` (UIDeviceReadoutMixin),
+    `_update_start_button_state` (UICameraHandlersMixin), `_on_disconnect_phone_cam`
+    (UIPhoneHandlersMixin), `_active_session_mode` (UITrackingHandlersMixin).
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    font_heading: str
+    font_body: str
+    pctrl_slot_add_btns: list
+    pctrl_slot_filled_boxes: list
+    pctrl_slot_dots: list
+    pctrl_slot_titles: list
+    pctrl_slot_subs: list
+    # Optional (only read behind hasattr/getattr guards, some through name tuples):
+    _is_closing: bool
+    experimental_page: Any
+    pctrl_qr_dialog: QDialog
+    pctrl_slot_cards: list
+    lbl_pctrl_count_badge: QLabel
+    phone_ctrl_disconnected_box: QFrame
+    phone_ctrl_connected_card: QFrame
+    lbl_pctrl_qr: QLabel
+    lbl_pctrl_inline_qr: QLabel
+    cb_pctrl_ip: QComboBox
+    cb_pctrl_inline_ip: QComboBox
+    btn_pctrl_firewall: QPushButton
+    btn_pctrl_inline_firewall: QPushButton
+    # Owned state:
+    _qr_dialog_allow_empty: bool  # lazy: first set by _open_phone_ctrl_qr_dialog
+    _qr_dialog_base_conn_count: int  # lazy: first set by _open_phone_ctrl_qr_dialog
 
     def _start_phone_ctrl_server_async(self):
         if getattr(self, "_is_closing", False):

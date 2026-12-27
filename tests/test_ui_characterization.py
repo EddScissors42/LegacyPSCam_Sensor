@@ -828,6 +828,102 @@ class TestPS4DriverSettingsHandlers(_WindowTestCase):
             self.win._is_closing = False
 
 
+# =============================================================================
+# 7. Host contracts declared by the UI mixins
+# =============================================================================
+_UI_MIXINS = {
+    "camera_handlers": "UICameraHandlersMixin",
+    "device_readout": "UIDeviceReadoutMixin",
+    "phone_handlers": "UIPhoneHandlersMixin",
+    "phone_ctrl_handlers": "UIPhoneCtrlHandlersMixin",
+    "ds4_handlers": "UIDS4HandlersMixin",
+}
+# State a mixin creates on first use, so it is absent from a freshly built window
+LAZY_UI_STATE = {
+    "_is_installing_ps4_driver",
+    "_last_phone_cam_conn",
+    "_phone_cam_dc_since",
+    "_qr_dialog_allow_empty",
+    "_qr_dialog_base_conn_count",
+    "_ds4_reconnect_backoff_s",
+    "_ds4_next_reconnect_ts",
+}
+
+
+def _mixin_class(module_name: str):
+    import importlib
+
+    return getattr(importlib.import_module(f"ui.mixins.{module_name}"), _UI_MIXINS[module_name])
+
+
+def _mixin_self_usage(module_name: str):
+    """(own methods, host methods called, attributes read or written) of a mixin, from its source."""
+    import ast
+
+    src = (ROOT_DIR / "ui" / "mixins" / f"{module_name}.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == _UI_MIXINS[module_name])
+    own = {n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    calls, attrs = set(), set()
+    for node in ast.walk(cls):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "self":
+                calls.add(func.attr)
+            elif (
+                isinstance(func, ast.Name)
+                and func.id in ("hasattr", "getattr")
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "self"
+                and isinstance(node.args[1], ast.Constant)
+            ):
+                attrs.add(node.args[1].value)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+            attrs.add(node.attr)
+    return own, calls - own, attrs - calls - own
+
+
+class TestMixinHostContracts(_WindowTestCase):
+    def test_contract_is_annotation_only(self):
+        import inspect
+
+        for module_name in _UI_MIXINS:
+            cls = _mixin_class(module_name)
+            with self.subTest(cls.__name__):
+                names = inspect.get_annotations(cls)
+                self.assertTrue(names)
+                self.assertEqual([n for n in names if n in cls.__dict__], [])
+
+    def test_contract_lists_every_attribute_the_mixin_uses(self):
+        import inspect
+
+        for module_name in _UI_MIXINS:
+            cls = _mixin_class(module_name)
+            with self.subTest(cls.__name__):
+                _own, _calls, attrs = _mixin_self_usage(module_name)
+                self.assertEqual(sorted(attrs - set(inspect.get_annotations(cls))), [])
+
+    def test_host_methods_exist_on_the_window(self):
+        from ui.gui_qt import LegacySensorQtGUI
+
+        for module_name in _UI_MIXINS:
+            with self.subTest(module_name):
+                _own, calls, _attrs = _mixin_self_usage(module_name)
+                self.assertEqual(sorted(c for c in calls if not callable(getattr(LegacySensorQtGUI, c, None))), [])
+
+    def test_contract_attributes_exist_on_a_real_window(self):
+        import inspect
+
+        for module_name in _UI_MIXINS:
+            cls = _mixin_class(module_name)
+            with self.subTest(cls.__name__):
+                missing = [
+                    n for n in inspect.get_annotations(cls) if n not in LAZY_UI_STATE and not hasattr(self.win, n)
+                ]
+                self.assertEqual(missing, [])
+
+
 class TestWindowConstruction(unittest.TestCase):
     def test_startup_preset_normalization(self):
         cases = [

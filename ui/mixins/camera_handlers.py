@@ -5,7 +5,7 @@ Webcam discovery/presets, camera orientation, and display option events.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, Slot
@@ -23,9 +23,103 @@ from sensor.platform_support import CAPABILITIES as _PLATFORM_CAPS
 from skalitz.kinematics.play_space_calibrator import play_space_calibration_enabled as _play_space_enabled
 from ui.theme import PALETTE
 
+if TYPE_CHECKING:
+    from PySide6.QtCore import SignalInstance
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QLabel, QProgressBar, QPushButton
+
+    from ui.controllers import SensorAppController
+    from ui.widgets import DeviceNavCard, SlidingStackedWidget
+
 
 class UICameraHandlersMixin:
-    """Mixin handling mode switching, tab gating, PS4 Camera state, and Webcam controls."""
+    """Mixin handling mode switching, tab gating, PS4 Camera state, and Webcam controls.
+
+    Host methods it calls: `_save_settings`, `_schedule_camera_warmup`, `_cancel_camera_warmup`
+    (LegacySensorQtGUI); `_ensure_phone_cam_server_started`, `_start_phone_cam_server_async`,
+    `_refresh_phone_cam_qr` (UIPhoneHandlersMixin); `_start_phone_ctrl_server_async`,
+    `_update_phone_ctrl_status` (UIPhoneCtrlHandlersMixin); `_update_ds4_ui_readout`,
+    `_update_phone_cam_status` (UIDeviceReadoutMixin); `_try_background_wake`, and behind hasattr
+    guards `_update_2p_warning_ui`, `_refresh_play_space_calib_ui`, `_sync_background_webcam_hold`
+    (UITrackingHandlersMixin).
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    font_heading: str
+    font_body: str
+    camera_list: list
+    _is_refreshing_cams: bool
+    stacked_view: SlidingStackedWidget
+    btn_tab_video: QPushButton
+    btn_tab_calib: QPushButton
+    card_pscam: DeviceNavCard
+    card_webcam: DeviceNavCard
+    cb_cameras: QComboBox
+    display_card: QFrame
+    pscam_card: QFrame
+    pscam_disconnected_box: QFrame
+    webcam_card: QFrame
+    webcam_disconnected_box: QFrame
+    lbl_pscam_icon: QLabel
+    lbl_pscam_conn_title: QLabel
+    lbl_pscam_info: QLabel
+    lbl_pscam_ready_info: QLabel
+    lbl_webcam_icon: QLabel
+    lbl_webcam_conn_title: QLabel
+    lbl_webcam_info: QLabel
+    btn_refresh_webcam: QPushButton
+    pix_gear_act: QPixmap
+    pix_gear_inact: QPixmap
+    pix_slid_act: QPixmap
+    pix_slid_inact: QPixmap
+    pix_slid_disabled: QPixmap
+    pix_ctrl_act: QPixmap
+    pix_ctrl_inact: QPixmap
+    pix_status_ok: QPixmap
+    pix_status_warn: QPixmap
+    pix_status_err: QPixmap
+    ps4_driver_install_done_signal: SignalInstance
+    # Optional (only read behind hasattr/getattr guards):
+    is_tracking_active: bool
+    _is_preparing_tracking: bool
+    _is_closing: bool
+    _background_mode: bool
+    _bg_wake_pending: bool
+    btn_start: QPushButton
+    btn_bottom_disconnect_phone: QPushButton
+    btn_install_ps4_driver: QPushButton
+    btn_refresh: QPushButton
+    btn_tab_room_calib: QPushButton
+    btn_tab_controller: QPushButton
+    card_phone_cam: DeviceNavCard
+    card_phone_ctrl: DeviceNavCard
+    card_ds4: DeviceNavCard
+    cb_res: QComboBox
+    cb_fps: QComboBox
+    cb_preset: QComboBox
+    cb_phone_res: QComboBox
+    cb_phone_fps: QComboBox
+    chk_hud: QCheckBox
+    icon_reload: Any
+    phone_cam_card: QFrame
+    phone_cam_disconnected_box: QFrame
+    pix_phone_tab_act: QPixmap
+    pix_phone_tab_inact: QPixmap
+    pix_room_calib_act: QPixmap
+    pix_room_calib_inact: QPixmap
+    ps4_driver_progress_box: QFrame
+    ps4_driver_progress_bar: QProgressBar
+    lbl_ps4_driver_step: QLabel
+    lbl_ps4_driver_pct: QLabel
+    ps4_driver_progress_signal: SignalInstance
+    # Owned state:
+    active_tab: str
+    _current_pscam_state: str
+    _is_installing_ps4_driver: bool  # lazy: first set by _install_ps4_driver_async
 
     def is_camera_accessible(self) -> bool:
         """Returns True if the currently selected camera device is connected and accessible."""

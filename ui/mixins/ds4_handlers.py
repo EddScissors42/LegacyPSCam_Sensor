@@ -5,14 +5,34 @@ settings, PlayStation Move Light Bar sync, and opening the diagnostic logs folde
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import QMessageBox
 
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QLabel
+
+    from ui.controllers import SensorAppController
+
 
 class UIDS4HandlersMixin:
-    """Mixin handling DualShock 4 / PlayStation Move Emulator settings and Logs actions."""
+    """Mixin handling DualShock 4 / PlayStation Move Emulator settings and Logs actions.
+
+    Host methods it calls: `_update_ds4_ui_readout` (UIDeviceReadoutMixin), `_try_background_wake`
+    (UITrackingHandlersMixin).
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    # Optional (only read behind hasattr/getattr guards):
+    _is_closing: bool
+    _bg_wake_pending: bool
+    lbl_ds4_conn_info: QLabel
 
     def _open_logs_folder(self):
         from sensor.config_manager import get_logs_dir

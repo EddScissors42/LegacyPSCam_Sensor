@@ -5,15 +5,46 @@ URL copying, wireless stream settings, and client disconnection.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QMessageBox
 
 from ui.theme import PALETTE
 from ui.widgets import pil_to_qpixmap
 
+if TYPE_CHECKING:
+    from PySide6.QtCore import SignalInstance
+    from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+
+    from ui.controllers import SensorAppController
+
 
 class UIPhoneHandlersMixin:
-    """Mixin handling Phone Camera WebApp pairing, firewall, and stream controls."""
+    """Mixin handling Phone Camera WebApp pairing, firewall, and stream controls.
+
+    Host methods it calls: `_update_phone_cam_status` (UIDeviceReadoutMixin),
+    `_update_start_button_state` (UICameraHandlersMixin), `_active_session_mode`
+    (UITrackingHandlersMixin).
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    font_heading: str
+    phone_server_ready_signal: SignalInstance
+    phone_firewall_signal: SignalInstance
+    # Optional (only read behind hasattr/getattr guards):
+    _is_closing: bool
+    lbl_phone_cam_conn_title: QLabel
+    lbl_phone_cam_info: QLabel
+    lbl_phone_qr_img: QLabel
+    cb_phone_cam_ip: QComboBox
+    btn_phone_firewall: QPushButton
+    cb_phone_res: QComboBox
+    cb_phone_fps: QComboBox
 
     def _ensure_phone_cam_server_started(self):
         return self.controller.devices.ensure_phone_cam_server_started()

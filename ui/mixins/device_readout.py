@@ -6,15 +6,62 @@ and PlayStation Move Emulator views, decoupled from `ui/gui_qt.py`.
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING, Any, Optional
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
 from ui.theme import PALETTE
 
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QFrame, QLabel, QWidget
+
+    from ui.controllers import SensorAppController
+
 
 class UIDeviceReadoutMixin:
-    """Mixin providing live status readout updates for connected input devices."""
+    """Mixin providing live status readout updates for connected input devices.
+
+    Host methods it calls: `_update_start_button_state`, `_update_video_view_visibility`
+    (UICameraHandlersMixin); `_update_phone_ctrl_status` and, behind a hasattr guard,
+    `_update_exp_phone_telemetry_status` (UIPhoneCtrlHandlersMixin); `_active_session_mode`
+    (UITrackingHandlersMixin); behind a hasattr guard `_refresh_ds4_conn_badge_icon` (UIDS4PageMixin);
+    `_finish_ds4_reconnect` (UIDS4HandlersMixin slot, invoked through QMetaObject).
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    font_heading: str
+    font_body: str
+    webapp_slot_dots: list
+    webapp_slot_titles: list
+    webapp_slot_subs: list
+    # Optional (only read behind hasattr/getattr guards):
+    is_tracking_active: bool
+    _is_closing: bool
+    experimental_page: Any
+    lbl_qr_caption: QLabel
+    phone_qr_instr_widget: QWidget
+    webapp_slots_widget: QWidget
+    webapp_slot_boxes: list
+    webapp_slot_remove_btns: list
+    lbl_phone_cam_ready_info: QLabel
+    lbl_ds4_status: QLabel
+    lbl_ds4_accel: QLabel
+    lbl_ds4_conn_title: QLabel
+    lbl_ds4_conn_info: QLabel
+    lbl_ds4_pm_status: QLabel
+    lbl_psmove_swatch: QLabel
+    ds4_disconnected_box: QFrame
+    ds4_info_frame: QFrame
+    # Owned state:
+    _last_phone_cam_conn: Optional[bool]  # lazy: first set by _update_phone_cam_status
+    _phone_cam_dc_since: Optional[float]  # lazy: first set by _update_phone_cam_status
+    _ds4_reconnect_backoff_s: float  # lazy: first set by _update_ds4_ui_readout
+    _ds4_next_reconnect_ts: float  # lazy: first set by _update_ds4_ui_readout
 
     def _update_phone_cam_status(self):
         st = self.controller.devices.get_phone_cam_status()
