@@ -51,6 +51,7 @@ from sensor.lan_wss import (
     WsProtocolError,
     close_payload,
     encode_frame,
+    fallback_ports,
     https_redirect,
     parse_request_head,
     pong_payload,
@@ -1353,9 +1354,7 @@ class PhoneControllerServer:
         extra_ips = [item["ip"] for item in ranked if item["ip"] != primary_ip]
         self._rebuild_ssl_context(primary_ip, extra_ips=extra_ips)
 
-        ports_to_try = [self.preferred_port] if self.preferred_port > 0 else [0]
-        if self.preferred_port > 0:
-            ports_to_try.extend([self.preferred_port + 1, self.preferred_port + 2, 0])
+        ports_to_try = fallback_ports(self.preferred_port, [self.preferred_port + 1, self.preferred_port + 2])
 
         srv = None
         for p in ports_to_try:

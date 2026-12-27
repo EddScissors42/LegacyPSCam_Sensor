@@ -1338,6 +1338,28 @@ class TestLanWssModule(unittest.TestCase):
         box.release(s, clear_frames=True)
         self.assertFalse(box.close_requested)
 
+    def test_fallback_ports_never_take_a_sibling_servers_default(self):
+        from sensor.lan_wss import LAN_SERVER_PORTS, fallback_ports
+
+        self.assertEqual(LAN_SERVER_PORTS, (8443, 8444, 8445))
+        self.assertEqual(fallback_ports(8443), [8443, 0])                    # camera (was 8443, 8444, 8445, 0)
+        self.assertEqual(fallback_ports(8444, [8445, 8446]), [8444, 8446, 0])  # controller (was 8444-8446, 0)
+        self.assertEqual(fallback_ports(9000, [9001, 9002]), [9000, 9001, 9002, 0])
+        self.assertEqual(fallback_ports(0, [1, 2]), [0])
+
+    def test_camera_with_a_busy_port_falls_back_to_an_ephemeral_one(self):
+        from sensor.phone_camera import PhoneCameraServer
+
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        self.addCleanup(busy.close)
+        srv = PhoneCameraServer(port=busy.getsockname()[1])
+        self.assertTrue(srv.start(bind_host="127.0.0.1"))
+        self.addCleanup(srv.stop)
+        self.assertNotEqual(srv.actual_port, busy.getsockname()[1])
+        self.assertNotIn(srv.actual_port, (8443, 8444, 8445))
+
     def test_accept_loop_permits(self):
         from sensor.lan_wss import run_accept_loop
 

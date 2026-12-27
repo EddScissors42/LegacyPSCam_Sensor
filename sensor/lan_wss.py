@@ -34,6 +34,8 @@ MAX_HEADER_BYTES = 16384
 # whole request head must arrive within HEAD_DEADLINE_S (same values on every server).
 HANDSHAKE_TIMEOUT_S = 5.0
 HEAD_DEADLINE_S = 5.0
+# Default ports of the phone camera, phone controller and WebApp Controller servers
+LAN_SERVER_PORTS: Tuple[int, ...] = (8443, 8444, 8445)
 
 OP_CONT = 0x00
 OP_TEXT = 0x01
@@ -46,8 +48,24 @@ Payload = Union[bytes, bytearray, memoryview, np.ndarray]
 
 
 # =============================================================================
-# TCP accept loop and TLS sniffing
+# Listener ports, TCP accept loop and TLS sniffing
 # =============================================================================
+
+def fallback_ports(preferred: int, extra: Sequence[int] = ()) -> List[int]:
+    """
+    Ports a server tries in order: `preferred`, then each of `extra` that is not another LAN server's
+    default port (so a busy port never takes a sibling's), then 0 (ephemeral). `[0]` when preferred <= 0.
+    """
+    if int(preferred) <= 0:
+        return [0]
+    out = [int(preferred)]
+    for p in extra:
+        p = int(p)
+        if p > 0 and p not in LAN_SERVER_PORTS and p not in out:
+            out.append(p)
+    out.append(0)
+    return out
+
 
 def run_accept_loop(
     get_listener: Callable[[], Optional[socket.socket]],
@@ -748,6 +766,8 @@ __all__ = [
     "HEAD_PARTIAL_EOF",
     "HEAD_TIMEOUT",
     "HEAD_TOO_LARGE",
+    "LAN_SERVER_PORTS",
+    "fallback_ports",
     "run_accept_loop",
     "sniff_tls",
     "read_request_head",

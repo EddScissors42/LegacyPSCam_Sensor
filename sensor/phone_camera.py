@@ -48,6 +48,7 @@ from sensor.lan_wss import (
     WsProtocolError,
     close_payload,
     encode_frame,
+    fallback_ports,
     https_redirect,
     parse_request_head,
     pong_payload,
@@ -717,7 +718,7 @@ class PhoneCameraServer:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
         bound = False
-        for candidate_port in (self.preferred_port, 8444, 8445, 0):
+        for candidate_port in fallback_ports(self.preferred_port):
             try:
                 sock.bind((bind_host, candidate_port))
                 self.actual_port = sock.getsockname()[1]
