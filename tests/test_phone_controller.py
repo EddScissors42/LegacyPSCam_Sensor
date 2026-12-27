@@ -127,7 +127,10 @@ class TestPhoneController(unittest.TestCase):
                 shm.write_feedback_for_test(True, (25, 18, 0), fb_seq=6, output_reports=3)
                 time.sleep(0.22)
                 shm.write_feedback_for_test(True, (255, 180, 0), fb_seq=8, output_reports=4)
-                time.sleep(0.08)
+                # Wait for the feedback poll to pick up the second flash (no fixed sleep: it only has to happen)
+                lock_deadline = time.monotonic() + 1.0
+                while not srv.in_song and time.monotonic() < lock_deadline:
+                    time.sleep(0.01)
                 self.assertTrue(srv.in_song, "BPM LED flashes via read_feedback()['led_rgb'] must trigger Auto Dance Lock")
                 self.assertTrue(
                     any(c.get("cmd") == "song_state" and c.get("in_song") is True for c in sent_cmds),
