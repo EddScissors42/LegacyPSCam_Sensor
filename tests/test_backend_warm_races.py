@@ -1,5 +1,6 @@
 """
-Races between `MediaPipePoseBackend.reconfigure()` / `close()` and the background builds (`MPWarm-*`).
+Races between `MediaPipePoseBackend.reconfigure()` / `close()` and the background builds (`MPWarm-*`),
+and between the background swap of the main landmarker and `detect_video()`.
 No real landmarker is built: `_create_single_landmarker` is replaced by a fake.
 """
 from __future__ import annotations
@@ -9,6 +10,8 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -101,6 +104,48 @@ class TestReconfigureRestartsWarmup(unittest.TestCase):
         be._warm("x", lambda: calls.append(1) or 1, lambda b: None, lambda b: None)
         be.wait_warm()
         self.assertEqual(calls, [1], "a build that failed for a cancelled config sets no retry delay")
+
+
+class TestMainSwapKeepsTimestampsMonotonic(unittest.TestCase):
+    """The low-FPS switch installs the new main landmarker on an MPWarm thread while the pose thread
+    may be inside `detect_video()`; the install used to reset `_main_last_ts` to 0 behind its back."""
+
+    def setUp(self):
+        self.cls = _backend_cls()
+        patcher = mock.patch.object(
+            self.cls, "_create_single_landmarker", lambda _be, **kw: (_FakeLandmarker(**kw), "CPU")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_swap_between_timestamp_and_inference_never_repeats_a_timestamp(self):
+        import pose_backends.mediapipe.backend as be_mod
+
+        be = self.cls(model_path=MODEL, use_segmentation=False, cpu_threads=1, max_players=1, background_warmup=True)
+        self.addCleanup(be.close)
+        rgb = np.zeros((32, 32, 3), np.uint8)
+        be.detect_video(rgb, 1000)
+        built = be._build_main_detector(True)
+        real_image = be_mod.mp.Image
+        swapped = []
+
+        def _image_then_swap(*a, **kw):
+            # The MPWarm thread installs the new landmarker right here: after this frame's timestamp was
+            # taken, before the inference call reads `self.detector`
+            if not swapped:
+                swapped.append(1)
+                with be._warm_lock:
+                    be._install_main_detector(built)
+            return real_image(*a, **kw)
+
+        with mock.patch.object(be_mod.mp, "Image", _image_then_swap):
+            be.detect_video(rgb, 1000)  # repeated camera timestamp: sent as 1001, to the new landmarker
+        new_det = built[1]
+        self.assertIs(be.detector, new_det)
+        be.detect_video(rgb, 1001)  # raised ValueError: 1001 again on the same landmarker
+        be.detect_video(rgb, 1002)
+        self.assertEqual(new_det.seen_ts, sorted(set(new_det.seen_ts)))
+        self.assertEqual(len(new_det.seen_ts), 3)
 
 
 if __name__ == "__main__":

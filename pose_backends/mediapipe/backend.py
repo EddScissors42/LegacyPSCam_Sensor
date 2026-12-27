@@ -351,7 +351,9 @@ class MediaPipePoseBackend:
         self._pres_c = pres_c
         self._track_c = track_c
         self.detector = detector
-        self._main_last_ts = 0
+        # `_main_last_ts` is not reset: this may run on an MPWarm thread while the pose thread is between
+        # taking a timestamp and inferring in `detect_video`, and a reset there let the next frame repeat
+        # that timestamp on the new landmarker (VIDEO mode raises). Any start value suits a new landmarker.
         if old is not None and old is not detector:
             self._retired_detectors.append(old)
         print(
