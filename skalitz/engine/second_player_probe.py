@@ -179,8 +179,9 @@ class TrackerProbeAndIdleMixin:
     def _idle_skip_search(self, frame_bgr: Any, now_perf: float) -> bool:
         """
         True when this frame's full-picture search can be skipped: nobody tracked for IDLE_AFTER_S, the
-        64 px thumbnail has not changed since the last search, and the last search was less than
-        1 / IDLE_DETECT_HZ ago. The frame is then finished as an empty room without calling MediaPipe.
+        64 px thumbnail has not changed since the last search, the last search was less than
+        1 / IDLE_DETECT_HZ ago and no pose is waiting for its entry confirmation. The frame is then
+        finished as an empty room without calling MediaPipe.
         """
         t_now = time.perf_counter()
         if frame_bgr is not None and frame_bgr is self._idle_decided_frame and t_now - self._idle_decided_at < 0.004:
@@ -219,7 +220,10 @@ class TrackerProbeAndIdleMixin:
             or int(np.count_nonzero(cv2.absdiff(thumb, prev) > self.SOLO_2P_PROBE_MOTION_LEVEL))
             >= self.SOLO_2P_PROBE_MOTION_FRAC * thumb.size
         )
-        if due or moved:
+        # A pose the last search found waits for its entry confirmation (consecutive frames): a skipped
+        # search counts as a miss and restarts it, so someone who walked in and stood still was never taken.
+        confirming = any(getattr(s, "_entry_confirm_streak", 0) > 0 for s in self.slots[: self.max_players])
+        if due or moved or confirming:
             # The reference is the picture at the last search, so a slow walk-in adds up until it counts
             self._idle_thumb = thumb
             self._idle_last_run = now_perf

@@ -563,6 +563,28 @@ class TestTrackerGoldenTraces(_CharacterizationBase):
         self._check("two_player_masks_offload", offload, _GOLDEN["two_player_masks_offload"])
 
 
+class TestIdleEntryConfirmation(_CharacterizationBase):
+    """Idle mode must not starve the entry confirmation of someone who walks in and stands still."""
+
+    def _idle_then(self, people_after: List[List[_Dancer]]) -> List[tuple]:
+        backend = _ScriptedBackend()
+        tr = self._make(1, backend)
+        return self._run(tr, backend, [[]] * 215 + people_after)
+
+    def test_a_still_newcomer_is_taken_after_the_entry_confirmation(self):
+        rows = self._idle_then([[_Dancer(0.43, swing=0.0, color=_BLUE)]] * 30)
+        tracked = [i - 215 for i, r in enumerate(rows) if i >= 215 and r[0]]
+        self.assertTrue(tracked, "a dancer standing still in an idle room was never tracked")
+        self.assertEqual(tracked[0], int(DEFAULT_CONFIG.get("entry_confirm_frames", 4)) - 1)
+
+    def test_a_one_frame_false_hit_goes_back_to_idle_searches(self):
+        rows = self._idle_then([[_Dancer(0.43, swing=0.0, color=_BLUE)]] + [[]] * 60)
+        self.assertFalse(any(r[0] for r in rows[215:]))
+        skips_end = dict(rows[-1][6])["idle_skips"]
+        skips_hit = dict(rows[216][6])["idle_skips"]
+        self.assertGreater(skips_end - skips_hit, 40, "idle searches resume at idle_detect_hz after a lone hit")
+
+
 class TestPoseReadyContract(_CharacterizationBase):
     """
     The pose-first IPC hook: `on_pose_ready(players, tracked_mask)` runs synchronously on the calling
