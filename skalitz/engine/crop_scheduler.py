@@ -234,6 +234,15 @@ class TrackerCropSchedulerMixin:
         self._roi_oversize_streak = 0
         return None
 
+    def _checkerboard_counts_cooldown(self) -> bool:
+        """
+        3P/4P: `_compute_checkerboard_crops` runs first on every synchronous frame (same backend checks) and
+        counts the crop-miss cooldown down there, so the 2P crop check that follows in that frame must not
+        count it again (the 4 full-picture frames after a miss would be 2). A miss found by the checkerboard
+        sets the cooldown in that frame, after the checkerboard's own check: the 2P check leaves it at 4 too.
+        """
+        return self.max_players >= 3 and bool(self.cfg.get("checkerboard_4p_enabled", True))
+
     def _compute_parallel_2p_crops(self) -> Optional[List[Tuple[float, float, float, float]]]:
         """
         Returns 2 hysteresis-stabilized per-player crop boxes for Parallel 2P MediaPipe inference
@@ -246,7 +255,8 @@ class TrackerCropSchedulerMixin:
         if not backend_has_crops(self.backend) or not self._crops_ready():
             return None
         if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
-            self._parallel_2p_miss_cooldown -= 1
+            if not self._checkerboard_counts_cooldown():
+                self._parallel_2p_miss_cooldown -= 1
             return None
         if getattr(self.associator, "was_crowded", False):
             return None

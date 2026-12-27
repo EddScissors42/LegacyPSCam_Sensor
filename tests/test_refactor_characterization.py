@@ -472,8 +472,8 @@ _GOLDEN = {
     "two_player_bgr_crops": "5c4587e205530593accdf1723a386c10656e49ef1dc7fa4188387dda6c2a7213",
     "two_player_rgb_crops": "1c040655e0592f6c7e16838f91f691b93733071b73f509e7317a6a42b783141e",
     "two_player_pipelined": "5afc74634aa49f060426a7ae88c46b3b1bb4185e52a5eb21b87dfafd7724ccf6",
-    "four_player_checkerboard": "5527bd4e195864b2813352a6aa7d176b6642b61473c1ae8b82d69c4bf8a1bd3a",
-    "four_player_checkerboard_rgb": "a976fd9ade1b529b7583fa9bef5c97d6629b89da0f24fda1ebd64b4614eeda8d",
+    "four_player_checkerboard": "59b0af1efbf00a5069d7342956ee430ef30d981ddf83a49def1b8f0dc3f6b4bd",
+    "four_player_checkerboard_rgb": "53d371beac634a237b0a3d33da21a3997aab39a3f4e2127c86a74746c5796ff5",
     "four_player_seed": "0e0d6f0e739ee645e42836ac80e03573a4647abe104d934c25cbaa479497091d",
     "one_player_stereo": "0a483a21eb7cd53a922f215f3216a97498b6b0fc8b80799fb925a793d9df78bf",
     "two_player_masks_inline": "678d759a3e1a8e0c94fe714db0b87bd6c632d9e67183c49286be5d1c357b0679",
@@ -533,13 +533,16 @@ class TestTrackerGoldenTraces(_CharacterizationBase):
 
     def test_four_player_checkerboard(self):
         rows = scenario_four_player_checkerboard(self)
-        self.assertEqual(_counts(rows), (11, 0, 139, 0))
-        self.assertEqual(_calls(rows), {"detect_video": 11, "detect_video_crops": 141})
+        # Each crop miss gives 4 full-picture frames (the cooldown counts down once per frame). After the
+        # lane reset at crop call 25 the boxes are rebuilt while the arms are out: they overlap past
+        # CB_CROSSOVER_IOU and, frozen by the hysteresis, keep this scene on the full picture.
+        self.assertEqual(_counts(rows), (125, 0, 25, 0))
+        self.assertEqual(_calls(rows), {"detect_video": 125, "detect_video_crops": 26})
         self._check("four_player_checkerboard", rows, _GOLDEN["four_player_checkerboard"])
 
     def test_four_player_checkerboard_rgb(self):
         rows = scenario_four_player_checkerboard(self, bgr=False)
-        self.assertEqual(_counts(rows), (11, 0, 139, 0))
+        self.assertEqual(_counts(rows), (125, 0, 25, 0))
         self.assertFalse(any(c[3] for r in rows for c in r[16] if not isinstance(c, str)), "RGB crops")
         self._check("four_player_checkerboard_rgb", rows, _GOLDEN["four_player_checkerboard_rgb"])
 

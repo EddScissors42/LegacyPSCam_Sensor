@@ -2,6 +2,7 @@
 Regression tests for SkalitzTracker bookkeeping bugs:
   1. 2P with both dancers in view drops a finished second-player probe instead of keeping it, so its
      (old) detection is not read once a dancer leaves.
+  2. 3P/4P counts the crop-miss cooldown down once per frame, not twice.
 """
 from __future__ import annotations
 
@@ -9,6 +10,9 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 import time
 import unittest
+from unittest import mock
+
+import numpy as np
 
 from skalitz.engine.tracker import LEFT_SHOULDER, RIGHT_SHOULDER, SkalitzTracker
 
@@ -96,6 +100,86 @@ class TestStaleProbeIn2P(unittest.TestCase):
             self.assertIsNone(tr._solo_probe_future)
             self.assertEqual(tr._path_counts["probe_hits"], 1, "3P: the probe looks for a third dancer")
             self.assertEqual(tr._squad_seed_frames, tr.SQUAD_SEED_FRAMES)
+        finally:
+            tr.close()
+
+
+class _CropBackend:
+    """Crop-capable backend: every crop finds its dancer; counts full-picture searches and crop calls."""
+
+    name = "mock_crops"
+    supports_bgr_crops = True
+    relay_worker_count = 2
+
+    def __init__(self) -> None:
+        self.full_calls = 0
+        self.crop_calls = 0
+
+    def detect_video(self, image_rgb, timestamp_ms):
+        self.full_calls += 1
+        return []
+
+    def detect_video_crops(self, image, timestamp_ms, boxes, max_crop_w=256, src_is_bgr=False, slot_indices=None):
+        self.crop_calls += 1
+        return [(_dancer(0.5), box) for box in boxes]
+
+    def close(self) -> None:
+        pass
+
+
+class TestCropMissCooldown(unittest.TestCase):
+    CENTERS = (0.17, 0.50, 0.83)
+
+    def _tracker(self, max_players: int):
+        backend = _CropBackend()
+        tr = SkalitzTracker(max_players=max_players, backend=backend, cfg={"_target_fps": 60.0})
+        for i, cx in enumerate(self.CENTERS):
+            tr.slots[i].last_norm_landmarks = _dancer(cx).norm_landmarks
+            tr.slots[i]._dt_since_detection = 0.0
+        return tr, backend
+
+    def _full_frames_before_crops(self, tr, backend, frames: int = 8) -> list:
+        """Runs `frames` frames (detections not applied, so the dancers stay put); True = full picture."""
+        frame = np.zeros((240, 320, 3), np.uint8)
+        path = []
+        with mock.patch.object(SkalitzTracker, "_finalize_detections", lambda self, **kw: None):
+            for _ in range(frames):
+                n_full = backend.full_calls
+                tr.process_frame_multi(frame)
+                path.append(backend.full_calls > n_full)
+        return path
+
+    def test_3p_squad_takes_the_full_picture_for_the_next_4_frames(self):
+        tr, backend = self._tracker(max_players=3)
+        try:
+            self.assertEqual(self._full_frames_before_crops(tr, backend, frames=2), [False, False])
+            tr._reset_crop_lanes()   # a missed crop
+            path = self._full_frames_before_crops(tr, backend)
+            self.assertEqual(path, [True] * 4 + [False] * 4, "4 full-picture frames, then the crops again")
+            self.assertEqual(tr._parallel_2p_miss_cooldown, 0)
+        finally:
+            tr.close()
+
+    def test_2p_still_takes_4_full_picture_frames(self):
+        tr, backend = self._tracker(max_players=2)
+        try:
+            tr._reset_crop_lanes()
+            path = self._full_frames_before_crops(tr, backend, frames=6)
+            self.assertEqual(path, [True] * 4 + [False] * 2)
+        finally:
+            tr.close()
+
+    def test_3p_parallel_2p_alone_still_counts_down(self):
+        # With the checkerboard off, the 2P crop path is the one that counts the cooldown down
+        backend = _CropBackend()
+        tr = SkalitzTracker(max_players=3, backend=backend, cfg={"_target_fps": 60.0, "checkerboard_4p_enabled": False})
+        try:
+            for i, cx in enumerate((0.25, 0.75)):
+                tr.slots[i].last_norm_landmarks = _dancer(cx).norm_landmarks
+                tr.slots[i]._dt_since_detection = 0.0
+            tr._reset_crop_lanes()
+            path = self._full_frames_before_crops(tr, backend, frames=6)
+            self.assertEqual(path, [True] * 4 + [False] * 2)
         finally:
             tr.close()
 
