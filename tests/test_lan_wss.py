@@ -350,11 +350,9 @@ class TestHttpFrontCharacterization(unittest.TestCase):
             self.assertEqual(handle(make_server(k), k, b""), b"", k)
 
     def test_bare_request_line(self):
+        # A request line without a target is dropped everywhere (the camera used to serve its 403 page)
         out = {k: handle(make_server(k), k, b"GET\r\n\r\n") for k in KINDS}
-        self.assertEqual(status_line(out["cam"]), "HTTP/1.1 403 Forbidden")
-        self.assertIn(b"Content-Type: text/html; charset=utf-8", out["cam"])
-        self.assertEqual(out["ctrl"], b"")
-        self.assertEqual(out["web"], b"")
+        self.assertEqual(out, {k: b"" for k in KINDS})
 
     def _status(self, kind: str, ctx: Any, peer: str, req: str) -> str:
         srv = make_server(kind)

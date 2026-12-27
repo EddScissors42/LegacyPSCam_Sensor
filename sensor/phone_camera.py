@@ -942,7 +942,10 @@ class PhoneCameraServer:
                 conn.close()
                 return
 
-            req = parse_request_head(req_data, encoding="latin-1", errors="replace", lenient_request_line=True)
+            req = parse_request_head(req_data, encoding="latin-1", errors="replace")
+            if req is None:  # malformed request line
+                conn.close()
+                return
             req_token = req.arg("t")
             with self._lock:
                 cur_token = self.session_token
