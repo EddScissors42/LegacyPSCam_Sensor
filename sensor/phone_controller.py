@@ -1474,7 +1474,7 @@ class PhoneControllerServer:
 
             if not is_tls and addr[0] not in LOOPBACK_ADDRS:
                 if ssl_ctx is not None:
-                    conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path, errors="strict"))
+                    conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
                 else:
                     conn.sendall(
                         b"HTTP/1.1 426 Upgrade Required\r\n"

@@ -456,8 +456,9 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         self.assertEqual(status_line(out["cam"]), "HTTP/1.1 302 Found")
         self.assertIn(b":0/?t=x\r\n", out["cam"])
         self.assertEqual(status_line(out["web"]), "HTTP/1.1 302 Found")
-        # Pinned (DIFF P): the controller's strict ascii encode raises, so nothing is sent
-        self.assertEqual(out["ctrl"], b"")
+        # Non-ASCII bytes are dropped from the Location everywhere (the controller used to send nothing)
+        self.assertEqual(status_line(out["ctrl"]), "HTTP/1.1 302 Found")
+        self.assertIn(b":0/?t=x\r\n", out["ctrl"])
 
     def test_non_ascii_token(self):
         # A non-ASCII ?t= value is compared as UTF-8 bytes everywhere: 403 and counted by the limiter
