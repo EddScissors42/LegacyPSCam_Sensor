@@ -1366,7 +1366,10 @@ class _CameraTrackingSession:
         self._release_once("_telemetry_owned", "telemetry", lambda: self.session_logger.stop_telemetry_tracking())
         self._release_session_objects()
         self._release_once("_window_owned", "preview window", lambda: _safe_destroy_window(self.window_name))
-        self._notify_closed()
+        try:
+            self._notify_closed()
+        except Exception as e:
+            print(f"[WARN] Tracking session cleanup (on_close_callback) failed: {e}")
 
     def _release_once(self, flag: str, label: str, action) -> None:
         """Runs one release step if its resource is still owned; a failure is reported and never skips the next step."""

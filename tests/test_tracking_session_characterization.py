@@ -413,6 +413,7 @@ class _Harness:
             p = st.enter_context
             p(mock.patch.object(ts, "LatestFrameCamera", side_effect=self._new_camera))
             p(mock.patch.object(ts, "get_kinect_bridge", side_effect=self._get_bridge))
+            p(mock.patch.object(ts, "set_logger_sink"))
             p(mock.patch.object(
                 ts, "set_high_resolution_timer",
                 side_effect=lambda enable=True: h.events.append(("timer", enable)),
