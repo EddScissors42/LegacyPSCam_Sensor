@@ -831,6 +831,13 @@ static int FailAllPendingReadsLocked(VirtualHandleSlot& slot, ULONG_PTR status, 
     return n;
 }
 
+// Like a real file handle, the virtual handle (hToken, a manual-reset event) is reset when an overlapped
+// read starts and signaled when a read completes, so a read issued with hEvent == NULL can be waited on
+// through the handle itself. Called under g_lock: hToken is only closed after the slot is marked closing.
+static void SignalFileHandleLocked(const VirtualHandleSlot& slot) {
+    if (slot.hToken) SetEvent(slot.hToken);
+}
+
 static void SetEvents(HANDLE* events, int count) {
     for (int i = 0; i < count; ++i) {
         SetEvent(events[i]);
@@ -935,6 +942,7 @@ static DWORD WINAPI PacerThreadProc(LPVOID param) {
                 if (ev) eventsToSignal[eventCount++] = ev;
                 delivered = true;
             }
+            SignalFileHandleLocked(slot);
         }
         LeaveCriticalSection(&g_lock);
 
@@ -1364,6 +1372,9 @@ static BOOL WINAPI Hook_ReadFile(
     if (lpOverlapped != nullptr && lpOverlapped->hEvent != nullptr) {
         ResetEvent(lpOverlapped->hEvent);
     }
+    if (lpOverlapped != nullptr && slot->hToken != nullptr) {
+        ResetEvent(slot->hToken); // The file handle is nonsignaled while an overlapped read is in progress
+    }
     LeaveCriticalSection(&g_lock);
 
     PSMoveSharedState snap = {};
@@ -1407,6 +1418,7 @@ static BOOL WINAPI Hook_ReadFile(
         if (lpOverlapped != nullptr) {
             ev = FinishOverlappedLocked(lpOverlapped, kNtStatusSuccess, kReportLen);
         }
+        SignalFileHandleLocked(*slot);
         LeaveCriticalSection(&g_lock);
         BumpInputReportCounter(playerSlot);
         if (ev != nullptr) SetEvent(ev);
@@ -1507,14 +1519,23 @@ static BOOL WINAPI Hook_GetOverlappedResult(
             SetLastError(ERROR_IO_INCOMPLETE);
             return FALSE;
         }
-        HANDLE ev = lpOverlapped->hEvent;
+        // Win32: wait on hEvent, or on the file handle itself when the read was issued without an event
+        HANDLE waitOn = (lpOverlapped->hEvent != nullptr) ? lpOverlapped->hEvent : slot->hToken;
         LeaveCriticalSection(&g_lock);
-        if (ev != nullptr) {
-            WaitForSingleObject(ev, 500);
+        const ULONGLONG deadline = GetTickCount64() + 500ULL;
+        bool stillPending = true;
+        for (;;) {
+            const ULONGLONG now = GetTickCount64();
+            const DWORD w = (now < deadline) ? WaitForSingleObject(waitOn, (DWORD)(deadline - now)) : WAIT_TIMEOUT;
+            EnterCriticalSection(&g_lock);
+            slot = FindVirtHandleLocked(hFile);
+            stillPending = (slot != nullptr && FindPendingReadLocked(*slot, lpOverlapped) >= 0);
+            if (!stillPending || w != WAIT_OBJECT_0) break;
+            // The handle was signaled by another read of the same handle: keep waiting for this one
+            LeaveCriticalSection(&g_lock);
+            Sleep(1);
         }
-        EnterCriticalSection(&g_lock);
-        slot = FindVirtHandleLocked(hFile);
-        if (slot != nullptr && FindPendingReadLocked(*slot, lpOverlapped) >= 0) {
+        if (stillPending) {
             LeaveCriticalSection(&g_lock);
             if (lpNumberOfBytesTransferred != nullptr) *lpNumberOfBytesTransferred = 0;
             SetLastError(ERROR_IO_INCOMPLETE);
@@ -1559,6 +1580,7 @@ static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
     // lpOverlapped == nullptr cancels every pending read of the handle, otherwise only that one
     HANDLE eventsToSignal[kMaxPendingReads] = {};
     int eventCount = 0;
+    const int pendingBefore = slot->pendingCount;
     if (lpOverlapped == nullptr) {
         eventCount = FailAllPendingReadsLocked(*slot, kNtStatusCancelled, eventsToSignal);
     } else {
@@ -1568,6 +1590,9 @@ static BOOL WINAPI Hook_CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped) {
             RemovePendingReadLocked(*slot, idx);
             if (ev) eventsToSignal[eventCount++] = ev;
         }
+    }
+    if (slot->pendingCount < pendingBefore) {
+        SignalFileHandleLocked(*slot);
     }
     LeaveCriticalSection(&g_lock);
 
@@ -1600,6 +1625,7 @@ static BOOL WINAPI Hook_CloseHandle(HANDLE hObject) {
         hThread = slot->hPacerThread;
         // Closing a handle aborts all of its pending reads
         abortedCount = FailAllPendingReadsLocked(*slot, kNtStatusCancelled, abortedEvents);
+        SignalFileHandleLocked(*slot); // Wakes a GetOverlappedResult waiting on this handle
         // Keep inUse=true while draining PacerThreadProc so Hook_CreateFileW cannot
         // reuse/memset this slot underneath the exiting thread.
         slot->closing = true;

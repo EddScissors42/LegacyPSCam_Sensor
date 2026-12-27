@@ -140,6 +140,22 @@ class _LegacyMoveOverlappedIo:
         self.assert_aborted(out, "r3")
         self.assert_delivered(out, "r2")
 
+    def test_wait_without_event_waits_on_the_file_handle(self) -> None:
+        # GetOverlappedResult(bWait=TRUE) with hEvent == NULL used to return ERROR_IO_INCOMPLETE at once
+        out = self.run_scenario("null_event_gor")
+        self.assertEqual(out["r1_issue_ret"], 1, out)
+        self.assertEqual(out["r2_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["r2_gor"], 1, f"bWait=TRUE did not wait: {out}")
+        self.assertEqual(out["r2_bytes"], REPORT_LEN, out)
+        self.assertEqual(out["r2_report_id"], 0x01, out)
+
+    def test_file_handle_is_signaled_when_an_eventless_read_completes(self) -> None:
+        out = self.run_scenario("null_event_handle")
+        self.assertEqual(out["r2_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["handle_signaled"], 1, f"file handle never signaled: {out}")
+        self.assertEqual(out["r2_completed"], 1, out)
+        self.assertEqual(out["r2_report_id"], 0x01, out)
+
     def test_close_aborts_every_pending_read(self) -> None:
         out = self.run_scenario("close_pending")
         self.assertEqual(out["close_ret"], 1, out)
