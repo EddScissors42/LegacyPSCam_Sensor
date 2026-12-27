@@ -701,12 +701,43 @@ def test_camera_manager():
     assert isinstance(ps4_info["vcam_count"], int)
     print(f"  PS4 Camera lifecycle state: {ps4_info['state']} (HW active: {ps4_info['active_hw']}, VCAMs: {ps4_info['vcam_count']}, cached query: {st_ms:.2f}ms)")
 
-    t_enum = time.perf_counter()
-    cams = CameraManager.enumerate_cameras(max_probe=2)
-    enum_ms = (time.perf_counter() - t_enum) * 1000.0
-    assert len(cams) > 0
+    # Camera enumeration never opens a real device here: the PnP names are read once (read-only), then both
+    # enumeration paths run on faked names and a faked, closed VideoCapture
+    from unittest import mock
+
+    real_names = CameraManager.get_windows_camera_names()
+    assert isinstance(real_names, list)
     assert hasattr(CameraManager, "_get_windows_camera_names_win32")
-    print(f"  Cameras found: {[str(c) for c in cams]} (enumeration latency: {enum_ms:.2f}ms)")
+
+    class _ClosedCap:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    no_ps4 = {"state": "DISCONNECTED", "winusb_bound": False, "running": False}
+    with mock.patch.object(CameraManager, "get_ps4_camera_state", return_value=no_ps4), \
+            mock.patch("sensor.camera_manager.cv2.VideoCapture", _ClosedCap), \
+            mock.patch("sensor.camera_manager.open_non_windows_capture", lambda idx: (_ClosedCap(), "fake")):
+        if os.name == "nt" or sys.platform == "darwin":
+            with mock.patch.object(CameraManager, "get_windows_camera_names",
+                                   return_value=["Integrated Webcam", "OV580 USB Camera"]):
+                t_enum = time.perf_counter()
+                cams = CameraManager.enumerate_cameras(max_probe=2)
+                enum_ms = (time.perf_counter() - t_enum) * 1000.0
+            assert len(cams) == 2, [str(c) for c in cams]
+            assert cams[0].is_pscam is False
+            assert cams[1].is_pscam is True and cams[1].name.startswith("PlayStation 4 Camera"), str(cams[1])
+            print(f"  Cameras found (PnP names): {[str(c) for c in cams]} (enumeration latency: {enum_ms:.2f}ms)")
+
+        with mock.patch.object(CameraManager, "get_windows_camera_names", return_value=[]):
+            probed = CameraManager.enumerate_cameras(max_probe=2)
+        assert [c.name for c in probed] == ["Default Camera (Index 0)"], [str(c) for c in probed]
+        print("  Probe fallback with no openable device lists the default camera")
 
     # Test FrameBusReader lifecycle and only_new parameter
     fb = FrameBusReader()
