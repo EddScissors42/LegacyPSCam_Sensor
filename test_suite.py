@@ -1171,6 +1171,71 @@ def test_telemetry_and_adaptive_benchmark():
 
     print("  -> Telemetry Benchmark & PS Move ZCM2 Emulation Protocol PASSED")
 
+
+HW_TESTS_ENV = "LEGACYPSCAM_HW_TESTS"
+
+
+def hardware_tests_enabled() -> bool:
+    """Tests that open real hardware (PS4 Camera capture) run only with LEGACYPSCAM_HW_TESTS=1."""
+    return os.environ.get(HW_TESTS_ENV, "").strip() == "1"
+
+
+def _run_live_ps4_capture():
+    """Live 60 FPS capture from a connected PS4 Camera over WinUSB (both eyes and the stereo pair)."""
+    from sensor.camera_manager import LatestFrameCamera
+    from sensor.ps4_backend import EYE_LEFT, EYE_RIGHT
+
+    cam = LatestFrameCamera(
+        camera_index=0,
+        target_w=1280,
+        target_h=800,
+        target_fps=60,
+        is_pscam=True,
+        ps4_eye=EYE_RIGHT,
+        ps4_backend_mode="native",
+    )
+    try:
+        if cam.ps4_backend is None:
+            print("  -> Physical PS4 Camera is held exclusively by another active session; skipping live HW capture.")
+        else:
+            frame_right = None
+            t_wait = time.perf_counter()
+            while time.perf_counter() - t_wait < 2.0:
+                ret, fr, _ = cam.read(only_new=True)
+                if ret and fr is not None:
+                    frame_right = fr
+                    break
+                time.sleep(0.005)
+            assert frame_right is not None, "Expected live frame from Right Eye"
+            assert frame_right.shape == (800, 1280, 3)
+            assert not LatestFrameCamera._is_black_frame(frame_right), "Expected non-black exposed image"
+
+            # Switch live to Left Eye
+            cam.set_eye(EYE_LEFT)
+            frame_left = None
+            t_wait = time.perf_counter()
+            while time.perf_counter() - t_wait < 1.0:
+                ret, fr, _ = cam.read(only_new=True)
+                if ret and fr is not None:
+                    frame_left = fr
+                    break
+                time.sleep(0.005)
+            assert frame_left is not None and frame_left.shape == (800, 1280, 3)
+
+            # Verify simultaneous dual-sensor stereo access
+            stereo = cam.read_stereo(only_new=False)
+            assert stereo is not None
+            assert stereo["right_bgr"].shape == (800, 1280, 3)
+            assert stereo["left_bgr"].shape == (800, 1280, 3)
+            assert stereo["pts"] > 0
+            print(
+                f"  -> Live Hardware Test PASSED (Right mean={frame_right.mean():.1f}, "
+                f"Left mean={frame_left.mean():.1f}, PTS={stereo['pts']})"
+            )
+    finally:
+        cam.release()
+
+
 def test_ps4_native_backend():
     print("[TEST] PS4 Native WinUSB Backend (Driver, Firmware, UVC Depacketizer, Stereo Demux & Live HW)...")
     from sensor.ps4_backend import (
@@ -1181,14 +1246,12 @@ def test_ps4_native_backend():
         FIRMWARE_SHA1,
         FIRMWARE_SHA256,
         EYE_RIGHT,
-        EYE_LEFT,
         DEFAULT_EYE,
         ISP_GEOMETRIES,
         find_isp_geometry,
         depacketize_uvc_packet,
         demux_stereo_frame_yuy2,
     )
-    from sensor.camera_manager import LatestFrameCamera
 
     # 1. Default Eye & INF Package Verification
     assert DEFAULT_EYE == EYE_RIGHT == "right"
@@ -1259,59 +1322,13 @@ def test_ps4_native_backend():
         assert int(right_yuy2[0, 0, 0]) == 190 and int(right_yuy2[0, 0, 1]) == 140
     print("  -> Dual-eye demultiplexer verified across 1280x800, 640x400, and 320x192")
 
-    # 6. Physical Hardware Streaming Test (when PS4 Camera is connected)
+    # 6. Physical Hardware Streaming Test: opt-in (LEGACYPSCAM_HW_TESTS=1), so the default run never opens the camera
     hw_status = PS4UsbDevice.probe_hardware_status()
-    if hw_status["connected"] and hw_status["winusb_bound"]:
+    if not hardware_tests_enabled():
+        print(f"  -> Live PS4 Camera capture skipped (set {HW_TESTS_ENV}=1 to run it)")
+    elif hw_status["connected"] and hw_status["winusb_bound"]:
         print("  -> Physical PlayStation 4 Camera detected! Running live 60 FPS hardware capture test...")
-        cam = LatestFrameCamera(
-            camera_index=0,
-            target_w=1280,
-            target_h=800,
-            target_fps=60,
-            is_pscam=True,
-            ps4_eye=EYE_RIGHT,
-            ps4_backend_mode="native",
-        )
-        try:
-            if cam.ps4_backend is None:
-                print("  -> Physical PS4 Camera is held exclusively by another active session; skipping live HW capture.")
-            else:
-                frame_right = None
-                t_wait = time.perf_counter()
-                while time.perf_counter() - t_wait < 2.0:
-                    ret, fr, _ = cam.read(only_new=True)
-                    if ret and fr is not None:
-                        frame_right = fr
-                        break
-                    time.sleep(0.005)
-                assert frame_right is not None, "Expected live frame from Right Eye"
-                assert frame_right.shape == (800, 1280, 3)
-                assert not LatestFrameCamera._is_black_frame(frame_right), "Expected non-black exposed image"
-
-                # Switch live to Left Eye
-                cam.set_eye(EYE_LEFT)
-                frame_left = None
-                t_wait = time.perf_counter()
-                while time.perf_counter() - t_wait < 1.0:
-                    ret, fr, _ = cam.read(only_new=True)
-                    if ret and fr is not None:
-                        frame_left = fr
-                        break
-                    time.sleep(0.005)
-                assert frame_left is not None and frame_left.shape == (800, 1280, 3)
-
-                # Verify simultaneous dual-sensor stereo access
-                stereo = cam.read_stereo(only_new=False)
-                assert stereo is not None
-                assert stereo["right_bgr"].shape == (800, 1280, 3)
-                assert stereo["left_bgr"].shape == (800, 1280, 3)
-                assert stereo["pts"] > 0
-                print(
-                    f"  -> Live Hardware Test PASSED (Right mean={frame_right.mean():.1f}, "
-                    f"Left mean={frame_left.mean():.1f}, PTS={stereo['pts']})"
-                )
-        finally:
-            cam.release()
+        _run_live_ps4_capture()
     else:
         print("  -> Physical PS4 Camera not connected; synthetic backend tests completed")
 

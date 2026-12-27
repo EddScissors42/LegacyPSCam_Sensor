@@ -8,9 +8,11 @@ import ast
 import contextlib
 import inspect
 import io
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TEST_SUITE_PATH = BASE_DIR / "test_suite.py"
@@ -170,6 +172,32 @@ class TestSuiteRunnerCli(unittest.TestCase):
         self.assertEqual(default.args, (None,))
 
 
+class TestHardwareTestsOptIn(unittest.TestCase):
+    def test_flag_is_exactly_one(self):
+        runner = _runner()
+        for value, expected in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False)):
+            with mock.patch.dict(os.environ, {runner.HW_TESTS_ENV: value}):
+                self.assertIs(runner.hardware_tests_enabled(), expected, repr(value))
+        with mock.patch.dict(os.environ):
+            os.environ.pop(runner.HW_TESTS_ENV, None)
+            self.assertFalse(runner.hardware_tests_enabled())
+
+    def test_live_ps4_capture_runs_only_when_opted_in(self):
+        from sensor.ps4_backend import PS4UsbDevice
+
+        runner = _runner()
+        attached = {"connected": True, "winusb_bound": True, "bootloader": False, "state": "READY"}
+        for flag, expected_calls in (("", 0), ("1", 1)):
+            with mock.patch.dict(os.environ, {runner.HW_TESTS_ENV: flag}), \
+                    mock.patch.object(PS4UsbDevice, "probe_hardware_status", return_value=attached), \
+                    mock.patch.object(runner, "_run_live_ps4_capture") as live, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                runner.test_ps4_native_backend()
+            self.assertEqual(live.call_count, expected_calls, repr(flag))
+            if not expected_calls:
+                self.assertIn("Live PS4 Camera capture skipped", out.getvalue())
+
+
 class _FakeRunningServer:
     def __init__(self, port):
         self.running = True
@@ -207,8 +235,6 @@ class TestIsolatedEnvironmentHermeticity(unittest.TestCase):
         self.assertIs(CameraController.__dict__["_warmup_timer_fired"], orig_fired)
 
     def test_every_phone_server_singleton_is_stopped_and_fixed_ports_reported(self):
-        from unittest import mock
-
         import sensor.phone_camera as cam_mod
         import sensor.phone_controller as ctrl_mod
         import webapp.server as web_mod
