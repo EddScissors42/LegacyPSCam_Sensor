@@ -25,6 +25,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import sensor.tracking_session as ts  # noqa: E402
+# Imported before any harness run: run() patches sys.modules, which drops modules first imported inside it
+from pose_backends import create_pose_backend  # noqa: E402
 
 WINDOW = "Legacy PSCam Sensor"
 ESC = 27
@@ -511,8 +513,6 @@ class TestSettingsResolution(unittest.TestCase):
         h.camera_manager.launch_pscam_tray.assert_not_called()
         tk = dict(h.tracker_kwargs)
         cfg = tk.pop("cfg")
-        from pose_backends import create_pose_backend
-
         self.assertIs(tk.pop("backend_factory"), create_pose_backend)
         self.assertEqual(tk, dict(
             detection_confidence=0.45, smoothing_alpha=0.75, target_height_m=1.75, model_variant="full", max_players=1,
