@@ -1043,7 +1043,7 @@ class TestWindowConstruction(unittest.TestCase):
                 "cameras_refreshed_signal", "model_download_signal", "phone_firewall_signal",
                 "phone_server_ready_signal", "ps4_driver_progress_signal", "ps4_driver_info_signal",
                 "ps4_driver_manage_done_signal", "ps4_driver_install_done_signal", "manual_update_check_signal",
-                "weather_updated_signal", "pre_tracking_validated_signal", "game_status_signal",
+                "pre_tracking_validated_signal", "game_status_signal",
                 "activate_instance_signal", "gpu_status_signal",
             ]
             for name in names:

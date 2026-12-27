@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (--only, --module, --list; 19/19 PASSED)
-├── tests/                      # 84 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
+├── tests/                      # 83 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)

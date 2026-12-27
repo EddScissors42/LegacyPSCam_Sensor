@@ -170,7 +170,6 @@ a = Analysis(
         'sensor.telemetry_benchmark',
         'sensor.tracking_session',
         'sensor.update_checker',
-        'sensor.weather_service',
         'ui',
         'ui.credits_dialog',
         'ui.update_dialog',

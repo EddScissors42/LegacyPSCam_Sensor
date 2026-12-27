@@ -924,7 +924,7 @@ def test_project_structure():
             assert win.font_heading == "National Park", f"Expected National Park heading font, got {win.font_heading}"
             assert win.font_body == "Inter Tight", f"Expected Inter Tight body font, got {win.font_body}"
 
-            # Verification of unified 4-tab Settings page (General, Experimental, Shenanigans, About) & sidebar cleanup
+            # Verification of unified 3-tab Settings page (General, Experimental, About) & sidebar cleanup
             assert not hasattr(win, "btn_tab_exp"), "Experimental top tab must be removed from all devices"
             assert not hasattr(win, "page_exp"), "Legacy stacked Experimental tab page must be removed"
             assert not hasattr(win, "auto_frame_box"), "Auto-Frame PTZ UI box must be removed"
@@ -942,10 +942,10 @@ def test_project_structure():
                 assert win.root_stack.count() == 2, "root_stack must hold main_shell and settings_page until Play Space wizard is enabled"
                 assert win.play_space_wizard is None, "play_space_wizard must stay lazy (None) when disabled"
             assert win.settings_page.btn_back.text() == "<", "SettingsPage must have '<' back button"
-            assert win.settings_page.tab_stack.count() == 4, "SettingsPage must contain 4 tabs (General, Experimental, Shenanigans, About)"
-            assert hasattr(win.settings_page, "btn_tab_shenanigans"), "Settings must expose Shenanigans 4th tab"
-            assert hasattr(win.settings_page, "chk_local_weather"), "Settings -> Shenanigans must expose Local Weather Balloon toggle"
-            assert not win.settings_page.chk_local_weather.isChecked(), "Shenanigans toggles must be OFF by default"
+            assert win.settings_page.tab_stack.count() == 3, "SettingsPage must contain 3 tabs (General, Experimental, About)"
+            assert not hasattr(win.settings_page, "btn_tab_shenanigans"), "Shenanigans tab must be removed from Settings"
+            assert not hasattr(win.settings_page, "chk_local_weather"), "Local Weather toggle must be removed from Settings"
+            assert not hasattr(win, "weather_balloon"), "Local Weather sidebar balloon must be removed"
             assert hasattr(win.settings_page, "chk_hud"), "Settings -> General must expose Display Stats Overlay toggle"
             assert hasattr(win.settings_page, "btn_logs_folder"), "Settings -> General must expose Open Logs Folder"
             assert hasattr(win.settings_page, "btn_check_updates"), "Settings -> General must expose Check for Updates"

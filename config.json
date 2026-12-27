@@ -81,6 +81,5 @@
     "tracking_fps_cap": 30.0,
     "background_mode_enabled": false,
     "webcam_hold_in_background": true,
-    "auto_check_updates": true,
-    "show_local_weather": false
+    "auto_check_updates": true
 }

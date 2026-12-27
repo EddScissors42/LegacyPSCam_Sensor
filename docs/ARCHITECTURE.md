@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/; --only, --module, --list)
-├── tests/                      # 84 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
+├── tests/                      # 83 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
 │   ├── legacy_pscam_sensor.spec

@@ -12,7 +12,6 @@ Features:
   and hardware/session coordination in `ui/controllers/`.
 """
 import sys
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -51,7 +50,6 @@ from ui.widgets import (
     pil_to_qpixmap,
     SlidingStackedWidget,
     DeviceNavCard,
-    WeatherBalloonCard,
     SettingBlock,
     FestiveSidebarFrame,
 )
@@ -78,8 +76,6 @@ from ui.icons import (
     generate_status_icons_pil,
     generate_reload_icon_pil,
     generate_kofi_icon_pil,
-    generate_weather_icons_pil,
-    generate_shenanigans_tab_icon_pil,
     tint_rgba_image_pil,
     get_dropdown_arrow_url,
 )
@@ -124,7 +120,6 @@ class LegacySensorQtGUI(
     ps4_driver_manage_done_signal = Signal(str, bool, str)
     ps4_driver_install_done_signal = Signal(object)
     manual_update_check_signal = Signal(object)
-    weather_updated_signal = Signal(object)
     game_status_signal = Signal(bool, str, int)
     activate_instance_signal = Signal()
 
@@ -193,15 +188,11 @@ class LegacySensorQtGUI(
         self._bg_poll_armed = False
         self._pending_headless = False
         self._is_festive_season = is_festive_holiday_season()
-        self._is_fetching_weather = False
-        self._last_weather_fetch_ts = 0.0
         self.calib_cards = {}
         self._reload_buttons = []
 
         # Apply persisted Light/Dark theme palette BEFORE loading icons or building widgets (prevents flash)
         apply_theme_palette(bool(self.cfg.get("dark_mode", False)))
-        if bool(self.cfg.get("show_local_weather", False)):
-            self.setMinimumSize(920, 610)
 
         self._load_pixmaps()
         self._setup_palette()
@@ -275,14 +266,13 @@ class LegacySensorQtGUI(
         self.ps4_driver_manage_done_signal.connect(self._on_ps4_driver_manage_done)
         self.ps4_driver_install_done_signal.connect(self._finish_install_ps4_driver)
         self.manual_update_check_signal.connect(self._on_manual_update_check_done)
-        self.weather_updated_signal.connect(self._on_weather_updated)
         self.pre_tracking_validated_signal.connect(self._on_pre_tracking_validated)
         self.game_status_signal.connect(self._on_game_status)
         self.activate_instance_signal.connect(self._show_main_window)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
     def _start_background_services(self) -> None:
-        """Starts discovery, warm-ups, update/weather checks and the periodic timers (auto_discover only)."""
+        """Starts discovery, warm-ups, update checks and the periodic timers (auto_discover only)."""
         # A second copy that was refused asks this one to come to the front (even from the tray)
         try:
             from sensor.single_instance import start_activation_listener
@@ -307,10 +297,6 @@ class LegacySensorQtGUI(
         # Non-blocking GitHub stable release check after startup settles (opt-out via `auto_check_updates: false`)
         if bool(self.cfg.get("auto_check_updates", True)):
             QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
-
-        # Non-blocking local weather lookup ONLY when explicitly enabled in Settings -> Shenanigans
-        if bool(self.cfg.get("show_local_weather", False)):
-            QTimer.singleShot(1800, self, self._refresh_weather_async)
 
         # Periodic non-blocking check (1000ms)
         self.timer_periodic = QTimer(self)
@@ -522,23 +508,6 @@ class LegacySensorQtGUI(
         except Exception:
             self.pix_dots = QPixmap()
 
-        try:
-            p_weather = generate_weather_icons_pil(size=(38, 28), scale=4, dark_mode=dark)
-            self.weather_pixmaps = {
-                k: pil_to_qpixmap(img, dpr=4.0) for k, img in p_weather.items()
-            }
-        except Exception as e:
-            print(f"[WARN] Failed to load weather icons: {e}")
-            self.weather_pixmaps = {}
-
-        try:
-            p_sh_act, p_sh_inact = generate_shenanigans_tab_icon_pil(size=(18, 18), scale=4, dark_mode=dark)
-            self.pix_shenanigans_act = pil_to_qpixmap(p_sh_act, dpr=4.0)
-            self.pix_shenanigans_inact = pil_to_qpixmap(p_sh_inact, dpr=4.0)
-        except Exception as e:
-            print(f"[WARN] Failed to load shenanigans tab icons: {e}")
-            self.pix_shenanigans_act = self.pix_shenanigans_inact = QPixmap()
-
     def _setup_palette(self):
         """Applies the active Light or Dark QPalette so combo popups and native widgets match the theme."""
         pal = build_app_palette(dark_mode=is_dark_mode())
@@ -618,7 +587,6 @@ class LegacySensorQtGUI(
             dark_mode_enabled=bool(self.cfg.get("dark_mode", False)),
             gpu_accel_enabled=bool(self.cfg.get("gpu_acceleration_enabled", False)),
             webapp_controller_enabled=bool(self.cfg.get("webapp_controller_enabled", True)),
-            show_local_weather_enabled=bool(self.cfg.get("show_local_weather", False)),
             on_show_hud_toggled=self._on_show_hud_toggled,
             on_background_mode_toggled=self._on_background_mode_toggled,
             on_open_logs=self._open_logs_folder,
@@ -629,7 +597,6 @@ class LegacySensorQtGUI(
             on_dark_mode_toggled=self._on_dark_mode_toggled,
             on_gpu_accel_toggled=self._on_gpu_accel_toggled,
             on_webapp_controller_toggled=self._on_webapp_controller_toggled,
-            on_show_local_weather_toggled=self._on_show_local_weather_toggled,
             on_connect_phone_telemetry=self._on_exp_connect_phone_telemetry,
             on_disconnect_phone_telemetry=self._on_exp_disconnect_phone_telemetry,
             on_experimental_opened=self._on_settings_experimental_opened,
@@ -638,8 +605,6 @@ class LegacySensorQtGUI(
             pix_gear_inact=self.pix_gear_inact,
             pix_lab_act=self.pix_lab_act,
             pix_lab_inact=self.pix_lab_inact,
-            pix_shenanigans_act=self.pix_shenanigans_act,
-            pix_shenanigans_inact=self.pix_shenanigans_inact,
             pix_info_act=self.pix_info_act,
             pix_info_inact=self.pix_info_inact,
             energy_scale=float(self.cfg.get("energy_scale", 1.0) or 1.0),
@@ -774,14 +739,6 @@ class LegacySensorQtGUI(
         sidebar_layout.addSpacing(7)
 
         sidebar_layout.addStretch()
-
-        # Compact local weather balloon right above Settings (OFF by default; Settings -> Shenanigans)
-        self.weather_balloon = WeatherBalloonCard(self.font_heading, self.font_body, self.sidebar_frame)
-        self.weather_balloon.set_icons(getattr(self, "weather_pixmaps", {}))
-        self.weather_balloon.clicked.connect(lambda: self._refresh_weather_async(manual=True))
-        self.weather_balloon.setVisible(bool(self.cfg.get("show_local_weather", False)))
-        sidebar_layout.addWidget(self.weather_balloon)
-        sidebar_layout.addSpacing(8)
 
         # Unified Full-Width Settings button (General, Experimental, About)
         self.btn_settings = QPushButton("  Settings", self.sidebar_frame)
@@ -1141,9 +1098,6 @@ class LegacySensorQtGUI(
                 card.refresh_theme()
 
         self._style_sidebar_footer_buttons()
-        if hasattr(self, "weather_balloon") and self.weather_balloon is not None:
-            self.weather_balloon.set_icons(getattr(self, "weather_pixmaps", {}))
-            self.weather_balloon.refresh_theme()
         self._apply_tab_styles(self.active_tab)
 
         # Preset cards & SettingBlocks
@@ -1169,8 +1123,6 @@ class LegacySensorQtGUI(
                 self.pix_lab_inact,
                 self.pix_info_act,
                 self.pix_info_inact,
-                self.pix_shenanigans_act,
-                self.pix_shenanigans_inact,
             )
             self.settings_page.set_dark_mode_checked(bool(dark_mode))
             self.settings_page.refresh_theme()
@@ -1424,71 +1376,10 @@ class LegacySensorQtGUI(
                 self.settings_page.set_update_check_status("Check Failed - Retry", enabled=True)
 
     # =========================================================================
-    # LOCAL WEATHER BALLOON (OPT-IN VIA SETTINGS -> SHENANIGANS)
-    # =========================================================================
-    def _on_show_local_weather_toggled(self, enabled: bool) -> None:
-        """Persists Settings -> Shenanigans -> Local Weather Balloon; only queries location/weather when turned ON."""
-        val = bool(enabled)
-        self.cfg["show_local_weather"] = val
-        self._save_settings()
-        self.setMinimumSize(920, 610 if val else 540)
-        if hasattr(self, "weather_balloon") and self.weather_balloon is not None:
-            self.weather_balloon.setVisible(val)
-        if val:
-            self._refresh_weather_async(manual=True)
-        else:
-            self._last_weather_fetch_ts = 0.0
-
-    def _refresh_weather_async(self, manual: bool = False) -> None:
-        """Fetches local city and current weather on a daemon thread ONLY when show_local_weather is enabled."""
-        if (
-            not bool(self.cfg.get("show_local_weather", False))
-            or getattr(self, "_is_closing", False)
-            or getattr(self, "_is_fetching_weather", False)
-        ):
-            return
-        self._is_fetching_weather = True
-        self._last_weather_fetch_ts = time.monotonic()
-        if manual and hasattr(self, "weather_balloon") and self.weather_balloon is not None:
-            self.weather_balloon.set_loading()
-
-        import threading
-
-        def _worker():
-            try:
-                from sensor.weather_service import fetch_local_weather
-                data = fetch_local_weather(timeout=5.0)
-            except Exception:
-                data = None
-            if not getattr(self, "_is_closing", False):
-                try:
-                    self.weather_updated_signal.emit(data)
-                except RuntimeError:
-                    pass
-
-        threading.Thread(target=_worker, name="LocalWeatherFetch", daemon=True).start()
-
-    @Slot(object)
-    def _on_weather_updated(self, weather) -> None:
-        self._is_fetching_weather = False
-        if getattr(self, "_is_closing", False) or not bool(self.cfg.get("show_local_weather", False)):
-            return
-        if hasattr(self, "weather_balloon") and self.weather_balloon is not None:
-            self.weather_balloon.set_weather(weather)
-
-    # =========================================================================
     # PERIODIC TICK, PERSISTENCE & WINDOW LIFECYCLE
     # =========================================================================
     def _periodic_check(self):
         self.controller.periodic_check()
-        if (
-            bool(self.cfg.get("show_local_weather", False))
-            and self.isVisible()
-            and not self._is_fetching_weather
-            and self._last_weather_fetch_ts > 0.0
-            and (time.monotonic() - self._last_weather_fetch_ts) >= 900.0
-        ):
-            self._refresh_weather_async(manual=False)
 
     def _save_settings(self):
         if self.controller.save_settings() is False and not getattr(self, "_save_error_shown", False):

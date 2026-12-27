@@ -101,8 +101,6 @@ DEFAULT_CONFIG = {
     "webcam_hold_in_background": True,
     # Startup read-only check against GitHub Releases API (set to False to disable automatic startup network checks)
     "auto_check_updates": True,
-    # Shenanigans (all off by default): optional sidebar local weather balloon
-    "show_local_weather": False,
 }
 
 PRESETS_PSCAM = [
@@ -329,6 +327,8 @@ class ConfigManager:
             "auto_calibrate",
             "launch_pscam_tray",
             "camera_x_smoothing",
+            # Removed Shenanigans / local weather balloon widget
+            "show_local_weather",
         ):
             clean.pop(obsolete_key, None)
 
