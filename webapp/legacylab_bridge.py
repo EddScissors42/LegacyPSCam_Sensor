@@ -46,6 +46,7 @@ from sensor.lan_wss import (
     parse_frame_header,
     pong_payload,
     unmask,
+    ws_accept,
 )
 
 
@@ -447,7 +448,21 @@ class LegacyLabPhoneClient:
         if "101" not in first_line:
             sock.close()
             raise ConnectionError(f"Legacy Lab WS rejected: {first_line}")
+        # RFC 6455 4.1: the client fails the connection unless the server echoes the accept of our key.
+        # Legacy Lab.exe answers through Mongoose, which always sends the correct value.
+        if self._header_value(hdr_text, "sec-websocket-accept") != ws_accept(key):
+            sock.close()
+            raise ConnectionError("Legacy Lab WS upgrade: bad Sec-WebSocket-Accept")
         return sock, bytes(buf[sep:])
+
+    @staticmethod
+    def _header_value(hdr_text: str, name: str) -> Optional[str]:
+        """First value of header `name` (case-insensitive) in a response head, or None."""
+        for line in hdr_text.split("\r\n")[1:]:
+            field, sep, value = line.partition(":")
+            if sep and field.strip().lower() == name:
+                return value.strip()
+        return None
 
     @staticmethod
     def _is_valid_asset_ref(val: Any) -> bool:

@@ -897,6 +897,7 @@ class _ScriptedLegacyLab:
     def __init__(self, script: bytes = b"", status: bytes = b"HTTP/1.1 101 Switching Protocols",
                  accept: Optional[str] = None) -> None:
         self.script, self.status, self.accept = script, status, accept
+        self.accept_header = "Sec-WebSocket-Accept"
         self.client_frames: List[Tuple[int, bool, bytes]] = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -932,7 +933,7 @@ class _ScriptedLegacyLab:
                     if line.lower().startswith("sec-websocket-key:"):
                         key = line.split(":", 1)[1].strip()
                 accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-            accept_line = f"Sec-WebSocket-Accept: {accept}\r\n".encode("latin-1") if accept else b""
+            accept_line = f"{self.accept_header}: {accept}\r\n".encode("latin-1") if accept else b""
             conn.sendall(
                 self.status + b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + accept_line + b"\r\n" + self.script
             )
@@ -1048,6 +1049,26 @@ class TestLegacyLabClientCodecCharacterization(unittest.TestCase):
         cli = self._client(srv)
         self.assertTrue(poll(lambda: cli.last_error.startswith("Legacy Lab WS rejected"), 3.0))
         self.assertEqual(cli.last_error, "Legacy Lab WS rejected: HTTP/1.1 403 Forbidden")
+
+    def test_wrong_or_missing_accept_fails_the_handshake(self):
+        hello_sent = []
+        for accept in ("AAAAAAAAAAAAAAAAAAAAAAAAAAA=", ""):
+            srv = _ScriptedLegacyLab(accept=accept)
+            cli = self._client(srv)
+            self.assertTrue(
+                poll(lambda c=cli: c.last_error == "Legacy Lab WS upgrade: bad Sec-WebSocket-Accept", 3.0),
+                (accept, cli.last_error),
+            )
+            self.assertFalse(cli.connected)
+            hello_sent.append(any(op == 0x01 for op, _, _ in srv.client_frames))
+        self.assertEqual(hello_sent, [False, False])
+
+    def test_accept_header_is_matched_case_insensitively(self):
+        cont = json.dumps({"__class": "JD_PhoneDataCmdHandshakeContinue", "phoneID": 2}).encode()
+        srv = _ScriptedLegacyLab(_server_frame(0x01, cont))
+        srv.accept_header = "sec-websocket-accept"
+        cli = self._client(srv)
+        self.assertTrue(poll(lambda: cli.phone_id == 2, 3.0), cli.last_error)
 
 
 
