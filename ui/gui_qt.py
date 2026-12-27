@@ -173,24 +173,7 @@ class LegacySensorQtGUI(
 
         self._current_pscam_state = "DISCONNECTED"
         self.active_tab = "video"
-        raw_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
-        self.cfg["pose_model"] = "full"
-        # Clean migration from legacy presets ('stable'/'competitive' -> 'balanced')
-        if raw_preset in ("stable", "competitive"):
-            raw_preset = "balanced"
-            self.cfg["tracking_preset"] = "balanced"
-        elif raw_preset not in CALIB_PRESETS:
-            raw_preset = "balanced"
-            self.cfg["tracking_preset"] = "balanced"
-        self.current_calib_preset = raw_preset
-        if self.current_calib_preset in ("performance", "balanced", "high"):
-            p = CALIB_PRESETS[self.current_calib_preset]
-            self.cfg["pose_model"] = "full"
-            self.cfg["infer_quality_mode"] = p.get("infer_quality_mode", "auto")
-            self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
-            self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
-            if p.get("low_end_mode"):
-                self.cfg["low_end_mode"] = True
+        self._normalize_startup_preset()
         self.is_adv_calib_open = False
         self._is_closing = False
         self._is_preparing_tracking = False
@@ -227,6 +210,44 @@ class LegacySensorQtGUI(
             pass
 
         # Connect controller signals to UI presentation slots
+        self._connect_ui_signals()
+
+        # Initial mode setup (already calls _update_pscam_status for camera modes)
+        initial_mode = self.cfg.get("camera_mode", "pscam")
+        self._set_mode(initial_mode, animate=False, persist=False)
+        if initial_mode in ("ds4", "phone_ctrl"):
+            self._update_pscam_status()
+        self._update_start_button_state()
+
+        if auto_discover:
+            self._start_background_services()
+        else:
+            self.timer_periodic = None
+            self.timer_device_readout = None
+
+    def _normalize_startup_preset(self) -> None:
+        """Maps the saved tracking preset to a known one and applies its model/quality settings to cfg."""
+        raw_preset = str(self.cfg.get("tracking_preset", "balanced")).strip().lower()
+        self.cfg["pose_model"] = "full"
+        # Clean migration from legacy presets ('stable'/'competitive' -> 'balanced')
+        if raw_preset in ("stable", "competitive"):
+            raw_preset = "balanced"
+            self.cfg["tracking_preset"] = "balanced"
+        elif raw_preset not in CALIB_PRESETS:
+            raw_preset = "balanced"
+            self.cfg["tracking_preset"] = "balanced"
+        self.current_calib_preset = raw_preset
+        if self.current_calib_preset in ("performance", "balanced", "high"):
+            p = CALIB_PRESETS[self.current_calib_preset]
+            self.cfg["pose_model"] = "full"
+            self.cfg["infer_quality_mode"] = p.get("infer_quality_mode", "auto")
+            self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
+            self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
+            if p.get("low_end_mode"):
+                self.cfg["low_end_mode"] = True
+
+    def _connect_ui_signals(self) -> None:
+        """Connects the controller and window signals to their UI-thread slots."""
         self.controller.cameras_refreshed.connect(self._on_cameras_refreshed)
         self.controller.pscam_state_changed.connect(self._apply_pscam_state)
         self.controller.tracking_finished.connect(self._on_tracking_finished)
@@ -246,60 +267,51 @@ class LegacySensorQtGUI(
         self.activate_instance_signal.connect(self._show_main_window)
         self.gpu_status_signal.connect(self._on_gpu_status_ready)
 
-        # Initial mode setup (already calls _update_pscam_status for camera modes)
-        initial_mode = self.cfg.get("camera_mode", "pscam")
-        self._set_mode(initial_mode, animate=False, persist=False)
-        if initial_mode in ("ds4", "phone_ctrl"):
-            self._update_pscam_status()
-        self._update_start_button_state()
+    def _start_background_services(self) -> None:
+        """Starts discovery, warm-ups, update/weather checks and the periodic timers (auto_discover only)."""
+        # A second copy that was refused asks this one to come to the front (even from the tray)
+        try:
+            from sensor.single_instance import start_activation_listener
+            start_activation_listener(self._emit_activate_instance)
+        except Exception:
+            pass
+        self._refresh_cameras_async()
 
-        if auto_discover:
-            # A second copy that was refused asks this one to come to the front (even from the tray)
-            try:
-                from sensor.single_instance import start_activation_listener
-                start_activation_listener(self._emit_activate_instance)
-            except Exception:
-                pass
-            self._refresh_cameras_async()
+        if bool(self.cfg.get("background_mode_enabled", False)):
+            self._enable_background_mode(announce=False)
+        self._drop_early_tray()
 
-            if bool(self.cfg.get("background_mode_enabled", False)):
-                self._enable_background_mode(announce=False)
-            self._drop_early_tray()
+        # Background MediaPipe pre-warming after the GUI window is already painted on screen
+        # (a full warm-up run in Background Mode, so a wake costs nothing)
+        QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
 
-            # Background MediaPipe pre-warming after the GUI window is already painted on screen
-            # (a full warm-up run in Background Mode, so a wake costs nothing)
-            QTimer.singleShot(350, self, self._prewarm_pose_engine_async)
+        if not self._background_mode:
+            # Fast background camera pre-warming (400ms after GUI is visible). Background Mode keeps
+            # the camera closed (LED off) until Just Dance wakes tracking.
+            self._schedule_camera_warmup(400)
 
-            if not self._background_mode:
-                # Fast background camera pre-warming (400ms after GUI is visible). Background Mode keeps
-                # the camera closed (LED off) until Just Dance wakes tracking.
-                self._schedule_camera_warmup(400)
+        # Non-blocking GitHub stable release check after startup settles (opt-out via `auto_check_updates: false`)
+        if bool(self.cfg.get("auto_check_updates", True)):
+            QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
 
-            # Non-blocking GitHub stable release check after startup settles (opt-out via `auto_check_updates: false`)
-            if bool(self.cfg.get("auto_check_updates", True)):
-                QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
+        # Non-blocking local weather lookup ONLY when explicitly enabled in Settings -> Shenanigans
+        if bool(self.cfg.get("show_local_weather", False)):
+            QTimer.singleShot(1800, self, self._refresh_weather_async)
 
-            # Non-blocking local weather lookup ONLY when explicitly enabled in Settings -> Shenanigans
-            if bool(self.cfg.get("show_local_weather", False)):
-                QTimer.singleShot(1800, self, self._refresh_weather_async)
+        # Periodic non-blocking check (1000ms)
+        self.timer_periodic = QTimer(self)
+        self.timer_periodic.timeout.connect(self._periodic_check)
+        self.timer_periodic.start(1000)
 
-            # Periodic non-blocking check (1000ms)
-            self.timer_periodic = QTimer(self)
-            self.timer_periodic.timeout.connect(self._periodic_check)
-            self.timer_periodic.start(1000)
-
-            # Fast UI readout timer for DualShock 4, PlayStation Move Emulator & Phone Camera (150ms)
-            self.timer_device_readout = QTimer(self)
-            self.timer_device_readout.timeout.connect(self._update_device_readout)
-            self.timer_device_readout.start(150)
-            if self._background_mode:
-                # Starts hidden in the tray: the menu readout waits until the window is opened, and a
-                # DS4 link opened while the UI was being built is dropped once that settles
-                self.timer_device_readout.stop()
-                QTimer.singleShot(3000, self, self._idle_if_hidden)
-        else:
-            self.timer_periodic = None
-            self.timer_device_readout = None
+        # Fast UI readout timer for DualShock 4, PlayStation Move Emulator & Phone Camera (150ms)
+        self.timer_device_readout = QTimer(self)
+        self.timer_device_readout.timeout.connect(self._update_device_readout)
+        self.timer_device_readout.start(150)
+        if self._background_mode:
+            # Starts hidden in the tray: the menu readout waits until the window is opened, and a
+            # DS4 link opened while the UI was being built is dropped once that settles
+            self.timer_device_readout.stop()
+            QTimer.singleShot(3000, self, self._idle_if_hidden)
 
     # =========================================================================
     # CONTROLLER DELEGATES & COMPATIBILITY PROPERTIES
