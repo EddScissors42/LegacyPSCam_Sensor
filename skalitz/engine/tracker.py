@@ -489,13 +489,18 @@ class SkalitzTracker(
         self._parallel_2p_miss_cooldown = 0
 
     def get_turbo_stats(self) -> dict:
-        """Returns live 1P Relay & Parallel 2P usage ratios for session diagnostics."""
-        total = max(1, int(self.frames_parallel_2p + self.frames_fullframe))
+        """
+        Returns live 1P Relay, Parallel 2P and 3P/4P checkerboard usage ratios for session diagnostics, as
+        shares of every searched frame (relay frames are full-picture frames too).
+        """
+        total = max(1, int(self.frames_parallel_2p + self.frames_checkerboard_4p + self.frames_fullframe))
         return {
             "frames_parallel_2p": int(self.frames_parallel_2p),
+            "frames_checkerboard_4p": int(self.frames_checkerboard_4p),
             "frames_fullframe": int(self.frames_fullframe),
             "frames_relay_1p": int(self.frames_relay_1p),
             "parallel_2p_pct": round((self.frames_parallel_2p / float(total)) * 100.0, 1),
+            "checkerboard_4p_pct": round((self.frames_checkerboard_4p / float(total)) * 100.0, 1),
             "relay_1p_pct": round((self.frames_relay_1p / float(total)) * 100.0, 1),
         }
 

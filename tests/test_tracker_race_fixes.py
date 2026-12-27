@@ -3,6 +3,7 @@ Regression tests for SkalitzTracker bookkeeping bugs:
   1. 2P with both dancers in view drops a finished second-player probe instead of keeping it, so its
      (old) detection is not read once a dancer leaves.
   2. 3P/4P counts the crop-miss cooldown down once per frame, not twice.
+  3. get_turbo_stats() counts the 3P/4P checkerboard frames.
 """
 from __future__ import annotations
 
@@ -180,6 +181,33 @@ class TestCropMissCooldown(unittest.TestCase):
             tr._reset_crop_lanes()
             path = self._full_frames_before_crops(tr, backend, frames=6)
             self.assertEqual(path, [True] * 4 + [False] * 2)
+        finally:
+            tr.close()
+
+
+class TestTurboStats(unittest.TestCase):
+    def test_checkerboard_frames_are_counted(self):
+        tr = SkalitzTracker(max_players=4, backend=_ProbeBackend(), cfg={"_target_fps": 60.0})
+        try:
+            tr.frames_checkerboard_4p = 6
+            tr.frames_parallel_2p = 2
+            tr.frames_fullframe = 2
+            tr.frames_relay_1p = 1
+            stats = tr.get_turbo_stats()
+            self.assertEqual(stats["frames_checkerboard_4p"], 6)
+            self.assertEqual(stats["parallel_2p_pct"], 20.0, "2 of the 10 searched frames")
+            self.assertEqual(stats["relay_1p_pct"], 10.0)
+            self.assertEqual(stats["checkerboard_4p_pct"], 60.0)
+        finally:
+            tr.close()
+
+    def test_1p_2p_ratios_unchanged(self):
+        tr = SkalitzTracker(max_players=2, backend=_ProbeBackend(), cfg={"_target_fps": 60.0})
+        try:
+            tr.frames_parallel_2p, tr.frames_fullframe, tr.frames_relay_1p = 3, 1, 1
+            stats = tr.get_turbo_stats()
+            self.assertEqual((stats["parallel_2p_pct"], stats["relay_1p_pct"]), (75.0, 25.0))
+            self.assertEqual(stats["frames_checkerboard_4p"], 0)
         finally:
             tr.close()
 
