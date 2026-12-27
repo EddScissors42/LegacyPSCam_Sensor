@@ -534,11 +534,13 @@ class WsOutbox:
         self.frames: Deque[bytes] = deque(maxlen=int(maxlen))
         self.close_frames: List[bytes] = []
         self.close_requested: bool = False
+        self.close_sent: bool = False
 
     def claim(self, sock: socket.socket) -> None:
         with self.lock:
             self.owner = sock
             self.close_requested = False
+            self.close_sent = False
             self.close_frames = []
             self.frames.clear()
 
@@ -547,6 +549,7 @@ class WsOutbox:
             if self.owner is sock:
                 self.owner = None
                 self.close_requested = False
+                self.close_sent = False
                 self.close_frames = []
                 if clear_frames:
                     self.frames.clear()
@@ -585,13 +588,16 @@ class WsOutbox:
     def drain(self, sock: socket.socket) -> bool:
         """Sends what is queued for `sock`. False means stop: not the owner, a send failed or a close."""
         with self.lock:
-            if self.owner is not sock:
+            if self.owner is not sock or self.close_sent:
                 return False
             pending = list(self.frames)
             self.frames.clear()
             close_after = self.close_requested
             close_frames = self.close_frames
             self.close_frames = []
+            if close_after:
+                # The Close is the last frame this socket gets: later drains send nothing.
+                self.close_sent = True
         for fr in pending:
             try:
                 sock.sendall(fr)
