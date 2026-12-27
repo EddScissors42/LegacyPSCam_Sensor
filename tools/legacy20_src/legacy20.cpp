@@ -212,12 +212,9 @@ static bool readImageChannelSeqlock(
 // Helper COM Base Template
 // ============================================================================
 
-// Official Microsoft Kinect SDK v2.0 IKinectSensor IID {3C6EBA94-0DE1-4360-B6D4-653A10794C8B}
-static const GUID kIID_IKinectSensor = {
-    0x3C6EBA94u, 0x0DE1u, 0x4360u, {0xB6, 0xD4, 0x65, 0x3A, 0x10, 0x79, 0x4C, 0x8B}
-};
-
-template <typename Iface, const GUID* ExpectedIID = nullptr>
+// COM rule: QueryInterface succeeds for IUnknown and for the interface the object implements
+// (official IID from KinectIid<Iface>, kinect20_abi.h), and answers E_NOINTERFACE for anything else.
+template <typename Iface>
 class ComBase : public Iface {
 public:
     ComBase() : m_ref(1) {}
@@ -231,7 +228,7 @@ public:
             AddRef();
             return S_OK;
         }
-        if (ExpectedIID != nullptr && IsEqualGUID(riid, *ExpectedIID)) {
+        if (IsEqualGUID(riid, KinectIid<Iface>::value)) {
             *ppv = static_cast<Iface*>(this);
             AddRef();
             return S_OK;
@@ -1311,7 +1308,7 @@ public:
             AddRef();
             return S_OK;
         }
-        if (IsEqualGUID(riid, kIID_IKinectSensor)) {
+        if (IsEqualGUID(riid, KinectIid<IKinectSensor>::value)) {
             *ppv = static_cast<IKinectSensor*>(this);
             AddRef();
             return S_OK;
