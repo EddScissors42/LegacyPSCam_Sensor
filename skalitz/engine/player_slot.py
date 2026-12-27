@@ -141,6 +141,146 @@ class MultiPoseFrame:
         return None
 
 
+@dataclass(frozen=True)
+class SlotFrameContext:
+    """Per-frame inputs that every slot of one camera frame shares (see PlayerSlotState.run_detection)."""
+    frame_bgr: np.ndarray
+    frame_left: Optional[np.ndarray]
+    stereo_engine: Any
+    stereo_mode: str
+    extract_joints_2d_fn: Callable
+    build_body_mask_fn: Callable
+    dt_infer: Optional[float]
+    w: int
+    h: int
+    sample_bgr: Optional[np.ndarray] = None
+    primary_eye: str = "right"
+    infer_ms_ema: Optional[float] = None
+    pipeline_latency_ms: Optional[float] = None
+    rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    stereo_frame_token: Optional[int] = None
+    defer_mask: bool = False
+    segmentation_mode: str = "accurate"
+    shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]] = None
+    multi_player_mode: bool = False
+
+
+@dataclass(frozen=True)
+class SlotDetection:
+    """One detected pose handed to a slot; `other_norm_lm` is the neighbouring pose or a list of them."""
+    world_lm: Any
+    norm_lm: Any
+    seg_mask_obj: Any
+    other_norm_lm: Any = None
+    is_crowded: bool = False
+    enforce_single_person_gate: bool = False
+    bypass_entry_confirm: bool = False
+
+
+class _LandmarkReader:
+    """Reads one pose's MediaPipe (world, normalized) landmarks as Kinect-style joints and frame pixels."""
+
+    __slots__ = ("world", "norm", "w", "h")
+
+    def __init__(self, world_lm: Any, norm_lm: Any, w: int, h: int) -> None:
+        self.world = world_lm
+        self.norm = norm_lm
+        self.w = w
+        self.h = h
+
+    def joint(self, idx: int) -> Tuple[float, float, float, float]:
+        wl = self.world[idx]
+        nl = self.norm[idx]
+        wx = float(wl.x)
+        wy = float(wl.y)
+        wz = float(wl.z)
+        vis = float(getattr(nl, "visibility", 1.0))
+        pres = float(getattr(nl, "presence", 1.0))
+        if not (
+            math.isfinite(wx)
+            and math.isfinite(wy)
+            and math.isfinite(wz)
+            and math.isfinite(vis)
+            and math.isfinite(pres)
+        ):
+            return (0.0, 0.0, 0.0, 0.0)
+        conf = min(1.0, max(0.0, min(vis, pres)))
+        return (wx, wy, wz, conf)
+
+    def pixel(self, idx: int) -> Tuple[int, int, float]:
+        nl = self.norm[idx]
+        nx = float(nl.x)
+        ny = float(nl.y)
+        vis = float(getattr(nl, "visibility", 1.0))
+        pres = float(getattr(nl, "presence", 1.0))
+        if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(vis) and math.isfinite(pres)):
+            return (0, 0, 0.0)
+        px = int(nx * self.w)
+        py = int(ny * self.h)
+        conf = min(1.0, max(0.0, min(vis, pres)))
+        return (px, py, conf)
+
+    def palm_joint(self, idx_index: int, idx_pinky: int, idx_thumb: Optional[int] = None) -> Tuple[float, float, float, float]:
+        """Synthesizes Kinect-aligned palm center from INDEX + PINKY + THUMB landmarks."""
+        world_lm, norm_lm = self.world, self.norm
+        j_idx = self.joint(idx_index)
+        pts = []
+        if j_idx[3] >= 0.25:
+            pts.append((j_idx, 0.42 * j_idx[3]))
+        if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
+            j_pnk = self.joint(idx_pinky)
+            if j_pnk[3] >= 0.25:
+                pts.append((j_pnk, 0.36 * j_pnk[3]))
+        if idx_thumb is not None and idx_thumb < len(world_lm) and idx_thumb < len(norm_lm):
+            j_thm = self.joint(idx_thumb)
+            if j_thm[3] >= 0.28:
+                pts.append((j_thm, 0.22 * j_thm[3]))
+        if pts:
+            w_sum = sum(w_p for _, w_p in pts)
+            if w_sum > 1e-6:
+                px = sum(p[0] * w_p for p, w_p in pts) / w_sum
+                py = sum(p[1] * w_p for p, w_p in pts) / w_sum
+                pz = sum(p[2] * w_p for p, w_p in pts) / w_sum
+                pconf = max(p[3] for p, _ in pts)
+                return (px, py, pz, pconf)
+        if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
+            j_pnk = self.joint(idx_pinky)
+            if j_pnk[3] > j_idx[3]:
+                return j_pnk
+        return j_idx
+
+    def palm_pixel(self, idx_index: int, idx_pinky: int) -> Tuple[int, int, float]:
+        p_idx = self.pixel(idx_index)
+        if idx_pinky < len(self.norm):
+            p_pnk = self.pixel(idx_pinky)
+            if p_idx[2] >= 0.25 and p_pnk[2] >= 0.25:
+                w_sum = p_idx[2] + p_pnk[2]
+                wi = p_idx[2] / w_sum
+                wp = p_pnk[2] / w_sum
+                return (
+                    int(round(p_idx[0] * wi + p_pnk[0] * wp)),
+                    int(round(p_idx[1] * wi + p_pnk[1] * wp)),
+                    max(p_idx[2], p_pnk[2]),
+                )
+            if p_pnk[2] > p_idx[2]:
+                return p_pnk
+        return p_idx
+
+
+@dataclass
+class _RawSkeleton:
+    """The raw 25-joint skeleton of one detection, with the visibility facts later stages need."""
+    raw_kinect: List[Tuple[float, float, float, float]]
+    hips_visible: bool
+    left_leg_visible: bool
+    right_leg_visible: bool
+    legs_visible: bool
+    raw_ank_l: Tuple[float, float, float, float]
+    raw_ank_r: Tuple[float, float, float, float]
+    raw_knee_l: Tuple[float, float, float, float]
+    raw_knee_r: Tuple[float, float, float, float]
+
+
 class PlayerSlotState:
     """
     Independent per-player tracking pipeline state (Slot 0 = Player 1, Slot 1 = Player 2).
@@ -452,54 +592,147 @@ class PlayerSlotState:
         """Runs the full 25-joint Kinect v2 kinematic, calibration, smoothing, and mask pipeline for this slot."""
         if other_norm_lms is not None:
             other_norm_lm = other_norm_lms
-        if enforce_single_person_gate:
-            # Empty-room temporal entry confirmation: require `entry_confirm_frames` (default 4, ~120ms)
-            # of spatially coherent human detections before acquiring from untracked state.
-            # Stops spinning fans & wrinkled bedsheets from flashing a skeleton before the dancer walks in.
-            req_frames = 1 if bypass_entry_confirm else max(1, int(self.cfg.get("entry_confirm_frames", 4)))
-            if bypass_entry_confirm:
-                self._entry_confirm_streak = 0
-                self._entry_prev_anchor = None
-            if not self.is_currently_tracked and req_frames > 1:
-                sh_l_n = norm_lm[LEFT_SHOULDER]
-                sh_r_n = norm_lm[RIGHT_SHOULDER]
-                sh_cx = 0.5 * (float(sh_l_n.x) + float(sh_r_n.x))
-                sh_cy = 0.5 * (float(sh_l_n.y) + float(sh_r_n.y))
-                sh_wn = max(0.01, math.hypot(float(sh_r_n.x) - float(sh_l_n.x), float(sh_r_n.y) - float(sh_l_n.y)))
-                if self._entry_prev_anchor is not None:
-                    px, py, pw = self._entry_prev_anchor
-                    step = math.hypot(sh_cx - px, sh_cy - py)
-                    w_ratio = sh_wn / max(1e-3, pw)
-                    if step <= 0.12 and 0.55 <= w_ratio <= 1.80:
-                        self._entry_confirm_streak += 1
-                    else:
-                        # Chaotic jumping hallucination (e.g. spinning fan blades) -> reset confirmation
-                        self._entry_confirm_streak = 1
-                else:
-                    self._entry_confirm_streak = 1
-                self._entry_prev_anchor = (sh_cx, sh_cy, sh_wn)
-                if self._entry_confirm_streak < req_frames:
-                    return None
-                self._entry_confirm_streak = 0
-                self._entry_prev_anchor = None
+        det = SlotDetection(
+            world_lm=world_lm,
+            norm_lm=norm_lm,
+            seg_mask_obj=seg_mask_obj,
+            other_norm_lm=other_norm_lm,
+            is_crowded=is_crowded,
+            enforce_single_person_gate=enforce_single_person_gate,
+            bypass_entry_confirm=bypass_entry_confirm,
+        )
+        ctx = SlotFrameContext(
+            frame_bgr=frame_bgr,
+            frame_left=frame_left,
+            stereo_engine=stereo_engine,
+            stereo_mode=stereo_mode,
+            extract_joints_2d_fn=extract_joints_2d_fn,
+            build_body_mask_fn=build_body_mask_fn,
+            dt_infer=dt_infer,
+            w=w,
+            h=h,
+            sample_bgr=sample_bgr,
+            primary_eye=primary_eye,
+            infer_ms_ema=infer_ms_ema,
+            pipeline_latency_ms=pipeline_latency_ms,
+            rectified_stereo=rectified_stereo,
+            stereo_frame_token=stereo_frame_token,
+            defer_mask=defer_mask,
+            segmentation_mode=segmentation_mode,
+            shared_luma_cache=shared_luma_cache,
+            multi_player_mode=multi_player_mode,
+        )
+        return self.run_detection(det, ctx)
 
-            gate_img = sample_bgr if sample_bgr is not None else frame_bgr
-            if not self.person_lock.validate_candidate(gate_img, norm_lm, dt=dt_infer):
-                return self.handle_missing(dt=dt_infer, frame_w=w, frame_h=h)
+    def run_detection(self, det: SlotDetection, ctx: SlotFrameContext) -> Optional[PlayerFrame]:
+        """
+        The per-frame pipeline of one slot, in order: entry gate, dt bookkeeping, Small Space completion, raw
+        25-joint skeleton, hand anchor + calibration, stereo, Kinect-space transform, body cache, wrist flow,
+        skeleton fit, energy scale, room placement, pixel skeleton, silhouette (now or deferred), coasting record
+        and the body25 / PlayerFrame assembly.
+        """
+        if det.enforce_single_person_gate:
+            proceed, early = self._gate_candidate(det, ctx)
+            if not proceed:
+                return early
 
-        self.last_norm_landmarks = norm_lm
+        self.last_norm_landmarks = det.norm_lm
         t_slot_start = time.perf_counter()
+        dt_infer, dt_advance = self._consume_pending_dt(ctx.dt_infer)
+        w, h = ctx.w, ctx.h
 
-        # The filters were not updated on missed/held ticks: feeding them a single-frame dt would
-        # overestimate speed and make the spike guards reject a genuine fast swing.
+        # The silhouette shows only what the camera sees, never the completed limbs
+        seen_norm_lm = det.norm_lm
+        world_lm, norm_lm, small_space = self._complete_small_space(det.world_lm, det.norm_lm, w, h, dt_infer)
+        rd = _LandmarkReader(world_lm, norm_lm, w, h)
+
+        raw = self._build_raw_skeleton(rd, dt_infer)
+        anchored = self._anchor_and_calibrate(raw, norm_lm, small_space)
+        stereo_depths, stereo_bg_mask = self._triangulate_stereo(ctx, norm_lm)
+        kinect_space, depth_gain = self._to_kinect_space(
+            anchored, stereo_depths, ctx.stereo_engine, norm_lm, w, h, dt_infer, small_space
+        )
+        flow_src = ctx.sample_bgr if ctx.sample_bgr is not None else ctx.frame_bgr
+        self._observe_body_cache(kinect_space, norm_lm, flow_src, dt_infer)
+        kinect_space = self._refine_wrists(kinect_space, norm_lm, flow_src, ctx.shared_luma_cache)
+        smoothed_kinect = self._smooth_skeleton(kinect_space, stereo_depths, ctx.pipeline_latency_ms, dt_infer)
+        smoothed_kinect = self._apply_energy_filters(smoothed_kinect, dt_infer)
+        snapped = self._place_in_room(smoothed_kinect, norm_lm, w, h, dt_infer)
+        pixel_joints = self._build_pixel_skeleton(rd, raw, w, h, dt_infer)
+        body_mask = self._build_or_defer_mask(det, ctx, seen_norm_lm, stereo_bg_mask)
+
+        snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
+            snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_advance
+        )
+
+        own_ms = min(20.0, (time.perf_counter() - t_slot_start) * 1000.0)
+        self._own_latency_ms = 0.9 * self._own_latency_ms + 0.1 * own_ms
+
+        return self._finish_frame(snapped, pixel_joints, body_mask, rd, world_lm, norm_lm, depth_gain, dt_infer)
+
+    # ------------------------------------------------------------------ entry gate and dt bookkeeping
+
+    def _entry_confirmed(self, norm_lm: Any, bypass: bool) -> bool:
+        """
+        Empty-room temporal entry confirmation: require `entry_confirm_frames` (default 4, ~120ms)
+        of spatially coherent human detections before acquiring from untracked state.
+        Stops spinning fans & wrinkled bedsheets from flashing a skeleton before the dancer walks in.
+        """
+        req_frames = 1 if bypass else max(1, int(self.cfg.get("entry_confirm_frames", 4)))
+        if bypass:
+            self._entry_confirm_streak = 0
+            self._entry_prev_anchor = None
+        if self.is_currently_tracked or req_frames <= 1:
+            return True
+        sh_l_n = norm_lm[LEFT_SHOULDER]
+        sh_r_n = norm_lm[RIGHT_SHOULDER]
+        sh_cx = 0.5 * (float(sh_l_n.x) + float(sh_r_n.x))
+        sh_cy = 0.5 * (float(sh_l_n.y) + float(sh_r_n.y))
+        sh_wn = max(0.01, math.hypot(float(sh_r_n.x) - float(sh_l_n.x), float(sh_r_n.y) - float(sh_l_n.y)))
+        if self._entry_prev_anchor is not None:
+            px, py, pw = self._entry_prev_anchor
+            step = math.hypot(sh_cx - px, sh_cy - py)
+            w_ratio = sh_wn / max(1e-3, pw)
+            if step <= 0.12 and 0.55 <= w_ratio <= 1.80:
+                self._entry_confirm_streak += 1
+            else:
+                # Chaotic jumping hallucination (e.g. spinning fan blades) -> reset confirmation
+                self._entry_confirm_streak = 1
+        else:
+            self._entry_confirm_streak = 1
+        self._entry_prev_anchor = (sh_cx, sh_cy, sh_wn)
+        if self._entry_confirm_streak < req_frames:
+            return False
+        self._entry_confirm_streak = 0
+        self._entry_prev_anchor = None
+        return True
+
+    def _gate_candidate(self, det: SlotDetection, ctx: SlotFrameContext) -> Tuple[bool, Optional[PlayerFrame]]:
+        """(True, None): track this pose. (False, frame): skip it and return `frame` (None while confirming)."""
+        if not self._entry_confirmed(det.norm_lm, det.bypass_entry_confirm):
+            return False, None
+        gate_img = ctx.sample_bgr if ctx.sample_bgr is not None else ctx.frame_bgr
+        if not self.person_lock.validate_candidate(gate_img, det.norm_lm, dt=ctx.dt_infer):
+            return False, self.handle_missing(dt=ctx.dt_infer, frame_w=ctx.w, frame_h=ctx.h)
+        return True, None
+
+    def _consume_pending_dt(self, dt_infer: Optional[float]) -> Tuple[Optional[float], Optional[float]]:
+        """
+        (dt since the last detection, dt since the coasting state last advanced). The filters were not updated
+        on missed/held ticks: feeding them a single-frame dt would overestimate speed and make the spike guards
+        reject a genuine fast swing.
+        """
         dt_advance = self._add_dt(dt_infer, self._dt_since_advance)
-        dt_infer = self.elapsed_dt(dt_infer)
+        dt_eff = self.elapsed_dt(dt_infer)
         self._dt_since_detection = 0.0
         self._dt_since_advance = 0.0
+        return dt_eff, dt_advance
 
-        # 0. Small Space Assist: complete the limbs that the image border cuts off
+    def _complete_small_space(
+        self, world_lm: Any, norm_lm: Any, w: int, h: int, dt_infer: Optional[float]
+    ) -> Tuple[Any, Any, bool]:
+        """0. Small Space Assist: complete the limbs that the image border cuts off."""
         small_space = bool(self.cfg.get("small_space_assist_enabled", False))
-        seen_norm_lm = norm_lm   # the silhouette shows only what the camera sees, never the completed limbs
         if small_space:
             world_lm, norm_lm = self.small_space.complete(
                 world_lm, norm_lm, aspect=(float(w) / float(h)) if h > 0 else 4.0 / 3.0, dt=dt_infer,
@@ -507,52 +740,26 @@ class PlayerSlotState:
                 scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0,
                 drop_m=-self.camera_y_tracker.offset,
             )
+        return world_lm, norm_lm, small_space
 
-        def get_joint(idx: int) -> Tuple[float, float, float, float]:
-            wl = world_lm[idx]
-            nl = norm_lm[idx]
-            wx = float(wl.x)
-            wy = float(wl.y)
-            wz = float(wl.z)
-            vis = float(getattr(nl, "visibility", 1.0))
-            pres = float(getattr(nl, "presence", 1.0))
-            if not (
-                math.isfinite(wx)
-                and math.isfinite(wy)
-                and math.isfinite(wz)
-                and math.isfinite(vis)
-                and math.isfinite(pres)
-            ):
-                return (0.0, 0.0, 0.0, 0.0)
-            conf = min(1.0, max(0.0, min(vis, pres)))
-            return (wx, wy, wz, conf)
+    # ------------------------------------------------------------------ raw 25-joint skeleton
 
-        def get_pixel(idx: int) -> Tuple[int, int, float]:
-            nl = norm_lm[idx]
-            nx = float(nl.x)
-            ny = float(nl.y)
-            vis = float(getattr(nl, "visibility", 1.0))
-            pres = float(getattr(nl, "presence", 1.0))
-            if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(vis) and math.isfinite(pres)):
-                return (0, 0, 0.0)
-            px = int(nx * w)
-            py = int(ny * h)
-            conf = min(1.0, max(0.0, min(vis, pres)))
-            return (px, py, conf)
+    _SYN_LEG_CONF = 0.35
 
-        # 1. Build the raw 25-joint Kinect v2 skeleton in world coordinates with Partial-Body Synthesis
-        sh_l = get_joint(LEFT_SHOULDER)
-        sh_r = get_joint(RIGHT_SHOULDER)
+    def _build_raw_skeleton(self, rd: _LandmarkReader, dt_infer: Optional[float]) -> _RawSkeleton:
+        """1. Build the raw 25-joint Kinect v2 skeleton in world coordinates with Partial-Body Synthesis."""
+        sh_l = rd.joint(LEFT_SHOULDER)
+        sh_r = rd.joint(RIGHT_SHOULDER)
         sh_c = avg(sh_l, sh_r)
         sh_w = math.sqrt((sh_r[0] - sh_l[0]) ** 2 + (sh_r[1] - sh_l[1]) ** 2 + (sh_r[2] - sh_l[2]) ** 2)
         sh_w = max(0.28, min(0.65, sh_w))
 
-        ear_center = avg(get_joint(LEFT_EAR), get_joint(RIGHT_EAR))
-        nose = get_joint(NOSE)
+        ear_center = avg(rd.joint(LEFT_EAR), rd.joint(RIGHT_EAR))
+        nose = rd.joint(NOSE)
         head = avg(ear_center, nose)
 
-        raw_hip_l = get_joint(LEFT_HIP)
-        raw_hip_r = get_joint(RIGHT_HIP)
+        raw_hip_l = rd.joint(LEFT_HIP)
+        raw_hip_r = rd.joint(RIGHT_HIP)
         hips_visible = (raw_hip_l[3] >= 0.25 and raw_hip_r[3] >= 0.25)
         torso_len = max(0.38, sh_w * 1.35)
 
@@ -561,69 +768,14 @@ class PlayerSlotState:
             hip_r = raw_hip_r
             hip_center = avg(hip_l, hip_r)
         else:
-            syn_hip_y = sh_c[1] + torso_len
-            syn_conf = max(0.48, min(sh_l[3], sh_r[3]) * 0.85)
-            hip_center = (sh_c[0], syn_hip_y, sh_c[2], syn_conf)
-            lat_sign = 1.0 if (sh_l[0] - sh_r[0]) >= 0.0 else -1.0
-            learned_hip_w = self.body_cache.get_hip_width()
-            if learned_hip_w is not None and self.calibrator.is_calibrated:
-                hip_half_w = (learned_hip_w / max(0.75, min(1.50, self.calibrator.scale))) * 0.5
-            else:
-                hip_half_w = sh_w * 0.38
-            hip_l = (hip_center[0] + lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
-            hip_r = (hip_center[0] - lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
+            hip_l, hip_r, hip_center = self._synthesize_hips(sh_l, sh_r, sh_c, sh_w, torso_len)
 
         spine = lerp(hip_center, sh_c, 0.52)
 
-        def get_palm_joint(idx_index: int, idx_pinky: int, idx_thumb: Optional[int] = None) -> Tuple[float, float, float, float]:
-            """Synthesizes Kinect-aligned palm center from INDEX + PINKY + THUMB landmarks."""
-            j_idx = get_joint(idx_index)
-            pts = []
-            if j_idx[3] >= 0.25:
-                pts.append((j_idx, 0.42 * j_idx[3]))
-            if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
-                j_pnk = get_joint(idx_pinky)
-                if j_pnk[3] >= 0.25:
-                    pts.append((j_pnk, 0.36 * j_pnk[3]))
-            if idx_thumb is not None and idx_thumb < len(world_lm) and idx_thumb < len(norm_lm):
-                j_thm = get_joint(idx_thumb)
-                if j_thm[3] >= 0.28:
-                    pts.append((j_thm, 0.22 * j_thm[3]))
-            if pts:
-                w_sum = sum(w_p for _, w_p in pts)
-                if w_sum > 1e-6:
-                    px = sum(p[0] * w_p for p, w_p in pts) / w_sum
-                    py = sum(p[1] * w_p for p, w_p in pts) / w_sum
-                    pz = sum(p[2] * w_p for p, w_p in pts) / w_sum
-                    pconf = max(p[3] for p, _ in pts)
-                    return (px, py, pz, pconf)
-            if idx_pinky < len(world_lm) and idx_pinky < len(norm_lm):
-                j_pnk = get_joint(idx_pinky)
-                if j_pnk[3] > j_idx[3]:
-                    return j_pnk
-            return j_idx
-
-        def get_palm_pixel(idx_index: int, idx_pinky: int) -> Tuple[int, int, float]:
-            p_idx = get_pixel(idx_index)
-            if idx_pinky < len(norm_lm):
-                p_pnk = get_pixel(idx_pinky)
-                if p_idx[2] >= 0.25 and p_pnk[2] >= 0.25:
-                    w_sum = p_idx[2] + p_pnk[2]
-                    wi = p_idx[2] / w_sum
-                    wp = p_pnk[2] / w_sum
-                    return (
-                        int(round(p_idx[0] * wi + p_pnk[0] * wp)),
-                        int(round(p_idx[1] * wi + p_pnk[1] * wp)),
-                        max(p_idx[2], p_pnk[2]),
-                    )
-                if p_pnk[2] > p_idx[2]:
-                    return p_pnk
-            return p_idx
-
-        raw_ank_l = get_joint(LEFT_ANKLE)
-        raw_ank_r = get_joint(RIGHT_ANKLE)
-        raw_knee_l = get_joint(LEFT_KNEE)
-        raw_knee_r = get_joint(RIGHT_KNEE)
+        raw_ank_l = rd.joint(LEFT_ANKLE)
+        raw_ank_r = rd.joint(RIGHT_ANKLE)
+        raw_knee_l = rd.joint(LEFT_KNEE)
+        raw_knee_r = rd.joint(RIGHT_KNEE)
         # In full-body standing mode, accept fast kicking/cha-cha ankles down to 0.16 conf
         # before falling back to knee-relative coasting (prevents raised feet teleporting to floor).
         ank_thresh = 0.16 if (self.calibrator.is_calibrated and self.calibrator.calibration_tier == "full_body") else 0.25
@@ -634,71 +786,23 @@ class PlayerSlotState:
         thigh_len, calf_len = self.body_cache.get_leg_lengths(
             torso_len, scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0
         )
-        syn_leg_conf = 0.35
 
         leg_decay_dt = float(dt_infer) if (dt_infer is not None and dt_infer > 0.0) else (1.0 / 30.0)
         leg_decay_alpha = 1.0 - math.exp(-min(0.15, max(0.004, leg_decay_dt)) / 0.25)
 
-        def _decay_vec(cur: Tuple[float, float, float], target: Tuple[float, float, float]) -> Tuple[float, float, float]:
-            return (
-                cur[0] + leg_decay_alpha * (target[0] - cur[0]),
-                cur[1] + leg_decay_alpha * (target[1] - cur[1]),
-                cur[2] + leg_decay_alpha * (target[2] - cur[2]),
-            )
+        knee_l, ank_l, foot_l = self._resolve_leg(
+            "left", left_leg_visible, hip_l, raw_knee_l, raw_ank_l, LEFT_FOOT_INDEX, rd, thigh_len, calf_len,
+            leg_decay_alpha,
+        )
+        knee_r, ank_r, foot_r = self._resolve_leg(
+            "right", right_leg_visible, hip_r, raw_knee_r, raw_ank_r, RIGHT_FOOT_INDEX, rd, thigh_len, calf_len,
+            leg_decay_alpha,
+        )
 
-        def _resolve_leg(side: str, is_vis: bool, hip_j, raw_knee_j, raw_ank_j, foot_mp_idx: int):
-            neutral_k = (0.0, thigh_len, 0.0)
-            neutral_a = (0.0, calf_len, 0.0)
-            neutral_f = (0.0, 0.05, -0.12)
-            if is_vis:
-                kn = raw_knee_j
-                ak = raw_ank_j
-                ft = get_joint(foot_mp_idx)
-                k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
-                a_off = (ak[0] - kn[0], ak[1] - kn[1], ak[2] - kn[2])
-                f_off = (ft[0] - ak[0], ft[1] - ak[1], ft[2] - ak[2])
-                if (
-                    math.sqrt(k_off[0] ** 2 + k_off[1] ** 2 + k_off[2] ** 2) <= 0.75
-                    and math.sqrt(a_off[0] ** 2 + a_off[1] ** 2 + a_off[2] ** 2) <= 0.70
-                ):
-                    self._last_leg_offsets[side] = (k_off, a_off, f_off)
-                return kn, ak, ft
-
-            cached = self._last_leg_offsets.get(side)
-            if raw_knee_j[3] >= 0.20:
-                kn = raw_knee_j
-                k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
-                if cached is not None and isinstance(cached, tuple) and len(cached) == 3:
-                    _, prev_a, prev_f = cached
-                    na = _decay_vec(prev_a, neutral_a)
-                    nf = _decay_vec(prev_f, neutral_f)
-                else:
-                    na, nf = neutral_a, neutral_f
-                self._last_leg_offsets[side] = (k_off, na, nf)
-                ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
-                ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
-                return kn, ak, ft
-
-            if cached is not None and isinstance(cached, tuple) and len(cached) == 3:
-                prev_k, prev_a, prev_f = cached
-                nk = _decay_vec(prev_k, neutral_k)
-                na = _decay_vec(prev_a, neutral_a)
-                nf = _decay_vec(prev_f, neutral_f)
-                self._last_leg_offsets[side] = (nk, na, nf)
-            else:
-                nk, na, nf = neutral_k, neutral_a, neutral_f
-            kn = (hip_j[0] + nk[0], hip_j[1] + nk[1], hip_j[2] + nk[2], syn_leg_conf)
-            ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
-            ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
-            return kn, ak, ft
-
-        knee_l, ank_l, foot_l = _resolve_leg("left", left_leg_visible, hip_l, raw_knee_l, raw_ank_l, LEFT_FOOT_INDEX)
-        knee_r, ank_r, foot_r = _resolve_leg("right", right_leg_visible, hip_r, raw_knee_r, raw_ank_r, RIGHT_FOOT_INDEX)
-
-        wrist_l = get_joint(LEFT_WRIST)
-        wrist_r = get_joint(RIGHT_WRIST)
-        hand_l = get_palm_joint(LEFT_INDEX, LEFT_PINKY, LEFT_THUMB)
-        hand_r = get_palm_joint(RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB)
+        wrist_l = rd.joint(LEFT_WRIST)
+        wrist_r = rd.joint(RIGHT_WRIST)
+        hand_l = rd.palm_joint(LEFT_INDEX, LEFT_PINKY, LEFT_THUMB)
+        hand_r = rd.palm_joint(RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB)
         # Kinect v2 JointType order. Neck (2), HandTip (21/23) and Thumb (22/24) are derived joints: these raw
         # estimates ride along and are rebuilt from their parents on the final skeleton (refresh_derived_joints).
         raw_kinect = [
@@ -707,11 +811,11 @@ class PlayerSlotState:
             neck_between(sh_c, head),
             head,
             sh_l,
-            get_joint(LEFT_ELBOW),
+            rd.joint(LEFT_ELBOW),
             wrist_l,
             hand_l,
             sh_r,
-            get_joint(RIGHT_ELBOW),
+            rd.joint(RIGHT_ELBOW),
             wrist_r,
             hand_r,
             hip_l,
@@ -724,185 +828,337 @@ class PlayerSlotState:
             foot_r,
             sh_c,
             lerp(wrist_l, hand_l, 1.6),
-            get_joint(LEFT_THUMB),
+            rd.joint(LEFT_THUMB),
             lerp(wrist_r, hand_r, 1.6),
-            get_joint(RIGHT_THUMB),
+            rd.joint(RIGHT_THUMB),
         ]
+        return _RawSkeleton(
+            raw_kinect=raw_kinect,
+            hips_visible=hips_visible,
+            left_leg_visible=left_leg_visible,
+            right_leg_visible=right_leg_visible,
+            legs_visible=legs_visible,
+            raw_ank_l=raw_ank_l,
+            raw_ank_r=raw_ank_r,
+            raw_knee_l=raw_knee_l,
+            raw_knee_r=raw_knee_r,
+        )
 
-        # 2. Hand Anchor Filter (adapts to dancer's learned palm length from SessionBodyCache)
+    def _synthesize_hips(self, sh_l, sh_r, sh_c, sh_w: float, torso_len: float):
+        """(hip_l, hip_r, hip_center) placed under the shoulders when the hips are not seen."""
+        syn_hip_y = sh_c[1] + torso_len
+        syn_conf = max(0.48, min(sh_l[3], sh_r[3]) * 0.85)
+        hip_center = (sh_c[0], syn_hip_y, sh_c[2], syn_conf)
+        lat_sign = 1.0 if (sh_l[0] - sh_r[0]) >= 0.0 else -1.0
+        learned_hip_w = self.body_cache.get_hip_width()
+        if learned_hip_w is not None and self.calibrator.is_calibrated:
+            hip_half_w = (learned_hip_w / max(0.75, min(1.50, self.calibrator.scale))) * 0.5
+        else:
+            hip_half_w = sh_w * 0.38
+        hip_l = (hip_center[0] + lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
+        hip_r = (hip_center[0] - lat_sign * hip_half_w, syn_hip_y, hip_center[2], syn_conf)
+        return hip_l, hip_r, hip_center
+
+    @staticmethod
+    def _decay_vec(
+        cur: Tuple[float, float, float], target: Tuple[float, float, float], alpha: float
+    ) -> Tuple[float, float, float]:
+        return (
+            cur[0] + alpha * (target[0] - cur[0]),
+            cur[1] + alpha * (target[1] - cur[1]),
+            cur[2] + alpha * (target[2] - cur[2]),
+        )
+
+    def _resolve_leg(
+        self, side: str, is_vis: bool, hip_j, raw_knee_j, raw_ank_j, foot_mp_idx: int, rd: _LandmarkReader,
+        thigh_len: float, calf_len: float, decay_alpha: float,
+    ):
+        """
+        (knee, ankle, foot) of one leg. A leg out of view keeps its last hip/knee-relative offsets and eases
+        them towards a neutral standing leg (prevents 1-frame snaps into hips/knees when feet leave view).
+        """
+        syn_leg_conf = self._SYN_LEG_CONF
+        neutral_k = (0.0, thigh_len, 0.0)
+        neutral_a = (0.0, calf_len, 0.0)
+        neutral_f = (0.0, 0.05, -0.12)
+        if is_vis:
+            kn = raw_knee_j
+            ak = raw_ank_j
+            ft = rd.joint(foot_mp_idx)
+            k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
+            a_off = (ak[0] - kn[0], ak[1] - kn[1], ak[2] - kn[2])
+            f_off = (ft[0] - ak[0], ft[1] - ak[1], ft[2] - ak[2])
+            if (
+                math.sqrt(k_off[0] ** 2 + k_off[1] ** 2 + k_off[2] ** 2) <= 0.75
+                and math.sqrt(a_off[0] ** 2 + a_off[1] ** 2 + a_off[2] ** 2) <= 0.70
+            ):
+                self._last_leg_offsets[side] = (k_off, a_off, f_off)
+            return kn, ak, ft
+
+        cached = self._last_leg_offsets.get(side)
+        if not (cached is not None and isinstance(cached, tuple) and len(cached) == 3):
+            cached = None
+        if raw_knee_j[3] >= 0.20:
+            kn = raw_knee_j
+            k_off = (kn[0] - hip_j[0], kn[1] - hip_j[1], kn[2] - hip_j[2])
+            if cached is not None:
+                _, prev_a, prev_f = cached
+                na = self._decay_vec(prev_a, neutral_a, decay_alpha)
+                nf = self._decay_vec(prev_f, neutral_f, decay_alpha)
+            else:
+                na, nf = neutral_a, neutral_f
+            self._last_leg_offsets[side] = (k_off, na, nf)
+            ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
+            ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
+            return kn, ak, ft
+
+        if cached is not None:
+            prev_k, prev_a, prev_f = cached
+            nk = self._decay_vec(prev_k, neutral_k, decay_alpha)
+            na = self._decay_vec(prev_a, neutral_a, decay_alpha)
+            nf = self._decay_vec(prev_f, neutral_f, decay_alpha)
+            self._last_leg_offsets[side] = (nk, na, nf)
+        else:
+            nk, na, nf = neutral_k, neutral_a, neutral_f
+        kn = (hip_j[0] + nk[0], hip_j[1] + nk[1], hip_j[2] + nk[2], syn_leg_conf)
+        ak = (kn[0] + na[0], kn[1] + na[1], kn[2] + na[2], syn_leg_conf)
+        ft = (ak[0] + nf[0], ak[1] + nf[1], ak[2] + nf[2], syn_leg_conf)
+        return kn, ak, ft
+
+    def _anchor_and_calibrate(self, raw: _RawSkeleton, norm_lm: Any, small_space: bool) -> List[Any]:
+        """2. Hand Anchor Filter, then 3. auto-calibration of height and origin."""
+        # Hand Anchor Filter (adapts to dancer's learned palm length from SessionBodyCache)
         learned_hand_world = self.body_cache.get_hand_length(
             scale=self.calibrator.scale if self.calibrator.is_calibrated else 1.0,
             in_world_units=True,
         )
-        anchored = self.hand_filter.apply(raw_kinect, learned_hand_length=learned_hand_world)
+        anchored = self.hand_filter.apply(raw.raw_kinect, learned_hand_length=learned_hand_world)
 
-        # 3. Auto-calibrate height and origin (+ gentle upright scale refinement over first ~30 frames)
+        # Auto-calibrate height and origin (+ gentle upright scale refinement over first ~30 frames)
         ankles_in_frame = (
-            legs_visible
-            and raw_ank_l[3] >= 0.50
-            and raw_ank_r[3] >= 0.50
+            raw.legs_visible
+            and raw.raw_ank_l[3] >= 0.50
+            and raw.raw_ank_r[3] >= 0.50
             and float(norm_lm[LEFT_ANKLE].y) <= 0.96
             and float(norm_lm[RIGHT_ANKLE].y) <= 0.96
             and (not small_space or self.small_space.legs_trusted)
         )
         if not self.calibrator.is_calibrated or (self.calibrator.calibration_tier != "full_body" and ankles_in_frame):
-            self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=hips_visible and (not small_space or self.small_space.hips_seen))
+            self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=raw.hips_visible and (not small_space or self.small_space.hips_seen))
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
         else:
             # Posture-invariant scale refinement from learned bone lengths when ankles are occluded
             self.calibrator.refine_scale_from_composite_height(self.body_cache.get_composite_height_m())
+        return anchored
 
-        # 3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor: Torso + Ankles + Occluded Arm Rescue + Depth Gate)
-        # Under heavy CPU load (> 26 ms) once stereo baseline Z is locked, cadence sparse triangulation to 1/2 frames
-        # (~15 Hz) so stereo never pushes a loaded laptop below Kinect's 30 FPS skeleton pacer.
-        stereo_depths = None
-        stereo_bg_mask = None
-        if stereo_mode != STEREO_MODE_DISABLED and frame_left is not None and stereo_engine is not None:
-            self._stereo_tick += 1
-            # In multi-player, stagger full torso stereo across slots (even/odd frames) once baseline Z
-            # is locked so P1 and P2 never spike 2x matchTemplate + PyrLK on the same frame.
-            stereo_load_thresh = 18.0 if multi_player_mode else 26.0
-            skip_stereo_this_frame = (
-                self.calibrator.stereo_baseline_z is not None
-                and ((self._stereo_tick + self.slot_index) % 2 != 0)
-                and (
-                    multi_player_mode
-                    or (infer_ms_ema is not None and float(infer_ms_ema) > stereo_load_thresh)
-                )
+    # ------------------------------------------------------------------ stereo (PS4 Camera)
+
+    def _triangulate_stereo(self, ctx: SlotFrameContext, norm_lm: Any) -> Tuple[Optional[dict], Optional[np.ndarray]]:
+        """
+        3.1 Stereo Triangulation (automatic on PS4 Camera dual sensor: Torso + Ankles + Occluded Arm Rescue +
+        Depth Gate). Returns (stereo_depths, stereo_bg_mask), both None without stereo.
+        """
+        if not (ctx.stereo_mode != STEREO_MODE_DISABLED and ctx.frame_left is not None and ctx.stereo_engine is not None):
+            return None, None
+        self._stereo_tick += 1
+        if self._skip_full_stereo(ctx):
+            stereo_bg_mask = self._cached_stereo_bg_mask
+            return self._stereo_wrists_only(ctx, norm_lm), stereo_bg_mask
+        return self._stereo_full(ctx, norm_lm)
+
+    def _skip_full_stereo(self, ctx: SlotFrameContext) -> bool:
+        """
+        Under heavy CPU load (> 26 ms) once stereo baseline Z is locked, cadence sparse triangulation to 1/2
+        frames (~15 Hz) so stereo never pushes a loaded laptop below Kinect's 30 FPS skeleton pacer. In
+        multi-player, stagger full torso stereo across slots (even/odd frames) once baseline Z is locked so
+        P1 and P2 never spike 2x matchTemplate + PyrLK on the same frame.
+        """
+        stereo_load_thresh = 18.0 if ctx.multi_player_mode else 26.0
+        return (
+            self.calibrator.stereo_baseline_z is not None
+            and ((self._stereo_tick + self.slot_index) % 2 != 0)
+            and (
+                ctx.multi_player_mode
+                or (ctx.infer_ms_ema is not None and float(ctx.infer_ms_ema) > stereo_load_thresh)
             )
-            if skip_stereo_this_frame:
-                stereo_bg_mask = self._cached_stereo_bg_mask
-                # Express 30 Hz wrist-only stereo triangulation (~0.10 ms, zero-copy on identity rectify):
-                # keeps frontal jab/punch Z metric even while full torso + SGBM are cadenced at 15 Hz.
-                try:
-                    if rectified_stereo is not None:
-                        rect_left_frame, rect_right_frame = rectified_stereo
-                    else:
-                        mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
-                        is_left_pri = str(primary_eye or "right").strip().lower() == "left"
-                        if is_left_pri:
-                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
-                        else:
-                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
-                    joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
-                    joints_2d_wrists = {
-                        j_id: joints_2d_all[j_id]
-                        for j_id in (6, 10)
-                        if j_id in joints_2d_all
-                    }
-                    if joints_2d_wrists:
-                        slot_kw = {"slot_index": self.slot_index} if getattr(stereo_engine, "_supports_slot_index", False) else {}
-                        stereo_depths = stereo_engine.triangulate_sparse_joints(
-                            rect_left_frame,
-                            rect_right_frame,
-                            joints_2d_wrists,
-                            primary_eye=primary_eye,
-                            **slot_kw,
-                        )
-                except Exception:
-                    stereo_depths = None
-            else:
-                try:
-                    is_left_pri = str(primary_eye or "right").strip().lower() == "left"
-                    if rectified_stereo is not None:
-                        rect_left_frame, rect_right_frame = rectified_stereo
-                    else:
-                        mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
-                        if is_left_pri:
-                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(mono_pri, frame_left)
-                        else:
-                            rect_left_frame, rect_right_frame = stereo_engine.calibrator.rectify(frame_left, mono_pri)
-                    joints_2d_all = extract_joints_2d_fn(norm_lm, w, h)
-                    joints_2d_torso = {
-                        j_id: joints_2d_all[j_id]
-                        for j_id in self._STEREO_TORSO_JOINTS
-                        if j_id in joints_2d_all
-                    }
-                    slot_kw: Dict[str, Any] = {}
-                    if getattr(stereo_engine, "_supports_slot_index", False):
-                        slot_kw["slot_index"] = self.slot_index
-                    if multi_player_mode and getattr(stereo_engine, "_supports_skip_non_arm_lk", False):
-                        slot_kw["skip_non_arm_lk"] = True
-                    stereo_depths = stereo_engine.triangulate_sparse_joints(
-                        rect_left_frame,
-                        rect_right_frame,
-                        joints_2d_torso,
-                        primary_eye=primary_eye,
-                        **slot_kw,
-                    )
+        )
 
-                    # Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye
-                    torso_z_cands = [
-                        stereo_depths[j][2]
-                        for j in (0, 1, SPINE_SHOULDER, 4, 8, 12, 16)
-                        if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
-                    ]
-                    est_player_z = (
-                        float(np.median(torso_z_cands))
-                        if torso_z_cands
-                        else self.calibrator.stereo_baseline_z
-                    )
-                    if est_player_z is not None and hasattr(stereo_engine, "rescue_occluded_arm_depth"):
-                        need_arm_rescue = any(
-                            j_arm in joints_2d_all and 0.20 <= joints_2d_all[j_arm][2] < 0.52
-                            for j_arm in (5, 6, 9, 10)
-                        )
-                        if need_arm_rescue:
-                            rescued_arms = stereo_engine.rescue_occluded_arm_depth(
-                                rect_left_frame,
-                                rect_right_frame,
-                                joints_2d_all,
-                                stereo_depths or {},
-                                parent_z_m=est_player_z,
-                                primary_eye=primary_eye,
-                                # skip_non_arm_lk is for triangulate_sparse_joints only: passing it here
-                                # raised TypeError and dropped every 2P frame with a half-hidden arm to mono.
-                                **{k: v for k, v in slot_kw.items() if k == "slot_index"},
-                            )
-                            if rescued_arms:
-                                if stereo_depths is None:
-                                    stereo_depths = {}
-                                stereo_depths.update(rescued_arms)
+    @staticmethod
+    def _is_left_primary(primary_eye: Any) -> bool:
+        return str(primary_eye or "right").strip().lower() == "left"
 
-                    # Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 10-15 Hz async worker -> <0.1 ms on main loop):
-                    # Positively removes confirmed background clutter (chairs/walls behind Z + 0.65m).
-                    sgbm_paused = infer_ms_ema is not None and float(infer_ms_ema) > 30.0
-                    if (
-                        not sgbm_paused
-                        and est_player_z is not None
-                        and bool(self.cfg.get("stereo_depth_gate_enabled", True))
-                        and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
-                    ):
-                        base_cadence = max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6)))
-                        eff_cadence = (
-                            max(18, base_cadence * 3)
-                            if (infer_ms_ema is not None and float(infer_ms_ema) > 26.0)
-                            else base_cadence
-                        )
-                        stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
-                            rect_left_frame,
-                            rect_right_frame,
-                            player_z_m=est_player_z,
-                            target_w=self.MASK_INTERNAL_W,
-                            target_h=self.MASK_INTERNAL_H,
-                            margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
-                            cadence=eff_cadence,
-                            align_to_right=(not is_left_pri),
-                            frame_token=stereo_frame_token,
-                        )
-                        self._cached_stereo_bg_mask = stereo_bg_mask
-                    elif sgbm_paused:
-                        self._cached_stereo_bg_mask = None
-                except Exception as exc:
-                    if not self._warned_stereo_err:
-                        print(f"[WARN] Stereo triangulation fallback to mono: {exc}")
-                        self._warned_stereo_err = True
-                    stereo_depths = None
-                    stereo_bg_mask = None
+    @classmethod
+    def _rectified_pair(cls, ctx: SlotFrameContext) -> Tuple[np.ndarray, np.ndarray]:
+        """The rectified (left, right) pair: the one given, or the primary eye's frame rectified with the other."""
+        if ctx.rectified_stereo is not None:
+            rect_left_frame, rect_right_frame = ctx.rectified_stereo
+            return rect_left_frame, rect_right_frame
+        frame_bgr, frame_left = ctx.frame_bgr, ctx.frame_left
+        mono_pri = frame_bgr[:, :, 1] if (frame_left.ndim == 2 and frame_bgr.ndim == 3) else frame_bgr
+        if cls._is_left_primary(ctx.primary_eye):
+            rect_left_frame, rect_right_frame = ctx.stereo_engine.calibrator.rectify(mono_pri, frame_left)
+        else:
+            rect_left_frame, rect_right_frame = ctx.stereo_engine.calibrator.rectify(frame_left, mono_pri)
+        return rect_left_frame, rect_right_frame
 
-        # 4. Transform to the engine's Kinect-style metric space (floor-based Y, see calibration.py)
-        # On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z
+    def _stereo_wrists_only(self, ctx: SlotFrameContext, norm_lm: Any) -> Optional[dict]:
+        """
+        Express 30 Hz wrist-only stereo triangulation (~0.10 ms, zero-copy on identity rectify): keeps frontal
+        jab/punch Z metric even while full torso + SGBM are cadenced at 15 Hz. Any error means no depths.
+        """
+        stereo_engine = ctx.stereo_engine
+        try:
+            rect_left_frame, rect_right_frame = self._rectified_pair(ctx)
+            joints_2d_all = ctx.extract_joints_2d_fn(norm_lm, ctx.w, ctx.h)
+            joints_2d_wrists = {
+                j_id: joints_2d_all[j_id]
+                for j_id in (6, 10)
+                if j_id in joints_2d_all
+            }
+            if joints_2d_wrists:
+                slot_kw = {"slot_index": self.slot_index} if getattr(stereo_engine, "_supports_slot_index", False) else {}
+                return stereo_engine.triangulate_sparse_joints(
+                    rect_left_frame,
+                    rect_right_frame,
+                    joints_2d_wrists,
+                    primary_eye=ctx.primary_eye,
+                    **slot_kw,
+                )
+        except Exception:
+            return None
+        return None
+
+    def _stereo_full(self, ctx: SlotFrameContext, norm_lm: Any) -> Tuple[Optional[dict], Optional[np.ndarray]]:
+        """Torso triangulation, occluded arm rescue and the depth gate; any error falls back to mono (warned once)."""
+        stereo_engine = ctx.stereo_engine
+        stereo_bg_mask = None
+        try:
+            is_left_pri = self._is_left_primary(ctx.primary_eye)
+            rect_left_frame, rect_right_frame = self._rectified_pair(ctx)
+            joints_2d_all = ctx.extract_joints_2d_fn(norm_lm, ctx.w, ctx.h)
+            joints_2d_torso = {
+                j_id: joints_2d_all[j_id]
+                for j_id in self._STEREO_TORSO_JOINTS
+                if j_id in joints_2d_all
+            }
+            slot_kw: Dict[str, Any] = {}
+            if getattr(stereo_engine, "_supports_slot_index", False):
+                slot_kw["slot_index"] = self.slot_index
+            if ctx.multi_player_mode and getattr(stereo_engine, "_supports_skip_non_arm_lk", False):
+                slot_kw["skip_non_arm_lk"] = True
+            stereo_depths = stereo_engine.triangulate_sparse_joints(
+                rect_left_frame,
+                rect_right_frame,
+                joints_2d_torso,
+                primary_eye=ctx.primary_eye,
+                **slot_kw,
+            )
+            est_player_z, stereo_depths = self._rescue_occluded_arms(
+                stereo_engine, rect_left_frame, rect_right_frame, joints_2d_all, stereo_depths, slot_kw,
+                ctx.primary_eye,
+            )
+            stereo_bg_mask = self._stereo_depth_gate(ctx, rect_left_frame, rect_right_frame, est_player_z, is_left_pri)
+        except Exception as exc:
+            if not self._warned_stereo_err:
+                print(f"[WARN] Stereo triangulation fallback to mono: {exc}")
+                self._warned_stereo_err = True
+            stereo_depths = None
+            stereo_bg_mask = None
+        return stereo_depths, stereo_bg_mask
+
+    def _rescue_occluded_arms(
+        self, stereo_engine: Any, rect_left_frame, rect_right_frame, joints_2d_all: dict,
+        stereo_depths: Optional[dict], slot_kw: Dict[str, Any], primary_eye: str,
+    ) -> Tuple[Optional[float], Optional[dict]]:
+        """
+        Dual-Eye Occluded Arm Rescue: runs ONLY when an elbow/wrist visibility dips in primary eye.
+        Returns (estimated player Z, the depths with any rescued arm joints added).
+        """
+        torso_z_cands = [
+            stereo_depths[j][2]
+            for j in (0, 1, SPINE_SHOULDER, 4, 8, 12, 16)
+            if stereo_depths and j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5
+        ]
+        est_player_z = (
+            float(np.median(torso_z_cands))
+            if torso_z_cands
+            else self.calibrator.stereo_baseline_z
+        )
+        if est_player_z is not None and hasattr(stereo_engine, "rescue_occluded_arm_depth"):
+            need_arm_rescue = any(
+                j_arm in joints_2d_all and 0.20 <= joints_2d_all[j_arm][2] < 0.52
+                for j_arm in (5, 6, 9, 10)
+            )
+            if need_arm_rescue:
+                rescued_arms = stereo_engine.rescue_occluded_arm_depth(
+                    rect_left_frame,
+                    rect_right_frame,
+                    joints_2d_all,
+                    stereo_depths or {},
+                    parent_z_m=est_player_z,
+                    primary_eye=primary_eye,
+                    # skip_non_arm_lk is for triangulate_sparse_joints only: passing it here
+                    # raised TypeError and dropped every 2P frame with a half-hidden arm to mono.
+                    **{k: v for k, v in slot_kw.items() if k == "slot_index"},
+                )
+                if rescued_arms:
+                    if stereo_depths is None:
+                        stereo_depths = {}
+                    stereo_depths.update(rescued_arms)
+        return est_player_z, stereo_depths
+
+    def _stereo_depth_gate(
+        self, ctx: SlotFrameContext, rect_left_frame, rect_right_frame, est_player_z: Optional[float],
+        is_left_pri: bool,
+    ) -> Optional[np.ndarray]:
+        """
+        Depth-Gated Silhouette (PS4 Camera exclusive, cadenced 10-15 Hz async worker -> <0.1 ms on main loop):
+        positively removes confirmed background clutter (chairs/walls behind Z + 0.65m). None when not run.
+        """
+        stereo_engine = ctx.stereo_engine
+        infer_ms_ema = ctx.infer_ms_ema
+        sgbm_paused = infer_ms_ema is not None and float(infer_ms_ema) > 30.0
+        if (
+            not sgbm_paused
+            and est_player_z is not None
+            and bool(self.cfg.get("stereo_depth_gate_enabled", True))
+            and hasattr(stereo_engine, "compute_confirmed_background_mask_cached")
+        ):
+            base_cadence = max(1, int(self.cfg.get("stereo_depth_gate_cadence", 6)))
+            eff_cadence = (
+                max(18, base_cadence * 3)
+                if (infer_ms_ema is not None and float(infer_ms_ema) > 26.0)
+                else base_cadence
+            )
+            stereo_bg_mask = stereo_engine.compute_confirmed_background_mask_cached(
+                rect_left_frame,
+                rect_right_frame,
+                player_z_m=est_player_z,
+                target_w=self.MASK_INTERNAL_W,
+                target_h=self.MASK_INTERNAL_H,
+                margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
+                cadence=eff_cadence,
+                align_to_right=(not is_left_pri),
+                frame_token=ctx.stereo_frame_token,
+            )
+            self._cached_stereo_bg_mask = stereo_bg_mask
+            return stereo_bg_mask
+        if sgbm_paused:
+            self._cached_stereo_bg_mask = None
+        return None
+
+    # ------------------------------------------------------------------ Kinect space, body cache, fit
+
+    def _to_kinect_space(
+        self, anchored: List[Any], stereo_depths: Optional[dict], stereo_engine: Any, norm_lm: Any, w: int, h: int,
+        dt_infer: Optional[float], small_space: bool,
+    ) -> Tuple[List[Any], float]:
+        """
+        4. Transform to the engine's Kinect-style metric space (floor-based Y, see calibration.py).
+        On monocular cameras (Webcam / Phone Camera without stereo), estimate smooth apparent-scale room Z.
+        Returns (kinect_space, depth_gain).
+        """
         mono_room_z = None
         if stereo_depths is None and self.calibrator.stereo_baseline_z is None:
             tuner_z = getattr(self.calibrator, "tuner_baseline_z_m", None)
@@ -923,12 +1179,10 @@ class PlayerSlotState:
         kinect_space = self.calibrator.transform(
             anchored, stereo_depths=stereo_depths, monocular_baseline_z=mono_room_z, dt=dt_infer, depth_gain=depth_gain
         )
+        return kinect_space, depth_gain
 
-        # 4.05 Ephemeral per-session passive body cache + soft rigid-limb solver (< 0.2 ms)
-        # Apply Pythagorean foreshortening Z-recovery on monocular cameras AND as a per-arm
-        # hybrid fallback on PS4 Camera whenever stereo didn't actively correct that arm (e.g.
-        # frontal arm flexes / hammer curls overlapping a plain shirt in front of the chest).
-        flow_src = sample_bgr if sample_bgr is not None else frame_bgr
+    def _observe_body_cache(self, kinect_space: List[Any], norm_lm: Any, flow_src: np.ndarray, dt_infer: Optional[float]) -> None:
+        """4.05 Ephemeral per-session passive body cache (bone lengths, A-pose lock, dancer switch)."""
         self.body_cache.observe(kinect_space, norm_lm)
         self.body_cache.observe_a_pose(kinect_space, norm_lm, frame_bgr=flow_src, dt=dt_infer)
         if self.body_cache.just_locked_a_pose:
@@ -948,7 +1202,11 @@ class PlayerSlotState:
                 interval_s=5.0,
             )
 
-        # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard
+    def _refine_wrists(
+        self, kinect_space: List[Any], norm_lm: Any, flow_src: np.ndarray,
+        shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]],
+    ) -> List[Any]:
+        """4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard."""
         if bool(self.cfg.get("arm_optical_flow_enabled", True)):
             kinect_space = self.wrist_flow.refine(
                 flow_src,
@@ -957,8 +1215,25 @@ class PlayerSlotState:
                 appearance=self.body_cache.appearance,
                 shared_luma_cache=shared_luma_cache,
             )
+        return kinect_space
 
-        # 4.1 Smooth anatomical gestures (with learned forearm, palm & foot tether + percussive punch response)
+    @staticmethod
+    def _stereo_arm_z_sign(stereo_depths: Optional[dict], ref_torso_z: Optional[float]) -> Optional[Dict[int, float]]:
+        """Stereo wrist Z relative to the torso (confident wrists only), for Bone-Constrained Z-Thrust."""
+        if stereo_depths and ref_torso_z is not None:
+            st_signs = {}
+            for w_idx in (6, 10):
+                if w_idx in stereo_depths and float(stereo_depths[w_idx][3]) >= 0.55:
+                    st_signs[w_idx] = float(stereo_depths[w_idx][2]) - float(ref_torso_z)
+            if st_signs:
+                return st_signs
+        return None
+
+    def _smooth_skeleton(
+        self, kinect_space: List[Any], stereo_depths: Optional[dict], pipeline_latency_ms: Optional[float],
+        dt_infer: Optional[float],
+    ) -> List[Any]:
+        """4.1 Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)."""
         eff_measured_lat_ms = (
             pipeline_latency_ms
             if (pipeline_latency_ms is not None and bool(self.cfg.get("adaptive_phase_lead_enabled", True)))
@@ -967,18 +1242,8 @@ class PlayerSlotState:
         # Latency the prediction leaves uncompensated (default 0: compensate the whole end-to-end delay)
         kinect_target_ms = max(0.0, min(60.0, float(self.cfg.get("kinect_target_latency_ms", 0.0))))
         total_lat_ms = self._estimated_end_to_end_latency_ms(eff_measured_lat_ms, dt_infer)
-        # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust
-        stereo_arm_z_sign = None
-        ref_tz = getattr(self.calibrator, "_last_raw_torso_z", None)
-        if stereo_depths and ref_tz is not None:
-            st_signs = {}
-            for w_idx in (6, 10):
-                if w_idx in stereo_depths and float(stereo_depths[w_idx][3]) >= 0.55:
-                    st_signs[w_idx] = float(stereo_depths[w_idx][2]) - float(ref_tz)
-            if st_signs:
-                stereo_arm_z_sign = st_signs
-        # Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)
-        smoothed_kinect = self.smoother.apply(
+        stereo_arm_z_sign = self._stereo_arm_z_sign(stereo_depths, getattr(self.calibrator, "_last_raw_torso_z", None))
+        return self.smoother.apply(
             kinect_space,
             dt=dt_infer,
             body_cache=self.body_cache,
@@ -987,18 +1252,25 @@ class PlayerSlotState:
             stereo_arm_z_sign=stereo_arm_z_sign,
             target_latency_ms=kinect_target_ms,
         )
+
+    @staticmethod
+    def _cfg_float(cfg: Dict[str, Any], key: str, default: float) -> float:
         try:
-            energy_scale = float(self.cfg.get("energy_scale", 1.0))
+            return float(cfg.get(key, default))
         except (TypeError, ValueError):
-            energy_scale = 1.0
-        try:
-            energy_z_scale = float(self.cfg.get("energy_z_scale", 1.0))
-        except (TypeError, ValueError):
-            energy_z_scale = 1.0
-        try:
-            energy_deadzone_deg = float(self.cfg.get("energy_deadzone_deg", 0.0))
-        except (TypeError, ValueError):
-            energy_deadzone_deg = 0.0
+            return default
+
+    def _energy_cfg(self) -> Tuple[float, float, float]:
+        """(energy_scale, energy_z_scale, energy_deadzone_deg); a value that is not a number reads as its default."""
+        return (
+            self._cfg_float(self.cfg, "energy_scale", 1.0),
+            self._cfg_float(self.cfg, "energy_z_scale", 1.0),
+            self._cfg_float(self.cfg, "energy_deadzone_deg", 0.0),
+        )
+
+    def _apply_energy_filters(self, smoothed_kinect: List[Any], dt_infer: Optional[float]) -> List[Any]:
+        """`energy_scale` < 1 shrinks how far the limbs swing around their average (see energy_scale.py)."""
+        energy_scale, energy_z_scale, energy_deadzone_deg = self._energy_cfg()
         smoothed_kinect = self.energy_scaler.apply(
             smoothed_kinect,
             dt_infer or (1.0 / 30.0),
@@ -1006,7 +1278,10 @@ class PlayerSlotState:
             z_scale=energy_z_scale,
             deadzone_rad=math.radians(max(0.0, energy_deadzone_deg)),
         )
+        return smoothed_kinect
 
+    def _place_in_room(self, smoothed_kinect: List[Any], norm_lm: Any, w: int, h: int, dt_infer: Optional[float]) -> List[Any]:
+        """4.2-4.5 Camera-space X translation, slot snap, camera-space Y translation and root sway."""
         # 4.2 Apply lateral pinhole camera-space translation for dancer slot selection
         live_room_z = float(smoothed_kinect[0][2]) if smoothed_kinect else None
         live_ar = (float(w) / float(h)) if (w > 0 and h > 0) else (4.0 / 3.0)
@@ -1029,67 +1304,41 @@ class PlayerSlotState:
             snapped = self.root_sway.apply(snapped, dt_infer or (1.0 / 30.0))
         else:
             self.root_sway.reset()
+        return snapped
 
-        # 5. Build 2D pixel coordinates for preview drawing
-        px_sh_l = get_pixel(LEFT_SHOULDER)
-        px_sh_r = get_pixel(RIGHT_SHOULDER)
+    # ------------------------------------------------------------------ pixels, silhouette, assembly
+
+    def _build_pixel_skeleton(
+        self, rd: _LandmarkReader, raw: _RawSkeleton, w: int, h: int, dt_infer: Optional[float]
+    ) -> List[Tuple[int, int, float]]:
+        """5. Build 2D pixel coordinates for preview drawing (after the wrist flow and the skeleton fit)."""
+        px_sh_l = rd.pixel(LEFT_SHOULDER)
+        px_sh_r = rd.pixel(RIGHT_SHOULDER)
         px_sh_c = (
             int((px_sh_l[0] + px_sh_r[0]) * 0.5),
             int((px_sh_l[1] + px_sh_r[1]) * 0.5),
             min(px_sh_l[2], px_sh_r[2]),
         )
         sh_w_px = max(20, int(math.hypot(px_sh_r[0] - px_sh_l[0], px_sh_r[1] - px_sh_l[1])))
-
-        if hips_visible:
-            px_hip_l = get_pixel(LEFT_HIP)
-            px_hip_r = get_pixel(RIGHT_HIP)
-            px_hip_c = (
-                int((px_hip_l[0] + px_hip_r[0]) * 0.5),
-                int((px_hip_l[1] + px_hip_r[1]) * 0.5),
-                min(px_hip_l[2], px_hip_r[2]),
-            )
-        else:
-            syn_px_y = min(h - 2, int(px_sh_c[1] + sh_w_px * 1.35))
-            px_hip_c = (px_sh_c[0], syn_px_y, px_sh_c[2])
-            px_lat_sign = 1 if (px_sh_l[0] - px_sh_r[0]) >= 0 else -1
-            px_hip_half = int(sh_w_px * 0.38)
-            px_hip_l = (max(0, min(w - 1, px_hip_c[0] + px_lat_sign * px_hip_half)), syn_px_y, px_sh_c[2])
-            px_hip_r = (max(0, min(w - 1, px_hip_c[0] - px_lat_sign * px_hip_half)), syn_px_y, px_sh_c[2])
+        px_hip_l, px_hip_r, px_hip_c = self._pixel_hips(rd, raw.hips_visible, px_sh_l, px_sh_r, px_sh_c, sh_w_px, w, h)
 
         px_spine = (
             int(px_hip_c[0] + 0.52 * (px_sh_c[0] - px_hip_c[0])),
             int(px_hip_c[1] + 0.52 * (px_sh_c[1] - px_hip_c[1])),
             px_sh_c[2],
         )
-        px_nose = get_pixel(NOSE)
+        px_nose = rd.pixel(NOSE)
 
         thigh_px = int(sh_w_px * 1.4)
         calf_px = int(sh_w_px * 1.3)
-        if left_leg_visible:
-            px_knee_l = get_pixel(LEFT_KNEE)
-            px_ank_l = get_pixel(LEFT_ANKLE)
-            px_foot_l = get_pixel(LEFT_FOOT_INDEX)
-        elif raw_knee_l[3] >= 0.25:
-            px_knee_l = get_pixel(LEFT_KNEE)
-            px_ank_l = (px_knee_l[0], min(h - 2, px_knee_l[1] + calf_px), 0.35)
-            px_foot_l = (px_knee_l[0], min(h - 2, px_knee_l[1] + calf_px + 10), 0.35)
-        else:
-            px_knee_l = (px_hip_l[0], min(h - 2, px_hip_l[1] + thigh_px), 0.35)
-            px_ank_l = (px_hip_l[0], min(h - 2, px_hip_l[1] + thigh_px + calf_px), 0.35)
-            px_foot_l = (px_hip_l[0], min(h - 2, px_hip_l[1] + thigh_px + calf_px + 10), 0.35)
-
-        if right_leg_visible:
-            px_knee_r = get_pixel(RIGHT_KNEE)
-            px_ank_r = get_pixel(RIGHT_ANKLE)
-            px_foot_r = get_pixel(RIGHT_FOOT_INDEX)
-        elif raw_knee_r[3] >= 0.25:
-            px_knee_r = get_pixel(RIGHT_KNEE)
-            px_ank_r = (px_knee_r[0], min(h - 2, px_knee_r[1] + calf_px), 0.35)
-            px_foot_r = (px_knee_r[0], min(h - 2, px_knee_r[1] + calf_px + 10), 0.35)
-        else:
-            px_knee_r = (px_hip_r[0], min(h - 2, px_hip_r[1] + thigh_px), 0.35)
-            px_ank_r = (px_hip_r[0], min(h - 2, px_hip_r[1] + thigh_px + calf_px), 0.35)
-            px_foot_r = (px_hip_r[0], min(h - 2, px_hip_r[1] + thigh_px + calf_px + 10), 0.35)
+        px_knee_l, px_ank_l, px_foot_l = self._pixel_leg(
+            rd, raw.left_leg_visible, raw.raw_knee_l[3], LEFT_KNEE, LEFT_ANKLE, LEFT_FOOT_INDEX, px_hip_l,
+            thigh_px, calf_px, h,
+        )
+        px_knee_r, px_ank_r, px_foot_r = self._pixel_leg(
+            rd, raw.right_leg_visible, raw.raw_knee_r[3], RIGHT_KNEE, RIGHT_ANKLE, RIGHT_FOOT_INDEX, px_hip_r,
+            thigh_px, calf_px, h,
+        )
 
         pixel_joints = [
             px_hip_c,
@@ -1097,13 +1346,13 @@ class PlayerSlotState:
             _neck_pixel(px_sh_c, px_nose),
             px_nose,
             px_sh_l,
-            get_pixel(LEFT_ELBOW),
-            get_pixel(LEFT_WRIST),
-            get_palm_pixel(LEFT_INDEX, LEFT_PINKY),
+            rd.pixel(LEFT_ELBOW),
+            rd.pixel(LEFT_WRIST),
+            rd.palm_pixel(LEFT_INDEX, LEFT_PINKY),
             px_sh_r,
-            get_pixel(RIGHT_ELBOW),
-            get_pixel(RIGHT_WRIST),
-            get_palm_pixel(RIGHT_INDEX, RIGHT_PINKY),
+            rd.pixel(RIGHT_ELBOW),
+            rd.pixel(RIGHT_WRIST),
+            rd.palm_pixel(RIGHT_INDEX, RIGHT_PINKY),
             px_hip_l,
             px_knee_l,
             px_ank_l,
@@ -1127,45 +1376,103 @@ class PlayerSlotState:
         pixel_joints = self.hand_filter.apply_pixel(pixel_joints)
         pixel_joints = self.smoother.apply_pixel(pixel_joints, frame_w=w, frame_h=h, dt=dt_infer)
         pixel_joints = _refresh_derived_pixels(
-            pixel_joints, get_pixel(LEFT_THUMB), get_pixel(RIGHT_THUMB), swapped=bool(getattr(self.wrist_flow, "last_optical_unswapped", False))
+            pixel_joints, rd.pixel(LEFT_THUMB), rd.pixel(RIGHT_THUMB), swapped=bool(getattr(self.wrist_flow, "last_optical_unswapped", False))
         )
+        return pixel_joints
 
-        # 6. Build 320x240 player silhouette mask (or defer until after pose-first IPC publish)
+    @staticmethod
+    def _pixel_hips(rd: _LandmarkReader, hips_visible: bool, px_sh_l, px_sh_r, px_sh_c, sh_w_px: int, w: int, h: int):
+        """(px_hip_l, px_hip_r, px_hip_c): the seen hips, or hips placed under the shoulders."""
+        if hips_visible:
+            px_hip_l = rd.pixel(LEFT_HIP)
+            px_hip_r = rd.pixel(RIGHT_HIP)
+            px_hip_c = (
+                int((px_hip_l[0] + px_hip_r[0]) * 0.5),
+                int((px_hip_l[1] + px_hip_r[1]) * 0.5),
+                min(px_hip_l[2], px_hip_r[2]),
+            )
+        else:
+            syn_px_y = min(h - 2, int(px_sh_c[1] + sh_w_px * 1.35))
+            px_hip_c = (px_sh_c[0], syn_px_y, px_sh_c[2])
+            px_lat_sign = 1 if (px_sh_l[0] - px_sh_r[0]) >= 0 else -1
+            px_hip_half = int(sh_w_px * 0.38)
+            px_hip_l = (max(0, min(w - 1, px_hip_c[0] + px_lat_sign * px_hip_half)), syn_px_y, px_sh_c[2])
+            px_hip_r = (max(0, min(w - 1, px_hip_c[0] - px_lat_sign * px_hip_half)), syn_px_y, px_sh_c[2])
+        return px_hip_l, px_hip_r, px_hip_c
+
+    @staticmethod
+    def _pixel_leg(
+        rd: _LandmarkReader, visible: bool, raw_knee_conf: float, knee_idx: int, ank_idx: int, foot_idx: int,
+        px_hip, thigh_px: int, calf_px: int, h: int,
+    ):
+        """(knee, ankle, foot) pixels of one leg: seen, hung from a seen knee, or hung from the hip."""
+        if visible:
+            return rd.pixel(knee_idx), rd.pixel(ank_idx), rd.pixel(foot_idx)
+        if raw_knee_conf >= 0.25:
+            px_knee = rd.pixel(knee_idx)
+            px_ank = (px_knee[0], min(h - 2, px_knee[1] + calf_px), 0.35)
+            px_foot = (px_knee[0], min(h - 2, px_knee[1] + calf_px + 10), 0.35)
+            return px_knee, px_ank, px_foot
+        px_knee = (px_hip[0], min(h - 2, px_hip[1] + thigh_px), 0.35)
+        px_ank = (px_hip[0], min(h - 2, px_hip[1] + thigh_px + calf_px), 0.35)
+        px_foot = (px_hip[0], min(h - 2, px_hip[1] + thigh_px + calf_px + 10), 0.35)
+        return px_knee, px_ank, px_foot
+
+    def _build_or_defer_mask(
+        self, det: SlotDetection, ctx: SlotFrameContext, seen_norm_lm: Any, stereo_bg_mask: Optional[np.ndarray]
+    ) -> Optional[np.ndarray]:
+        """6. Build 320x240 player silhouette mask (or defer until after pose-first IPC publish)."""
         mw, mh = self.MASK_INTERNAL_W, self.MASK_INTERNAL_H
-        if defer_mask:
+        if ctx.defer_mask:
             self._deferred_mask_args = (
-                seg_mask_obj,
+                det.seg_mask_obj,
                 seen_norm_lm,
                 mw,
                 mh,
-                build_body_mask_fn,
-                other_norm_lm,
-                is_crowded,
+                ctx.build_body_mask_fn,
+                det.other_norm_lm,
+                det.is_crowded,
                 stereo_bg_mask,
-                segmentation_mode,
+                ctx.segmentation_mode,
             )
-            body_mask = None
-        else:
-            self._deferred_mask_args = None
-            body_mask = self._build_player_mask(
-                seg_mask_obj=seg_mask_obj,
-                norm_lm=seen_norm_lm,
-                mw=mw,
-                mh=mh,
-                build_body_mask_fn=build_body_mask_fn,
-                other_norm_lm=other_norm_lm,
-                is_crowded=is_crowded,
-                stereo_bg_mask=stereo_bg_mask,
-                segmentation_mode=segmentation_mode,
-            )
-
-        snapped, pixel_joints, body_mask = self.person_lock.record_valid_frame(
-            snapped, pixel_joints, body_mask, norm_landmarks=norm_lm, dt=dt_advance
+            return None
+        self._deferred_mask_args = None
+        return self._build_player_mask(
+            seg_mask_obj=det.seg_mask_obj,
+            norm_lm=seen_norm_lm,
+            mw=mw,
+            mh=mh,
+            build_body_mask_fn=ctx.build_body_mask_fn,
+            other_norm_lm=det.other_norm_lm,
+            is_crowded=det.is_crowded,
+            stereo_bg_mask=stereo_bg_mask,
+            segmentation_mode=ctx.segmentation_mode,
         )
 
-        own_ms = min(20.0, (time.perf_counter() - t_slot_start) * 1000.0)
-        self._own_latency_ms = 0.9 * self._own_latency_ms + 0.1 * own_ms
+    @staticmethod
+    def _pixel_hand_details(rd: _LandmarkReader, body25: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        return {
+            "left": {
+                "index": rd.pixel(LEFT_INDEX),
+                "pinky": rd.pixel(LEFT_PINKY),
+                "thumb": rd.pixel(LEFT_THUMB),
+                "state": int(body25.get("hand_left_state", 2)) if body25 else 2,
+                "conf": int(body25.get("hand_left_conf", 1)) if body25 else 1,
+            },
+            "right": {
+                "index": rd.pixel(RIGHT_INDEX),
+                "pinky": rd.pixel(RIGHT_PINKY),
+                "thumb": rd.pixel(RIGHT_THUMB),
+                "state": int(body25.get("hand_right_state", 2)) if body25 else 2,
+                "conf": int(body25.get("hand_right_conf", 1)) if body25 else 1,
+            },
+        }
 
+    def _finish_frame(
+        self, snapped: List[Any], pixel_joints: List[Tuple[int, int, float]], body_mask: Optional[np.ndarray],
+        rd: _LandmarkReader, world_lm: Any, norm_lm: Any, depth_gain: float, dt_infer: Optional[float],
+    ) -> PlayerFrame:
+        """Durango body25 (joints + bone orientations + hand states) and the slot's PlayerFrame."""
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0
         cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
         body25 = build_durango_body25(
@@ -1177,22 +1484,6 @@ class PlayerSlotState:
             hand_quat_smoother=self.hand_quat_smoother,
             dt=dt_infer,
         )
-        pixel_hand_details = {
-            "left": {
-                "index": get_pixel(LEFT_INDEX),
-                "pinky": get_pixel(LEFT_PINKY),
-                "thumb": get_pixel(LEFT_THUMB),
-                "state": int(body25.get("hand_left_state", 2)) if body25 else 2,
-                "conf": int(body25.get("hand_left_conf", 1)) if body25 else 1,
-            },
-            "right": {
-                "index": get_pixel(RIGHT_INDEX),
-                "pinky": get_pixel(RIGHT_PINKY),
-                "thumb": get_pixel(RIGHT_THUMB),
-                "state": int(body25.get("hand_right_state", 2)) if body25 else 2,
-                "conf": int(body25.get("hand_right_conf", 1)) if body25 else 1,
-            },
-        }
         return PlayerFrame(
             slot_index=self.slot_index,
             tracked=True,
@@ -1200,7 +1491,7 @@ class PlayerSlotState:
             kinect_joints=body25["joints"] if body25 else snapped,
             body25=body25,
             pixel_joints=pixel_joints,
-            pixel_hand_details=pixel_hand_details,
+            pixel_hand_details=self._pixel_hand_details(rd, body25),
             body_mask=body_mask,
             norm_landmarks=norm_lm,
             calibration_tier=self.calibrator.calibration_tier,
@@ -1486,6 +1777,8 @@ __all__ = [
     "MultiPlayerAssociator",
     "PlayerFrame",
     "MultiPoseFrame",
+    "SlotFrameContext",
+    "SlotDetection",
     "PlayerSlotState",
     "compose_player_index_mask",
     "compose_mask_jobs",
