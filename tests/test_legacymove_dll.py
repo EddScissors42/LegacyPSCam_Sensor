@@ -26,6 +26,9 @@ HARNESS_SRC = Path(__file__).resolve().parent / "native" / "legacymove_harness.c
 ERROR_IO_PENDING = 997
 ERROR_IO_INCOMPLETE = 996
 ERROR_OPERATION_ABORTED = 995
+ERROR_DEVICE_NOT_CONNECTED = 1167
+ERROR_INVALID_USER_BUFFER = 1784
+MAX_PENDING_READS = 16
 REPORT_LEN = 49
 
 
@@ -161,6 +164,40 @@ class _LegacyMoveOverlappedIo:
         self.assertEqual(out["close_ret"], 1, out)
         self.assert_aborted(out, "r2")
         self.assert_aborted(out, "r3")
+
+    def test_reissued_pending_read_completes_once_into_the_new_buffer(self) -> None:
+        # Issuing a still-pending OVERLAPPED again replaces its first request instead of queueing it twice
+        out = self.run_scenario("reissue")
+        self.assertEqual(out["r1_issue_ret"], 1, out)
+        self.assertEqual(out["r2_first_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["r2_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["r3_issue_err"], ERROR_IO_PENDING, out)
+        self.assert_delivered(out, "r2")
+        self.assert_delivered(out, "r3")
+        self.assertEqual(out["old_buf_touched"], 0, f"replaced request still filled its buffer: {out}")
+        self.assertEqual(out["r2_completed_again"], 0, f"reissued read completed twice: {out}")
+        self.assertEqual(out["r2_seq4"], (out["r1_seq4"] + 1) & 0x0F, f"reports out of order: {out}")
+        self.assertEqual(out["r3_seq4"], (out["r2_seq4"] + 1) & 0x0F, f"reports out of order: {out}")
+
+    def test_device_lost_fails_every_pending_read(self) -> None:
+        # PSM1 active = 0 while reads are pending: each completes with ERROR_DEVICE_NOT_CONNECTED
+        out = self.run_scenario("device_lost")
+        self.assertEqual(out["r2_issue_err"], ERROR_IO_PENDING, out)
+        self.assertEqual(out["r3_issue_err"], ERROR_IO_PENDING, out)
+        for name in ("r2", "r3"):
+            self.assertEqual(out[f"{name}_signaled"], 1, f"{name} never completed: {out}")
+            self.assertEqual(out[f"{name}_completed"], 1, f"{name} OVERLAPPED still pending: {out}")
+            self.assertEqual(out[f"{name}_gor"], 0, out)
+            self.assertEqual(out[f"{name}_gor_err"], ERROR_DEVICE_NOT_CONNECTED, out)
+            self.assertEqual(out[f"{name}_bytes"], 0, out)
+
+    def test_seventeenth_pending_read_is_refused(self) -> None:
+        out = self.run_scenario("queue_full")
+        self.assertEqual(out["r0_issue_ret"], 1, out)
+        self.assertEqual(out["completed_early"], 0, f"no conclusive attempt: {out}")
+        self.assertEqual(out["pending_ok"], MAX_PENDING_READS, out)
+        self.assertEqual(out["r17_issue_ret"], 0, f"17th pending read accepted: {out}")
+        self.assertEqual(out["r17_issue_err"], ERROR_INVALID_USER_BUFFER, out)
 
 
 class TestLegacyMoveOverlappedIoX64(_LegacyMoveOverlappedIo, unittest.TestCase):

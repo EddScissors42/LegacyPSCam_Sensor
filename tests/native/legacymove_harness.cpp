@@ -167,6 +167,74 @@ static int RunScenario(const char* scenario) {
         Out("handle_signaled", w == WAIT_OBJECT_0 ? 1 : 0);
         Out("r2_completed", HasOverlappedIoCompleted(&r2.ov) ? 1 : 0);
         Out("r2_report_id", r2.buf[0]);
+    } else if (strcmp(scenario, "reissue") == 0) {
+        // r2's OVERLAPPED is issued again, into another buffer, while its first request is still pending:
+        // the second request replaces the first, which must never complete.
+        Read r1 = {}, r2 = {}, r3 = {};
+        uint8_t oldBuf[64];
+        memset(oldBuf, 0xCC, sizeof(oldBuf));
+        Issue(h, r1, true);
+        memset(r2.buf, 0xCC, sizeof(r2.buf));
+        r2.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE ev2 = r2.ov.hEvent;
+        BOOL firstRet = ReadFile(h, oldBuf, sizeof(oldBuf), nullptr, &r2.ov);
+        Out("r2_first_issue_err", firstRet ? 0 : (long long)GetLastError());
+        memset(&r2.ov, 0, sizeof(r2.ov));
+        r2.ov.hEvent = ev2;
+        r2.ret = ReadFile(h, r2.buf, sizeof(r2.buf), nullptr, &r2.ov);
+        r2.err = r2.ret ? 0u : GetLastError();
+        Issue(h, r3, true);
+        Report(h, r1, "r1", 1000);
+        Report(h, r2, "r2", 1000);
+        ResetEvent(ev2);
+        Report(h, r3, "r3", 1000);
+        Out("r2_completed_again", WaitForSingleObject(ev2, 50) == WAIT_OBJECT_0 ? 1 : 0);
+        int touched = 0;
+        for (size_t i = 0; i < sizeof(oldBuf); ++i) {
+            if (oldBuf[i] != 0xCC) ++touched;
+        }
+        Out("old_buf_touched", touched);
+    } else if (strcmp(scenario, "device_lost") == 0) {
+        // The app hides the virtual Move (PSM1 active = 0) while two reads are pending
+        Read r1 = {}, r2 = {}, r3 = {};
+        Issue(h, r1, true);
+        Issue(h, r2, true);
+        Issue(h, r3, true);
+        InterlockedExchange(reinterpret_cast<volatile LONG*>(g_view + 12), 0);
+        Report(h, r2, "r2", 1000);
+        Report(h, r3, "r3", 1000);
+    } else if (strcmp(scenario, "queue_full") == 0) {
+        // 16 overlapped reads may be pending at once; the 17th is refused. One attempt is conclusive when
+        // r0 completed at once and no pending read completed before the 17th was issued.
+        static Read r0;
+        static Read reads[17];
+        int attempts = 0;
+        int pendingOk = 0;
+        int completedEarly = 0;
+        for (attempts = 1; attempts <= 5; ++attempts) {
+            Issue(h, r0, true);
+            for (int i = 0; i < 17; ++i) Issue(h, reads[i], true);
+            completedEarly = 0;
+            for (int i = 0; i < 16; ++i) {
+                if (HasOverlappedIoCompleted(&reads[i].ov)) ++completedEarly;
+            }
+            pendingOk = 0;
+            for (int i = 0; i < 16; ++i) {
+                if (!reads[i].ret && reads[i].err == ERROR_IO_PENDING) ++pendingOk;
+            }
+            CancelIoEx(h, nullptr);
+            for (int i = 0; i < 17; ++i) {
+                if (!reads[i].ret && reads[i].err == ERROR_IO_PENDING) WaitForSingleObject(reads[i].ov.hEvent, 500);
+            }
+            if (r0.ret && completedEarly == 0) break;
+            Sleep(20);  // let the next report fall due so r0 completes at once again
+        }
+        Out("attempts", attempts);
+        Out("r0_issue_ret", r0.ret);
+        Out("completed_early", completedEarly);
+        Out("pending_ok", pendingOk);
+        Out("r17_issue_ret", reads[16].ret);
+        Out("r17_issue_err", (long long)reads[16].err);
     } else {
         Out("unknown_scenario", 1);
         return 2;
