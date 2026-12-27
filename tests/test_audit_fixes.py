@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -895,24 +896,32 @@ class TestAuditRegressionFixes(unittest.TestCase):
         """UI: Copy URL button removed; compact IP selector keeps Firewall & Refresh QR buttons inside default window."""
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QComboBox
+        import webapp.server as web_mod
         from ui.gui_qt import LegacySensorQtGUI
 
         app = QApplication.instance() or QApplication([])
         win = LegacySensorQtGUI(auto_discover=False)
+        # Picking an IP starts the webapp singleton on the Qt thread: give it an ephemeral port, never the fixed 8445
+        test_srv = web_mod.PhoneWebAppServer(port=0)
         try:
             self.assertFalse(hasattr(win, "btn_copy_phone_url"))
             self.assertEqual(
                 win.cb_phone_cam_ip.sizeAdjustPolicy(),
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon,
             )
-            # Simulate a very long Windows adapter name in the IP selector
-            win.cb_phone_cam_ip.addItem(
-                "192.168.192.1 — Realtek PCIe GbE Family Controller (Hyper-V Virtual Switch) — LAN",
-                "192.168.192.1",
-            )
-            win.show()
-            win._set_mode("phone_cam", animate=False)
-            app.processEvents()
+            with (
+                mock.patch.object(web_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", test_srv),
+                mock.patch.object(win.controller.devices, "start_phone_cam_server_async"),
+            ):
+                # Simulate a very long Windows adapter name in the IP selector
+                win.cb_phone_cam_ip.addItem(
+                    "192.168.192.1 — Realtek PCIe GbE Family Controller (Hyper-V Virtual Switch) — LAN",
+                    "192.168.192.1",
+                )
+                win.show()
+                # persist=False: a saved phone_cam mode would make the next windows of the run start that server
+                win._set_mode("phone_cam", animate=False, persist=False)
+                app.processEvents()
 
             card_right = win.phone_cam_qr_card.rect().right()
             fw_right = win.btn_phone_firewall.geometry().right()
@@ -920,6 +929,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
             self.assertLessEqual(fw_right, card_right, "Firewall button overflowed QR card")
             self.assertLessEqual(ref_right, card_right, "Refresh QR button overflowed QR card")
         finally:
+            test_srv.stop()
             win.close()
             win.deleteLater()
             app.processEvents()

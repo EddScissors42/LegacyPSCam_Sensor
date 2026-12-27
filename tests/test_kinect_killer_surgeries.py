@@ -206,7 +206,8 @@ class TestKinectKillerSurgeries(unittest.TestCase):
         from ui import LegacySensorGUI
 
         _ = QApplication.instance() or QApplication([])
-        win = LegacySensorGUI()
+        # Widgets only: no camera refresh, warm-up or update check behind the test's back
+        win = LegacySensorGUI(auto_discover=False)
         try:
             self.assertFalse(hasattr(win, "chk_anti_motion_blur"))
             self.assertFalse(hasattr(win, "row_shutter"))

@@ -860,6 +860,8 @@ def test_project_structure():
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         win = ui.LegacySensorQtGUI(auto_discover=False)
+        # ds4 mode below must not open a real DualShock 4 over HID: the assertions only check the UI
+        win.controller.devices.connect_ds4_async = lambda *a, **kw: None
         try:
             assert win.windowTitle() == version.WINDOW_TITLE
             assert not win.pix_ps_act.isNull(), "PS Camera icon pixmap must not be null"
@@ -2395,7 +2397,10 @@ def test_phone_camera_webapp():
         from ui.controllers.session_controller import SessionController
         from ui.controllers.camera_controller import CameraController
         dc = DeviceController()
-        st_snap = dc.get_phone_cam_status()
+        # The webapp status probes Legacy Lab over UDP 127.0.0.1:6000; keep a live Legacy Lab out of the test
+        from unittest import mock
+        with mock.patch("webapp.server.discover_legacylab_server", return_value=None):
+            st_snap = dc.get_phone_cam_status()
         for req_k in ("is_connected", "info_text", "client_lens", "width", "height", "fps", "target_fps"):
             assert req_k in st_snap, f"Missing key {req_k!r} in DeviceController.get_phone_cam_status()"
 
@@ -2874,7 +2879,11 @@ def test_multi_player_tracking():
             )
             assert win.btn_start.text() == "START TRACKING"
 
-            win._set_mode("phone_cam", animate=False)
+            # Without a real server start (it would bind the webapp's fixed port 8445 on a background thread) and
+            # without saving phone_cam as the mode, or every window ModularUnitTests opens would start that server
+            from unittest import mock
+            with mock.patch.object(win.controller.devices, "start_phone_cam_server_async"):
+                win._set_mode("phone_cam", animate=False, persist=False)
             assert win.btn_start.isEnabled() is False, "Start button must be disabled when Phone Camera is not connected"
             assert win.btn_start.isHidden() is True, "Start button must be hidden when Phone Camera is not connected"
             assert win.btn_bottom_disconnect_phone.isHidden() is True, "Disconnect button must be hidden when Phone Camera is not connected"

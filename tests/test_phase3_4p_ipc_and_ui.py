@@ -141,7 +141,8 @@ class TestPhase3FourPlayerIPCAndUI(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         _ = app
-        win = LegacySensorGUI()
+        # Widgets only: no camera refresh, warm-up or update check behind the test's back
+        win = LegacySensorGUI(auto_discover=False)
         try:
             self.assertTrue(hasattr(win, "cb_players_mode"))
             self.assertEqual(win.cb_players_mode.count(), 2)

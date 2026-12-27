@@ -441,6 +441,12 @@ class TestUiReliability(unittest.TestCase):
         cfg_dir.mkdir()
         seed = {**DEFAULT_CONFIG, "camera_mode": "webcam", "phone_cam_port": 0, "phone_ctrl_port": 0}
         (cfg_dir / "config.json").write_text(json.dumps(seed), encoding="utf-8")
+        # The window lives across the class and its event loops: its webcam warm-up timer must not open a real camera
+        from ui.controllers.camera_controller import CameraController
+
+        no_warmup = mock.patch.object(CameraController, "_warmup_timer_fired", lambda self: None)
+        no_warmup.start()
+        cls.addClassCleanup(no_warmup.stop)
         cls.win = LegacySensorQtGUI(auto_discover=False)
         cls.addClassCleanup(cls.win.close)
 

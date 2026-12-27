@@ -601,6 +601,8 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
 
         # Verify dedicated Calibration tab (stacked_view index 4) & root_stack index 2
         win = LegacySensorGUI(auto_discover=False)
+        # ds4 mode below must not open a real DualShock 4 over HID: the assertions only check the tabs
+        win.controller.devices.connect_ds4_async = lambda *a, **kw: None
         try:
             self.assertTrue(hasattr(win, "btn_tab_room_calib"))
             self.assertTrue(hasattr(win, "btn_calibrate_room"))
@@ -618,6 +620,7 @@ class TestPlaySpaceCalibrator(unittest.TestCase):
             win._set_mode("ds4", animate=False, persist=False)
             self.assertTrue(win.btn_tab_room_calib.isHidden())
         finally:
+            win.controller.cleanup()
             win.close()
 
 
