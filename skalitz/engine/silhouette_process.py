@@ -151,6 +151,7 @@ class SilhouetteProcess:
         self._views: Optional[Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]] = None
         self._ready = False
         self._failed = False
+        self._closed = False
         self._seq = 0
         self._starter: Optional[threading.Thread] = None
         self.jobs_done = 0
@@ -162,35 +163,59 @@ class SilhouetteProcess:
 
     def start_async(self) -> None:
         """Starts the child on a helper thread: spawning and importing takes about a second."""
-        if self._starter is not None or self._failed:
-            return
-        self._starter = threading.Thread(target=self._start, daemon=True, name="SilhouetteProcessStart")
+        with self._lock:
+            if self._starter is not None or self._failed or self._closed:
+                return
+            self._starter = threading.Thread(target=self._start, daemon=True, name="SilhouetteProcessStart")
         self._starter.start()
 
     def _start(self) -> None:
+        # Each resource is handed to `self` under the lock only while the object is not closed, so
+        # close() (from the owner, at any point of the start) stops whatever was already made, and
+        # this thread stops whatever close() could not see yet.
+        parent_conn: Any = None
         try:
-            self._shm = shared_memory.SharedMemory(create=True, size=_SLOT_BYTES * self.max_slots)
-            self._views = _slot_views(self._shm.buf, self.max_slots)
+            with self._lock:
+                if self._closed:
+                    return
+                self._shm = shared_memory.SharedMemory(create=True, size=_SLOT_BYTES * self.max_slots)
+                self._views = _slot_views(self._shm.buf, self.max_slots)
+                shm_name = self._shm.name
             ctx = mp.get_context("spawn")
             parent_conn, child_conn = ctx.Pipe(duplex=True)
             proc = ctx.Process(
                 target=_child_main,
-                args=(child_conn, self._shm.name, self.max_slots),
+                args=(child_conn, shm_name, self.max_slots),
                 daemon=True,
                 name="LegacySilhouette",
             )
             proc.start()
             child_conn.close()
+            with self._lock:
+                closed = self._closed
+                if not closed:
+                    self._proc = proc
+            if closed:
+                _stop_child(proc, None)
+                return
             if not parent_conn.poll(30.0) or parent_conn.recv() != ("ready",):
                 raise RuntimeError("silhouette process did not start")
             with self._lock:
-                self._proc, self._conn = proc, parent_conn
+                if self._closed or self._proc is not proc:
+                    return  # closed while starting: close() has already stopped the child
+                self._conn, parent_conn = parent_conn, None
                 self._ready = not self._failed
             if self._failed:
                 self.close()
         except Exception:
             self._failed = True
             self.close()
+        finally:
+            if parent_conn is not None:
+                try:
+                    parent_conn.close()
+                except Exception:
+                    pass
 
     def build(self, items: Sequence[Tuple[Any, ...]]) -> Optional[List[Optional[np.ndarray]]]:
         """
@@ -242,28 +267,22 @@ class SilhouetteProcess:
             return [outs[k].copy() if ok else None for k, ok in enumerate(done)]
 
     def close(self) -> None:
+        """Stops the child (also one still starting) and frees the shared memory. Final: no restart."""
         with self._lock:
+            self._closed = True
             self._ready = False
             conn, proc = self._conn, self._proc
             self._conn = self._proc = None
             views, self._views = self._views, None
-        if conn is not None:
-            try:
-                conn.send(None)
-            except Exception:
-                pass
+            shm, self._shm = self._shm, None
         if proc is not None:
-            proc.join(timeout=2.0)
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=1.0)
+            _stop_child(proc, conn)
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
         del views
-        shm, self._shm = self._shm, None
         if shm is not None:
             try:
                 shm.close()
@@ -273,6 +292,19 @@ class SilhouetteProcess:
                 shm.unlink()
             except Exception:
                 pass
+
+
+def _stop_child(proc: Any, conn: Any) -> None:
+    """Asks a ready child (`conn` given) to exit, then terminates it; a child still starting is terminated."""
+    if conn is not None:
+        try:
+            conn.send(None)
+        except Exception:
+            pass
+        proc.join(timeout=2.0)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(timeout=1.0)
 
 
 __all__ = ["SilhouetteProcess", "MASK_W", "MASK_H"]

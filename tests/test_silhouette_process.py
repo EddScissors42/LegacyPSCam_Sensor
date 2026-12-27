@@ -3,18 +3,23 @@ The "accurate" silhouettes built in a child process (skalitz/engine/silhouette_p
   1. The child gives the same masks as building them in the app's own thread.
   2. compose_mask_jobs sends what it can to a ready process and builds the rest itself.
   3. The image worker starts and stops the process; main.py calls freeze_support() for frozen builds.
+  4. close() at any point of the start stops the child and never leaves `ready` without shared memory.
 """
 from __future__ import annotations
 
+import multiprocessing as mp
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 import time
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
 
 from skalitz.engine.player_slot import PlayerFrame, PlayerSlotState, compose_mask_jobs
+import skalitz.engine.silhouette_process as silhouette_process
 from skalitz.engine.silhouette_process import SilhouetteProcess
 from skalitz.vision.body_mask import build_body_mask
 
@@ -94,6 +99,185 @@ class TestSilhouetteProcess(unittest.TestCase):
             self.assertFalse(sp.ready)
             self.assertEqual(sp.fallbacks, 1)
         finally:
+            sp.close()
+
+
+class _ScriptedConn:
+    """Parent end of the pipe: `poll` answers "ready" once the test opens `gate` (or EOF once the child is killed)."""
+
+    def __init__(self, life):
+        self.life = life
+        self.closed = False
+        self.sent = []
+
+    def poll(self, timeout):
+        self.life["in_poll"].set()
+        self.life["gate"].wait(10)
+        return True
+
+    def recv(self):
+        if self.life["killed"].is_set():
+            raise EOFError
+        return ("ready",)
+
+    def send(self, msg):
+        self.sent.append(msg)
+
+    def close(self):
+        self.closed = True
+
+
+class _ScriptedProcess:
+    def __init__(self, life, hold_start):
+        self.life = life
+        self.hold_start = hold_start
+        self.started = False
+
+    def start(self):
+        if self.hold_start:
+            self.life["in_start"].set()
+            self.life["gate"].wait(10)
+        self.started = True
+
+    def is_alive(self):
+        return self.started and not self.life["killed"].is_set()
+
+    def terminate(self):
+        self.life["killed"].set()
+
+    def join(self, timeout=None):
+        pass
+
+
+class _ScriptedContext:
+    """Stands in for mp.get_context("spawn"): no real child, every step under the test's control."""
+
+    def __init__(self, hold_start=False):
+        self.life = {k: threading.Event() for k in ("gate", "in_poll", "in_start", "killed")}
+        self.hold_start = hold_start
+        self.conns, self.procs = [], []
+
+    def Pipe(self, duplex=True):
+        conn = _ScriptedConn(self.life)
+        self.conns.append(conn)
+        return conn, SimpleNamespace(close=lambda: None)
+
+    def Process(self, **_kw):
+        proc = _ScriptedProcess(self.life, self.hold_start)
+        self.procs.append(proc)
+        return proc
+
+
+class TestCloseWhileStarting(unittest.TestCase):
+    """close() from the owner while the helper thread is still starting the child."""
+
+    def _run(self, ctx, wait_event):
+        sp = SilhouetteProcess(max_slots=1)
+        with mock.patch.object(silhouette_process.mp, "get_context", lambda _method: ctx):
+            sp.start_async()
+            self.assertTrue(ctx.life[wait_event].wait(10), "the start reached the point under test")
+            sp.close()
+            ctx.life["gate"].set()
+            sp._starter.join(10)
+        self.assertFalse(sp._starter.is_alive())
+        return sp
+
+    def _assert_all_stopped(self, sp, ctx):
+        self.assertFalse(sp.ready, "closed: never ready")
+        self.assertIsNone(sp._proc)
+        self.assertIsNone(sp._conn)
+        self.assertIsNone(sp._shm)
+        self.assertIsNone(sp._views)
+        self.assertTrue(all(not p.is_alive() for p in ctx.procs), "the child was terminated")
+        self.assertTrue(all(c.closed for c in ctx.conns), "the parent end of the pipe was closed")
+        self.assertIsNone(sp.build([(0, _prob(200), _pose(0.4), [], False, None)]))
+
+    def test_close_while_waiting_for_ready_stops_the_child(self):
+        ctx = _ScriptedContext()
+        sp = self._run(ctx, "in_poll")
+        self._assert_all_stopped(sp, ctx)
+
+    def test_close_while_the_child_is_being_spawned_stops_it(self):
+        ctx = _ScriptedContext(hold_start=True)
+        sp = self._run(ctx, "in_start")
+        self._assert_all_stopped(sp, ctx)
+        self.assertEqual(len(ctx.procs), 1)
+
+    def test_start_after_close_does_nothing(self):
+        ctx = _ScriptedContext()
+        sp = SilhouetteProcess(max_slots=1)
+        sp.close()
+        with mock.patch.object(silhouette_process.mp, "get_context", lambda _method: ctx):
+            sp.start_async()
+            if sp._starter is not None:
+                ctx.life["gate"].set()
+                sp._starter.join(10)
+        self.assertEqual(ctx.procs, [], "no child is spawned once closed")
+        self.assertFalse(sp.ready)
+        self.assertIsNone(sp._shm)
+
+    def test_double_close_after_a_normal_start(self):
+        ctx = _ScriptedContext()
+        ctx.life["gate"].set()
+        sp = SilhouetteProcess(max_slots=1)
+        with mock.patch.object(silhouette_process.mp, "get_context", lambda _method: ctx):
+            sp.start_async()
+            sp._starter.join(10)
+        self.assertTrue(sp.ready)
+        self.assertIsNotNone(sp._shm)
+        closers = [threading.Thread(target=sp.close) for _ in range(2)]
+        for t in closers:
+            t.start()
+        for t in closers:
+            t.join(10)
+        sp.close()
+        self.assertEqual(ctx.conns[0].sent, [None], "the ready child is asked to exit once")
+        self._assert_all_stopped(sp, ctx)
+
+    def test_close_before_the_real_child_reads_ready_stops_it(self):
+        real = mp.get_context("spawn")
+        in_poll, gate, procs = threading.Event(), threading.Event(), []
+
+        class _Conn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def poll(self, timeout):
+                ok = self._conn.poll(timeout)  # the child has mapped the shared memory and said "ready"
+                in_poll.set()
+                gate.wait(30)
+                return ok
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        class _Ctx:
+            def Pipe(self, duplex=True):
+                a, b = real.Pipe(duplex=duplex)
+                return _Conn(a), b
+
+            def Process(self, **kw):
+                procs.append(real.Process(**kw))
+                return procs[-1]
+
+        sp = SilhouetteProcess(max_slots=1)
+        try:
+            with mock.patch.object(silhouette_process.mp, "get_context", lambda _method: _Ctx()):
+                sp.start_async()
+                self.assertTrue(in_poll.wait(60), "the child said ready")
+                sp.close()
+                gate.set()
+                sp._starter.join(30)
+            self.assertFalse(sp.ready)
+            self.assertIsNone(sp._shm)
+            procs[0].join(5)
+            self.assertFalse(procs[0].is_alive(), "no orphan child")
+        finally:
+            gate.set()
+            for proc in procs:
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(5)
             sp.close()
 
 
