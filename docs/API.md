@@ -231,10 +231,17 @@ Para desenvolvedores que importam os módulos internamente:
   - `update(px_joints, is_tracked, now=None) -> dict` / `update_multi(players_px_joints, is_tracked=True, now=None) -> dict`: Gerencia a máquina de estados pura do gesto em 1P e 2P (com callbacks Win32 injetáveis), retorna schema consistente incluindo `"hand_pos"`, aciona `Enter` ao completar `hold_seconds` e aplica cooldown.
 
 ### `skalitz.engine.tracker.SkalitzTracker` (alias `PoseTracker`) & `pose_backends.mediapipe`
-- `PoseTracker(model_path=None, detection_confidence=0.5, smoothing_alpha=0.55, target_height_m=1.75, cfg=None, model_variant="full", pose_backend=None)`: Construtor do motor de rastreamento **Skalitz** operando com o modelo **Full AI** (`models/pose_landmarker_full.task`, embutido offline; variantes legadas são normalizadas para `"full"`).
-- `PoseTracker.process_frame(frame: np.ndarray, mirror: bool = False) -> Tuple[bool, List[Tuple], List[Tuple], Optional[np.ndarray]]`: Processa o quadro bruto, executa Hand Anchor, suavização `AdaptiveSmoother`, calibração de esqueleto e gera a máscara de segmentação anatômica. Retorna `(sucesso, kinect_joints, pixel_joints, body_mask)`.
-- `PoseTracker.build_body_mask(norm_landmarks, width, height) -> np.ndarray`: Gera a máscara binária 2D do corpo do jogador a partir dos landmarks.
-- `PoseTracker.reset_filters()`: Limpa o estado interno dos filtros de suavização após perda de rastreamento.
+- `SkalitzTracker(model_path=None, detection_confidence=0.45, smoothing_alpha=0.75, target_height_m=1.75, cfg=None, model_variant="full", max_players=None, backend=None, backend_factory=None)`: Construtor do motor de rastreamento **Skalitz** operando com o modelo **Full AI** (`models/pose_landmarker_full.task`, embutido offline; variantes legadas são normalizadas para `"full"`). **Exige obrigatoriamente `backend=` ou `backend_factory=`** (ex.: `backend_factory=pose_backends.create_pose_backend`): o pacote `skalitz/` não importa `pose_backends` em lugar nenhum e lança `TypeError` se ambos forem `None`.
+- `skalitz.types`: Define `RawPoseDetection`, `PoseBackend`, `PoseBackendFactory`, os protocolos opcionais de capacidades (`CropPoseBackend`, `PipelinedCropBackend`, `RelayPoseBackend`, `SecondPlayerProbeBackend`, `LowFpsTrackingBackend`) e os helpers de sondagem (`backend_detector_handle`, `backend_takes_bgr_crops`, etc.).
+- `SkalitzTracker.process_frame(frame: np.ndarray, mirror: bool = False) -> Tuple[bool, List[Tuple], List[Tuple], Optional[np.ndarray]]`: Processa o quadro bruto, executa Hand Anchor, `SkeletonCalibrator`, `UnifiedSkeletonEstimator`, `LimbEnergyScaler`, `RootSwayFilter` e gera a máscara de segmentação via `SilhouetteMaskBuilder`. Retorna `(sucesso, kinect_joints, pixel_joints, body_mask)`.
+- `SkalitzTracker.build_body_mask(norm_landmarks, width, height) -> np.ndarray`: Gera a máscara binária 2D do corpo do jogador a partir dos landmarks.
+- `SkalitzTracker.reset_filters()`: Limpa o estado interno dos filtros e estimadores após perda de rastreamento.
+
+### `sensor.lan_wss` — Transporte LAN HTTPS/WSS & Codec RFC 6455 Compartilhado
+Módulo de primitivas reutilizadas por `sensor/phone_camera.py` (`:8443`), `sensor/phone_controller.py` (`:8444`), `webapp/server.py` (`:8445`) e `webapp/legacylab_bridge.py` (exposto via lazy-load em `sensor.lan_wss`; apenas biblioteca padrão + NumPy):
+- **Escuta & TLS:** `fallback_ports(preferred, extra=())` (nunca rouba portas irmãs `8443`/`8444`/`8445`), `run_accept_loop(...)` (semáforo com liberação segura em falha de thread), `sniff_tls(...)`, `HANDSHAKE_TIMEOUT_S = 5.0`, `HEAD_DEADLINE_S = 5.0`, `MAX_HEADER_BYTES = 16384`.
+- **HTTP & Segurança:** `read_request_head(...)`, `parse_request_head(...)` (decodificação `latin-1`), `https_redirect(...)` (nunca reflete header `Host` e aplica `Cache-Control: no-store`), `http_response(...)`, `AuthFailureLimiter` (teto de 256 IPs com poda por janela), `token_matches(...)` (comparação em tempo constante em bytes UTF-8).
+- **WebSocket RFC 6455:** `ws_accept(...)`, `ws_switching_protocols(...)`, `parse_frame_header(...)`, `read_client_frame(...)`, `BufferedWsReader`, `MessageAssembler`, `WsOutbox` (garante que nenhum frame seja enviado após `Close`), `encode_frame(...)`, `close_payload(...)`, `pong_payload(...)`.
 
 ### `kinect_shared_memory.KinectBridge`
 - `KinectBridge()`: Inicializa e unifica os canais IPC (`Local\LegacyWebcamKinectBody25`, `Local\LegacyWebcamKinectImage` / `ImageV2` e `Local\LegacyWebcamKinectCoachX`).
@@ -279,10 +286,9 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
   "depth_gain": 0.78,
   "coach_assist_enabled": false,
   "slot_snap_enabled": false,
-  "tracking_tuning_version": 5,
+  "tracking_tuning_version": 6,
   "target_height_m": 1.75,
-  "auto_calibrate": true,
-  "launch_pscam_tray": true,
+  "auto_check_updates": true,
   "show_hud": true
 }
 ```
@@ -299,7 +305,8 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
 - `webcam_index`: última webcam escolhida pelo usuário (`-1` = nenhuma, `0`–`64`). `camera_index` é compartilhado com o modo PlayStation Camera; `--camera` na linha de comando tem precedência sobre `webcam_index` na execução atual.
 - WebSocket do Phone WebApp (`:8445/ws`): token inválido ou expirado conclui o *upgrade* e fecha com o código `4403`, sem ocupar slot; requisições HTTP recebem `403`, e `429` após 10 falhas por minuto do mesmo IP (um token válido nunca é limitado).
-- `unified_estimator_enabled` (padrão `true`): usa o `UnifiedSkeletonEstimator` e a fusão estéreo por incerteza. Com `false`, volta à cadeia anterior (`AdaptiveSmoother` + `ArmTwoBoneIKSolver`). Vale a partir da próxima sessão de rastreamento.
+- `UnifiedSkeletonEstimator` sempre ativo: o ramo legado (`AdaptiveSmoother.apply` + `ArmTwoBoneIKSolver`) e o `LimbAngleTremorFilter` foram removidos do aplicativo em tempo de execução.
+- **Chaves aposentadas (descartadas automaticamente em `ConfigManager._sanitize_loaded_config` ao carregar `config.json` antigos):** `unified_estimator_enabled`, `limb_angle_filter_enabled`, `phone_cam_processing_mode`, `auto_calibrate`, `launch_pscam_tray`, `camera_x_smoothing` (além das antigas `stage_zone_roi_enabled`, `stage_focus_enabled`, `dynamic_body_roi_enabled`, `face_follow_zoom`, `face_follow_adaptive_zoom`, `anti_motion_blur_enabled` e `shutter_exposure_ev`).
 - `small_space_assist_enabled` (padrão `false`): liga o Small Space Assist (dança a 1,1–1,6 m da câmera). `small_space_lateral_boost` (padrão `1.40`, de `1.0` a `1.8`): ganho lateral máximo do modo, atingido a 12% da largura da imagem além da zona morta; ignorado se `coach_assist_enabled` estiver ligado. Ambas valem a partir da próxima sessão de rastreamento.
 - `max_players` continua aceito no arquivo (1–4), mas a sessão não o usa: o número de jogadores vem da câmera (`sensor.config_manager.players_for_camera_mode(camera_mode, cfg)`: PS4 Camera = até 4, webcam = `webcam_players`, Phone Camera = 1).
 - `webcam_players` (1–2, padrão 1): dançarinos rastreados pela webcam, escolhido no seletor **Webcam Players** (1P / 2P) da aba Tracking, que só aparece com a webcam selecionada.
@@ -308,7 +315,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `close_dancer_padding` (padrão `false`, em teste): relay 1P, mostra ao MediaPipe uma imagem reduzida dentro de uma borda quando o dançarino passa de 1,15 da altura da imagem.
 - Slots do JDB2 em 2P–4P: cada jogador fica num slot fixo do jogo enquanto joga (o primeiro de um jogo vazio no slot 0); a máscara JMI2 usa o mesmo índice (`slot + 1`).
 - `idle_mode_enabled` (padrão `true`), `idle_after_s` (6,0) e `idle_detect_hz` (4,0): modo idle da sala vazia (ver `docs/FEATURES.md`).
-- Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `macos_gpu_delegate` (padrão `true`; só no macOS: MediaPipe no delegate GPU/Metal mesmo com `gpu_acceleration_enabled` desligado), `webapp_controller_enabled`, `background_mode_enabled` (Background Mode na bandeja; substitui `insta_open_enabled`, migrado uma vez no load), `webcam_hold_in_background` (padrão `true`: no Background Mode, a webcam selecionada fica aberta em espera para o Legacy Lab não a pegar antes da sessão), `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `relay_1p_enabled`, `low_fps_tracking_assist` (1P: limites do MediaPipe para poucas poses/s, padrão ligado), `warm_reacquire_enabled` (1P: volta perto da última posição após uma perda, padrão ligado), `background_model_warmup` (cria os modelos extras do MediaPipe em segundo plano, padrão ligado; fora do `DEFAULT_CONFIG`, só para desligar em caso de problema), `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
+- Chaves adicionais suportadas (sincronizadas automaticamente com `DEFAULT_CONFIG` em `sensor/config_manager.py` e validadas em `tests/test_priority3_contracts.py`): `dark_mode`, `gpu_acceleration_enabled`, `macos_gpu_delegate` (padrão `true`; só no macOS: MediaPipe no delegate GPU/Metal mesmo com `gpu_acceleration_enabled` desligado), `webapp_controller_enabled`, `auto_check_updates` (padrão `true`: consulta anônima ao GitHub Releases API na inicialização; defina `false` para desativar), `show_local_weather` (padrão `false`: widget opcional de clima local em *Settings → Shenanigans*), `background_mode_enabled` (Background Mode na bandeja; substitui `insta_open_enabled`, migrado uma vez no load), `webcam_hold_in_background` (padrão `true`: no Background Mode, a webcam selecionada fica aberta em espera para o Legacy Lab não a pegar antes da sessão), `phone_cam_port`, `phone_ctrl_port`, `phone_ctrl_sensitivity`, `phone_ctrl_sync_feedback`, `relay_1p_enabled`, `low_fps_tracking_assist` (1P: limites do MediaPipe para poucas poses/s, padrão ligado), `warm_reacquire_enabled` (1P: volta perto da última posição após uma perda, padrão ligado), `background_model_warmup` (cria os modelos extras do MediaPipe em segundo plano, padrão ligado; fora do `DEFAULT_CONFIG`, só para desligar em caso de problema), `room_memory_enabled`, `room_calibration_cache`, `exclusion_zones`, `stereo_mode`, `ds4_permissive_mode`, `ds4_sync_lightbar`.
 
 ---
 
@@ -332,7 +339,19 @@ python main.py [-h] [--version] [--portable] [--start] [--mode {pscam,webcam,pho
 | `--mode` | `pscam`, `webcam`, `phone_cam`, `ds4`, `phone_ctrl` | Configurado em `config.json` | Força o modo de sensor/controle (aplicado em `--start` e na GUI). |
 | `--camera` | Inteiro (`0`, `1`, ...) | Configurado em `config.json` | Força o índice da câmera de captura no OpenCV (aplicado em `--start` e na GUI). |
 
-**Variáveis de ambiente de plataforma (`sensor/platform_support.py`):** `LEGACYPSCAM_DATA_DIR` troca a pasta de dados (prioridade sobre `%APPDATA%`; não vale com `--portable`); `LEGACYPSCAM_IPC_DIR` troca a pasta dos canais em arquivo fora do Windows.
+**Variáveis de ambiente de plataforma e testes (`sensor/platform_support.py`, `test_suite.py`):** `LEGACYPSCAM_DATA_DIR` troca a pasta de dados (prioridade sobre `%APPDATA%`; não vale com `--portable`); `LEGACYPSCAM_IPC_DIR` troca a pasta dos canais em arquivo fora do Windows; `LEGACYPSCAM_IPC_NAMESPACE` adiciona sufixo de isolamento aos canais IPC nos testes; `LEGACYPSCAM_HW_TESTS=1` habilita explicitamente a captura física ao vivo da PS4 Camera em `test_suite.py` (opt-in; desligada por padrão).
+
+### Argumentos CLI da Suíte de Testes (`test_suite.py`)
+
+```powershell
+python test_suite.py [--list] [--only SUITE1,SUITE2] [--module NAME | -m NAME]
+```
+
+| Argumento | Descrição |
+|---|---|
+| `--list` | Lista os nomes das 20 entradas (`19` suítes integradas + `ModularUnitTests`) na ordem canônica e encerra. |
+| `--only SUITES` | Executa apenas as suítes informadas (separadas por vírgula, repetível, case-insensitive). Nomes desconhecidos encerram com código `2`. |
+| `--module NAME` / `-m NAME` | Restringe `ModularUnitTests` ao módulo, classe ou método sob `tests/` (aceita `test_x`, `tests/test_x.py` ou `tests.test_x.Classe.metodo`; repetível). Inclui `ModularUnitTests` automaticamente mesmo se `--only` não o citar. |
 
 **Instância única (`sensor/single_instance.py`):** duas cópias do Legacy PSCam Sensor são proibidas, na GUI e em `--start`. Depois de ler os argumentos (então `--version`/`--help` sempre funcionam) e antes de iniciar o logger, `main.py` pega o mutex nomeado `Local\LegacyPSCamSensor.SingleInstance` (tenta por até 3 s, para cobrir o relançamento do auto-updater). Se outra cópia o detém, a nova mostra um aviso, sinaliza o evento `Local\LegacyPSCamSensor.Activate` (a cópia aberta mostra a janela, mesmo escondida na bandeja) e sai com código `1`. Sob `LEGACYPSCAM_IPC_NAMESPACE` os dois nomes recebem o sufixo de teste.
 
