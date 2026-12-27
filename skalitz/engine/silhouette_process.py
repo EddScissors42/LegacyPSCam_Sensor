@@ -7,9 +7,9 @@ pose thread waits for it: with two players at 30 Hz the pose post-processing wen
 
 The parent copies each player's 320x240 probability map (and the stereo background mask) into
 shared memory and sends the landmarks through a pipe. The child runs the same
-`PlayerSlotState._build_player_mask` code with its own per-slot temporal state and writes the
-masks back to shared memory. While the child starts, after a timeout, or if it dies, the caller
-builds the silhouette in its own thread as before.
+`SilhouetteMaskBuilder.build_exact` code (skalitz.vision.body_mask) the slots use, with its own
+per-slot temporal state, and writes the masks back to shared memory. While the child starts, after
+a timeout, or if it dies, the caller builds the silhouette in its own thread as before.
 """
 from __future__ import annotations
 
@@ -71,8 +71,7 @@ class _ProbView:
 
 def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
     """Child process: waits for jobs, builds the masks with the app's own code, replies."""
-    from skalitz.engine.player_slot import PlayerSlotState
-    from skalitz.vision.body_mask import build_body_mask
+    from skalitz.vision.body_mask import SilhouetteMaskBuilder, build_body_mask
 
     try:
         shm = shared_memory.SharedMemory(name=shm_name)
@@ -93,13 +92,13 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
             seq, items = msg
             done: List[bool] = []
             for k, slot_idx, has_seg, has_bg, lms, others, crowded in items:
-                slot = slots.get(slot_idx)
-                if slot is None:
-                    slot = slots[slot_idx] = PlayerSlotState(slot_idx)
+                builder = slots.get(slot_idx)
+                if builder is None:
+                    builder = slots[slot_idx] = SilhouetteMaskBuilder()
                 norm_lm = [_Landmark(*p) for p in lms] if lms is not None else None
                 other_list = [[_Landmark(*p) for p in o] for o in others] if others else None
                 try:
-                    mask = slot._build_player_mask(
+                    mask = builder.build_exact(
                         seg_mask_obj=_ProbView(probs[k]) if has_seg else None,
                         norm_lm=norm_lm,
                         mw=MASK_W,
@@ -108,7 +107,6 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
                         other_norm_lm=other_list,
                         is_crowded=bool(crowded),
                         stereo_bg_mask=bgs[k] if has_bg else None,
-                        segmentation_mode="accurate",
                     )
                 except Exception:
                     mask = None

@@ -827,5 +827,56 @@ class TestPlayerSlotContracts(unittest.TestCase):
         self.assertIs(b._seg_prob_ema, ea)
 
 
+
+class TestSilhouetteMaskBuilder(unittest.TestCase):
+    """The slot's mask methods are thin wrappers over SilhouetteMaskBuilder (skalitz.vision.body_mask)."""
+
+    def test_builder_gives_the_same_bytes_as_the_slot_wrappers(self):
+        from skalitz.vision.body_mask import SilhouetteMaskBuilder
+
+        slot, builder = PlayerSlotState(0, 0.75, 1.75, dict(BASE_CFG)), SilhouetteMaskBuilder()
+        _, me = dancer(0.2)
+        _, other = dancer(0.5, cx=0.66)
+        seq = [("fast", {}), ("fast", {}), ("accurate", {}), ("accurate", {"is_crowded": True, "other_norm_lm": [other]}),
+               ("accurate", {"stereo_bg_mask": _bg_block()}), ("geometric", {}), ("fast", {"is_crowded": True,
+                                                                                      "other_norm_lm": other})]
+        for k, (mode, kw) in enumerate(seq):
+            seg = _Seg(seg_for([me, other], shape=(256, 256), ndim3=bool(k % 2)))
+            a = slot._build_player_mask(seg_mask_obj=seg, norm_lm=me, mw=320, mh=240,
+                                        build_body_mask_fn=build_body_mask, segmentation_mode=mode, **kw)
+            b = builder.build(seg_mask_obj=seg, norm_lm=me, mw=320, mh=240, build_body_mask_fn=build_body_mask,
+                              segmentation_mode=mode, **kw)
+            np.testing.assert_array_equal(a, b)
+            if slot._seg_prob_ema is None:
+                self.assertIsNone(builder._seg_prob_ema)
+            else:
+                np.testing.assert_array_equal(slot._seg_prob_ema, builder._seg_prob_ema)
+        self.assertIs(slot._seg_prob_ema, slot.mask_builder._seg_prob_ema)
+        self.assertEqual((PlayerSlotState.FAST_MASK_W, PlayerSlotState.FAST_MASK_H),
+                         (SilhouetteMaskBuilder.FAST_MASK_W, SilhouetteMaskBuilder.FAST_MASK_H))
+        self.assertIs(PlayerSlotState._unpack_other_lms(other)[0], other)
+
+    def test_slot_state_names_still_write_through_to_the_builder(self):
+        slot = PlayerSlotState(0)
+        ema = np.zeros((60, 80), np.float32)
+        slot._seg_prob_ema = ema
+        self.assertIs(slot.mask_builder._seg_prob_ema, ema)
+        slot.reset()
+        self.assertIsNone(slot.mask_builder._seg_prob_ema)
+        slot._warned_seg_err = True
+        self.assertTrue(slot.mask_builder._warned_seg_err)
+
+    def test_silhouette_child_imports_only_the_mask_code(self):
+        import subprocess
+
+        code = ("import sys; import skalitz.engine.silhouette_process as sp; "
+                "from skalitz.vision.body_mask import SilhouetteMaskBuilder, build_body_mask; "
+                "bad = [m for m in ('skalitz.engine.player_slot', 'skalitz.kinematics.pose_filters', "
+                "'skalitz.kinematics.calibration') if m in sys.modules]; print(bad); sys.exit(1 if bad else 0)")
+        proc = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT_DIR), capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
