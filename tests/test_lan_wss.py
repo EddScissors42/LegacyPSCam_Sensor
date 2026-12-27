@@ -648,6 +648,13 @@ class TestWsSessionCharacterization(unittest.TestCase):
             self.assertTrue(sess.wait_closed(), kind)
             self.assertEqual(texts, [], kind)
 
+    def test_unmasked_header_closes_without_waiting_for_its_length(self):
+        for kind in KINDS:
+            _, sess, _, _ = self._session(kind)
+            self.assertTrue(sess.wait_for(welcome_seen(kind)), kind)
+            sess.send(b"\x82\x7f")  # unmasked, 64-bit length announced but never sent
+            self.assertTrue(sess.wait_closed(1.5), kind)
+
     def test_oversize_length_closes(self):
         limits = {"cam": 4 * 1024 * 1024, "ctrl": 65536, "web": 262144}
         for kind in KINDS:

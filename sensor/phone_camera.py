@@ -1142,7 +1142,7 @@ class PhoneCameraServer:
                 break
             try:
                 frame = read_client_frame(
-                    reader, max_len=4 * 1024 * 1024, check_mask_first=False, inplace_binary=_fast_binary
+                    reader, max_len=4 * 1024 * 1024, check_mask_first=True, inplace_binary=_fast_binary
                 )
             except socket.timeout:
                 # Only tolerate idle timeout cleanly between frames (not mid-frame)

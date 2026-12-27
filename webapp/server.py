@@ -881,7 +881,7 @@ class PhoneWebAppServer:
         box = slot.ws_box
         assembler = MessageAssembler(262144)
         while self.running:
-            frame = read_client_frame(reader, max_len=262144, check_mask_first=False)
+            frame = read_client_frame(reader, max_len=262144, check_mask_first=True)
             if frame is None:
                 break
             fin, op, payload = frame
