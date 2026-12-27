@@ -969,7 +969,7 @@ class MediaPipePoseBackend:
             f"Pipelined 2P crop lanes ready: {len(built) + 1 - self.duo_lane_offset} frames in flight, 2 crops each.",
         )
 
-    def _ensure_crop_lanes(self, lanes: int) -> bool:
+    def ensure_crop_lanes(self, lanes: int) -> bool:
         """
         2 dancers apart: in 2P lane 0 is the slot detectors and lanes 1.. get their own detector pair and
         pool. In 3P/4P the slot detectors are the squad's Lite ones, so every duo lane gets its own Full
@@ -999,6 +999,9 @@ class MediaPipePoseBackend:
             self._close_extra_crop_lanes()
             log_event("WARN", "TRACKING_2P", f"Pipelined 2P crop lanes failed; using the synchronous 2P path: {exc}")
             return False
+
+    # Pre-public name, kept for existing callers and tests (same function object)
+    _ensure_crop_lanes = ensure_crop_lanes
 
     def _close_extra_crop_lanes(self) -> None:
         for dets, pool, _ts, _cb, _rb in getattr(self, "_extra_crop_lanes", []):

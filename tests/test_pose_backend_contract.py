@@ -231,8 +231,7 @@ class TestBackendSurface(unittest.TestCase):
         # Data members are instance attributes assigned in __init__ (no model is loaded here)
         instance_attrs = {"model_path", "model_variant", "low_fps_tracking", "detector", "supports_bgr_crops", "relay_worker_count"}
         extra = {"set_relay_worker_count", "set_relay_thread_init", "wait_warm", "duo_lane_offset"}
-        not_yet_public = {"ensure_crop_lanes"}  # the backend still has only _ensure_crop_lanes
-        for member in sorted((PINNED_BACKEND_SURFACE - instance_attrs - not_yet_public) | extra):
+        for member in sorted((PINNED_BACKEND_SURFACE - instance_attrs) | extra):
             self.assertTrue(hasattr(MediaPipePoseBackend, member), member)
         src = Path(sys.modules[MediaPipePoseBackend.__module__].__file__)
         tree = ast.parse(src.read_text(encoding="utf-8"))
@@ -248,6 +247,13 @@ class TestBackendSurface(unittest.TestCase):
         for member in sorted(instance_attrs):
             self.assertIn(member, assigned, member)
         self.assertIsInstance(MediaPipePoseBackend.name, str)
+
+    def test_public_and_private_crop_lane_names_are_the_same_function(self):
+        try:
+            from pose_backends.mediapipe.backend import MediaPipePoseBackend
+        except ImportError as exc:  # pragma: no cover - mediapipe missing
+            self.skipTest(f"mediapipe not available: {exc}")
+        self.assertIs(MediaPipePoseBackend.ensure_crop_lanes, MediaPipePoseBackend._ensure_crop_lanes)
 
 
 class TestProbeHelpers(unittest.TestCase):
@@ -470,6 +476,18 @@ class TestDuoLaneEnsure(unittest.TestCase):
         try:
             self.assertIsNone(self._prepare(tracker))
             self.assertEqual(be.submit_calls, [])
+        finally:
+            tracker.close()
+
+    def test_public_ensure_name_wins_over_the_private_one(self):
+        be = _LaneBackend()
+        asked = {"public": [], "private": []}
+        be.ensure_crop_lanes = lambda n: asked["public"].append(n) or True
+        be._ensure_crop_lanes = lambda n: asked["private"].append(n) or False
+        tracker = self._tracker(be)
+        try:
+            self.assertIsNotNone(self._prepare(tracker))
+            self.assertEqual(asked, {"public": [2], "private": []})
         finally:
             tracker.close()
 
