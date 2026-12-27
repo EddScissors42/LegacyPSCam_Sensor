@@ -269,11 +269,11 @@ class SkalitzTracker(
         # 3P/4P: crop credit per slot (fair-share crop scheduling) [owner: TrackerCropSchedulerMixin]
         self._slot_crop_credit: List[float] = [0.0, 0.0, 0.0, 0.0]
         # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
-        # (_solo_block_reason: TrackerProbeAndIdleMixin)
         # and time spent after it (filters, stereo, kinematics, IPC) per frame.
         self._relay_wait_ms_sum = 0.0
         self._relay_post_ms_sum = 0.0
         self._relay_timed = 0
+        # [owner: TrackerProbeAndIdleMixin]
         self._solo_block_reason: str = ""
         # Average CPU time of one tracked frame (MediaPipe + filters + IPC), read by the player slots
         self._infer_ms_ema: Optional[float] = None
