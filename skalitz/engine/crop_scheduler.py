@@ -673,18 +673,26 @@ class TrackerCropSchedulerMixin:
             duo_crops=True,
         )
 
+    def _reset_crop_lanes(self) -> None:
+        """After a missed crop: the next 4 frames take the full picture and every stage box starts over."""
+        self._parallel_2p_miss_cooldown = 4
+        self._slot_stage_rois = [None] * 4
+        self._slot_roi_oversize = [0] * 4
+
+    def _remap_crop_pairs(self, pairs: Any) -> List[RawPoseDetection]:
+        """Maps `(detection, crop box)` pairs (detection not None) back to full-frame RawPoseDetections."""
+        out: List[RawPoseDetection] = []
+        for det, box in pairs:
+            r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, box)
+            out.append(RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
+        return out
+
     def _remap_duo_crops(self, crop_out: Any) -> List[RawPoseDetection]:
         """Maps a pipelined 2P job's crop results back to the frame; a missed crop sends the next frames full-frame."""
         valid = [(det, box) for det, box in (crop_out or []) if det is not None]
         if len(valid) < 2:
-            self._parallel_2p_miss_cooldown = 4
-            self._slot_stage_rois = [None] * 4
-            self._slot_roi_oversize = [0] * 4
-        out: List[RawPoseDetection] = []
-        for det, box in valid:
-            r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, box)
-            out.append(RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
-        return out
+            self._reset_crop_lanes()
+        return self._remap_crop_pairs(valid)
 
     def _seed_crop_plan(self) -> Optional[Tuple[List[Tuple[float, float, float, float]], List[int]]]:
         """

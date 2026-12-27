@@ -20,7 +20,6 @@ from skalitz.logging_bridge import log_throttled
 from skalitz.types import (
     PoseBackend,
     PoseBackendFactory,
-    RawPoseDetection,
     backend_crops_ready,
     backend_detector_handle,
     backend_relay_lanes,
@@ -1263,11 +1262,7 @@ class SkalitzTracker(
             crop_out = self.backend.detect_video_crops(
                 frame_bgr, timestamp_ms, seed_boxes, max_crop_w=256, src_is_bgr=True, slot_indices=seed_indices
             )
-            result = []
-            for det_slot, snapped_box in crop_out:
-                if det_slot is not None:
-                    r_nlm, r_seg = self._remap_crop_detection(det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box)
-                    result.append(RawPoseDetection(world_landmarks=det_slot.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
+            result = self._remap_crop_pairs([(det, box) for det, box in crop_out if det is not None])
             used_parallel_2p = True
             self._path_counts["seed"] = self._path_counts.get("seed", 0) + 1
         elif self.backend is not None:
@@ -1309,9 +1304,7 @@ class SkalitzTracker(
                     staggered_hold_slots = set(hold_indices)
                     used_checkerboard_4p = True
                 else:
-                    self._parallel_2p_miss_cooldown = 4
-                    self._slot_stage_rois = [None] * 4
-                    self._slot_roi_oversize = [0] * 4
+                    self._reset_crop_lanes()
 
             p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players >= 2) else None
             if p2_crops is not None:
@@ -1334,48 +1327,20 @@ class SkalitzTracker(
                 valid_crop_pairs = [(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None]
                 if len(crop_out) == 2 and len(valid_crop_pairs) == 2:
                     self._parallel_2p_partial_streak = 0
-                    remapped_parallel: List[RawPoseDetection] = []
-                    for det_slot, snapped_box in valid_crop_pairs:
-                        r_nlm, r_seg = self._remap_crop_detection(
-                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
-                        )
-                        remapped_parallel.append(
-                            RawPoseDetection(
-                                world_landmarks=det_slot.world_landmarks,
-                                norm_landmarks=r_nlm,
-                                segmentation_mask=r_seg,
-                            )
-                        )
-                    result = remapped_parallel
+                    result = self._remap_crop_pairs(valid_crop_pairs)
                     used_parallel_2p = True
                 elif len(valid_crop_pairs) >= 1 and self._parallel_2p_partial_streak < 1:
                     # Partial miss (e.g. 1 player stepped outside crop): keep valid detections on THIS
                     # frame to avoid a ~55 ms synchronous double-inference spike, let the missing slot
                     # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
                     self._parallel_2p_partial_streak += 1
-                    self._parallel_2p_miss_cooldown = 4
-                    self._slot_stage_rois = [None] * 4
-                    self._slot_roi_oversize = [0] * 4
-                    remapped_partial: List[RawPoseDetection] = []
-                    for det_slot, snapped_box in valid_crop_pairs:
-                        r_nlm, r_seg = self._remap_crop_detection(
-                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
-                        )
-                        remapped_partial.append(
-                            RawPoseDetection(
-                                world_landmarks=det_slot.world_landmarks,
-                                norm_landmarks=r_nlm,
-                                segmentation_mask=r_seg,
-                            )
-                        )
-                    result = remapped_partial
+                    self._reset_crop_lanes()
+                    result = self._remap_crop_pairs(valid_crop_pairs)
                     used_parallel_2p = True
                 else:
                     # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
                     self._parallel_2p_partial_streak = 0
-                    self._parallel_2p_miss_cooldown = 4
-                    self._slot_stage_rois = [None] * 4
-                    self._slot_roi_oversize = [0] * 4
+                    self._reset_crop_lanes()
             if not used_parallel_2p and not used_checkerboard_4p:
                 if not prepared_full_buf:
                     sample_bgr = self._prepare_inference_buffer(frame_bgr)
