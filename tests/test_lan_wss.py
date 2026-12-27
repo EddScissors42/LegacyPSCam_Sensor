@@ -771,6 +771,22 @@ class TestWsSessionCharacterization(unittest.TestCase):
         self.assertTrue(sess.wait_closed())
         self.assertEqual(sess.frames[-2:], [(True, 0x01, b'{"type": "disconnect"}'), (True, 0x08, b"\x0f\xa1")])
 
+    def test_camera_frames_queued_after_a_disconnect_still_precede_the_close(self):
+        srv, sess, _, _ = self._session("cam")
+        self.assertTrue(sess.wait_for(welcome_seen("cam")))
+        box = srv._ws_box
+        sock = box.owner
+        self.assertIsNotNone(sock)
+        box.drain = lambda s: True  # hold the session's sends while both requests are queued
+        srv.disconnect_client(rotate_token=False)
+        srv._ws_send_frame_locked(sock, 0x01, b'{"late":1}')
+        del box.drain
+        self.assertTrue(sess.wait_closed())
+        self.assertEqual(
+            sess.frames[-3:],
+            [(True, 0x01, b'{"late":1}'), (True, 0x01, b'{"type": "disconnect"}'), (True, 0x08, b"\x0f\xa1")],
+        )
+
     def test_server_close_bytes_controller(self):
         srv, sess, _, _ = self._session("ctrl")
         self.assertTrue(sess.wait_for(welcome_seen("ctrl")))
@@ -1315,10 +1331,10 @@ class TestLanWssModule(unittest.TestCase):
         self.assertEqual(list(box.frames), [b"5"])
         box.claim(s)
         self.assertEqual(list(box.frames), [])
-        box.request_close(s, [b"C"], after_pending=False)
+        box.request_close(s, [b"C"])
         box.enqueue(b"late", accept=lambda: True)
         self.assertFalse(box.drain(s))
-        self.assertEqual(s.sent[-2:], [b"C", b"late"])
+        self.assertEqual(s.sent[-2:], [b"late", b"C"])
         box.release(s, clear_frames=True)
         self.assertFalse(box.close_requested)
 

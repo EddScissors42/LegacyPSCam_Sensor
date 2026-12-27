@@ -506,8 +506,8 @@ class WsOutbox:
     recv() and sendall(), so other threads enqueue and the owner sends from `drain()`.
 
     A close request is kept apart from the queue: `drain()` sends pending frames first, then the close
-    frames, and returns False so the owner ends the session. With `after_pending=False` the close frames
-    join the regular queue instead (they then go out in enqueue order).
+    frames, and returns False so the owner ends the session. Frames queued after the close request
+    therefore still go out before the Close frame, and the bounded queue never drops a close frame.
     """
 
     def __init__(self, maxlen: int) -> None:
@@ -551,15 +551,11 @@ class WsOutbox:
         frames: Sequence[bytes],
         *,
         also_if: Optional[Callable[[], bool]] = None,
-        after_pending: bool = True,
     ) -> bool:
         """Asks the owner of `sock` to send `frames` and end; False if `sock` is not owned (send directly)."""
         with self.lock:
             if self.owner is sock or (also_if is not None and also_if()):
-                if after_pending:
-                    self.close_frames = list(frames)
-                else:
-                    self.frames.extend(frames)
+                self.close_frames = list(frames)
                 self.close_requested = True
                 return True
             return False

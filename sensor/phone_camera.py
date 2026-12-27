@@ -784,7 +784,6 @@ class PhoneCameraServer:
             owned_by_ws_loop = self._ws_box.request_close(
                 sock,
                 [self._build_ws_frame(OP_TEXT, disconnect_json), self._build_ws_frame(OP_CLOSE, close_payload(4001))],
-                after_pending=False,
             )
             if not owned_by_ws_loop:
                 try:
