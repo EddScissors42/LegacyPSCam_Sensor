@@ -6,6 +6,7 @@ Enforces via AST static analysis that `skalitz/` NEVER imports:
   - `mediapipe`
   - `PySide6` or `ui`
   - `sensor`
+  - `pose_backends` (callers inject `backend=` or `backend_factory=`)
   - `ctypes.windll` (Win32)
 and verifies `SkalitzTracker` runs end-to-end with a pure-Python mock `PoseBackend`.
 """
@@ -29,7 +30,7 @@ class TestSkalitzIsolation(unittest.TestCase):
         skalitz_dir = BASE_DIR / "skalitz"
         self.assertTrue(skalitz_dir.is_dir(), "skalitz/ package directory must exist")
 
-        forbidden_roots = {"mediapipe", "PySide6", "ui", "sensor"}
+        forbidden_roots = {"mediapipe", "PySide6", "ui", "sensor", "pose_backends"}
         py_files = sorted(skalitz_dir.rglob("*.py"))
         self.assertGreaterEqual(len(py_files), 15, "Expected all Skalitz Engine modules under skalitz/")
 
@@ -56,6 +57,25 @@ class TestSkalitzIsolation(unittest.TestCase):
                 elif isinstance(node, ast.Attribute):
                     if node.attr == "windll":
                         self.fail(f"{rel}:{node.lineno} must not access ctypes.windll inside skalitz/")
+                elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+                    fn = node.func
+                    name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
+                    if name in ("import_module", "__import__") and isinstance(node.args[0].value, str):
+                        self.assertNotIn(
+                            node.args[0].value.split(".")[0],
+                            forbidden_roots,
+                            f"{rel}:{node.lineno} must not import '{node.args[0].value}' dynamically",
+                        )
+
+    def test_tracker_without_backend_or_factory_raises(self):
+        """skalitz/ never falls back to a concrete backend: the caller has to inject one."""
+        from skalitz.engine.tracker import SkalitzTracker
+
+        with self.assertRaisesRegex(TypeError, "backend_factory"):
+            SkalitzTracker(max_players=1, cfg={"stereo_mode": "disabled"})
+        from skalitz import types as t
+
+        self.assertTrue(hasattr(t, "PoseBackendFactory"), "skalitz/types.py declares the factory Protocol")
 
     def test_mediapipe_only_imported_inside_pose_backends_mediapipe(self):
         """Ensures `mediapipe` is strictly confined to `pose_backends/mediapipe/`."""

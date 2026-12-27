@@ -404,13 +404,14 @@ class SkalitzTracker(
         self.detector = backend_detector_handle(self.backend)
 
     def _resolve_backend_factory(self) -> PoseBackendFactory:
-        """The injected `backend_factory`, else the MediaPipe factory from `pose_backends`."""
+        """The injected `backend_factory`; skalitz/ never picks a pose backend on its own."""
         factory = getattr(self, "_backend_factory", None)
-        if factory is not None:
-            return factory
-        # legacy default: removed once all callers inject backend_factory
-        from pose_backends import create_pose_backend
-        return create_pose_backend
+        if factory is None:
+            raise TypeError(
+                "SkalitzTracker needs backend= or backend_factory= to build its pose backend "
+                "(e.g. backend_factory=pose_backends.create_pose_backend)"
+            )
+        return factory
 
     def update_settings(
         self,

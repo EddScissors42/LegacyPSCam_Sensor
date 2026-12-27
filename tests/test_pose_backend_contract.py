@@ -2,7 +2,8 @@
 Characterization tests for the contract between the Skalitz engine (`skalitz/engine/`) and its
 pose backend (`pose_backends/`):
   - the exact set of backend members the engine reaches (declared or duck-typed);
-  - the factory call `SkalitzTracker` makes when no backend is injected;
+  - the factory call `SkalitzTracker` makes when no backend is injected (and the TypeError when
+    neither `backend=` nor `backend_factory=` is given: skalitz/ has no default backend);
   - reconfigure/close and the rebuild-after-close quirk;
   - the `detector` handle, crop-lane ensure semantics, the BGR-crop literal-True check and the
     relay ring size.
@@ -344,15 +345,11 @@ class TestDefaultFactoryCall(unittest.TestCase):
         self.assertIs(tracker.detector, detector)
         tracker.backend.reconfigure.assert_not_called()
 
-    def test_default_factory_call_is_pinned(self):
-        record: list = []
-        sentinel = object()
-        with mock.patch("pose_backends.create_pose_backend", _factory_spy(record, _spy_backend(sentinel))):
-            tracker = SkalitzTracker(cfg=dict(self.CFG), max_players=2, detection_confidence=0.6)
-        try:
-            self._assert_pinned_call(tracker, record, sentinel)
-        finally:
-            tracker.close()
+    def test_no_backend_and_no_factory_raises(self):
+        """No default backend: the legacy pose_backends fallback is gone and is never consulted."""
+        with mock.patch("pose_backends.create_pose_backend", side_effect=AssertionError("default factory used")):
+            with self.assertRaisesRegex(TypeError, r"backend= or backend_factory="):
+                SkalitzTracker(cfg=dict(self.CFG), max_players=2, detection_confidence=0.6)
 
     def test_injected_factory_receives_identical_call(self):
         record: list = []
@@ -419,14 +416,12 @@ class TestInjectedBackendLifecycle(unittest.TestCase):
             self.assertIsNone(tracker.backend)
             self.assertIsNone(tracker.detector)
 
-            # Rebuild-after-close quirk: a later reinit builds a new backend through the factory
-            record: list = []
-            rebuilt = _spy_backend()
-            with mock.patch("pose_backends.create_pose_backend", _factory_spy(record, rebuilt)):
-                tracker.update_settings(detection_confidence=tracker.detection_confidence + 0.2)
-            self.assertEqual(len(record), 1)
-            self.assertIs(tracker.backend, rebuilt)
-            self.assertIs(tracker.detector, rebuilt.detector)
+            # Rebuild-after-close quirk: a later reinit needs a factory, and none was injected
+            with mock.patch("pose_backends.create_pose_backend", side_effect=AssertionError("default factory used")):
+                with self.assertRaisesRegex(TypeError, "backend_factory"):
+                    tracker.update_settings(detection_confidence=tracker.detection_confidence + 0.2)
+            self.assertIsNone(tracker.backend)
+            self.assertIsNone(tracker.detector)
             self.assertEqual(be.reconfigure_calls[1:], [], "the closed backend is not touched again")
         finally:
             tracker.close()
@@ -449,12 +444,11 @@ class TestInjectedBackendLifecycle(unittest.TestCase):
         finally:
             tracker.close()
 
-    def test_patched_init_detector_trackers_still_resolve_the_default(self):
-        """Trackers built with __new__ (no __init__) have no stored factory and use the legacy default."""
-        from pose_backends import create_pose_backend
-
+    def test_trackers_built_without_init_have_no_factory(self):
+        """Trackers built with __new__ (no __init__) have no stored factory and no default to fall back to."""
         tracker = SkalitzTracker.__new__(SkalitzTracker)
-        self.assertIs(tracker._resolve_backend_factory(), create_pose_backend)
+        with self.assertRaisesRegex(TypeError, "backend_factory"):
+            tracker._resolve_backend_factory()
 
 
 class TestDetectorHandle(unittest.TestCase):
@@ -594,8 +588,11 @@ class TestBgrCropLiteralTrue(unittest.TestCase):
 
 
 _TRACKER_CLASSES = ("SkalitzTracker", "PoseTracker")
-# Tests that pin the legacy no-backend default on purpose (constructor, enclosing function)
-_LEGACY_DEFAULT_CALLERS = {("tests/test_pose_backend_contract.py", "test_default_factory_call_is_pinned")}
+# Tests that build a tracker with neither kwarg on purpose (file, enclosing function)
+_NO_BACKEND_ON_PURPOSE = {
+    ("tests/test_pose_backend_contract.py", "test_no_backend_and_no_factory_raises"),
+    ("tests/test_skalitz_isolation.py", "test_tracker_without_backend_or_factory_raises"),
+}
 
 
 def _repo_python_files():
@@ -630,7 +627,7 @@ def _bare_tracker_constructors():
 
 class TestEveryConstructorInjectsTheBackend(unittest.TestCase):
     def test_every_in_repo_constructor_injects_a_backend_or_factory(self):
-        bare = [b for b in _bare_tracker_constructors() if (b[0], b[2]) not in _LEGACY_DEFAULT_CALLERS]
+        bare = [b for b in _bare_tracker_constructors() if (b[0], b[2]) not in _NO_BACKEND_ON_PURPOSE]
         self.assertEqual(bare, [], "pass backend= or backend_factory=pose_backends.create_pose_backend")
 
     def test_the_sweep_sees_the_production_constructors(self):
