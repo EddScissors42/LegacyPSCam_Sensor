@@ -32,6 +32,8 @@ from webapp.legacylab_bridge import (
     fetch_legacylab_resource,
 )
 from sensor.lan_wss import (
+    HANDSHAKE_TIMEOUT_S,
+    HEAD_DEADLINE_S,
     HEAD_OK,
     HEAD_TOO_LARGE,
     LOOPBACK_ADDRS,
@@ -566,7 +568,7 @@ class PhoneWebAppServer:
                 pass
 
     def _handle_connection(self, raw_conn: socket.socket, client_ip: str) -> None:
-        raw_conn.settimeout(5.0)
+        raw_conn.settimeout(HANDSHAKE_TIMEOUT_S)
         try:
             raw_conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except Exception:
@@ -579,12 +581,12 @@ class PhoneWebAppServer:
                     return
                 conn = sniffed
                 if is_tls:
-                    conn.settimeout(5.0)
+                    conn.settimeout(HANDSHAKE_TIMEOUT_S)
             except Exception:
                 return
 
             try:
-                status, req_data = read_request_head(conn, total_s=5.0, per_recv_s=2.0)
+                status, req_data = read_request_head(conn, total_s=HEAD_DEADLINE_S, per_recv_s=HEAD_DEADLINE_S)
             except Exception:
                 return
             if status == HEAD_TOO_LARGE:

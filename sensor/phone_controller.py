@@ -34,6 +34,8 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 from pathlib import Path
 
 from sensor.lan_wss import (
+    HANDSHAKE_TIMEOUT_S,
+    HEAD_DEADLINE_S,
     HEAD_OK,
     HEAD_TOO_LARGE,
     LOOPBACK_ADDRS,
@@ -1447,7 +1449,7 @@ class PhoneControllerServer:
     def _handle_connection(self, raw_sock: socket.socket, addr: Tuple[str, int]) -> None:
         conn: socket.socket = raw_sock
         try:
-            raw_sock.settimeout(4.0)
+            raw_sock.settimeout(HANDSHAKE_TIMEOUT_S)
             try:
                 raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except Exception:
@@ -1458,7 +1460,7 @@ class PhoneControllerServer:
                 return
             conn = sniffed
 
-            status, req_data = read_request_head(conn, total_s=4.0, per_recv_s=4.0)
+            status, req_data = read_request_head(conn, total_s=HEAD_DEADLINE_S, per_recv_s=HEAD_DEADLINE_S)
             if status == HEAD_TOO_LARGE:
                 conn.sendall(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"

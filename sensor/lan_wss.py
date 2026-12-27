@@ -30,6 +30,10 @@ import numpy as np
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LOOPBACK_ADDRS: Tuple[str, ...] = ("127.0.0.1", "::1")
 MAX_HEADER_BYTES = 16384
+# Before the WebSocket session: the socket timeout bounds the 1-byte peek and the TLS handshake, then the
+# whole request head must arrive within HEAD_DEADLINE_S (same values on every server).
+HANDSHAKE_TIMEOUT_S = 5.0
+HEAD_DEADLINE_S = 5.0
 
 OP_CONT = 0x00
 OP_TEXT = 0x01
@@ -735,6 +739,8 @@ __all__ = [
     "WS_GUID",
     "LOOPBACK_ADDRS",
     "MAX_HEADER_BYTES",
+    "HANDSHAKE_TIMEOUT_S",
+    "HEAD_DEADLINE_S",
     "OP_CONT",
     "OP_TEXT",
     "OP_BINARY",

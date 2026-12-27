@@ -502,6 +502,28 @@ class TestHttpFrontCharacterization(unittest.TestCase):
             b"Connection: close\r\n\r\nNot Found",
         )
 
+    def test_same_pre_session_timeouts_on_every_server(self):
+        import importlib
+
+        modules = {"cam": "sensor.phone_camera", "ctrl": "sensor.phone_controller", "web": "webapp.server"}
+        for kind, modname in modules.items():
+            mod = importlib.import_module(modname)
+            seen = {}
+            real_sniff, real_head = mod.sniff_tls, mod.read_request_head
+
+            def sniff(raw, get_ctx, _seen=seen, _real=real_sniff):
+                _seen["sock_timeout"] = raw.gettimeout()
+                return _real(raw, get_ctx)
+
+            def head(conn, *, total_s, per_recv_s, _seen=seen, _real=real_head, **kw):
+                _seen["head"] = (total_s, per_recv_s)
+                return _real(conn, total_s=total_s, per_recv_s=per_recv_s, **kw)
+
+            srv = make_server(kind)
+            with mock.patch.object(mod, "sniff_tls", sniff), mock.patch.object(mod, "read_request_head", head):
+                self.assertEqual(status_line(handle(srv, kind, http_get(f"/?t={srv.session_token}"))), "HTTP/1.1 200 OK")
+            self.assertEqual(seen, {"sock_timeout": 5.0, "head": (5.0, 5.0)}, kind)
+
     def test_tls_sniff_serves_https_on_the_same_port(self):
         from sensor.tls_manager import SelfSignedTLSManager
 

@@ -30,6 +30,8 @@ import cv2
 import numpy as np
 
 from sensor.lan_wss import (
+    HANDSHAKE_TIMEOUT_S,
+    HEAD_DEADLINE_S,
     HEAD_OK,
     HEAD_TOO_LARGE,
     LOOPBACK_ADDRS,
@@ -916,7 +918,7 @@ class PhoneCameraServer:
     def _handle_connection(self, raw_conn: socket.socket, addr: Tuple[str, int]) -> None:
         conn = raw_conn
         try:
-            conn.settimeout(10.0)
+            conn.settimeout(HANDSHAKE_TIMEOUT_S)
             try:
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
@@ -930,7 +932,7 @@ class PhoneCameraServer:
                 return
             conn = sniffed
 
-            status, req_data = read_request_head(conn, total_s=8.0, per_recv_s=5.0)
+            status, req_data = read_request_head(conn, total_s=HEAD_DEADLINE_S, per_recv_s=HEAD_DEADLINE_S)
             if status == HEAD_TOO_LARGE:
                 conn.sendall(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
