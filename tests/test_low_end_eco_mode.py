@@ -68,6 +68,7 @@ class TestLowEndEcoMode(unittest.TestCase):
                 self.assertFalse(cm2.config["low_end_mode"])
 
     def test_pose_tracker_low_end_mode_uses_lite_256p_and_geometric_seg(self):
+        from pose_backends import create_pose_backend
         from pose_backends.mediapipe.model_manager import ModelManager
         from skalitz.engine.tracker import PoseTracker
 
@@ -75,7 +76,7 @@ class TestLowEndEcoMode(unittest.TestCase):
         self.assertEqual(ModelManager.normalize_variant("lite"), "full")
 
         lite_path = ModelManager.resolve_optional_lite_crop_model()
-        tracker = PoseTracker(cfg={"low_end_mode": True, "max_players": 1})
+        tracker = PoseTracker(cfg={"low_end_mode": True, "max_players": 1}, backend_factory=create_pose_backend)
         try:
             self.assertTrue(tracker.low_end_mode)
             self.assertEqual(tracker._fixed_infer_max_w, 256)

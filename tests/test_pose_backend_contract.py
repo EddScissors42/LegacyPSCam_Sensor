@@ -593,6 +593,61 @@ class TestBgrCropLiteralTrue(unittest.TestCase):
             tracker.close()
 
 
+_TRACKER_CLASSES = ("SkalitzTracker", "PoseTracker")
+# Tests that pin the legacy no-backend default on purpose (constructor, enclosing function)
+_LEGACY_DEFAULT_CALLERS = {("tests/test_pose_backend_contract.py", "test_default_factory_call_is_pinned")}
+
+
+def _repo_python_files():
+    """Every .py file of the repo, skipping hidden folders (.git, .claude worktrees) and build output."""
+    skip = {"__pycache__", "build", "dist"}
+    for path in sorted(BASE_DIR.rglob("*.py")):
+        rel = path.relative_to(BASE_DIR)
+        if any(part.startswith(".") or part in skip for part in rel.parts[:-1]):
+            continue
+        yield rel, path
+
+
+def _bare_tracker_constructors():
+    """(file, line, enclosing function) of each SkalitzTracker/PoseTracker call with no backend kwarg."""
+    bare = []
+    for rel, path in _repo_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        stack = [(tree, None)]
+        while stack:
+            node, func_name = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func_name = node.name
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+                kwargs = {k.arg for k in node.keywords}
+                if name in _TRACKER_CLASSES and not kwargs & {"backend", "backend_factory", None}:
+                    bare.append((rel.as_posix(), node.lineno, func_name))
+            stack.extend((child, func_name) for child in ast.iter_child_nodes(node))
+    return sorted(bare)
+
+
+class TestEveryConstructorInjectsTheBackend(unittest.TestCase):
+    def test_every_in_repo_constructor_injects_a_backend_or_factory(self):
+        bare = [b for b in _bare_tracker_constructors() if (b[0], b[2]) not in _LEGACY_DEFAULT_CALLERS]
+        self.assertEqual(bare, [], "pass backend= or backend_factory=pose_backends.create_pose_backend")
+
+    def test_the_sweep_sees_the_production_constructors(self):
+        found = set()
+        for rel, path in _repo_python_files():
+            if rel.parts[0] in ("sensor", "ui", "tools") or rel.as_posix() == "test_suite.py":
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and getattr(node.func, "id", None) in _TRACKER_CLASSES:
+                        found.add(rel.as_posix())
+        self.assertTrue(
+            {"sensor/tracking_session.py", "tools/skalitz_studio.py", "ui/mixins/tracking_handlers.py",
+             "ui/play_space_wizard.py", "tools/macos_test_kit/mac/webcam_tracker.py", "test_suite.py"} <= found,
+            found,
+        )
+
+
 class TestRelayRingSize(unittest.TestCase):
     def test_relay_ring_size_from_worker_count(self):
         for workers, ring in ((0, 2), (7, 4)):

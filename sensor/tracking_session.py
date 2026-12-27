@@ -733,6 +733,7 @@ class _CameraTrackingSession:
     def _create_tracker(self) -> bool:
         # 3. Initialize Skalitz Pose Tracker (with injected logger sink & MediaPipe PoseBackend)
         set_logger_sink(self.session_logger)
+        from pose_backends import create_pose_backend
         from skalitz.engine.tracker import PoseTracker
         from skalitz.overlay import TrackingOverlay
 
@@ -760,6 +761,7 @@ class _CameraTrackingSession:
                 cfg=session_cfg,
                 model_variant=pose_model,
                 max_players=self.max_players,
+                backend_factory=create_pose_backend,
             )
             self._tracker_owned = True
             # Stereo Vision is always active by default on PlayStation 4 Camera

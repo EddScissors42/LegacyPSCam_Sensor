@@ -607,10 +607,12 @@ class StudioApp:
                 )
         self.camera = camera
         if tracker is None:
+            from pose_backends import create_pose_backend
             from skalitz.engine.tracker import SkalitzTracker
 
             tracker = SkalitzTracker(cfg=self.cfg, max_players=1,
-                                     target_height_m=float(self.cfg.get("target_height_m", 1.75)))
+                                     target_height_m=float(self.cfg.get("target_height_m", 1.75)),
+                                     backend_factory=create_pose_backend)
             tracker.stereo_mode = "sparse_metric"
         self.tracker = tracker
 

@@ -478,7 +478,9 @@ def test_pose_tracker():
     assert not hasattr(sensor, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor"
     assert not hasattr(_cal, "FaceFollowPTZ"), "FaceFollowPTZ must be removed from sensor.calibration"
 
-    tracker = PoseTracker()
+    from pose_backends import create_pose_backend
+
+    tracker = PoseTracker(backend_factory=create_pose_backend)
     dummy = np.zeros((480, 640, 3), dtype=np.uint8)
 
     class MockPt:
@@ -2667,7 +2669,9 @@ def test_multi_player_tracking():
     assert 1 in assign_reentry and assign_reentry[1] == 0, f"P2 should re-claim Slot 1 upon re-entry, got {assign_reentry}"
 
     # 3. Verify PoseTracker(max_players=2), 640px pre-downscale, ROI bypass & MultiPoseFrame
-    tracker_2p = PoseTracker(max_players=2, model_variant="lite")
+    from pose_backends import create_pose_backend
+
+    tracker_2p = PoseTracker(max_players=2, model_variant="lite", backend_factory=create_pose_backend)
     assert tracker_2p.max_players == 2
     dummy_hd = np.full((800, 1280, 3), 64, dtype=np.uint8)
     m_res = tracker_2p.process_frame_multi(dummy_hd)

@@ -47,9 +47,10 @@ class UITrackingHandlersMixin:
             # every import are hot when Just Dance wakes tracking (the tracker is closed right after)
             try:
                 import numpy as np
+                from pose_backends import create_pose_backend
                 from skalitz.engine.tracker import SkalitzTracker
 
-                tracker = SkalitzTracker(cfg=dict(warm_cfg), max_players=1)
+                tracker = SkalitzTracker(cfg=dict(warm_cfg), max_players=1, backend_factory=create_pose_backend)
                 try:
                     tracker.process_frame_multi(np.zeros((480, 640, 3), dtype=np.uint8))
                 finally:

@@ -75,11 +75,12 @@ def main() -> int:
     bridge = ksm.KinectBridge()
 
     ensure_repo_on_path()
+    from pose_backends import create_pose_backend
     from skalitz.engine.tracker import PoseTracker
 
     cfg = {"_room_key": f"webcam:{args.camera}", "_target_fps": args.fps, "_source_width": w, "max_players": 1}
     tracker = PoseTracker(detection_confidence=0.5, smoothing_alpha=0.75, target_height_m=1.70,
-                          cfg=cfg, model_variant=args.model, max_players=1)
+                          cfg=cfg, model_variant=args.model, max_players=1, backend_factory=create_pose_backend)
     log(f"tracker ready (model={args.model}); sending to the game via {args.mode}")
 
     t0 = t_rep = time.time()

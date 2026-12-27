@@ -194,8 +194,10 @@ class ModeOptions(unittest.TestCase):
         self.assertAlmostEqual(gains[1], 0.58, delta=0.02)
 
     def test_full_frame_and_the_chosen_silhouette(self):
+        from pose_backends import create_pose_backend
+
         with patch.object(PoseTracker, "_init_detector", lambda self: None):
-            on = PoseTracker(cfg={"small_space_assist_enabled": True})
+            on = PoseTracker(cfg={"small_space_assist_enabled": True}, backend_factory=create_pose_backend)
         _, norm = _seen(_truth(), (0.40, 0.50))
         on.slots[0].last_norm_landmarks = norm
         self.assertIsNone(on._compute_dynamic_body_roi())

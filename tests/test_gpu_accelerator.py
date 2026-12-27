@@ -188,6 +188,7 @@ class TestGPUAccelerator(unittest.TestCase):
             self.assertAlmostEqual(float(rows[0]["infer_ms"]), 9.40, places=2)
 
     def test_pose_tracker_safe_mediapipe_gpu_probe_and_config_default(self):
+        from pose_backends import create_pose_backend
         from sensor.config_manager import DEFAULT_CONFIG
         from skalitz.engine.tracker import PoseTracker
         from skalitz.engine.gpu_accelerator import get_gpu_accelerator
@@ -197,7 +198,9 @@ class TestGPUAccelerator(unittest.TestCase):
 
         # Even when gpu_acceleration_enabled=True on Windows (where MediaPipe disables GPU),
         # PoseTracker must cleanly fall back to CPU without raising!
-        tracker = PoseTracker(cfg={"gpu_acceleration_enabled": True, "pose_model": "lite"})
+        tracker = PoseTracker(
+            cfg={"gpu_acceleration_enabled": True, "pose_model": "lite"}, backend_factory=create_pose_backend
+        )
         try:
             dummy = np.zeros((480, 640, 3), dtype=np.uint8)
             tracked, _, _, _ = tracker.process_frame(dummy)

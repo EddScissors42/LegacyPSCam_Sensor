@@ -704,6 +704,7 @@ class _WizardCameraWorker:
         camera = None
         tracker = None
         try:
+            from pose_backends import create_pose_backend
             from sensor.camera_capture import LatestFrameCamera
             from sensor.camera_manager import CameraManager
             from sensor.config_manager import parse_preset
@@ -761,6 +762,7 @@ class _WizardCameraWorker:
                 cfg=wiz_cfg,
                 max_players=1,
                 target_height_m=float(wiz_cfg.get("target_height_m", 1.75)),
+                backend_factory=create_pose_backend,
             )
             tracker.stereo_mode = "sparse_metric" if self.is_pscam else "disabled"
 

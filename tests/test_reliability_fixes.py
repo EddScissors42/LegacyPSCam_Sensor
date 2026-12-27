@@ -529,9 +529,10 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
     @staticmethod
     def _tracker():
         import skalitz.engine.tracker as trk
+        from pose_backends import create_pose_backend
 
         with mock.patch.object(trk.PoseTracker, "_init_detector", lambda self: None):
-            return trk.PoseTracker(cfg={"camera_mode": "webcam", "max_players": 1})
+            return trk.PoseTracker(cfg={"camera_mode": "webcam", "max_players": 1}, backend_factory=create_pose_backend)
 
     def test_session_adopts_a_warmup_still_opening_the_webcam(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
