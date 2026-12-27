@@ -3124,6 +3124,8 @@ def run_all_tests(only: Optional[Sequence[str]] = None, modules: Optional[Sequen
 
     if modules and only is None:
         only = ["ModularUnitTests"]
+    elif modules and not any(str(name).strip().lower() == "modularunittests" for name in only):
+        only = list(only) + ["ModularUnitTests"]
     suites = _build_suites(modules)
     if only is not None:
         suites = _select_suites(suites, only)

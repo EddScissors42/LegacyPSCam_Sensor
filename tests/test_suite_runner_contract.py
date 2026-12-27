@@ -164,6 +164,16 @@ class TestSuiteRunnerCli(unittest.TestCase):
         self.assertEqual(qualify("tests/test_x.py"), "tests.test_x")
         self.assertEqual(qualify("tests\\test_x.py"), "tests.test_x")
 
+    def test_module_with_an_only_that_leaves_it_out_still_runs_the_modules(self):
+        runner = _runner()
+        ran = []
+        fake = [(name, (lambda name=name: ran.append(name))) for name in EXPECTED_SUITE_NAMES]
+        with mock.patch.object(runner, "_build_suites", return_value=fake), \
+                mock.patch.object(runner, "_isolated_test_environment", contextlib.nullcontext), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runner.run_all_tests(only=["ConfigManager"], modules=["test_x"])
+        self.assertEqual(ran, ["ConfigManager", "ModularUnitTests"])
+
     def test_modular_entry_forwards_selected_modules(self):
         entries = dict(_runner()._build_suites(["test_x"]))
         partial = entries["ModularUnitTests"]
