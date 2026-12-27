@@ -33,6 +33,7 @@ from webapp.legacylab_bridge import (
 )
 from sensor.lan_wss import (
     HEAD_OK,
+    HEAD_TOO_LARGE,
     OP_CLOSE,
     OP_PING,
     OP_PONG,
@@ -584,6 +585,15 @@ class PhoneWebAppServer:
             try:
                 status, req_data = read_request_head(conn, total_s=5.0, per_recv_s=2.0)
             except Exception:
+                return
+            if status == HEAD_TOO_LARGE:
+                try:
+                    conn.sendall(
+                        b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                except Exception:
+                    pass
                 return
             if status != HEAD_OK:
                 return

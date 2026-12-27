@@ -30,9 +30,8 @@ import cv2
 import numpy as np
 
 from sensor.lan_wss import (
-    HEAD_EMPTY,
     HEAD_OK,
-    HEAD_TIMEOUT,
+    HEAD_TOO_LARGE,
     LOOPBACK_ADDRS,
     OP_BINARY,
     OP_CLOSE,
@@ -932,14 +931,14 @@ class PhoneCameraServer:
             conn = sniffed
 
             status, req_data = read_request_head(conn, total_s=8.0, per_recv_s=5.0)
-            if status in (HEAD_TIMEOUT, HEAD_EMPTY):
-                conn.close()
-                return
-            if status != HEAD_OK:
+            if status == HEAD_TOO_LARGE:
                 conn.sendall(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
                     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                 )
+                conn.close()
+                return
+            if status != HEAD_OK:  # timeout, or EOF before the blank line: nothing to answer
                 conn.close()
                 return
 

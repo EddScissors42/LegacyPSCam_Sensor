@@ -335,14 +335,15 @@ class TestHttpFrontCharacterization(unittest.TestCase):
         out = {k: handle(make_server(k), k, blob, shut_wr=False) for k in KINDS}
         self.assertEqual(status_line(out["cam"]), "HTTP/1.1 431 Request Header Fields Too Large")
         self.assertEqual(status_line(out["ctrl"]), "HTTP/1.1 431 Request Header Fields Too Large")
-        self.assertEqual(out["cam"], b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        self.assertEqual(out["web"], b"")
+        for k in KINDS:
+            self.assertEqual(
+                out[k], b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", k
+            )
 
     def test_partial_header_then_eof(self):
+        # The peer went away mid-head: nothing to answer (the camera used to send a misleading 431)
         out = {k: handle(make_server(k), k, b"GET / HTTP/1.1\r\nHost: x\r\n") for k in KINDS}
-        self.assertEqual(status_line(out["cam"]), "HTTP/1.1 431 Request Header Fields Too Large")
-        self.assertEqual(out["ctrl"], b"")
-        self.assertEqual(out["web"], b"")
+        self.assertEqual(out, {k: b"" for k in KINDS})
 
     def test_empty_connection_gets_nothing(self):
         for k in KINDS:
