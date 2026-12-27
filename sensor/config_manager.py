@@ -105,6 +105,8 @@ DEFAULT_CONFIG = {
     "background_mode_enabled": False,
     # Background Mode keeps a selected webcam open in standby so Legacy Lab cannot take it before tracking starts
     "webcam_hold_in_background": True,
+    # Startup read-only check against GitHub Releases API (set to False to disable automatic startup network checks)
+    "auto_check_updates": True,
     # Shenanigans (all off by default): optional sidebar local weather balloon
     "show_local_weather": False,
 }

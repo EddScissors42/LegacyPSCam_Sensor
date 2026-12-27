@@ -420,8 +420,9 @@ class LegacySensorQtGUI(
                 # the camera closed (LED off) until Just Dance wakes tracking.
                 self._schedule_camera_warmup(400)
 
-            # Non-blocking GitHub stable release check after startup settles
-            QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
+            # Non-blocking GitHub stable release check after startup settles (opt-out via `auto_check_updates: false`)
+            if bool(self.cfg.get("auto_check_updates", True)):
+                QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
 
             # Non-blocking local weather lookup ONLY when explicitly enabled in Settings -> Shenanigans
             if bool(self.cfg.get("show_local_weather", False)):

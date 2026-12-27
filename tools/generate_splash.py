@@ -200,25 +200,22 @@ def generate_splash(
     badge_y = card_mid_y - badge_size // 2
     img.alpha_composite(badge_img, (badge_x, badge_y))
 
-    # 6. Typography (bundled Kanit + DM Sans / Inter Tight)
+    # 6. Typography (bundled Kanit + Inter Tight)
     fonts_dir = base_dir / "assets" / "fonts"
     kanit_bold = fonts_dir / "Kanit-Bold.ttf"
     kanit_semi = fonts_dir / "Kanit-SemiBold.ttf"
-    dm_sans = fonts_dir / "DMSans.ttf"
     inter_path = fonts_dir / "InterTight-VariableFont_wght.ttf"
 
     def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
         if path.is_file():
             return ImageFont.truetype(str(path), size)
-        if dm_sans.is_file():
-            return ImageFont.truetype(str(dm_sans), size)
         if inter_path.is_file():
             return ImageFont.truetype(str(inter_path), size)
         return ImageFont.load_default()
 
     font_title = _load_font(kanit_bold, 29 * scale)
-    font_sub = _load_font(dm_sans, 14 * scale)
-    font_footer = _load_font(dm_sans, 11 * scale)
+    font_sub = _load_font(inter_path, 14 * scale)
+    font_footer = _load_font(inter_path, 11 * scale)
     font_ver = _load_font(kanit_semi, 11 * scale)
 
     draw = ImageDraw.Draw(img)

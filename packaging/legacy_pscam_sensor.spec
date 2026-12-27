@@ -253,7 +253,6 @@ _PRUNE_SUBSTRINGS = (
     'pil\\_avif',
     '_sounddevice_data',
     'websockets',
-    'dmsans.ttf',
     '__pycache__',
     '.pyc',
 )

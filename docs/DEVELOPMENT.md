@@ -161,9 +161,9 @@ Para testes unitários focados em módulos específicos, adicione casos `unittes
 
 ---
 
-## 🔨 Compilação Reprodutível das DLLs Proxy C++ (`tools/build_dlls.py`) & Benchmark Cinemático (`tools/replay_kinematics.py`)
+## 🔨 Compilação Reprodutível das DLLs Proxy C++ (`tools/build_dlls.py`), Launchers & Benchmark Cinemático (`tools/replay_kinematics.py`)
 
-As 4 DLLs proxy nativas (`Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`) são compiladas de forma reprodutível a partir de `tools/legacy20_src/` e `tools/legacymove_src/` usando `ziglang` (`pip install ziglang`):
+As 4 DLLs proxy nativas (`Legacy20.dll`, `Legacy20_x64.dll`, `LegacyMove.dll` e `LegacyMove_x64.dll`) são compiladas de forma reprodutível a partir de `tools/legacy20_src/` e `tools/legacymove_src/` usando `ziglang==0.17.1` (`pip install ziglang==0.17.1`). O workflow de release (`release.yml`) recompila todas as 4 DLLs antes do empacotamento para garantir 100% de paridade com o código C++ da tag:
 
 ```powershell
 # Recompilar todas as 4 DLLs (x86 + x64) em tools/ e validar cabeçalhos PE + exports exatos
@@ -171,6 +171,10 @@ python LegacyPSCam_Sensor/tools/build_dlls.py
 
 # Modo verificação de CI (compila em diretório temporário sem sobrescrever tools/*.dll)
 python LegacyPSCam_Sensor/tools/build_dlls.py --check
+
+# Recompilar ou verificar o lançador open-source LPSSkalitz.exe (C#/.NET 4 via csc.exe)
+python LegacyPSCam_Sensor/tools/build_lps_launcher.py
+python LegacyPSCam_Sensor/tools/build_lps_launcher.py --check
 
 # Executar suíte offline de regressão cinemática (30/60 FPS) ou analisar um session_telemetry.csv real
 python LegacyPSCam_Sensor/tools/replay_kinematics.py
@@ -191,7 +195,7 @@ py LegacyPSCam_Sensor/tools/skalitz_studio.py --mode webcam --camera 0
 py LegacyPSCam_Sensor/tools/skalitz_studio.py --classic     # janela OpenCV antiga
 ```
 
-**`SkalitzStudio.exe`** é só um lançador (como o `LPSSkalitz.exe`): um stub C#/.NET 4 (`tools/skalitz_studio_launcher.cs`, refeito com `python tools/build_studio_launcher.py`, que usa o `csc.exe` do Windows) que abre `tools\skalitz_studio.py` com `pyw -3` ou, sem ele, com o `pythonw` do `where` (pulando o atalho da Microsoft Store em `WindowsApps`). Se o Studio fechar nos primeiros 4 s com erro, mostra o erro gravado em `%TEMP%\skalitz_studio_error.log`.
+**`SkalitzStudio.exe`** é só um lançador (no mesmo padrão open-source de `LPSSkalitz.exe`, construído a partir de `tools/lpsskalitz_launcher.cs` via `python tools/build_lps_launcher.py`): um stub C#/.NET 4 (`tools/skalitz_studio_launcher.cs`, refeito com `python tools/build_studio_launcher.py`, que usa o `csc.exe` do Windows) que abre `tools\skalitz_studio.py` com `pyw -3` ou, sem ele, com o `pythonw` do `where` (pulando o atalho da Microsoft Store em `WindowsApps`). Se o Studio fechar nos primeiros 4 s com erro, mostra o erro gravado em `%TEMP%\skalitz_studio_error.log`.
 
 ### Interface (`tools/skalitz_studio_qt.py`, PySide6)
 

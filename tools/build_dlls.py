@@ -157,12 +157,20 @@ def build_all(check_only: bool = False) -> int:
                 print(proc.stderr, file=sys.stderr)
                 return proc.returncode
 
-            # Clean zig debug/import sidecar files (.pdb / .lib), including unsuffixed .def names
-            for ext in (".pdb", ".lib"):
-                for sidecar in list(out_dir.glob(f"*{ext}")):
+            # Clean only zig debug/import sidecar files (.pdb / .lib) belonging to this target
+            sidecar_stems = {out_path.stem}
+            for src in spec["sources"]:
+                if src.suffix.lower() == ".def":
+                    sidecar_stems.add(src.stem)
+                    for def_line in src.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        parts = def_line.strip().split()
+                        if len(parts) >= 2 and parts[0].upper() == "LIBRARY":
+                            sidecar_stems.add(parts[1].strip('"'))
+            for stem in sidecar_stems:
+                for ext in (".pdb", ".lib"):
                     try:
-                        sidecar.unlink(missing_ok=True)
-                    except Exception:
+                        (out_dir / f"{stem}{ext}").unlink(missing_ok=True)
+                    except OSError:
                         pass
 
             magic, exports = inspect_pe_exports(out_path)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from skalitz.kinematics.landmarks import lerp
+from skalitz.kinematics.landmarks import SPINE_SHOULDER, lerp
 
 
 class _AdaptiveSmootherArmGuardsMixin:
@@ -42,9 +42,9 @@ class _AdaptiveSmootherArmGuardsMixin:
           - `u_right`: ShoulderLeft(4) -> ShoulderRight(8) orthogonalized against `u_up`
           - `u_back`: `u_right x u_up` (+Z = behind the dancer when facing the camera)
         """
-        if len(joints) < 9:
+        if len(joints) <= SPINE_SHOULDER:
             return
-        hip_c, sh_c, sh_l, sh_r = joints[0], joints[20], joints[4], joints[8]   # 20 = SpineShoulder
+        hip_c, sh_c, sh_l, sh_r = joints[0], joints[SPINE_SHOULDER], joints[4], joints[8]   # 20 = SpineShoulder
         raw_up = self._vec3_norm((sh_c[0] - hip_c[0], sh_c[1] - hip_c[1], sh_c[2] - hip_c[2]))
         if raw_up is None or math.sqrt(
             (sh_c[0] - hip_c[0]) ** 2 + (sh_c[1] - hip_c[1]) ** 2 + (sh_c[2] - hip_c[2]) ** 2
@@ -470,11 +470,11 @@ class _AdaptiveSmootherArmGuardsMixin:
             volume exclusion, confidence-proportional C1 blend, and 2-frame clean hysteresis unlock.
         """
         self._just_unlocked_occ_sides = set()
-        if len(joints) < 12:
+        if len(joints) <= SPINE_SHOULDER:
             return joints
 
         out = list(joints)
-        sh_c = out[2]
+        sh_c = out[SPINE_SHOULDER]
         inv_dt = 1.0 / max(1e-4, dt_sec)
 
         def _v3_len(v) -> float:

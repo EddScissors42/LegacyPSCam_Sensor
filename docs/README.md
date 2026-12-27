@@ -160,6 +160,8 @@ LegacyPSCam_Sensor/
 │   └── pose_landmarker_full.task  # Google MediaPipe Pose Full AI model (bundled offline)
 └── tools/                      # Setup utilities, C++ build script & in-memory proxy DLLs
     ├── build_dlls.py           # Unified ziglang C++ cross-compiler & PE export verifier (x86 + x64)
+    ├── build_lps_launcher.py   # Reproducible C#/.NET 4 builder & PE verifier for LPSSkalitz.exe
+    ├── lpsskalitz_launcher.cs  # Open-source windowless launcher source for LPSSkalitz.exe (main.py)
     ├── replay_kinematics.py    # Offline kinematic regression suite (30/60 FPS) & telemetry CSV replay CLI
     ├── Legacy20.dll            # 32-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy 2018 (Legacy.exe)
     ├── Legacy20_x64.dll        # 64-bit native Kinect v2 / Durango 25-joint COM proxy DLL for Legacy Lab / Offline

@@ -85,7 +85,8 @@ class TestP0AuditFixes(unittest.TestCase):
             expected = f"dist/LegacyPSCam/_internal/assets/webapp/{html.name}"
             self.assertIn(expected, rel_text, f"release.yml missing bundled check for {html.name}")
         self.assertIn("ruff check", rel_text)
-        self.assertIn("build_dlls.py --check", rel_text)
+        self.assertIn("python tools/build_dlls.py", rel_text)
+        self.assertIn("build_lps_launcher.py --check", rel_text)
 
     def test_firewall_checks_do_not_start_phone_servers_and_cleanup_stops_webapp(self):
         import sensor.phone_camera as pcam_mod

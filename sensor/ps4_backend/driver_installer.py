@@ -129,8 +129,9 @@ class PS4DriverInstaller:
                 firmware_present = True
             else:
                 firmware_path = str(PS4FirmwareManager.get_primary_firmware_path())
-        except Exception:
-            pass
+        except OSError:
+            from .firmware_manager import PS4FirmwareManager
+            firmware_path = str(PS4FirmwareManager.get_primary_firmware_path())
 
         if driver_path and is_own:
             status_label = "Installed (Legacy PSCam WinUSB)"
@@ -755,6 +756,8 @@ try {{
             progress_file.write_text("", encoding="utf-8")
             result_file.write_text("", encoding="utf-8")
             ps1_path = work_dir / "install_winusb.ps1"
+            # UTF-8 with BOM: Windows PowerShell 5.1 misparses UTF-8 scripts without BOM as Windows-1252,
+            # which corrupts non-ASCII / accented Windows usernames in %TEMP% paths.
             ps1_path.write_text(
                 PS4DriverInstaller._build_signed_install_ps1(
                     pkg_dir=pkg_dir,
@@ -763,7 +766,7 @@ try {{
                     progress_file=progress_file,
                     result_file=result_file,
                 ),
-                encoding="utf-8",
+                encoding="utf-8-sig",
             )
 
             sys_root = os.environ.get("SystemRoot", r"C:\Windows")
@@ -989,7 +992,7 @@ try {{
             import tempfile
             tmp_dir = Path(tempfile.mkdtemp(prefix="legacy_pscam_rmcert_"))
             ps1 = tmp_dir / f"rmcert_{secrets.token_hex(8)}.ps1"
-            ps1.write_text(PS4DriverInstaller._build_remove_local_cert_ps1(), encoding="utf-8")
+            ps1.write_text(PS4DriverInstaller._build_remove_local_cert_ps1(), encoding="utf-8-sig")
             sys_root = os.environ.get("SystemRoot", r"C:\Windows")
             ps_exe = str(Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
             ps_args = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps1}"'

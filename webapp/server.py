@@ -551,23 +551,42 @@ class PhoneWebAppServer:
                 except Exception:
                     pass
                 continue
-            threading.Thread(
-                target=self._handle_connection_guarded,
-                args=(raw_conn, addr[0]),
-                daemon=True,
-                name="PhoneWebAppConn",
-            ).start()
+            try:
+                threading.Thread(
+                    target=self._handle_connection_guarded,
+                    args=(raw_conn, addr[0]),
+                    daemon=True,
+                    name="PhoneWebAppConn",
+                ).start()
+            except Exception:
+                try:
+                    raw_conn.close()
+                except Exception:
+                    pass
+                self._conn_sem.release()
 
     def _is_auth_rate_limited(self, client_ip: str) -> bool:
         now = time.monotonic()
         with self._lock:
             hist = [t for t in self._auth_fail_log.get(client_ip, []) if (now - t) < 60.0]
-            self._auth_fail_log[client_ip] = hist
+            if hist:
+                self._auth_fail_log[client_ip] = hist
+            else:
+                self._auth_fail_log.pop(client_ip, None)
             return len(hist) >= 10
 
     def _record_auth_failure(self, client_ip: str) -> None:
         now = time.monotonic()
         with self._lock:
+            if len(self._auth_fail_log) > 256:
+                self._auth_fail_log = {
+                    k: v
+                    for k, times in self._auth_fail_log.items()
+                    if (v := [t for t in times if (now - t) < 60.0])
+                }
+                while len(self._auth_fail_log) > 256:
+                    oldest_ip = min(self._auth_fail_log, key=lambda ip: self._auth_fail_log[ip][-1])
+                    self._auth_fail_log.pop(oldest_ip, None)
             hist = [t for t in self._auth_fail_log.get(client_ip, []) if (now - t) < 60.0]
             hist.append(now)
             self._auth_fail_log[client_ip] = hist
@@ -630,6 +649,8 @@ class PhoneWebAppServer:
             if len(parts) < 2:
                 return
             target = parts[1]
+            if not target.startswith("/") or target.startswith("//"):
+                target = "/"
             parsed = urlsplit(target)
             path = parsed.path or "/"
             qs = parse_qs(parsed.query)
@@ -642,16 +663,18 @@ class PhoneWebAppServer:
                     k, v = ln.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
-            # Enforce HTTPS on LAN whenever TLS is active (redirect plain HTTP to HTTPS)
+            # Enforce HTTPS on LAN whenever TLS is active (redirect plain HTTP to our own LAN IP;
+            # never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
             if self._ssl_ctx is not None and not is_tls:
                 if path == "/ws" or headers.get("upgrade", "").lower() == "websocket":
                     self._send_http(conn, 426, "Upgrade Required", "text/plain", b"TLS Required (use wss://)")
                     return
-                host_hdr = headers.get("host", f"{self.get_active_ip()}:{self.actual_port}").replace("\r", "").replace("\n", "")
-                loc = f"https://{host_hdr}{target}".replace("\r", "").replace("\n", "")
+                local_ip = self.get_active_ip()
+                loc = f"https://{local_ip}:{self.actual_port}{target}".replace("\r", "").replace("\n", "")
                 redir = (
                     "HTTP/1.1 302 Found\r\n"
                     f"Location: {loc}\r\n"
+                    "Cache-Control: no-store\r\n"
                     "Content-Length: 0\r\n"
                     "Connection: close\r\n"
                     "\r\n"

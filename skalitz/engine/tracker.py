@@ -177,6 +177,7 @@ class SkalitzTracker(
         self.start_time = time.time()
         self._start_perf = time.perf_counter()
         self.frame_index = 0
+        self._stereo_frame_seq = 0
         self.last_timestamp_ms = 0
         self.last_infer_perf = None
         self._last_capture_ts = None
@@ -1016,6 +1017,7 @@ class SkalitzTracker(
         h: int,
         primary_eye: str,
         rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+        stereo_frame_token: Optional[int] = None,
         defer_mask: bool = False,
         direct_slot_dets: Optional[Dict[int, Tuple[Any, Any, Any]]] = None,
         staggered_hold_slots: Optional[set] = None,
@@ -1067,6 +1069,7 @@ class SkalitzTracker(
                         infer_ms_ema=self._infer_ms_ema,
                         pipeline_latency_ms=self._pipeline_latency_ms_ema,
                         rectified_stereo=rectified_stereo,
+                        stereo_frame_token=stereo_frame_token,
                         defer_mask=defer_mask,
                         segmentation_mode=eff_seg_mode,
                         shared_luma_cache=shared_luma_cache,
@@ -1146,6 +1149,7 @@ class SkalitzTracker(
                     infer_ms_ema=self._infer_ms_ema,
                     pipeline_latency_ms=self._pipeline_latency_ms_ema,
                     rectified_stereo=rectified_stereo,
+                    stereo_frame_token=stereo_frame_token,
                     defer_mask=defer_mask,
                     segmentation_mode=eff_seg_mode,
                     shared_luma_cache=shared_luma_cache,
@@ -1624,6 +1628,7 @@ class SkalitzTracker(
 
         # Rectify stereo pair ONCE per frame (shared across 1P/2P/4P slots instead of rectifying per slot)
         rectified_stereo = None
+        stereo_frame_token: Optional[int] = None
         if (
             valid_dets
             and self.stereo_mode != STEREO_MODE_DISABLED
@@ -1639,6 +1644,9 @@ class SkalitzTracker(
                     rectified_stereo = self.stereo_engine.calibrator.rectify(frame_left, mono_pri)
             except Exception:
                 rectified_stereo = None
+            if rectified_stereo is not None:
+                self._stereo_frame_seq += 1
+                stereo_frame_token = self._stereo_frame_seq
 
         defer_mask = (on_pose_ready is not None) or bool(offload_mask)
 
@@ -1684,6 +1692,7 @@ class SkalitzTracker(
                 infer_ms_ema=self._infer_ms_ema,
                 pipeline_latency_ms=self._pipeline_latency_ms_ema,
                 rectified_stereo=rectified_stereo,
+                stereo_frame_token=stereo_frame_token,
                 defer_mask=defer_mask,
                 segmentation_mode=self._effective_segmentation_mode(),
             )
@@ -1705,6 +1714,7 @@ class SkalitzTracker(
                 active_slots, valid_dets, raw_pose_count, frame_bgr, frame_left,
                 sample_bgr, dt_infer, now_perf, w, h, primary_eye,
                 rectified_stereo=rectified_stereo,
+                stereo_frame_token=stereo_frame_token,
                 defer_mask=defer_mask,
                 direct_slot_dets=direct_slot_dets,
                 staggered_hold_slots=staggered_hold_slots,

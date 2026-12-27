@@ -120,6 +120,24 @@ class PS4FirmwareManager:
         )
 
     @staticmethod
+    def find_local_firmware() -> Optional[Path]:
+        """
+        Returns the Path of the first locally available, SHA-verified `firmware.bin`
+        without modifying disk state (safe for UI status readouts).
+        """
+        for folder in PS4FirmwareManager.get_candidate_directories():
+            candidate = folder / FIRMWARE_FILENAME
+            if not candidate.is_file():
+                continue
+            try:
+                raw = candidate.read_bytes()
+            except OSError:
+                continue
+            if PS4FirmwareManager.validate_firmware_bytes(raw):
+                return candidate
+        return None
+
+    @staticmethod
     def locate_valid_firmware() -> Optional[bytes]:
         """
         Searches candidate local directories for a valid firmware.bin.

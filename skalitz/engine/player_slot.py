@@ -447,6 +447,7 @@ class PlayerSlotState:
         infer_ms_ema: Optional[float] = None,
         pipeline_latency_ms: Optional[float] = None,
         rectified_stereo: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+        stereo_frame_token: Optional[int] = None,
         defer_mask: bool = False,
         segmentation_mode: str = "accurate",
         shared_luma_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
@@ -892,7 +893,7 @@ class PlayerSlotState:
                             margin_m=float(self.cfg.get("stereo_depth_gate_margin_m", 0.65)),
                             cadence=eff_cadence,
                             align_to_right=(not is_left_pri),
-                            frame_token=id(rectified_stereo) if rectified_stereo is not None else None,
+                            frame_token=stereo_frame_token,
                         )
                         self._cached_stereo_bg_mask = stereo_bg_mask
                     elif sgbm_paused:
