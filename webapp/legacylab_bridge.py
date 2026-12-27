@@ -35,12 +35,25 @@ import time
 import urllib.request
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
+from sensor.lan_wss import (
+    OP_CLOSE,
+    OP_PING,
+    OP_PONG,
+    OP_TEXT,
+    MessageAssembler,
+    encode_frame,
+    parse_frame_header,
+    pong_payload,
+    unmask,
+)
+
 
 LEGACYLAB_UDP_PORT = 6000
 LEGACYLAB_DEFAULT_WS_PORT = 8080
 LEGACYLAB_WS_PATH = "/legacylab/11bebfa47fc6888d5ebd4254"
 LEGACYLAB_WS_PROTOCOL = "v1.phonescoring.jd.ubisoft.com"
 LEGACYLAB_DISCOVERY_QUERY = b"phonescoring.jd.ubisoft.com"
+_MAX_WS_FRAME_BYTES = 4 * 1024 * 1024  # per frame and per reassembled message
 
 # Official Just Dance Next / Legacy Lab 6-player color palette (P1 Orange, P2 Blue, ...)
 LEGACYLAB_PLAYER_PALETTE: List[List[int]] = [
@@ -134,20 +147,7 @@ def fetch_legacylab_resource(path: str, host: str = "127.0.0.1", port: int = LEG
 
 def _ws_encode_client_frame(opcode: int, payload: bytes) -> bytes:
     """Encodes a masked RFC 6455 client-to-server WebSocket frame."""
-    mask = os.urandom(4)
-    hdr = bytearray([0x80 | (opcode & 0x0F)])
-    n = len(payload)
-    if n < 126:
-        hdr.append(0x80 | n)
-    elif n < 65536:
-        hdr.append(0x80 | 126)
-        hdr.extend(struct.pack("!H", n))
-    else:
-        hdr.append(0x80 | 127)
-        hdr.extend(struct.pack("!Q", n))
-    hdr.extend(mask)
-    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-    return bytes(hdr) + masked
+    return encode_frame(opcode, payload, mask_key=os.urandom(4))
 
 
 class LegacyLabPhoneClient:
@@ -716,129 +716,7 @@ class LegacyLabPhoneClient:
                     },
                 )
 
-                read_buf = bytearray(initial)
-                write_buf = bytearray()
-                frag_op: Optional[int] = None
-                frag_buf = bytearray()
-                max_ws_frame_bytes = 4 * 1024 * 1024
-                sock.setblocking(False)
-                while self._running:
-                    # 1. Pull pending frames from outbox into non-blocking write_buf
-                    with self._outbox_lock:
-                        while self._outbox:
-                            write_buf.extend(self._outbox.popleft())
-
-                    # 2. Wait briefly for readable (and writable when write_buf is non-empty) socket
-                    fast_poll = (
-                        self.accel_enabled
-                        or self.scoring_mode == "camera"
-                        or self.camera_calibrating
-                    )
-                    wait_s = 0.002 if fast_poll else 0.015
-                    wlist = [sock] if write_buf else []
-                    rlist, writable, _ = select.select([sock], wlist, [], wait_s)
-
-                    if writable and write_buf:
-                        try:
-                            sent = sock.send(write_buf)
-                            if sent > 0:
-                                del write_buf[:sent]
-                        except BlockingIOError:
-                            pass
-
-                    if rlist:
-                        try:
-                            chunk = sock.recv(16384)
-                        except BlockingIOError:
-                            chunk = b""
-                        else:
-                            if not chunk:
-                                break
-                            read_buf.extend(chunk)
-
-                    # 3. Parse complete RFC 6455 frames in read_buf (with size cap & fragmentation)
-                    while len(read_buf) >= 2:
-                        b0, b1 = read_buf[0], read_buf[1]
-                        fin = bool(b0 & 0x80)
-                        op = b0 & 0x0F
-                        masked = bool(b1 & 0x80)
-                        ln = b1 & 0x7F
-                        pos = 2
-                        if ln == 126:
-                            if len(read_buf) < 4:
-                                break
-                            ln = struct.unpack("!H", read_buf[2:4])[0]
-                            pos = 4
-                        elif ln == 127:
-                            if len(read_buf) < 10:
-                                break
-                            ln = struct.unpack("!Q", read_buf[2:10])[0]
-                            pos = 10
-                        if ln > max_ws_frame_bytes:
-                            raise ConnectionError(f"Legacy Lab WS frame exceeded limit ({ln} bytes)")
-                        need = pos + (4 if masked else 0) + ln
-                        if len(read_buf) < need:
-                            break
-                        if masked:
-                            m = bytes(read_buf[pos : pos + 4])
-                            pos += 4
-                            raw_p = bytes(read_buf[pos : pos + ln])
-                            payload = bytes(b ^ m[i & 3] for i, b in enumerate(raw_p))
-                        else:
-                            payload = bytes(read_buf[pos : pos + ln])
-                        del read_buf[:need]
-
-                        if op == 0x08:  # CLOSE
-                            raise ConnectionError("Legacy Lab closed WebSocket")
-                        if op == 0x09:  # PING -> queue PONG via non-blocking write_buf
-                            write_buf.extend(_ws_encode_client_frame(0x0A, payload[:125]))
-                            continue
-                        if op == 0x0A:  # PONG
-                            continue
-
-                        if op in (0x01, 0x02):
-                            if not fin:
-                                frag_op = op
-                                frag_buf = bytearray(payload)
-                                continue
-                            msg_op = op
-                            frag_op = None
-                            frag_buf.clear()
-                        elif op == 0x00:  # Continuation
-                            if frag_op is None:
-                                raise ConnectionError("Unexpected WS continuation frame")
-                            if len(frag_buf) + len(payload) > max_ws_frame_bytes:
-                                raise ConnectionError("Fragmented WS message exceeded limit")
-                            frag_buf.extend(payload)
-                            if not fin:
-                                continue
-                            msg_op = frag_op
-                            payload = bytes(frag_buf)
-                            frag_op = None
-                            frag_buf.clear()
-                        else:
-                            continue
-
-                        if msg_op == 0x01:  # TEXT JSON
-                            try:
-                                msg = json.loads(payload.decode("utf-8", errors="ignore"))
-                                if isinstance(msg, dict):
-                                    self._handle_console_message(msg)
-                            except Exception:
-                                pass
-
-                # Best-effort non-blocking close flush on graceful stop()
-                if not self._running:
-                    with self._outbox_lock:
-                        while self._outbox:
-                            write_buf.extend(self._outbox.popleft())
-                    if write_buf:
-                        try:
-                            _, writable, _ = select.select([], [sock], [], 0.05)
-                            if writable:
-                                sock.send(write_buf)
-                        except Exception:
-                            pass
+                self._pump_session(sock, initial)
             except Exception as exc:
                 with self._lock:
                     self.last_error = str(exc)
@@ -863,6 +741,97 @@ class LegacyLabPhoneClient:
                     self._emit({"t": "ll_disconnected"})
             if self._running:
                 self._stop_event.wait(1.5)
+
+    def _pump_session(self, sock: socket.socket, initial: bytes) -> None:
+        """Non-blocking select loop of one connected session (the only thread that touches `sock`)."""
+        read_buf = bytearray(initial)
+        write_buf = bytearray()
+        assembler = MessageAssembler(_MAX_WS_FRAME_BYTES)
+        sock.setblocking(False)
+        while self._running:
+            # 1. Pull pending frames from outbox into non-blocking write_buf
+            with self._outbox_lock:
+                while self._outbox:
+                    write_buf.extend(self._outbox.popleft())
+
+            # 2. Wait briefly for readable (and writable when write_buf is non-empty) socket
+            fast_poll = (
+                self.accel_enabled
+                or self.scoring_mode == "camera"
+                or self.camera_calibrating
+            )
+            wait_s = 0.002 if fast_poll else 0.015
+            wlist = [sock] if write_buf else []
+            rlist, writable, _ = select.select([sock], wlist, [], wait_s)
+
+            if writable and write_buf:
+                try:
+                    sent = sock.send(write_buf)
+                    if sent > 0:
+                        del write_buf[:sent]
+                except BlockingIOError:
+                    pass
+
+            if rlist:
+                try:
+                    chunk = sock.recv(16384)
+                except BlockingIOError:
+                    chunk = b""
+                else:
+                    if not chunk:
+                        break
+                    read_buf.extend(chunk)
+
+            # 3. Parse complete RFC 6455 frames in read_buf (with size cap & fragmentation)
+            self._consume_frames(read_buf, write_buf, assembler)
+
+        # Best-effort non-blocking close flush on graceful stop()
+        if not self._running:
+            with self._outbox_lock:
+                while self._outbox:
+                    write_buf.extend(self._outbox.popleft())
+            if write_buf:
+                try:
+                    _, writable, _ = select.select([], [sock], [], 0.05)
+                    if writable:
+                        sock.send(write_buf)
+                except Exception:
+                    pass
+
+    def _consume_frames(self, read_buf: bytearray, write_buf: bytearray, assembler: MessageAssembler) -> None:
+        """Handles every complete frame at the start of `read_buf`; raises ConnectionError to end the session."""
+        while True:
+            hdr = parse_frame_header(read_buf)
+            if hdr is None:
+                return
+            if hdr.length > _MAX_WS_FRAME_BYTES:
+                raise ConnectionError(f"Legacy Lab WS frame exceeded limit ({hdr.length} bytes)")
+            need = hdr.header_len + hdr.length
+            if len(read_buf) < need:
+                return
+            # Legacy Lab's frames are unmasked; a masked one is still accepted (lenient client)
+            raw_p = bytes(read_buf[hdr.header_len : need])
+            payload = unmask(raw_p, hdr.mask_key) if hdr.masked and hdr.mask_key else raw_p
+            del read_buf[:need]
+
+            if hdr.opcode == OP_CLOSE:
+                raise ConnectionError("Legacy Lab closed WebSocket")
+            if hdr.opcode == OP_PING:  # queue PONG via non-blocking write_buf
+                write_buf.extend(_ws_encode_client_frame(OP_PONG, pong_payload(payload)))
+                continue
+            if hdr.opcode == OP_PONG:
+                continue
+
+            # Raises WsProtocolError (a ConnectionError) for an orphan continuation or an oversized message
+            message = assembler.feed(hdr.fin, hdr.opcode, payload)
+            if message is None or message[0] != OP_TEXT:
+                continue
+            try:
+                msg = json.loads(bytes(message[1]).decode("utf-8", errors="ignore"))
+                if isinstance(msg, dict):
+                    self._handle_console_message(msg)
+            except Exception:
+                pass
 
 
 __all__ = [
