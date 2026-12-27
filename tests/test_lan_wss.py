@@ -11,6 +11,8 @@ Heartbeat timing tests (5-25 s each) only run with LEGACYPSCAM_SLOW_TESTS=1.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -26,6 +28,7 @@ import numpy as np
 
 RFC_KEY = "dGhlIHNhbXBsZSBub25jZQ=="
 RFC_ACCEPT = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MASK = b"\x12\x34\x56\x78"
 KINDS = ("cam", "ctrl", "web")
 LAN_PEER = "192.168.1.99"
@@ -884,10 +887,16 @@ class TestHeartbeatTimingCharacterization(unittest.TestCase):
 
 # ============================================================================= Legacy Lab client
 class _ScriptedLegacyLab:
-    """One-shot Legacy Lab WS mock: answers the upgrade, then writes `script` bytes once per connection."""
+    """
+    One-shot Legacy Lab WS mock: answers the upgrade, then writes `script` bytes once per connection.
 
-    def __init__(self, script: bytes = b"", status: bytes = b"HTTP/1.1 101 Switching Protocols") -> None:
-        self.script, self.status = script, status
+    Like Legacy Lab.exe (Mongoose), the 101 reply carries the RFC 6455 Sec-WebSocket-Accept of the
+    client's key. `accept` overrides it: a string is sent as is, "" leaves the header out.
+    """
+
+    def __init__(self, script: bytes = b"", status: bytes = b"HTTP/1.1 101 Switching Protocols",
+                 accept: Optional[str] = None) -> None:
+        self.script, self.status, self.accept = script, status, accept
         self.client_frames: List[Tuple[int, bool, bytes]] = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -916,7 +925,17 @@ class _ScriptedLegacyLab:
                 if not c:
                     return
                 req += c
-            conn.sendall(self.status + b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + self.script)
+            accept = self.accept
+            if accept is None:
+                key = ""
+                for line in req.decode("latin-1").split("\r\n"):
+                    if line.lower().startswith("sec-websocket-key:"):
+                        key = line.split(":", 1)[1].strip()
+                accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+            accept_line = f"Sec-WebSocket-Accept: {accept}\r\n".encode("latin-1") if accept else b""
+            conn.sendall(
+                self.status + b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + accept_line + b"\r\n" + self.script
+            )
             buf = b""
             while self.running:
                 try:
