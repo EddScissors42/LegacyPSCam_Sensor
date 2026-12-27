@@ -1295,11 +1295,28 @@ class TestTeardown(unittest.TestCase):
         self.assertTrue(tracking[0].startswith("SessionBodyCache P1 (learned=50%)"))
         self.assertTrue(tracking[1].startswith("SessionBodyCache P2"))
 
-    def test_body_cache_error_skips_rest_of_summary(self):
+    def test_body_cache_error_skips_rest_of_summary_but_stops_telemetry_once(self):
         h = _stopped_headless()
         h.tracker.slots[0].body_cache.get_summary.side_effect = RuntimeError("cache")
         self.assertTrue(h.run())
-        h.logger.stop_telemetry_tracking.assert_not_called()
+        messages = [c.args[2] for c in h.logger.log_event.call_args_list if len(c.args) > 2]
+        self.assertFalse(any(str(m).startswith("Multi-core session summary") for m in messages))
+        labels = [c.kwargs.get("event_label") for c in h.logger.log_gpu_diagnostics.call_args_list]
+        self.assertEqual(labels, ["Tracking Session GPU Init"])  # the summary was skipped
+        h.logger.stop_telemetry_tracking.assert_called_once_with()  # without a summary
+        self.assertEqual(h.closed, 1)
+
+    def test_telemetry_stopped_once_with_the_summary(self):
+        h = _stopped_headless()
+        self.assertTrue(h.run())
+        h.logger.stop_telemetry_tracking.assert_called_once()
+        self.assertEqual(len(h.logger.stop_telemetry_tracking.call_args.args), 1)
+
+    def test_telemetry_stop_error_with_the_summary_is_not_retried(self):
+        h = _stopped_headless()
+        h.logger.stop_telemetry_tracking.side_effect = RuntimeError("flush")
+        self.assertTrue(h.run())
+        h.logger.stop_telemetry_tracking.assert_called_once()
         self.assertEqual(h.closed, 1)
 
     def test_log_sequence(self):

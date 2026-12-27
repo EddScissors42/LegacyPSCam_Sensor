@@ -1357,6 +1357,8 @@ class _CameraTrackingSession:
             self._log_session_summary()
         except Exception:
             pass
+        # A summary error before its telemetry stop must not leave the telemetry CSVs recording
+        self._release_once("_telemetry_owned", "telemetry", lambda: self.session_logger.stop_telemetry_tracking())
         self._save_room_calibration()
         self._release_resources()
 
@@ -1429,7 +1431,8 @@ class _CameraTrackingSession:
         self._release_once("_timer_on", "high-resolution timer", lambda: set_high_resolution_timer(False))
 
     def _log_session_summary(self) -> None:
-        """Body-cache summaries, the pipeline summary and the telemetry stop: one unit (any error skips the rest)."""
+        """Body-cache summaries, the pipeline summary and the telemetry stop: one unit (any error skips the rest;
+        `_teardown` then stops the telemetry without a summary)."""
         session_logger = self.session_logger
         tracker = self.tracker
         image_worker = self.image_worker
@@ -1474,10 +1477,12 @@ class _CameraTrackingSession:
             pose_worker.get_frame_pool_stats() if hasattr(pose_worker, "get_frame_pool_stats") else (0, 0)
         )
         session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
-        session_logger.stop_telemetry_tracking(_build_telemetry_summary(
+        summary = _build_telemetry_summary(
             dur, total_frames, preview_frames, self.active_cv2_threads, image_worker, camera, gpu_snap,
             gpu_aux_worker, turbo_stats, pool_stats,
-        ))
+        )
+        self._telemetry_owned = False  # stopped once, here with the summary
+        session_logger.stop_telemetry_tracking(summary)
 
     def _save_room_calibration(self) -> None:
         config = self.config
