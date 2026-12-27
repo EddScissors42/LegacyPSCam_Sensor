@@ -441,8 +441,7 @@ class TestHttpFrontCharacterization(unittest.TestCase):
             out[k] = status_line(handle(srv, k, req))
         self.assertEqual(out["cam"], "HTTP/1.1 400 Bad Request")
         self.assertEqual(out["ctrl"], "HTTP/1.1 400 Bad Request")
-        # utf-8 errors=ignore drops the byte before the key is checked
-        self.assertEqual(out["web"], "HTTP/1.1 101 Switching Protocols")
+        self.assertEqual(out["web"], "HTTP/1.1 400 Bad Request")
 
     def test_bad_token_ws_reply_shapes(self):
         out = {k: handle(make_server(k), k, ws_upgrade("/ws?t=nope")) for k in KINDS}

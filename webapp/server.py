@@ -597,7 +597,7 @@ class PhoneWebAppServer:
                 return
             if status != HEAD_OK:
                 return
-            req = parse_request_head(req_data, encoding="utf-8", errors="ignore")
+            req = parse_request_head(req_data, encoding="latin-1", errors="replace")
             if req is None:
                 return
             self._dispatch_request(conn, req, client_ip, is_tls)
