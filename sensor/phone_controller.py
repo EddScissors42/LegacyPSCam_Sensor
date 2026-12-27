@@ -1473,7 +1473,8 @@ class PhoneControllerServer:
             client_id = str(req.arg("cid")).strip()[:64]
 
             if not is_tls and addr[0] not in LOOPBACK_ADDRS:
-                if ssl_ctx is not None:
+                # A WebSocket client cannot follow a redirect, and without TLS the LAN gets no cleartext
+                if ssl_ctx is not None and not (req.path == "/ws" or req.is_ws_upgrade):
                     conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
                 else:
                     conn.sendall(

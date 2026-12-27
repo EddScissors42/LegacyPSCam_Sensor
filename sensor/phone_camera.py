@@ -113,6 +113,7 @@ MOBILE_WEBAPP_HTML = load_webapp_html("mobile_webapp.html", _FALLBACK_MOBILE_HTM
 # 4. PHONE CAMERA SERVER (AUTO HTTP/HTTPS + RFC 6455 WEBSOCKET + EDGE METRICS)
 # =============================================================================
 
+_HTTP_426 = b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 _FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Camera)"
 
 _VIRTUAL_ADAPTER_KEYWORDS = (
@@ -959,7 +960,11 @@ class PhoneCameraServer:
             # Enforce HTTPS on non-loopback LAN clients via non-cached 302 redirect to our own LAN IP
             # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
             if not is_tls and ssl_ctx is not None and addr[0] not in LOOPBACK_ADDRS:
-                conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
+                if req.path == "/ws" or req.is_ws_upgrade:
+                    # A WebSocket client cannot follow a redirect: tell it to use wss://
+                    conn.sendall(_HTTP_426)
+                else:
+                    conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
                 conn.close()
                 return
 
