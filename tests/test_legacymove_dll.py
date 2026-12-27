@@ -1,0 +1,130 @@
+"""
+Overlapped I/O of the virtual PS Move in tools/legacymove_src/legacymove.cpp, x86 and x64.
+
+The game reads the virtual Move through hooked ReadFile / GetOverlappedResult / CancelIoEx / CloseHandle,
+which must behave like a real HID handle. The hooks patch the import table of the process EXE, so the test
+compiles the DLL sources (with a private channel name, never the real `Local\\LegacyPSMoveState`) and the host
+program tests/native/legacymove_harness.cpp with ziglang, the toolchain of tools/build_dlls.py, and runs
+one scenario per process.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT_DIR / "tools" / "legacymove_src"
+HARNESS_SRC = Path(__file__).resolve().parent / "native" / "legacymove_harness.cpp"
+
+ERROR_IO_PENDING = 997
+ERROR_IO_INCOMPLETE = 996
+ERROR_OPERATION_ABORTED = 995
+REPORT_LEN = 49
+
+
+def _toolchain_missing() -> str:
+    if os.name != "nt":
+        return "Windows required (the DLL hooks Win32 file I/O)"
+    if importlib.util.find_spec("ziglang") is None:
+        return "ziglang (the DLL toolchain of tools/build_dlls.py) is not installed"
+    return ""
+
+
+def _zig(*args: str) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "ziglang", *args], capture_output=True, text=True, timeout=600,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"zig {' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}")
+
+
+class _LegacyMoveOverlappedIo:
+    ZIG_TARGET = ""
+    _tmp: Path
+    _dll: Path
+    _exe: Path
+    _shm_name = ""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        missing = _toolchain_missing()
+        if missing:
+            raise unittest.SkipTest(missing)
+        cls._tmp = Path(tempfile.mkdtemp(prefix="legacymove_io_"))
+        tag = os.environ.get("LEGACYPSCAM_IPC_NAMESPACE", "").strip() or "Test"
+        cls._shm_name = f"Local\\LegacyPSMoveState_{tag}_lmio{os.getpid()}_{cls.ZIG_TARGET.split('-')[0]}"
+        wrapper = cls._tmp / "legacymove_test.cpp"
+        src = (SRC_DIR / "legacymove.cpp").as_posix()
+        wide = cls._shm_name.replace("\\", "\\\\")
+        wrapper.write_text(
+            f'#define LEGACYMOVE_SHM_BASE_NAME L"{wide}"\n#include "{src}"\n', encoding="utf-8",
+        )
+        common = ["-target", cls.ZIG_TARGET, "-O2", "-fno-exceptions", "-fno-rtti"]
+        cls._dll = cls._tmp / "LegacyMoveTest.dll"
+        cls._exe = cls._tmp / "legacymove_harness.exe"
+        try:
+            _zig("c++", *common, "-shared", str(wrapper), str(SRC_DIR / "legacymove.def"),
+                 "-o", str(cls._dll), "-lwinmm")
+            _zig("c++", *common, str(HARNESS_SRC), "-o", str(cls._exe))
+        except Exception:
+            shutil.rmtree(cls._tmp, ignore_errors=True)
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def run_scenario(self, scenario: str) -> Dict[str, int]:
+        env = dict(os.environ, LM_TEST_SHM=self._shm_name)
+        proc = subprocess.run(
+            [str(self._exe), str(self._dll), scenario],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        out: Dict[str, int] = {}
+        for line in proc.stdout.splitlines():
+            key, sep, val = line.strip().partition("=")
+            if sep:
+                out[key] = int(val)
+        self.assertEqual(proc.returncode, 0, f"{scenario}: rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+        self.assertGreater(out.get("hook_count", 0), 0, f"IAT hooks not installed: {out}")
+        self.assertEqual(out.get("open_ok"), 1, f"virtual Move not opened: {out}")
+        self.assertEqual(out.get("done"), 1, out)
+        return out
+
+    def assert_delivered(self, out: Dict[str, int], name: str) -> None:
+        self.assertEqual(out[f"{name}_signaled"], 1, f"{name} never completed: {out}")
+        self.assertEqual(out[f"{name}_completed"], 1, f"{name} OVERLAPPED still pending: {out}")
+        self.assertEqual(out[f"{name}_gor"], 1, f"{name} failed: {out}")
+        self.assertEqual(out[f"{name}_bytes"], REPORT_LEN, f"{name} delivered no report: {out}")
+        self.assertEqual(out[f"{name}_report_id"], 0x01, f"{name} buffer not filled: {out}")
+
+    def assert_aborted(self, out: Dict[str, int], name: str) -> None:
+        self.assertEqual(out[f"{name}_signaled"], 1, f"{name} never completed: {out}")
+        self.assertEqual(out[f"{name}_completed"], 1, f"{name} OVERLAPPED still pending: {out}")
+        self.assertEqual(out[f"{name}_gor"], 0, out)
+        self.assertEqual(out[f"{name}_gor_err"], ERROR_OPERATION_ABORTED, out)
+
+    def test_single_overlapped_loop_is_paced_at_100_hz(self) -> None:
+        out = self.run_scenario("single")
+        self.assertEqual(out["single_good"], 20, out)
+        # 1 report at once, then one every 10 ms
+        self.assertGreaterEqual(out["single_ms"], 150, out)
+
+
+class TestLegacyMoveOverlappedIoX64(_LegacyMoveOverlappedIo, unittest.TestCase):
+    ZIG_TARGET = "x86_64-windows-gnu"
+
+
+class TestLegacyMoveOverlappedIoX86(_LegacyMoveOverlappedIo, unittest.TestCase):
+    ZIG_TARGET = "x86-windows-gnu"
+
+
+if __name__ == "__main__":
+    unittest.main()

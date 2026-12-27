@@ -47,11 +47,16 @@
 // ============================================================================
 
 static constexpr int kMaxMoveSlots = 4;
+// The shipped DLLs always use the contract names. tests/test_legacymove_dll.py compiles this file
+// with LEGACYMOVE_SHM_BASE_NAME set to a private name, so its tests never touch a running app or game.
+#ifndef LEGACYMOVE_SHM_BASE_NAME
+#define LEGACYMOVE_SHM_BASE_NAME L"Local\\LegacyPSMoveState"
+#endif
 static constexpr const wchar_t* kSharedMemNames[kMaxMoveSlots] = {
-    L"Local\\LegacyPSMoveState",
-    L"Local\\LegacyPSMoveState_1",
-    L"Local\\LegacyPSMoveState_2",
-    L"Local\\LegacyPSMoveState_3",
+    LEGACYMOVE_SHM_BASE_NAME,
+    LEGACYMOVE_SHM_BASE_NAME L"_1",
+    LEGACYMOVE_SHM_BASE_NAME L"_2",
+    LEGACYMOVE_SHM_BASE_NAME L"_3",
 };
 static constexpr uint32_t kSharedMagic         = 0x314D5350u; // 'PSM1'
 static constexpr uint32_t kSharedVersion       = 1u;
