@@ -882,7 +882,8 @@ class TestSilhouetteMaskBuilder(unittest.TestCase):
 class TestRetiredConfigKeys(unittest.TestCase):
     """Keys of removed features leave DEFAULT_CONFIG and config.json and are stripped from old user files."""
 
-    RETIRED = ("limb_angle_filter_enabled", "unified_estimator_enabled")
+    RETIRED = ("limb_angle_filter_enabled", "unified_estimator_enabled", "phone_cam_processing_mode", "auto_calibrate",
+               "launch_pscam_tray", "camera_x_smoothing")
 
     def test_retired_keys_are_gone_and_stripped_on_load(self):
         from sensor.config_manager import ConfigManager, DEFAULT_CONFIG

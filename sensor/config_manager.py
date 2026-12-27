@@ -24,14 +24,13 @@ DEFAULT_CONFIG = {
     "phone_cam_preset": "640x480 @ 30 FPS",
     "phone_cam_port": 8443,
     "phone_cam_lens": "user",
-    "phone_cam_processing_mode": "pc_video",
     "phone_ctrl_port": 8444,
     "phone_ctrl_sensitivity": 1.0,
     "phone_ctrl_sync_feedback": True,
     "tracking_preset": "balanced",  # "performance", "balanced", "high", or "custom"
     "pose_model": "full",
     "infer_quality_mode": "auto",   # "low" (320p), "auto" (adaptive 640p-320p), or "high" (640p)
-    "segmentation_mode": "fast",  # "fast" (geometric, zero neural seg overhead) or "accurate" (MediaPipe neural mask)
+    "segmentation_mode": "fast",  # "fast" (80x60 neural silhouette in pixel blocks) or "accurate" (320x240 neural mask)
     "smoothing_alpha": 0.75,
     "detection_confidence": 0.50,
     "max_players": 1,
@@ -46,15 +45,12 @@ DEFAULT_CONFIG = {
     "energy_deadzone_deg": 0.0,
     "root_sway_filter_enabled": True,
     "body_output_pacing": True,
-    "auto_calibrate": True,
-    "launch_pscam_tray": True,
     "show_hud": True,
     "ballistic_jump_physics": True,
     "camera_x_slot_tracking": True,
     "camera_x_reverse_for_coach_selection": True,
     "camera_x_range_m": 2.2,
     "camera_x_deadzone": 0.025,
-    "camera_x_smoothing": 0.42,
     "coach_assist_enabled": False,
     "coach_assist_multiplier": 1.0,
     "coach_assist_max_m": 1.20,
@@ -328,6 +324,11 @@ class ConfigManager:
             "limb_angle_filter_enabled",
             # The legacy smoother chain is gone: the unified skeleton estimator always runs
             "unified_estimator_enabled",
+            # Keys no code ever read (the PSCam4Win tray launch and the calibration do not depend on them)
+            "phone_cam_processing_mode",
+            "auto_calibrate",
+            "launch_pscam_tray",
+            "camera_x_smoothing",
         ):
             clean.pop(obsolete_key, None)
 
