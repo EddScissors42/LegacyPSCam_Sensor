@@ -22,11 +22,9 @@ from __future__ import annotations
 
 import base64
 from collections import deque
-import hashlib
 import json
 import math
 import secrets
-import select
 import socket
 import ssl
 import struct
@@ -34,8 +32,31 @@ import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
+from sensor.lan_wss import (
+    HEAD_OK,
+    HEAD_TOO_LARGE,
+    LOOPBACK_ADDRS,
+    OP_CLOSE,
+    OP_PING,
+    OP_PONG,
+    AuthFailureLimiter,
+    BufferedWsReader,
+    HttpRequest,
+    MessageAssembler,
+    WsOutbox,
+    WsProtocolError,
+    close_payload,
+    encode_frame,
+    https_redirect,
+    parse_request_head,
+    read_client_frame,
+    read_request_head,
+    run_accept_loop,
+    sniff_tls,
+    ws_accept,
+    ws_switching_protocols,
+)
 from sensor.phone_camera import PhoneCameraServer, load_webapp_html
 from sensor.psmove_shared_memory import (
     PSMOVE_ACCEL_COUNTS_PER_G,
@@ -59,7 +80,6 @@ from sensor.qr_encoder import QRCodeGenerator
 from sensor.tls_manager import SelfSignedTLSManager
 
 
-_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PHONE_CTRL_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Controller)"
 # Empirically calibrated from Just Dance PS Move ZCM2 telemetry:
 #   - Normal feedback / star rumble: 52 (~187 ms)
@@ -474,11 +494,8 @@ class PhoneControllerSlot:
     def __init__(self, slot_idx: int) -> None:
         self.slot_idx: int = int(slot_idx)
         self.default_rgb: Tuple[int, int, int] = DEFAULT_SLOT_RGBS[self.slot_idx % len(DEFAULT_SLOT_RGBS)]
-        self.ws_send_lock = threading.Lock()
-        self._ws_outbox: Deque[bytes] = deque(maxlen=64)
-        self._ws_owner_sock: Optional[socket.socket] = None
-        self._ws_close_frame: Optional[bytes] = None
-        self._ws_close_requested: bool = False
+        # Single-owner outbox: the session thread that owns `client_sock` sends everything queued here
+        self.ws_box = WsOutbox(maxlen=64)
 
         # Ownership & connection reservation
         self.reserved: bool = False
@@ -534,6 +551,10 @@ class PhoneControllerSlot:
         self._macro_thread: Optional[threading.Thread] = None
         self._macro_active: bool = False
 
+    @property
+    def ws_send_lock(self) -> Any:
+        return self.ws_box.lock
+
     def reset_filters(self) -> None:
         self._lpf.reset()
         self._gyro_bias = [0.0, 0.0, 0.0]
@@ -573,8 +594,7 @@ class PhoneControllerSlot:
         self._last_feedback_rumble = 0
         self._macro_queue.clear()
         self._macro_active = False
-        with self.ws_send_lock:
-            self._ws_outbox.clear()
+        self.ws_box.clear_frames()
         self.reset_filters()
         self.reset_feedback_sync()
 
@@ -599,7 +619,9 @@ class PhoneControllerServer:
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.RLock()
         self._conn_sem = threading.Semaphore(16)
-        self._auth_fail_log: Dict[str, List[float]] = {}
+        self._auth_limiter = AuthFailureLimiter(
+            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=False, lock=self._lock
+        )
 
         # Pairing session token (shared across all 4 slots)
         self.session_token: str = secrets.token_urlsafe(12)
@@ -613,6 +635,15 @@ class PhoneControllerServer:
 
         # 4 independent player slots (0..3 -> P1..P4)
         self.slots: List[PhoneControllerSlot] = [PhoneControllerSlot(i) for i in range(self.MAX_SLOTS)]
+
+    @property
+    def _auth_fail_log(self) -> Dict[str, List[float]]:
+        """Per-IP bad-token timestamps (the limiter replaces this dict when it prunes)."""
+        return self._auth_limiter.log
+
+    @_auth_fail_log.setter
+    def _auth_fail_log(self, value: Dict[str, List[float]]) -> None:
+        self._auth_limiter.log = value
 
     def set_imu_observer(self, callback: Optional[Any]) -> None:
         """Registers (or clears) a passive IMU callback invoked on every packet even without PS Move streaming."""
@@ -800,14 +831,8 @@ class PhoneControllerServer:
             slot.clear_reservation()
         slot._macro_event.set()
         if sock is not None:
-            close_fr = self._build_ws_frame(0x08, struct.pack("!H", 4401) + b"Removed from player slot")
-            owned_by_ws_loop = False
-            with slot.ws_send_lock:
-                if slot._ws_owner_sock is sock:
-                    owned_by_ws_loop = True
-                    slot._ws_close_frame = close_fr
-                    slot._ws_close_requested = True
-            if not owned_by_ws_loop:
+            close_fr = self._build_ws_frame(OP_CLOSE, close_payload(4401, b"Removed from player slot"))
+            if not slot.ws_box.request_close(sock, [close_fr]):
                 try:
                     sock.sendall(close_fr)
                 except Exception:
@@ -1404,39 +1429,17 @@ class PhoneControllerServer:
         self._accept_thread = None
 
     def _accept_loop(self) -> None:
-        while self.running and self._server_sock is not None:
-            try:
-                client_sock, addr = self._server_sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if not self._conn_sem.acquire(blocking=False):
-                try:
-                    client_sock.close()
-                except Exception:
-                    pass
-                continue
-            try:
-                t = threading.Thread(
-                    target=self._handle_connection_wrapper,
-                    args=(client_sock, addr),
-                    daemon=True,
-                    name="PhoneCtrlClientThread",
-                )
-                t.start()
-            except Exception:
-                self._conn_sem.release()
-                try:
-                    client_sock.close()
-                except Exception:
-                    pass
+        run_accept_loop(
+            get_listener=lambda: self._server_sock,
+            is_running=lambda: self.running,
+            sem=self._conn_sem,
+            handler=self._handle_connection,
+            thread_name="PhoneCtrlClientThread",
+        )
 
-    def _handle_connection_wrapper(self, client_sock: socket.socket, addr: Tuple[str, int]) -> None:
-        try:
-            self._handle_connection(client_sock, addr)
-        finally:
-            self._conn_sem.release()
+    def _snapshot_ssl_ctx(self) -> Optional[ssl.SSLContext]:
+        with self._lock:
+            return self._ssl_ctx
 
     def _handle_connection(self, raw_sock: socket.socket, addr: Tuple[str, int]) -> None:
         conn: socket.socket = raw_sock
@@ -1447,63 +1450,30 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
-            first = raw_sock.recv(1, socket.MSG_PEEK)
-            if not first:
+            sniffed, is_tls, ssl_ctx = sniff_tls(raw_sock, self._snapshot_ssl_ctx)
+            if sniffed is None:
                 return
-            with self._lock:
-                ssl_ctx = self._ssl_ctx
-            is_tls = False
-            if first[0] == 0x16 and ssl_ctx is not None:
-                conn = ssl_ctx.wrap_socket(raw_sock, server_side=True)
-                is_tls = True
+            conn = sniffed
 
-            req_data = b""
-            hdr_deadline = time.monotonic() + 4.0
-            while b"\r\n\r\n" not in req_data and len(req_data) < 16384:
-                rem = hdr_deadline - time.monotonic()
-                if rem <= 0.0:
-                    return
-                conn.settimeout(min(4.0, rem))
-                chunk = conn.recv(4096)
-                if not chunk:
-                    return
-                req_data += chunk
-
-            if b"\r\n\r\n" not in req_data:
+            status, req_data = read_request_head(conn, total_s=4.0, per_recv_s=4.0)
+            if status == HEAD_TOO_LARGE:
                 conn.sendall(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
                     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                 )
                 return
-
-            head_bytes, _, leftover = req_data.partition(b"\r\n\r\n")
-            header_text = head_bytes.decode("iso-8859-1", errors="replace")
-            lines = header_text.split("\r\n")
-            if not lines:
+            if status != HEAD_OK:
                 return
-            parts = lines[0].split(" ")
-            if len(parts) < 2:
-                return
-            raw_path = parts[1]
-            if not raw_path.startswith("/") or raw_path.startswith("//"):
-                raw_path = "/"
-            parsed = urlsplit(raw_path)
-            path = parsed.path or "/"
-            qs = parse_qs(parsed.query)
-            token = (qs.get("t") or [""])[0]
-            client_id = str((qs.get("cid") or [""])[0]).strip()[:64]
 
-            if not is_tls and addr[0] not in ("127.0.0.1", "::1"):
+            req = parse_request_head(req_data, encoding="iso-8859-1", errors="replace")
+            if req is None:
+                return
+            token = req.arg("t")
+            client_id = str(req.arg("cid")).strip()[:64]
+
+            if not is_tls and addr[0] not in LOOPBACK_ADDRS:
                 if ssl_ctx is not None:
-                    local_ip = self.get_active_ip()
-                    safe_loc = f"https://{local_ip}:{self.actual_port}{raw_path}".replace("\r", "").replace("\n", "")
-                    redir = (
-                        "HTTP/1.1 302 Found\r\n"
-                        f"Location: {safe_loc}\r\n"
-                        "Cache-Control: no-store\r\n"
-                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    conn.sendall(redir.encode("ascii"))
+                    conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path, errors="strict"))
                 else:
                     conn.sendall(
                         b"HTTP/1.1 426 Upgrade Required\r\n"
@@ -1514,115 +1484,15 @@ class PhoneControllerServer:
             with self._lock:
                 cur_token = self.session_token
             token_valid = bool(token and secrets.compare_digest(token, cur_token))
-            if not token_valid:
-                now_ts = time.monotonic()
-                peer_ip = addr[0]
-                with self._lock:
-                    if len(self._auth_fail_log) > 256:
-                        self._auth_fail_log = {
-                            k: [t for t in v if now_ts - t < 30.0]
-                            for k, v in self._auth_fail_log.items()
-                        }
-                        self._auth_fail_log = {k: v for k, v in self._auth_fail_log.items() if v}
-                    hist = [t for t in self._auth_fail_log.get(peer_ip, []) if now_ts - t < 30.0]
-                    hist.append(now_ts)
-                    self._auth_fail_log[peer_ip] = hist
-                    too_many = len(hist) > 15
-                if too_many:
-                    conn.sendall(
-                        b"HTTP/1.1 429 Too Many Requests\r\n"
-                        b"Retry-After: 30\r\n"
-                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    return
-
-            headers: Dict[str, str] = {}
-            for line in lines[1:]:
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    headers[k.strip().lower()] = v.strip()
-
-            sec_headers = (
-                "Cache-Control: no-store\r\n"
-                "Referrer-Policy: no-referrer\r\n"
-                "X-Content-Type-Options: nosniff\r\n"
-                "X-Frame-Options: DENY\r\n"
-            )
-
-            if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
-                if not token_valid:
-                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
-                    return
-                ws_key = headers.get("sec-websocket-key", "")
-                if not ws_key:
-                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-                    return
-                accept_val = base64.b64encode(
-                    hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()
-                ).decode("ascii")
-                resp = (
-                    "HTTP/1.1 101 Switching Protocols\r\n"
-                    "Upgrade: websocket\r\n"
-                    "Connection: Upgrade\r\n"
-                    f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
+            if not token_valid and self._auth_limiter.register_failure(addr[0]):
+                conn.sendall(
+                    b"HTTP/1.1 429 Too Many Requests\r\n"
+                    b"Retry-After: 30\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                 )
-                conn.sendall(resp.encode("ascii"))
-                self._serve_websocket(conn, addr[0], client_id=client_id, initial_buf=leftover)
                 return
 
-            if path == "/sfx/gold-move.mp3":
-                if not token_valid:
-                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
-                    return
-                sfx_bytes = load_gold_move_sfx_bytes()
-                if not sfx_bytes:
-                    conn.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
-                    return
-                hdr = (
-                    "HTTP/1.1 200 OK\r\n"
-                    "Content-Type: audio/mpeg\r\n"
-                    f"Content-Length: {len(sfx_bytes)}\r\n"
-                    "Cache-Control: private, max-age=3600\r\n"
-                    "Referrer-Policy: no-referrer\r\n"
-                    "X-Content-Type-Options: nosniff\r\n"
-                    "Connection: close\r\n\r\n"
-                )
-                conn.sendall(hdr.encode("ascii") + sfx_bytes)
-                return
-
-            if path in ("/", "/index.html"):
-                if not token_valid:
-                    html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
-                    body = html.encode("utf-8")
-                    hdr = (
-                        "HTTP/1.1 403 Forbidden\r\n"
-                        "Content-Type: text/html; charset=utf-8\r\n"
-                        f"Content-Length: {len(body)}\r\n"
-                        f"{sec_headers}"
-                        "Connection: close\r\n\r\n"
-                    )
-                    conn.sendall(hdr.encode("ascii") + body)
-                    return
-
-                html = load_webapp_html("phone_controller.html", _FALLBACK_PHONE_CTRL_HTML)
-                if "__NOSLEEP_MP4_B64__" in html:
-                    html = html.replace("__NOSLEEP_MP4_B64__", _NOSLEEP_MP4_B64)
-                if "__GOLD_SFX_MP3_B64__" in html:
-                    sfx_raw = load_gold_move_sfx_bytes()
-                    sfx_b64 = base64.b64encode(sfx_raw).decode("ascii") if sfx_raw else ""
-                    html = html.replace("__GOLD_SFX_MP3_B64__", sfx_b64)
-                body = html.encode("utf-8")
-                hdr = (
-                    "HTTP/1.1 200 OK\r\n"
-                    "Content-Type: text/html; charset=utf-8\r\n"
-                    f"Content-Length: {len(body)}\r\n"
-                    f"{sec_headers}"
-                    "Connection: close\r\n\r\n"
-                )
-                conn.sendall(hdr.encode("ascii") + body)
-                return
-
-            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            self._route_request(conn, req, addr, token_valid, client_id)
         except Exception:
             pass
         finally:
@@ -1631,35 +1501,106 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
+    _SEC_HEADERS = (
+        "Cache-Control: no-store\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
+    )
+
+    def _route_request(
+        self,
+        conn: socket.socket,
+        req: HttpRequest,
+        addr: Tuple[str, int],
+        token_valid: bool,
+        client_id: str,
+    ) -> None:
+        path = req.path
+        if path == "/ws" and req.is_ws_upgrade:
+            if not token_valid:
+                conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                return
+            ws_key = req.header("sec-websocket-key")
+            if not ws_key:
+                conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                return
+            conn.sendall(ws_switching_protocols(ws_accept(ws_key)))
+            self._serve_websocket(conn, addr[0], client_id=client_id, initial_buf=req.leftover)
+            return
+        if path == "/sfx/gold-move.mp3":
+            self._send_gold_sfx(conn, token_valid)
+            return
+        if path in ("/", "/index.html"):
+            self._send_index_page(conn, token_valid)
+            return
+        conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+    @staticmethod
+    def _send_gold_sfx(conn: socket.socket, token_valid: bool) -> None:
+        if not token_valid:
+            conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            return
+        sfx_bytes = load_gold_move_sfx_bytes()
+        if not sfx_bytes:
+            conn.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+            return
+        hdr = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: audio/mpeg\r\n"
+            f"Content-Length: {len(sfx_bytes)}\r\n"
+            "Cache-Control: private, max-age=3600\r\n"
+            "Referrer-Policy: no-referrer\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        conn.sendall(hdr.encode("ascii") + sfx_bytes)
+
+    def _send_index_page(self, conn: socket.socket, token_valid: bool) -> None:
+        if not token_valid:
+            html = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
+            body = html.encode("utf-8")
+            hdr = (
+                "HTTP/1.1 403 Forbidden\r\n"
+                "Content-Type: text/html; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                f"{self._SEC_HEADERS}"
+                "Connection: close\r\n\r\n"
+            )
+            conn.sendall(hdr.encode("ascii") + body)
+            return
+
+        html = load_webapp_html("phone_controller.html", _FALLBACK_PHONE_CTRL_HTML)
+        if "__NOSLEEP_MP4_B64__" in html:
+            html = html.replace("__NOSLEEP_MP4_B64__", _NOSLEEP_MP4_B64)
+        if "__GOLD_SFX_MP3_B64__" in html:
+            sfx_raw = load_gold_move_sfx_bytes()
+            sfx_b64 = base64.b64encode(sfx_raw).decode("ascii") if sfx_raw else ""
+            html = html.replace("__GOLD_SFX_MP3_B64__", sfx_b64)
+        body = html.encode("utf-8")
+        hdr = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"{self._SEC_HEADERS}"
+            "Connection: close\r\n\r\n"
+        )
+        conn.sendall(hdr.encode("ascii") + body)
+
     # --- RFC 6455 WebSocket Framing ---
     @staticmethod
     def _build_ws_frame(opcode: int, payload: bytes) -> bytes:
-        length = len(payload)
-        header = bytearray([0x80 | (opcode & 0x0F)])
-        if length < 126:
-            header.append(length)
-        elif length < 65536:
-            header.append(126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(127)
-            header.extend(struct.pack("!Q", length))
-        return bytes(header) + payload
+        return encode_frame(opcode, payload)
 
     def _ws_send_frame(self, slot: Optional[PhoneControllerSlot], conn: socket.socket, opcode: int, payload: bytes) -> bool:
         frame = self._build_ws_frame(opcode, payload)
         # Queue ALL frames (including Close 0x08) into the slot's single-owner outbox so SSLSocket
         # recv() and sendall() never race across threads (OpenSSL SSL* is NOT thread-safe for concurrent R+W).
         if slot is not None:
-            with slot.ws_send_lock:
-                if slot._ws_owner_sock is conn or slot.client_sock is conn:
-                    if opcode == 0x08:
-                        slot._ws_close_frame = frame
-                        slot._ws_close_requested = True
-                    else:
-                        slot._ws_outbox.append(frame)
-                    return True
-            return False
+            box = slot.ws_box
+            if opcode == OP_CLOSE:
+                return box.request_close(conn, [frame], also_if=lambda: slot.client_sock is conn)
+            return box.enqueue(frame, accept=lambda: box.owner is conn or slot.client_sock is conn)
         with self._lock:
             try:
                 conn.sendall(frame)
@@ -1747,21 +1688,17 @@ class PhoneControllerServer:
         initial_buf: bytes = b"",
     ) -> None:
         conn.settimeout(8.0)
-        read_buf = bytearray(initial_buf)
 
         slot, prev_sock = self._allocate_or_reclaim_slot(conn, client_ip, client_id)
         if slot is None:
             try:
-                self._ws_send_frame(None, conn, 0x08, struct.pack("!H", 4409) + b"All 4 player slots are full")
+                self._ws_send_frame(None, conn, OP_CLOSE, close_payload(4409, b"All 4 player slots are full"))
             except Exception:
                 pass
             return
 
-        with slot.ws_send_lock:
-            slot._ws_owner_sock = conn
-            slot._ws_close_requested = False
-            slot._ws_close_frame = None
-            slot._ws_outbox.clear()
+        box = slot.ws_box
+        box.claim(conn)
 
         if prev_sock is not None and prev_sock is not conn:
             try:
@@ -1769,59 +1706,34 @@ class PhoneControllerServer:
             except Exception:
                 pass
 
-        def _drain_outbox() -> bool:
-            pending_frames: List[bytes] = []
-            close_frame: Optional[bytes] = None
-            close_after = False
-            with slot.ws_send_lock:
-                if slot._ws_owner_sock is not conn:
-                    return False
-                if slot._ws_outbox:
-                    pending_frames = list(slot._ws_outbox)
-                    slot._ws_outbox.clear()
-                if slot._ws_close_requested:
-                    close_after = True
-                    close_frame = slot._ws_close_frame
-                    slot._ws_close_frame = None
-            for fr in pending_frames:
-                try:
-                    conn.sendall(fr)
-                except Exception:
-                    return False
-            if close_after:
-                if close_frame is not None:
-                    try:
-                        conn.sendall(close_frame)
-                    except Exception:
-                        pass
-                return False
-            return True
+        reader = BufferedWsReader(
+            conn,
+            initial_buf,
+            drain=lambda: box.drain(conn),
+            deadline_s=8.0,
+            reset_deadline_on_progress=False,
+            raise_on_deadline=True,
+            poll_s=lambda: 0.012,
+            min_read=4096,
+        )
+        self._send_welcome(slot)
+        try:
+            self._ws_read_loop(slot, conn, reader)
+        except Exception:
+            pass
+        finally:
+            box.release(conn, clear_frames=False)
+            with self._lock:
+                if slot.client_sock is conn:
+                    slot.client_sock = None
+                    slot.is_client_connected = False
+                    slot.sensors_active = False
+                    slot.measured_hz = 0.0
+                    # Intentionally keep `slot.reserved = True` and `slot.client_id` so the same
+                    # phone reclaims its exact player slot after screen lock or browser switch.
 
-        def _recv_exact_buf(n: int) -> Optional[bytes]:
-            deadline = time.perf_counter() + 8.0
-            while len(read_buf) < n:
-                if not _drain_outbox():
-                    return None
-                has_ssl_pending = bool(getattr(conn, "pending", lambda: 0)())
-                if not has_ssl_pending:
-                    rem = deadline - time.perf_counter()
-                    if rem <= 0.0:
-                        raise socket.timeout("ws recv idle")
-                    try:
-                        rlist, _, _ = select.select([conn], [], [], min(0.012, rem))
-                    except (OSError, ValueError):
-                        return None
-                    if not rlist:
-                        continue
-                chunk = conn.recv(max(4096, n - len(read_buf)))
-                if not chunk:
-                    return None
-                read_buf.extend(chunk)
-            out = bytes(read_buf[:n])
-            del read_buf[:n]
-            return out
-
-        # Send initial slot assignment, session state, lock state, theme & player color immediately
+    def _send_welcome(self, slot: PhoneControllerSlot) -> None:
+        """Initial slot assignment, session state, lock state, theme & player color (queued in the outbox)."""
         self.send_command(
             {
                 "cmd": "welcome",
@@ -1838,101 +1750,45 @@ class PhoneControllerServer:
             slot_idx=slot.slot_idx,
         )
 
+    def _ws_read_loop(self, slot: PhoneControllerSlot, conn: socket.socket, reader: BufferedWsReader) -> None:
+        # Text-only reassembly; binary frames and a continuation with no start are ignored
+        assembler = MessageAssembler(65536, text_only=True, orphan_continuation_closes=False)
         missed_pings = 0
-        frag_buf = bytearray()
-        frag_opcode: Optional[int] = None
-        try:
-            while self.running:
-                try:
-                    hdr = _recv_exact_buf(2)
-                except socket.timeout:
-                    missed_pings += 1
-                    if missed_pings > 2:
-                        break
-                    if not self._ws_send_frame(slot, conn, 0x09, b"hb"):
-                        break
-                    continue
-                if hdr is None:
+        while self.running:
+            try:
+                frame = read_client_frame(reader, max_len=65536, check_mask_first=True)
+            except socket.timeout:
+                missed_pings += 1
+                if missed_pings > 2:
                     break
-                missed_pings = 0
-                b0, b1 = hdr[0], hdr[1]
-                fin = bool(b0 & 0x80)
-                opcode = b0 & 0x0F
-                masked = bool(b1 & 0x80)
-                if not masked:
+                if not self._ws_send_frame(slot, conn, OP_PING, b"hb"):
                     break
-                plen = b1 & 0x7F
-                if plen == 126:
-                    ext = _recv_exact_buf(2)
-                    if ext is None:
-                        break
-                    plen = struct.unpack("!H", ext)[0]
-                elif plen == 127:
-                    ext = _recv_exact_buf(8)
-                    if ext is None:
-                        break
-                    plen = struct.unpack("!Q", ext)[0]
-                if plen > 65536:
-                    break
-                mask_key = _recv_exact_buf(4)
-                if mask_key is None:
-                    break
-                payload = _recv_exact_buf(plen) if plen > 0 else b""
-                if payload is None:
-                    break
-                if plen > 0:
-                    payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+                continue
+            if frame is None:
+                break
+            missed_pings = 0
+            fin, opcode, payload = frame
 
-                if opcode == 0x08:  # Close
-                    break
-                if opcode == 0x09:  # Ping
-                    self._ws_send_frame(slot, conn, 0x0A, payload)
-                    continue
-                if opcode == 0x0A:  # Pong
-                    continue
+            if opcode == OP_CLOSE:
+                break
+            if opcode == OP_PING:
+                self._ws_send_frame(slot, conn, OP_PONG, bytes(payload))
+                continue
+            if opcode == OP_PONG:
+                continue
 
-                if opcode == 0x01:
-                    if not fin:
-                        frag_buf = bytearray(payload)
-                        frag_opcode = 0x01
-                        continue
-                    frag_buf.clear()
-                    frag_opcode = None
-                    full_payload = payload
-                elif opcode == 0x00 and frag_opcode == 0x01:
-                    if len(frag_buf) + len(payload) > 65536:
-                        break
-                    frag_buf.extend(payload)
-                    if not fin:
-                        continue
-                    full_payload = bytes(frag_buf)
-                    frag_buf.clear()
-                    frag_opcode = None
-                else:
-                    continue
-
-                try:
-                    msg = json.loads(full_payload.decode("utf-8", errors="ignore"))
-                    if isinstance(msg, dict):
-                        self._process_client_message(msg, slot_idx=slot.slot_idx)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        finally:
-            with slot.ws_send_lock:
-                if slot._ws_owner_sock is conn:
-                    slot._ws_owner_sock = None
-                    slot._ws_close_requested = False
-                    slot._ws_close_frame = None
-            with self._lock:
-                if slot.client_sock is conn:
-                    slot.client_sock = None
-                    slot.is_client_connected = False
-                    slot.sensors_active = False
-                    slot.measured_hz = 0.0
-                    # Intentionally keep `slot.reserved = True` and `slot.client_id` so the same
-                    # phone reclaims its exact player slot after screen lock or browser switch.
+            try:
+                message = assembler.feed(fin, opcode, payload)
+            except WsProtocolError:
+                break
+            if message is None:
+                continue
+            try:
+                msg = json.loads(bytes(message[1]).decode("utf-8", errors="ignore"))
+                if isinstance(msg, dict):
+                    self._process_client_message(msg, slot_idx=slot.slot_idx)
+            except Exception:
+                pass
 
     def _process_client_message(self, msg: Dict[str, Any], slot_idx: int = 0) -> None:
         if slot_idx < 0 or slot_idx >= self.MAX_SLOTS:

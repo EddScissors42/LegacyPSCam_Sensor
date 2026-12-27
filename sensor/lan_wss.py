@@ -97,19 +97,24 @@ def _run_with_permit(sem: threading.Semaphore, handler: Callable[[socket.socket,
         sem.release()
 
 
-def sniff_tls(raw: socket.socket, ssl_ctx: Optional[ssl.SSLContext]) -> Tuple[Optional[socket.socket], bool]:
+def sniff_tls(
+    raw: socket.socket,
+    get_ssl_ctx: Callable[[], Optional[ssl.SSLContext]],
+) -> Tuple[Optional[socket.socket], bool, Optional[ssl.SSLContext]]:
     """
-    Peeks one byte: a TLS ClientHello (0x16) is wrapped server-side when `ssl_ctx` is set.
+    Peeks one byte: a TLS ClientHello (0x16) is wrapped server-side when a context is available.
 
-    Returns `(conn, is_tls)`, or `(None, False)` when the peer closed before sending anything.
-    The TLS handshake runs inside `wrap_socket`, bounded by the socket timeout already set on `raw`.
+    `get_ssl_ctx()` is read once, after the peek. Returns `(conn, is_tls, ctx)`, or
+    `(None, False, None)` when the peer closed before sending anything. The TLS handshake runs inside
+    `wrap_socket`, bounded by the socket timeout already set on `raw`.
     """
     first = raw.recv(1, socket.MSG_PEEK)
     if not first:
-        return None, False
-    if first[0] == 0x16 and ssl_ctx is not None:
-        return ssl_ctx.wrap_socket(raw, server_side=True), True
-    return raw, False
+        return None, False, None
+    ctx = get_ssl_ctx()
+    if first[0] == 0x16 and ctx is not None:
+        return ctx.wrap_socket(raw, server_side=True), True, ctx
+    return raw, False, ctx
 
 
 # =============================================================================
