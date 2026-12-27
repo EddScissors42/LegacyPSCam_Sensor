@@ -878,5 +878,31 @@ class TestSilhouetteMaskBuilder(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
+
+class TestRetiredConfigKeys(unittest.TestCase):
+    """Keys of removed features leave DEFAULT_CONFIG and config.json and are stripped from old user files."""
+
+    RETIRED = ("limb_angle_filter_enabled",)
+
+    def test_retired_keys_are_gone_and_stripped_on_load(self):
+        from sensor.config_manager import ConfigManager, DEFAULT_CONFIG
+
+        template = json.loads((ROOT_DIR / "config.json").read_text(encoding="utf-8"))
+        old_file = dict.fromkeys(self.RETIRED, True)
+        old_file["energy_scale"] = 0.8
+        clean = ConfigManager._sanitize_loaded_config(old_file)
+        for key in self.RETIRED:
+            self.assertNotIn(key, DEFAULT_CONFIG)
+            self.assertNotIn(key, template)
+            self.assertNotIn(key, clean)
+        self.assertEqual(clean["energy_scale"], 0.8)
+
+    def test_slot_has_no_limb_angle_filter(self):
+        slot = PlayerSlotState(0, 0.75, 1.75, dict(BASE_CFG, limb_angle_filter_enabled=True))
+        self.assertFalse(hasattr(slot, "angle_filter"))
+        import skalitz.kinematics.energy_scale as es
+        self.assertFalse(hasattr(es, "LimbAngleTremorFilter"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,6 @@
     "energy_scale": 1.0,
     "energy_z_scale": 1.0,
     "energy_deadzone_deg": 0.0,
-    "limb_angle_filter_enabled": false,
     "root_sway_filter_enabled": true,
     "body_output_pacing": true,
     "auto_calibrate": true,

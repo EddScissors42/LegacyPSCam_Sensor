@@ -47,7 +47,7 @@ from skalitz.kinematics.landmarks import (
     JOINT_COUNT,
 )
 from skalitz.kinematics.calibration import resolve_room_calibration_entry
-from skalitz.kinematics.energy_scale import LimbAngleTremorFilter, LimbEnergyScaler, RootSwayFilter
+from skalitz.kinematics.energy_scale import LimbEnergyScaler, RootSwayFilter
 from skalitz.kinematics.pose_filters import (
     HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
@@ -193,8 +193,6 @@ class PlayerSlotState:
         )
         # `energy_scale` < 1 shrinks how far the limbs swing around their average (see energy_scale.py)
         self.energy_scaler = LimbEnergyScaler()
-        # steadies the limb angles the game reads energy from (see energy_scale.LimbAngleTremorFilter)
-        self.angle_filter = LimbAngleTremorFilter()
         self.root_sway = RootSwayFilter()
         # Time this slot spends after the latency measurement, and spacing of its poses (EMA, ms)
         self._own_latency_ms: float = 0.0
@@ -278,7 +276,6 @@ class PlayerSlotState:
         self.hand_quat_smoother.reset()
         self.smoother.reset()
         self.energy_scaler.reset()
-        self.angle_filter.reset()
         self.root_sway.reset()
         self.camera_x_tracker.reset()
         self.camera_y_tracker.reset()
@@ -1033,10 +1030,6 @@ class PlayerSlotState:
             energy_deadzone_deg = float(self.cfg.get("energy_deadzone_deg", 0.0))
         except (TypeError, ValueError):
             energy_deadzone_deg = 0.0
-        if self.cfg.get("limb_angle_filter_enabled", False):
-            smoothed_kinect = self.angle_filter.apply(smoothed_kinect, dt_infer or (1.0 / 30.0))
-        else:
-            self.angle_filter.reset()
         smoothed_kinect = self.energy_scaler.apply(
             smoothed_kinect,
             dt_infer or (1.0 / 30.0),

@@ -44,7 +44,6 @@ DEFAULT_CONFIG = {
     "energy_scale": 1.0,
     "energy_z_scale": 1.0,
     "energy_deadzone_deg": 0.0,
-    "limb_angle_filter_enabled": False,
     "root_sway_filter_enabled": True,
     "body_output_pacing": True,
     "auto_calibrate": True,
@@ -326,6 +325,8 @@ class ConfigManager:
             # Anti-Motion-Blur setting was removed: webcams always run their own auto-exposure
             "anti_motion_blur_enabled",
             "shutter_exposure_ev",
+            # LimbAngleTremorFilter was removed (it was off by default)
+            "limb_angle_filter_enabled",
         ):
             clean.pop(obsolete_key, None)
 

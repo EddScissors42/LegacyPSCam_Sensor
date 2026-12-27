@@ -266,67 +266,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestLimbAngleTremorFilter(unittest.TestCase):
-    """The angle filter steadies wobbling limb angles on calm moves and keeps fast swings and bone lengths."""
-
-    @staticmethod
-    def _elbow_path(motion, noise_deg, filt, seconds=8.0, fps=30, seed=5):
-        from skalitz.kinematics.energy_scale import LimbAngleTremorFilter
-        rng = np.random.default_rng(seed)
-        f = LimbAngleTremorFilter()
-        raw_path = 0.0
-        prev_raw = None
-        bones = []
-        for i in range(int(seconds * fps)):
-            j = [list(q) for q in _joints(motion(i / fps))]
-            # wobble the left wrist around the elbow, mostly along depth (what the session showed)
-            off = np.radians(noise_deg) * rng.normal(0, 1, 3) * np.array([0.5, 0.5, 1.0])
-            el, wr = np.array(j[5][:3]), np.array(j[6][:3])
-            fore = wr - el
-            fore2 = fore + np.linalg.norm(fore) * off
-            j[6][:3] = list(el + fore2 / np.linalg.norm(fore2) * np.linalg.norm(fore))
-            o = f.apply([tuple(q) for q in j], 1 / fps) if filt else [tuple(q) for q in j]
-            p = np.array([q[:3] for q in o])
-            a = _elbow(p, 4, 5, 6)
-            if i >= fps:
-                raw_path += abs(a - prev_raw) if prev_raw is not None else 0.0
-                bones.append(float(np.linalg.norm(p[6] - p[5])))
-            prev_raw = a
-        return raw_path, bones
-
-    def test_calm_wobble_is_steadied(self):
-        still = lambda t: _bent_wave(t, hz=0.3, deg=10)
-        raw, _ = self._elbow_path(still, 4.0, False)
-        filt, _ = self._elbow_path(still, 4.0, True)
-        self.assertLess(filt, 0.7 * raw)
-
-    def test_fast_swing_keeps_most_of_its_path(self):
-        fast = lambda t: _bent_wave(t, hz=2.0, deg=80)
-        raw, _ = self._elbow_path(fast, 0.0, False)
-        filt, _ = self._elbow_path(fast, 0.0, True)
-        self.assertGreater(filt, 0.8 * raw)
-
-    def test_bone_lengths_and_torso_stay(self):
-        from skalitz.kinematics.energy_scale import LimbAngleTremorFilter
-        f = LimbAngleTremorFilter()
-        for i in range(60):
-            j = _joints(_bent_wave(i / 30))
-            o = f.apply(j, 1 / 30)
-            p, q = np.array([x[:3] for x in j]), np.array([x[:3] for x in o])
-            for a, b in ((4, 5), (5, 6), (12, 13), (13, 14), (16, 17)):
-                self.assertAlmostEqual(float(np.linalg.norm(q[b] - q[a])), float(np.linalg.norm(p[b] - p[a])), places=6)
-            np.testing.assert_allclose(q[[0, 1, 2, 3, 4, 8, 12, 16, 20]], p[[0, 1, 2, 3, 4, 8, 12, 16, 20]])
-
-    def test_config_key_defaults_off_and_slot_uses_it(self):
-        from sensor.config_manager import DEFAULT_CONFIG
-        self.assertIs(DEFAULT_CONFIG["limb_angle_filter_enabled"], False)
-        import inspect
-        from skalitz.engine import player_slot
-        src = inspect.getsource(player_slot)
-        self.assertIn("limb_angle_filter_enabled", src)
-        self.assertLess(src.index("self.angle_filter.apply"), src.index("smoothed_kinect = self.energy_scaler.apply("))
-
-
 class TestRootSwayFilter(unittest.TestCase):
     @staticmethod
     def _body(root):

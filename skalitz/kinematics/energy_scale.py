@@ -165,78 +165,6 @@ class LimbEnergyScaler:
         return [(float(q[0]), float(q[1]), float(q[2]), float(j[3])) for q, j in zip(out, joints, strict=True)]
 
 
-
-class LimbAngleTremorFilter:
-    """
-    Speed-adaptive low-pass on the direction of each arm and leg bone, which steadies the articulation angles.
-
-    Legacy Lab reads energy from the angles of shoulders, elbows, hips and knees. Its own log (2026-12-26) showed
-    calm workout parts scored about as intense as intense ones, and the elbow angle sent to the game carried 6-12°
-    of frame-to-frame wobble (38-46 % of its whole path, much of it along depth), which counts as energy. Each
-    bone direction is filtered One Euro style: cutoff MIN_CUTOFF_HZ while the bone turns slowly, opening by
-    BETA_HZ_PER_RADPS with its turning speed, with depth at DEPTH_CUTOFF_SCALE of that. The chain is rebuilt from the
-    root with the measured bone lengths, so the dancer's place, torso and limb lengths stay. Config key
-    `limb_angle_filter_enabled` (default off: in a Just Sweat A/B it lowered calm and intense moves alike, ~12%, so it cost INTENSE drops without adding contrast).
-    """
-
-    # Replaying that session: about -20 % elbow path on calm parts, -12 % on intense ones, ~1 frame of lag. Lower or
-    # fixed cutoffs cut more but take as much from intense moves (whose curve already sat below its 1.0 targets).
-    MIN_CUTOFF_HZ = 3.0
-    BETA_HZ_PER_RADPS = 0.3
-    MAX_CUTOFF_HZ = 14.0
-    DEPTH_CUTOFF_SCALE = 0.6
-    SPEED_CUTOFF_HZ = 1.5
-    MAX_GAP_S = 0.25
-
-    def __init__(self) -> None:
-        self.reset()
-
-    def reset(self) -> None:
-        self._dir: Optional[np.ndarray] = None                 # filtered unit direction per bone
-        self._vel = np.zeros((len(_BONES), 3))                 # low-passed direction change per second
-        self.cutoff_hz = np.full(len(_BONES), self.MIN_CUTOFF_HZ)
-
-    @staticmethod
-    def _alpha(cutoff_hz, dt: float):
-        return 1.0 / (1.0 + 1.0 / (2.0 * math.pi * np.asarray(cutoff_hz) * dt))
-
-    def apply(self, joints: Sequence[Joint], dt: float) -> List[Joint]:
-        if len(joints) < 25:
-            self.reset()
-            return list(joints)
-        p = np.array([j[:3] for j in joints], dtype=np.float64)
-        dirs = np.zeros((len(_BONES), 3))
-        lengths = np.zeros(len(_BONES))
-        for k, (a, b, _) in enumerate(_BONES):
-            d = p[b] - p[a]
-            lengths[k] = float(np.linalg.norm(d))
-            dirs[k] = d / lengths[k] if lengths[k] > 1e-6 else 0.0
-        if self._dir is None or not (1e-4 < dt <= self.MAX_GAP_S) or not np.all(np.isfinite(dirs)):
-            self._dir = dirs
-            self._vel[:] = 0.0
-            return list(joints)
-        # turning speed from the low-passed change vector: wobble averages out there, a real swing does not
-        self._vel += self._alpha(self.SPEED_CUTOFF_HZ, dt) * ((dirs - self._dir) / dt - self._vel)
-        speed = np.minimum(np.linalg.norm(self._vel, axis=1), 30.0)
-        fc = np.minimum(self.MAX_CUTOFF_HZ, self.MIN_CUTOFF_HZ + self.BETA_HZ_PER_RADPS * speed)
-        self.cutoff_hz = fc
-        a_xy = self._alpha(fc, dt)
-        a_z = self._alpha(fc * self.DEPTH_CUTOFF_SCALE, dt)
-        alpha = np.stack([a_xy, a_xy, a_z], axis=1)
-        new = self._dir + alpha * (dirs - self._dir)
-        n = np.linalg.norm(new, axis=1, keepdims=True)
-        self._dir = np.where(n > 1e-6, new / np.maximum(n, 1e-6), dirs)
-        out = p.copy()
-        for k, (a, b, carried) in enumerate(_BONES):
-            if lengths[k] <= 1e-6:
-                continue
-            target = out[a] + self._dir[k] * lengths[k]
-            shift = target - out[b]
-            out[b] = target
-            for c in carried:
-                out[c] += shift
-        return [(float(q[0]), float(q[1]), float(q[2]), float(j[3])) for q, j in zip(out, joints, strict=True)]
-
 class RootSwayFilter:
     """
     Speed-adaptive low-pass (One-Euro) on the whole body's position, carried by SpineBase: the skeleton is shifted
@@ -471,4 +399,4 @@ class PhoneEnergyCalibrator:
         return sig, float(np.sqrt(np.mean(sig * sig)))
 
 
-__all__ = ["LimbAngleTremorFilter", "LimbEnergyScaler", "PhoneEnergyCalibrator", "RootSwayFilter", "adaptive_energy_scale"]
+__all__ = ["LimbEnergyScaler", "PhoneEnergyCalibrator", "RootSwayFilter", "adaptive_energy_scale"]
