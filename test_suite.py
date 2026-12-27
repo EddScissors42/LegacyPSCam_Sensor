@@ -4,12 +4,15 @@ Verifies config persistence, shared memory bridge, pose engine,
 hand anchor (3D & 2D), smoother, coordinate calibrator (X & Y inversion),
 high-frequency monotonic timestamps, overlay, and camera manager.
 """
+import argparse
+import functools
 import math
 import os
 import struct
 import sys
 import time
 from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 
 # Test copies of the shared-memory channels, so the suite can run next to the app or the game
@@ -2940,16 +2943,33 @@ def _isolated_test_environment():
                 os.environ["QT_QPA_PLATFORM"] = prev_qt_platform
 
 
-def run_modular_unit_tests():
-    """Discovers and executes modular unittest suites under LegacyPSCam_Sensor/tests/."""
+def _qualify_test_module(name: str) -> str:
+    """'test_x', 'tests/test_x.py' or 'tests.test_x.Class.test_y' -> a dotted name under tests."""
+    dotted = name.strip().replace("\\", "/")
+    if dotted.endswith(".py"):
+        dotted = dotted[:-3]
+    dotted = dotted.replace("/", ".")
+    return dotted if dotted.startswith("tests.") else f"tests.{dotted}"
+
+
+def run_modular_unit_tests(modules: Optional[Sequence[str]] = None):
+    """Discovers and executes modular unittest suites under LegacyPSCam_Sensor/tests/.
+
+    With ``modules`` set, only those unittest names run (modules, classes or single tests).
+    """
     import unittest
 
     tests_dir = BASE_DIR / "tests"
     if not tests_dir.is_dir():
         return
-    print("[TEST] Modular unittest suites (tests/test_*.py)...")
     loader = unittest.TestLoader()
-    suite = loader.discover(start_dir=str(tests_dir), pattern="test_*.py", top_level_dir=str(BASE_DIR))
+    if modules is None:
+        print("[TEST] Modular unittest suites (tests/test_*.py)...")
+        suite = loader.discover(start_dir=str(tests_dir), pattern="test_*.py", top_level_dir=str(BASE_DIR))
+    else:
+        names = [_qualify_test_module(m) for m in modules]
+        print(f"[TEST] Modular unittest suites (selected: {', '.join(names)})...")
+        suite = loader.loadTestsFromNames(names)
     runner = unittest.TextTestRunner(verbosity=1, stream=sys.stdout)
     result = runner.run(suite)
     if not result.wasSuccessful():
@@ -2959,13 +2979,12 @@ def run_modular_unit_tests():
     print(f"  -> Modular unittest suites PASSED ({result.testsRun} tests)")
 
 
-def run_all_tests():
-    import traceback
+SuiteEntry = Tuple[str, Callable[[], None]]
 
-    print("==========================================")
-    print("   RUNNING LEGACY PSCAM SENSOR TEST SUITE ")
-    print("==========================================")
-    suites = [
+
+def _build_suites(modules: Optional[Sequence[str]] = None) -> List[SuiteEntry]:
+    """The integrated suites in their canonical order. ``modules`` narrows ModularUnitTests."""
+    return [
         ("ModularProjectStructure", test_project_structure),
         ("ConfigManager", test_config),
         ("KinectSharedMemory", test_shared_memory),
@@ -2985,8 +3004,37 @@ def run_all_tests():
         ("ArmRaiseGesture", test_arm_raise_gesture),
         ("PhoneCameraWebApp", test_phone_camera_webapp),
         ("MultiPlayerTracking", test_multi_player_tracking),
-        ("ModularUnitTests", run_modular_unit_tests),
+        ("ModularUnitTests", functools.partial(run_modular_unit_tests, modules)),
     ]
+
+
+def _select_suites(suites: Sequence[SuiteEntry], only: Sequence[str]) -> List[SuiteEntry]:
+    """Keeps the suites named in ``only`` (case-insensitive), in canonical order. Unknown names exit with 2."""
+    known = {name.lower() for name, _fn in suites}
+    requested = [str(n).strip() for n in only if str(n).strip()]
+    wanted = {n.lower() for n in requested}
+    unknown = [n for n in requested if n.lower() not in known]
+    if unknown or not requested:
+        print(f"Unknown suite(s): {', '.join(unknown)}" if unknown else "No suite selected.")
+        print(f"Available suites: {', '.join(name for name, _fn in suites)}")
+        sys.exit(2)
+    return [(name, fn) for name, fn in suites if name.lower() in wanted]
+
+
+def run_all_tests(only: Optional[Sequence[str]] = None, modules: Optional[Sequence[str]] = None):
+    import traceback
+
+    if modules and only is None:
+        only = ["ModularUnitTests"]
+    suites = _build_suites(modules)
+    if only is not None:
+        suites = _select_suites(suites, only)
+
+    print("==========================================")
+    print("   RUNNING LEGACY PSCAM SENSOR TEST SUITE ")
+    print("==========================================")
+    if only is not None:
+        print(f"   Selected: {', '.join(name for name, _fn in suites)}")
     failures = []
     with _isolated_test_environment():
         for name, fn in suites:
@@ -3005,8 +3053,31 @@ def run_all_tests():
         sys.exit(1)
 
     print("==========================================")
-    print("   ALL TESTS PASSED SUCCESSFULLY (19/19)  ")
+    if only is not None:
+        print(f"   SELECTED TESTS PASSED ({len(suites)}/{len(suites)})  ")
+    else:
+        print("   ALL TESTS PASSED SUCCESSFULLY (19/19)  ")
     print("==========================================")
 
+
+def _parse_cli(argv: Sequence[str]) -> argparse.Namespace:
+    """--only A,B (repeatable), --module/-m tests.test_x (repeatable), --list. Unknown args are ignored."""
+    parser = argparse.ArgumentParser(description="Legacy PSCam Sensor integrated test suite")
+    parser.add_argument("--only", action="append", default=None, metavar="SUITES",
+                        help="Run only these suites (comma-separated, repeatable; see --list)")
+    parser.add_argument("--module", "-m", action="append", default=None, metavar="NAME",
+                        help="Run only this unittest module/class/test under tests/ (repeatable)")
+    parser.add_argument("--list", action="store_true", help="List the suite names and exit")
+    args, _unknown = parser.parse_known_args(list(argv))
+    if args.only is not None:
+        args.only = [part.strip() for value in args.only for part in value.split(",") if part.strip()]
+    return args
+
+
 if __name__ == "__main__":
-    run_all_tests()
+    _cli_args = _parse_cli(sys.argv[1:])
+    if _cli_args.list:
+        for _suite_name, _suite_fn in _build_suites():
+            print(_suite_name)
+        sys.exit(0)
+    run_all_tests(only=_cli_args.only, modules=_cli_args.module or None)

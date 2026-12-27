@@ -5,7 +5,10 @@ order, prints the same '19/19' banner and keeps the user's real ports out of the
 """
 
 import ast
+import contextlib
 import inspect
+import io
+import sys
 import unittest
 from pathlib import Path
 
@@ -103,6 +106,68 @@ class TestSuiteRunnerContract(unittest.TestCase):
         self.assertEqual(port_default(PhoneControllerServer.__init__), 8444)
         self.assertEqual(port_default(get_phone_webapp_server), 8445)
         self.assertEqual(port_default(PhoneWebAppServer.__init__), 8445)
+
+
+def _runner():
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+    import test_suite
+
+    return test_suite
+
+
+class TestSuiteRunnerCli(unittest.TestCase):
+    def test_parse_cli_defaults_run_everything(self):
+        args = _runner()._parse_cli([])
+        self.assertIsNone(args.only)
+        self.assertIsNone(args.module)
+        self.assertFalse(args.list)
+
+    def test_parse_cli_ignores_unknown_arguments(self):
+        args = _runner()._parse_cli(["--whatever", "x"])
+        self.assertIsNone(args.only)
+
+    def test_parse_cli_flattens_comma_separated_only(self):
+        args = _runner()._parse_cli(["--only", "A,B", "--only", " C "])
+        self.assertEqual(args.only, ["A", "B", "C"])
+
+    def test_parse_cli_module_and_list(self):
+        args = _runner()._parse_cli(["-m", "tests.test_x", "--module", "test_y", "--list"])
+        self.assertEqual(args.module, ["tests.test_x", "test_y"])
+        self.assertTrue(args.list)
+
+    def test_build_suites_matches_pinned_order(self):
+        names = [name for name, _fn in _runner()._build_suites()]
+        self.assertEqual(names, EXPECTED_SUITE_NAMES)
+
+    def test_select_suites_is_case_insensitive_and_keeps_canonical_order(self):
+        runner = _runner()
+        picked = runner._select_suites(runner._build_suites(), ["modularunittests", "CONFIGMANAGER"])
+        self.assertEqual([name for name, _fn in picked], ["ConfigManager", "ModularUnitTests"])
+
+    def test_select_suites_rejects_unknown_or_empty_selection(self):
+        runner = _runner()
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as unknown:
+                runner._select_suites(runner._build_suites(), ["ConfigManager", "NoSuchSuite"])
+            with self.assertRaises(SystemExit) as empty:
+                runner._select_suites(runner._build_suites(), [])
+        self.assertEqual(unknown.exception.code, 2)
+        self.assertEqual(empty.exception.code, 2)
+
+    def test_qualify_test_module_names(self):
+        qualify = _runner()._qualify_test_module
+        self.assertEqual(qualify("test_x"), "tests.test_x")
+        self.assertEqual(qualify("tests.test_x.Case.test_y"), "tests.test_x.Case.test_y")
+        self.assertEqual(qualify("tests/test_x.py"), "tests.test_x")
+        self.assertEqual(qualify("tests\\test_x.py"), "tests.test_x")
+
+    def test_modular_entry_forwards_selected_modules(self):
+        entries = dict(_runner()._build_suites(["test_x"]))
+        partial = entries["ModularUnitTests"]
+        self.assertEqual(partial.args, (["test_x"],))
+        default = dict(_runner()._build_suites())["ModularUnitTests"]
+        self.assertEqual(default.args, (None,))
 
 
 if __name__ == "__main__":
