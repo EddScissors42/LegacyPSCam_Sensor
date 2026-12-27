@@ -1089,6 +1089,24 @@ class TestLanWssModule(unittest.TestCase):
             self.assertNotIn(forbidden, roots)
         self.assertNotIn("session_logger", src)
 
+    def test_sensor_package_exposes_lan_wss_lazily(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        code = (
+            "import sys, sensor\n"
+            "assert 'lan_wss' in sensor._LAZY_SUBMODULES\n"
+            "assert 'sensor.lan_wss' not in sys.modules, 'import sensor must not load lan_wss'\n"
+            "mod = sensor.lan_wss\n"
+            "assert mod is sys.modules['sensor.lan_wss'] and callable(mod.encode_frame)\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_encode_parse_round_trip(self):
         from sensor import lan_wss as w
 

@@ -146,6 +146,7 @@ _LAZY_SUBMODULES = {
     "gesture_win32",
     "tracking_session",
     "ps4_backend",
+    "lan_wss",
     "phone_camera",
     "phone_controller",
     "qr_encoder",
