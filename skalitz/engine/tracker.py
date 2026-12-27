@@ -17,7 +17,14 @@ import numpy as np
 import cv2
 
 from skalitz.logging_bridge import log_throttled
-from skalitz.types import PoseBackend, RawPoseDetection
+from skalitz.types import (
+    PoseBackend,
+    RawPoseDetection,
+    backend_crops_ready,
+    backend_detector_handle,
+    backend_relay_lanes,
+    backend_takes_bgr_crops,
+)
 from skalitz.engine.crop_scheduler import (
     PendingRelayJob as PendingRelayJob,
     TrackerCropSchedulerMixin,
@@ -366,7 +373,7 @@ class SkalitzTracker(
                     segmentation_mode=getattr(self, "segmentation_mode", "accurate"),
                     gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(self.cfg),
                 )
-            self.detector = getattr(self.backend, "detector", self.backend)
+            self.detector = backend_detector_handle(self.backend)
             return
 
         from pose_backends import create_pose_backend
@@ -384,7 +391,7 @@ class SkalitzTracker(
         )
         if self.model_path is None and hasattr(self.backend, "model_path"):
             self.model_path = self.backend.model_path
-        self.detector = getattr(self.backend, "detector", self.backend)
+        self.detector = backend_detector_handle(self.backend)
 
     def update_settings(
         self,
@@ -440,7 +447,7 @@ class SkalitzTracker(
                     segmentation_mode=eff_seg,
                     gpu_acceleration_enabled=wants_mediapipe_gpu_delegate(self.cfg),
                 )
-                self.detector = getattr(self.backend, "detector", self.backend)
+                self.detector = backend_detector_handle(self.backend)
             else:
                 self._init_detector()
 
@@ -806,8 +813,7 @@ class SkalitzTracker(
     def _crops_ready(self) -> bool:
         """False while the backend's per-player crop detectors are still being built in the background:
         the frame then takes the whole-picture search instead of a crop that would come back empty."""
-        ready = getattr(self.backend, "crops_ready", None)
-        return True if ready is None else bool(ready())
+        return backend_crops_ready(self.backend)
 
     def _update_low_fps_assist(self, dt_infer: Optional[float], now_perf: float) -> None:
         """Follows the 1P pose rate and switches the backend's low-FPS thresholds with hysteresis."""
@@ -817,7 +823,7 @@ class SkalitzTracker(
         if not bool(self.cfg.get("low_fps_tracking_assist", True)):
             if getattr(backend, "low_fps_tracking", False):
                 backend.set_low_fps_tracking(False)
-                self.detector = getattr(backend, "detector", backend)
+                self.detector = backend_detector_handle(backend)
             return
         if dt_infer is None or not (0.004 <= float(dt_infer) <= 1.0):
             return
@@ -852,7 +858,7 @@ class SkalitzTracker(
         self._low_fps_since = None
         self._high_fps_since = None
         if backend.set_low_fps_tracking(not active):
-            self.detector = getattr(backend, "detector", backend)
+            self.detector = backend_detector_handle(backend)
             log_throttled(
                 "1p_low_fps_assist",
                 "INFO",
@@ -1249,7 +1255,7 @@ class SkalitzTracker(
             cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
             if cb_plan is not None:
                 infer_indices, infer_boxes, hold_indices = cb_plan
-                if getattr(self.backend, "supports_bgr_crops", False) is True:
+                if backend_takes_bgr_crops(self.backend):
                     self._active_roi_box = None
                     crop_out = self.backend.detect_video_crops(
                         frame_bgr,
@@ -1290,7 +1296,7 @@ class SkalitzTracker(
 
             p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players >= 2) else None
             if p2_crops is not None:
-                if getattr(self.backend, "supports_bgr_crops", False) is True:
+                if backend_takes_bgr_crops(self.backend):
                     # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
                     # (skips full-frame 640px resize + BGR2RGB conversion completely!)
                     self._active_roi_box = None
@@ -1423,7 +1429,7 @@ class SkalitzTracker(
         t_infer_start = time.perf_counter()
         # Write directly into the rotating ring buffers (zero extra np.copyto!) so the next frame's
         # `_prepare_inference_buffer` never overwrites a frame still in flight.
-        ring_n = max(2, min(4, int(getattr(self.backend, "relay_worker_count", 2) or 2)))
+        ring_n = backend_relay_lanes(self.backend)
         if len(self._relay_rgb_ring) != ring_n:
             self._relay_rgb_ring = [None] * ring_n
             self._relay_bgr_ring = [None] * ring_n

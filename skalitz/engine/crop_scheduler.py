@@ -20,7 +20,13 @@ from skalitz.engine.game_slots import _landmark_height
 from skalitz.engine.player_slot import PlayerSlotState
 from skalitz.kinematics.landmarks import LEFT_SHOULDER, RIGHT_SHOULDER
 from skalitz.logging_bridge import log_throttled
-from skalitz.types import RawPoseDetection
+from skalitz.types import (
+    RawPoseDetection,
+    backend_crop_lane_ensurer,
+    backend_has_crops,
+    backend_relay_lanes,
+    backend_takes_bgr_crops,
+)
 from skalitz.vision.player_reid import compute_bbox_iou
 
 
@@ -194,7 +200,7 @@ class TrackerCropSchedulerMixin:
         """
         if self.max_players < 2 or not bool(self.cfg.get("parallel_2p_enabled", True)):
             return None
-        if not hasattr(self.backend, "detect_video_crops") or not self._crops_ready():
+        if not backend_has_crops(self.backend) or not self._crops_ready():
             return None
         if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
             self._parallel_2p_miss_cooldown -= 1
@@ -269,7 +275,7 @@ class TrackerCropSchedulerMixin:
         try:
             if (
                 self.max_players < 2 or not bool(self.cfg.get("partner_rescue_enabled", True))
-                or self.backend is None or not hasattr(self.backend, "detect_video_crops") or not self._crops_ready()
+                or self.backend is None or not backend_has_crops(self.backend) or not self._crops_ready()
             ):
                 return result
             dets = list(result or [])
@@ -312,7 +318,7 @@ class TrackerCropSchedulerMixin:
                 cv2.fillConvexPoly(buf, np.array(torso, np.int32), (114, 114, 114))
             if 0 in pts:
                 cv2.circle(buf, pts[0], max(4, int(0.6 * found[2] * w)), (114, 114, 114), -1)
-            if getattr(self.backend, "supports_bgr_crops", False) is True:
+            if backend_takes_bgr_crops(self.backend):
                 crop_out = self.backend.detect_video_crops(
                     buf, timestamp_ms, [box], max_crop_w=256, src_is_bgr=True, slot_indices=[missing_idx]
                 )
@@ -402,7 +408,7 @@ class TrackerCropSchedulerMixin:
         """
         if self.max_players < 3 or not bool(self.cfg.get("checkerboard_4p_enabled", True)):
             return None
-        if not hasattr(self.backend, "detect_video_crops") or not self._crops_ready():
+        if not backend_has_crops(self.backend) or not self._crops_ready():
             return None
         if getattr(self, "_parallel_2p_miss_cooldown", 0) > 0:
             self._parallel_2p_miss_cooldown -= 1
@@ -580,13 +586,13 @@ class TrackerCropSchedulerMixin:
         submit = getattr(backend, "submit_video_crops", None)
         if (
             submit is None
-            or getattr(backend, "supports_bgr_crops", False) is not True
+            or not backend_takes_bgr_crops(backend)
             or not bool(self.cfg.get("pipelined_2p_enabled", True))
             or self._parallel_2p_miss_cooldown > 0  # the synchronous path counts it down
         ):
             return None
-        lanes = max(2, min(4, int(getattr(backend, "relay_worker_count", 2) or 2)))
-        ensure = getattr(backend, "_ensure_crop_lanes", None)
+        lanes = backend_relay_lanes(backend)
+        ensure = backend_crop_lane_ensurer(backend)
         if ensure is not None and not ensure(lanes):
             return None
         boxes = self._compute_parallel_2p_crops()
@@ -649,8 +655,8 @@ class TrackerCropSchedulerMixin:
         if (
             self._squad_seed_frames <= 0
             or not self._squad_seed
-            or getattr(self.backend, "supports_bgr_crops", False) is not True
-            or not hasattr(self.backend, "detect_video_crops")
+            or not backend_takes_bgr_crops(self.backend)
+            or not backend_has_crops(self.backend)
             or not self._crops_ready()
         ):
             return None

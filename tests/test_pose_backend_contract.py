@@ -35,7 +35,8 @@ PINNED_BACKEND_SURFACE = {
     "crops_ready",
     "supports_bgr_crops",
     "submit_video_crops",
-    "_ensure_crop_lanes",
+    "ensure_crop_lanes",   # public name, looked up first
+    "_ensure_crop_lanes",  # pre-public name, fallback
     "relay_worker_count",
     "submit_video_relay",
     "submit_second_player_probe",
@@ -230,7 +231,8 @@ class TestBackendSurface(unittest.TestCase):
         # Data members are instance attributes assigned in __init__ (no model is loaded here)
         instance_attrs = {"model_path", "model_variant", "low_fps_tracking", "detector", "supports_bgr_crops", "relay_worker_count"}
         extra = {"set_relay_worker_count", "set_relay_thread_init", "wait_warm", "duo_lane_offset"}
-        for member in sorted((PINNED_BACKEND_SURFACE - instance_attrs) | extra):
+        not_yet_public = {"ensure_crop_lanes"}  # the backend still has only _ensure_crop_lanes
+        for member in sorted((PINNED_BACKEND_SURFACE - instance_attrs - not_yet_public) | extra):
             self.assertTrue(hasattr(MediaPipePoseBackend, member), member)
         src = Path(sys.modules[MediaPipePoseBackend.__module__].__file__)
         tree = ast.parse(src.read_text(encoding="utf-8"))
