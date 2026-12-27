@@ -275,13 +275,14 @@ class TestUncertaintyFusion(unittest.TestCase):
 
 
 class TestSlotIntegration(unittest.TestCase):
-    def test_estimator_is_the_default_and_the_old_chain_remains_available(self):
-        new = PlayerSlotState(0, .75, 1.75, {"camera_mode": "webcam"})
-        old = PlayerSlotState(0, .75, 1.75, {"camera_mode": "webcam", "unified_estimator_enabled": False})
-        self.assertIsInstance(new.smoother, UnifiedSkeletonEstimator)
-        self.assertTrue(new.calibrator.uncertainty_fusion)
-        self.assertNotIsInstance(old.smoother, UnifiedSkeletonEstimator)
-        self.assertFalse(old.calibrator.uncertainty_fusion)
+    def test_estimator_always_runs_even_with_the_retired_key_off(self):
+        # unified_estimator_enabled is retired: the legacy smoother chain is gone,
+        # so a stale "false" in an old config must not bring it back.
+        for cfg in ({"camera_mode": "webcam"},
+                    {"camera_mode": "webcam", "unified_estimator_enabled": False}):
+            slot = PlayerSlotState(0, .75, 1.75, cfg)
+            self.assertIsInstance(slot.smoother, UnifiedSkeletonEstimator)
+            self.assertTrue(slot.calibrator.uncertainty_fusion)
 
     def test_latency_until_read_includes_the_wait_for_the_game(self):
         slot = PlayerSlotState(0, .75, 1.75, {"camera_mode": "webcam"})
