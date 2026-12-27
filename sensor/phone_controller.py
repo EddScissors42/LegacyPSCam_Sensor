@@ -50,6 +50,7 @@ from sensor.lan_wss import (
     encode_frame,
     https_redirect,
     parse_request_head,
+    pong_payload,
     read_client_frame,
     read_request_head,
     run_accept_loop,
@@ -1774,7 +1775,7 @@ class PhoneControllerServer:
             if opcode == OP_CLOSE:
                 break
             if opcode == OP_PING:
-                self._ws_send_frame(slot, conn, OP_PONG, bytes(payload))
+                self._ws_send_frame(slot, conn, OP_PONG, pong_payload(payload))
                 continue
             if opcode == OP_PONG:
                 continue

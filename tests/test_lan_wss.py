@@ -631,7 +631,7 @@ class TestWsSessionCharacterization(unittest.TestCase):
             self.assertEqual([p for _, op, p in sess.frames if op == 0x0A], [b"xy"], kind)
 
     def test_ping_200_byte_payload_pong_length(self):
-        want = {"cam": 125, "ctrl": 200, "web": 125}
+        want = {"cam": 125, "ctrl": 125, "web": 125}  # a control frame carries at most 125 bytes
         for kind in KINDS:
             _, sess, _, _ = self._session(kind)
             payload = bytes(range(200))
