@@ -105,14 +105,12 @@ class UIPhoneCtrlHandlersMixin:
         if not qr_labels:
             return
         try:
-            pil_qr, url = self.controller.devices.render_phone_ctrl_qr_image(rotate_token=False)
+            pil_qr, _url = self.controller.devices.render_phone_ctrl_qr_image(rotate_token=False)
             if pil_qr is not None:
                 pix = pil_to_qpixmap(pil_qr, dpr=2.0)
                 if not pix.isNull():
                     for lbl in qr_labels:
                         lbl.setPixmap(pix)
-            if url and hasattr(self, "lbl_pctrl_url"):
-                self._set_text_if_changed(self.lbl_pctrl_url, url)
         except Exception:
             pass
 

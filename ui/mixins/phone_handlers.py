@@ -154,9 +154,7 @@ class UIPhoneHandlersMixin:
         if refresh_adapters:
             self._refresh_phone_cam_ip_selector()
         self._refresh_phone_cam_firewall_button()
-        pil_qr, url = self.controller.devices.render_pairing_qr_image(rotate_token=rotate_token)
-        if hasattr(self, "lbl_phone_cam_url"):
-            self.lbl_phone_cam_url.setText(url)
+        pil_qr, _url = self.controller.devices.render_pairing_qr_image(rotate_token=rotate_token)
         if hasattr(self, "lbl_phone_qr_img") and pil_qr is not None:
             try:
                 pix_qr = pil_to_qpixmap(pil_qr, dpr=2.0)
