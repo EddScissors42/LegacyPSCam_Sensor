@@ -507,6 +507,21 @@ class TestDS4AutoReconnectBackoff(unittest.TestCase):
                 # leave the schedule far behind for the next subtest
                 self._tick(base + 50.0, {"is_connected": False, "device_present": False})
 
+    def test_controller_resets_the_backoff_before_on_done(self):
+        dev, seen = self.devices, []
+
+        def on_done(ok):
+            seen.append((ok, dev._ds4_reconnect_backoff_s, dev._ds4_next_reconnect_ts))
+
+        self.assertTrue(dev.maybe_auto_reconnect_ds4(10.0, False, on_done))
+        self.assertFalse(dev.maybe_auto_reconnect_ds4(10.5, False, on_done))
+        self.assertEqual(len(self.calls), 1, "connect_ds4_async is looked up on the instance")
+        self.calls[-1](True)
+        self.assertEqual(seen, [(True, 1.0, 0.0)])
+        self.assertFalse(dev.maybe_auto_reconnect_ds4(20.0, True, on_done))
+        dev._is_connecting_ds4 = True
+        self.assertFalse(dev.maybe_auto_reconnect_ds4(20.0, False, on_done))
+
     def test_status_texts(self):
         from ui.theme import PALETTE
 
@@ -867,8 +882,6 @@ LAZY_UI_STATE = {
     "_phone_cam_dc_since",
     "_qr_dialog_allow_empty",
     "_qr_dialog_base_conn_count",
-    "_ds4_reconnect_backoff_s",
-    "_ds4_next_reconnect_ts",
 }
 
 

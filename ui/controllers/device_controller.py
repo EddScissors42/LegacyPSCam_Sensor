@@ -36,6 +36,9 @@ class DeviceController:
         self._phone_starting: bool = False
         self._phone_ctrl_start_lock = threading.Lock()
         self._phone_ctrl_starting: bool = False
+        # DS4 auto-reconnect backoff (driven by the 150 ms UI readout): 1 s, doubling up to 8 s
+        self._ds4_reconnect_backoff_s: float = 1.0
+        self._ds4_next_reconnect_ts: float = 0.0
 
     @property
     def is_connecting_ds4(self) -> bool:
@@ -627,6 +630,33 @@ class DeviceController:
                     pass
 
         threading.Thread(target=worker, daemon=True, name="DS4ConnectThread").start()
+
+    def reset_ds4_reconnect_backoff(self) -> None:
+        """Makes the next automatic DS4 reconnect attempt immediate, with a 1 s backoff after it."""
+        self._ds4_reconnect_backoff_s = 1.0
+        self._ds4_next_reconnect_ts = 0.0
+
+    def maybe_auto_reconnect_ds4(
+        self, now: float, tracking_active: bool, on_done: Callable[[bool], None]
+    ) -> bool:
+        """
+        Starts a background DS4 connect if the backoff allows it at monotonic time `now`, no connect
+        is in flight and no tracking session runs. Each attempt doubles the wait (1, 2, 4, 8, 8 s...).
+        A successful connect resets the backoff before `on_done(ok)` runs. Returns True if started.
+        """
+        if not (now >= self._ds4_next_reconnect_ts and not self.is_connecting_ds4 and not tracking_active):
+            return False
+        backoff = self._ds4_reconnect_backoff_s
+        self._ds4_next_reconnect_ts = now + backoff
+        self._ds4_reconnect_backoff_s = min(8.0, backoff * 2.0)
+
+        def _done(ok):
+            if ok:
+                self.reset_ds4_reconnect_backoff()
+            on_done(ok)
+
+        self.connect_ds4_async(callback=_done)
+        return True
 
     def disconnect_ds4(self):
         if self._ds4 is not None:

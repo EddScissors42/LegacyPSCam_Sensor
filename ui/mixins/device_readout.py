@@ -60,8 +60,7 @@ class UIDeviceReadoutMixin:
     # Owned state:
     _last_phone_cam_conn: Optional[bool]  # lazy: first set by _update_phone_cam_status
     _phone_cam_dc_since: Optional[float]  # lazy: first set by _update_phone_cam_status
-    _ds4_reconnect_backoff_s: float  # lazy: first set by _update_ds4_ui_readout
-    _ds4_next_reconnect_ts: float  # lazy: first set by _update_ds4_ui_readout
+    # The DS4 auto-reconnect backoff lives in DeviceController (maybe_auto_reconnect_ds4).
 
     def _update_phone_cam_status(self):
         st = self.controller.devices.get_phone_cam_status()
@@ -264,137 +263,123 @@ class UIDeviceReadoutMixin:
     def _update_ds4_ui_readout(self):
         if not hasattr(self, "lbl_ds4_status") or not hasattr(self, "lbl_ds4_accel"):
             return
-        if self.cfg.get("camera_mode") != "ds4" and self.controller.devices._ds4 is None:
+        devices = self.controller.devices
+        if self.cfg.get("camera_mode") != "ds4" and devices._ds4 is None:
             return
         try:
-            st = self.controller.devices.get_ds4_readout()
+            st = devices.get_ds4_readout()
         except Exception:
             return
-        if st.get("is_connected"):
-            # Reset DS4 auto-reconnect backoff on active connection
-            self._ds4_reconnect_backoff_s = 1.0
-            self._ds4_next_reconnect_ts = 0.0
-            if hasattr(self, "ds4_disconnected_box"):
-                self.ds4_disconnected_box.setVisible(False)
-            if hasattr(self, "ds4_info_frame"):
-                self.ds4_info_frame.setVisible(True)
+        connected = bool(st.get("is_connected"))
+        texts = _ds4_status_texts(st)
+        if connected or not st.get("device_present"):
+            # Active connection or no controller at all: the next attempt waits only 1 s
+            devices.reset_ds4_reconnect_backoff()
+        if hasattr(self, "ds4_disconnected_box"):
+            self.ds4_disconnected_box.setVisible(not connected)
+        if hasattr(self, "ds4_info_frame"):
+            self.ds4_info_frame.setVisible(connected)
 
-            ctrl_name = st.get("controller_name", "DualShock 4")
-            conn_type = st.get("connection_type", "Connected")
-            charging_str = st.get("charging_str", "")
-            batt = st.get("battery_pct", 0)
-            is_bt = "bluetooth" in str(conn_type).lower() or "bt" in str(conn_type).lower()
-            conn_kind = "bluetooth" if is_bt else "usb"
-
-            if st.get("imu_frozen", False):
-                if hasattr(self, "_refresh_ds4_conn_badge_icon"):
-                    self._refresh_ds4_conn_badge_icon(conn_kind, error=True)
-                self._set_text_if_changed(
-                    self.lbl_ds4_status,
-                    f"{ctrl_name} — Motion sensor paused; plug in via USB cable.",
-                )
-                self._set_style_if_changed(
-                    self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_err']}; background: transparent; border: none;",
-                )
-            else:
-                if hasattr(self, "_refresh_ds4_conn_badge_icon"):
-                    self._refresh_ds4_conn_badge_icon(conn_kind, error=False)
-                self._set_text_if_changed(
-                    self.lbl_ds4_status,
-                    f"{ctrl_name} • Battery {batt}%{charging_str}",
-                )
-                self._set_style_if_changed(
-                    self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: 600; color: {PALETTE['ps_blue']}; background: transparent; border: none;",
-                )
-
-            if self.lbl_ds4_accel.isVisible():
-                ax, ay, az = st.get("accel_g", (0.0, 0.0, 0.0))
-                tot = st.get("total_g", 0.0)
-                act_btns = st.get("buttons", [])
-                btn_str = f"  |  Buttons: {', '.join(act_btns)}" if act_btns else ""
-
-                if st.get("imu_frozen", False):
-                    self._set_text_if_changed(
-                        self.lbl_ds4_accel,
-                        f"3D Accelerometer: 0.00G (IMU Inactive/Zeroed over BT)  |  Buttons: {', '.join(act_btns) if act_btns else 'None'}",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_ds4_accel,
-                        f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['status_err']}; background: transparent; border: none;",
-                    )
-                else:
-                    self._set_text_if_changed(
-                        self.lbl_ds4_accel,
-                        f"3D Accelerometer: X: {ax:+.2f}G  |  Y: {ay:+.2f}G  |  Z: {az:+.2f}G  |  |G|: {tot:.2f}G{btn_str}",
-                    )
-                    self._set_style_if_changed(
-                        self.lbl_ds4_accel,
-                        f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 600; color: {PALETTE['text_main']}; background: transparent; border: none;",
-                    )
+        if connected:
+            if hasattr(self, "_refresh_ds4_conn_badge_icon"):
+                self._refresh_ds4_conn_badge_icon(texts["conn_kind"], error=bool(st.get("imu_frozen", False)))
         else:
-            if hasattr(self, "ds4_disconnected_box"):
-                self.ds4_disconnected_box.setVisible(True)
-            if hasattr(self, "ds4_info_frame"):
-                self.ds4_info_frame.setVisible(False)
-            if st.get("device_present"):
-                det_name = st.get("controller_name", "DualShock 4")
-                det_str = st.get("connection_type", "")
-                if hasattr(self, "lbl_ds4_conn_title"):
-                    self._set_text_if_changed(self.lbl_ds4_conn_title, f"{det_name} detected {det_str}")
-                if hasattr(self, "lbl_ds4_conn_info"):
-                    self._set_text_if_changed(self.lbl_ds4_conn_info, f"Connecting to {det_name} {det_str}...")
-                self._set_text_if_changed(self.lbl_ds4_status, f"Status: {det_name} detected {det_str} (Connecting...)")
-                self._set_style_if_changed(
-                    self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['status_warn']}; background: transparent; border: none;",
-                )
-                now_ts = time.monotonic()
-                next_ts = getattr(self, "_ds4_next_reconnect_ts", 0.0)
-                if (
-                    now_ts >= next_ts
-                    and not self.controller.devices.is_connecting_ds4
-                    and not getattr(self, "is_tracking_active", False)
-                ):
-                    backoff = getattr(self, "_ds4_reconnect_backoff_s", 1.0)
-                    self._ds4_next_reconnect_ts = now_ts + backoff
-                    self._ds4_reconnect_backoff_s = min(8.0, backoff * 2.0)
+            if hasattr(self, "lbl_ds4_conn_title"):
+                self._set_text_if_changed(self.lbl_ds4_conn_title, texts["title"])
+            if hasattr(self, "lbl_ds4_conn_info"):
+                self._set_text_if_changed(self.lbl_ds4_conn_info, texts["info"])
+        self._set_text_if_changed(self.lbl_ds4_status, texts["status"])
+        self._set_style_if_changed(
+            self.lbl_ds4_status, _ds4_label_css(self.font_heading, texts["weight"], PALETTE[texts["color"]])
+        )
+        if not connected and st.get("device_present"):
+            self._maybe_auto_reconnect_ds4()
 
-                    def _done(ok):
-                        if ok:
-                            self._ds4_reconnect_backoff_s = 1.0
-                            self._ds4_next_reconnect_ts = 0.0
-                        if getattr(self, "_is_closing", False):
-                            return
-                        try:
-                            QtCore.QMetaObject.invokeMethod(self, "_finish_ds4_reconnect", Qt.ConnectionType.QueuedConnection)
-                        except (RuntimeError, Exception):
-                            pass
-
-                    self.controller.devices.connect_ds4_async(callback=_done)
-            else:
-                self._ds4_reconnect_backoff_s = 1.0
-                self._ds4_next_reconnect_ts = 0.0
-                if hasattr(self, "lbl_ds4_conn_title"):
-                    self._set_text_if_changed(self.lbl_ds4_conn_title, "DualShock® 4 not connected")
-                if hasattr(self, "lbl_ds4_conn_info"):
-                    self._set_text_if_changed(self.lbl_ds4_conn_info, "Connect via USB cable or pair via Windows Bluetooth Settings.")
-                self._set_text_if_changed(
-                    self.lbl_ds4_status,
-                    "Status: Controller Disconnected (Connect via USB cable or pair via Bluetooth.)",
-                )
-                self._set_style_if_changed(
-                    self.lbl_ds4_status,
-                    f"font-family: '{self.font_heading}'; font-size: 11px; font-weight: bold; color: {PALETTE['text_muted']}; background: transparent; border: none;",
-                )
-            if self.lbl_ds4_accel.isVisible():
-                self._set_text_if_changed(self.lbl_ds4_accel, "3D Accelerometer: Disconnected")
-                self._set_style_if_changed(
-                    self.lbl_ds4_accel,
-                    f"font-family: '{self.font_body}'; font-size: 11px; font-weight: 500; color: {PALETTE['text_muted']}; background: transparent; border: none;",
-                )
+        if self.lbl_ds4_accel.isVisible():
+            accel_text, accel_color, accel_weight = _ds4_accel_texts(st)
+            self._set_text_if_changed(self.lbl_ds4_accel, accel_text)
+            self._set_style_if_changed(
+                self.lbl_ds4_accel, _ds4_label_css(self.font_body, accel_weight, PALETTE[accel_color])
+            )
         self._update_start_button_state()
 
+    def _maybe_auto_reconnect_ds4(self) -> None:
+        """Lets DeviceController retry a detected-but-unopened DS4 on its backoff schedule."""
+
+        def _done(_ok):
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                QtCore.QMetaObject.invokeMethod(self, "_finish_ds4_reconnect", Qt.ConnectionType.QueuedConnection)
+            except (RuntimeError, Exception):
+                pass
+
+        self.controller.devices.maybe_auto_reconnect_ds4(
+            time.monotonic(), bool(getattr(self, "is_tracking_active", False)), _done
+        )
+
+
+def _ds4_label_css(font: str, weight: str, color: str) -> str:
+    return (
+        f"font-family: '{font}'; font-size: 11px; font-weight: {weight}; color: {color}; "
+        "background: transparent; border: none;"
+    )
+
+
+def _ds4_status_texts(st: dict) -> dict:
+    """
+    Presenter strings of the DualShock 4 readout (no Qt): `status` with its PALETTE `color` key and
+    font `weight`; `conn_kind` ('bluetooth' | 'usb') when connected, else the connection card
+    `title` and `info`.
+    """
+    if st.get("is_connected"):
+        ctrl_name = st.get("controller_name", "DualShock 4")
+        conn_type = str(st.get("connection_type", "Connected")).lower()
+        out = {"conn_kind": "bluetooth" if ("bluetooth" in conn_type or "bt" in conn_type) else "usb", "weight": "600"}
+        if st.get("imu_frozen", False):
+            out.update(status=f"{ctrl_name} — Motion sensor paused; plug in via USB cable.", color="status_err")
+        else:
+            batt = st.get("battery_pct", 0)
+            out.update(status=f"{ctrl_name} • Battery {batt}%{st.get('charging_str', '')}", color="ps_blue")
+        return out
+    if st.get("device_present"):
+        det_name = st.get("controller_name", "DualShock 4")
+        det_str = st.get("connection_type", "")
+        return {
+            "title": f"{det_name} detected {det_str}",
+            "info": f"Connecting to {det_name} {det_str}...",
+            "status": f"Status: {det_name} detected {det_str} (Connecting...)",
+            "color": "status_warn",
+            "weight": "bold",
+        }
+    return {
+        "title": "DualShock® 4 not connected",
+        "info": "Connect via USB cable or pair via Windows Bluetooth Settings.",
+        "status": "Status: Controller Disconnected (Connect via USB cable or pair via Bluetooth.)",
+        "color": "text_muted",
+        "weight": "bold",
+    }
+
+
+def _ds4_accel_texts(st: dict) -> tuple:
+    """(text, PALETTE colour key, font weight) of the DualShock 4 accelerometer line."""
+    if not st.get("is_connected"):
+        return "3D Accelerometer: Disconnected", "text_muted", "500"
+    ax, ay, az = st.get("accel_g", (0.0, 0.0, 0.0))
+    tot = st.get("total_g", 0.0)
+    act_btns = st.get("buttons", [])
+    if st.get("imu_frozen", False):
+        return (
+            "3D Accelerometer: 0.00G (IMU Inactive/Zeroed over BT)  |  "
+            f"Buttons: {', '.join(act_btns) if act_btns else 'None'}",
+            "status_err",
+            "600",
+        )
+    btn_str = f"  |  Buttons: {', '.join(act_btns)}" if act_btns else ""
+    return (
+        f"3D Accelerometer: X: {ax:+.2f}G  |  Y: {ay:+.2f}G  |  Z: {az:+.2f}G  |  |G|: {tot:.2f}G{btn_str}",
+        "text_main",
+        "600",
+    )
 
 __all__ = ["UIDeviceReadoutMixin"]
