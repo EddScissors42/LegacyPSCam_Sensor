@@ -20,6 +20,7 @@ from skalitz.logging_bridge import log_throttled
 from skalitz.types import (
     PoseBackend,
     PoseBackendFactory,
+    RawPoseDetection,
     backend_crops_ready,
     backend_detector_handle,
     backend_relay_lanes,
@@ -1266,81 +1267,17 @@ class SkalitzTracker(
             used_parallel_2p = True
             self._path_counts["seed"] = self._path_counts.get("seed", 0) + 1
         elif self.backend is not None:
-            cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
-            if cb_plan is not None:
-                infer_indices, infer_boxes, hold_indices = cb_plan
-                if backend_takes_bgr_crops(self.backend):
-                    self._active_roi_box = None
-                    crop_out = self.backend.detect_video_crops(
-                        frame_bgr,
-                        timestamp_ms,
-                        infer_boxes,
-                        max_crop_w=256,
-                        src_is_bgr=True,
-                        slot_indices=infer_indices,
-                    )
-                else:
-                    sample_bgr = self._prepare_inference_buffer(frame_bgr)
-                    prepared_full_buf = True
-                    crop_out = self.backend.detect_video_crops(
-                        self._infer_rgb,
-                        timestamp_ms,
-                        infer_boxes,
-                        slot_indices=infer_indices,
-                    )
-
-                direct_map: dict[int, Tuple[Any, Any, Any]] = {}
-                for s_idx, (det_slot, snapped_box) in zip(infer_indices, crop_out, strict=False):
-                    if det_slot is not None:
-                        r_nlm, r_seg = self._remap_crop_detection(
-                            det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
-                        )
-                        direct_map[s_idx] = (det_slot.world_landmarks, r_nlm, r_seg)
-
-                if direct_map:
-                    if len(direct_map) < len(infer_indices):
-                        self._parallel_2p_miss_cooldown = 4
-                    direct_slot_dets = direct_map
-                    staggered_hold_slots = set(hold_indices)
-                    used_checkerboard_4p = True
-                else:
-                    self._reset_crop_lanes()
-
-            p2_crops = self._compute_parallel_2p_crops() if (not used_checkerboard_4p and self.max_players >= 2) else None
-            if p2_crops is not None:
-                if backend_takes_bgr_crops(self.backend):
-                    # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
-                    # (skips full-frame 640px resize + BGR2RGB conversion completely!)
-                    self._active_roi_box = None
-                    crop_out = self.backend.detect_video_crops(
-                        frame_bgr,
-                        timestamp_ms,
-                        p2_crops,
-                        max_crop_w=256,
-                        src_is_bgr=True,
-                    )
-                else:
-                    sample_bgr = self._prepare_inference_buffer(frame_bgr)
-                    prepared_full_buf = True
-                    crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
-
-                valid_crop_pairs = [(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None]
-                if len(crop_out) == 2 and len(valid_crop_pairs) == 2:
-                    self._parallel_2p_partial_streak = 0
-                    result = self._remap_crop_pairs(valid_crop_pairs)
+            direct_slot_dets, staggered_hold_slots, cb_sample_bgr = self._run_checkerboard_crops(frame_bgr, timestamp_ms)
+            if cb_sample_bgr is not None:
+                sample_bgr, prepared_full_buf = cb_sample_bgr, True
+            used_checkerboard_4p = direct_slot_dets is not None
+            if not used_checkerboard_4p and self.max_players >= 2:
+                p2_result, sample_bgr, prepared_full_buf = self._run_parallel_2p_crops(
+                    frame_bgr, timestamp_ms, sample_bgr, prepared_full_buf
+                )
+                if p2_result is not None:
+                    result = p2_result
                     used_parallel_2p = True
-                elif len(valid_crop_pairs) >= 1 and self._parallel_2p_partial_streak < 1:
-                    # Partial miss (e.g. 1 player stepped outside crop): keep valid detections on THIS
-                    # frame to avoid a ~55 ms synchronous double-inference spike, let the missing slot
-                    # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
-                    self._parallel_2p_partial_streak += 1
-                    self._reset_crop_lanes()
-                    result = self._remap_crop_pairs(valid_crop_pairs)
-                    used_parallel_2p = True
-                else:
-                    # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
-                    self._parallel_2p_partial_streak = 0
-                    self._reset_crop_lanes()
             if not used_parallel_2p and not used_checkerboard_4p:
                 if not prepared_full_buf:
                     sample_bgr = self._prepare_inference_buffer(frame_bgr)
@@ -1379,6 +1316,97 @@ class SkalitzTracker(
             direct_slot_dets=direct_slot_dets,
             staggered_hold_slots=staggered_hold_slots,
         )
+
+    def _run_checkerboard_crops(
+        self, frame_bgr: np.ndarray, timestamp_ms: int
+    ) -> Tuple[Optional[Dict[int, Tuple[Any, Any, Any]]], Optional[set], Optional[np.ndarray]]:
+        """
+        3P/4P staggered crops (two per frame, see _compute_checkerboard_crops). Returns
+        `(direct_slot_dets, staggered_hold_slots, sample_bgr)`: the per-slot remapped detections and the slots
+        that hold this tick (both None when no crop ran or every crop missed), and the inference buffer's
+        sample when the RGB crop path had to prepare it (None otherwise).
+        """
+        cb_plan = self._compute_checkerboard_crops() if self.max_players >= 3 else None
+        if cb_plan is None:
+            return None, None, None
+        infer_indices, infer_boxes, hold_indices = cb_plan
+        sample_bgr: Optional[np.ndarray] = None
+        if backend_takes_bgr_crops(self.backend):
+            self._active_roi_box = None
+            crop_out = self.backend.detect_video_crops(
+                frame_bgr,
+                timestamp_ms,
+                infer_boxes,
+                max_crop_w=256,
+                src_is_bgr=True,
+                slot_indices=infer_indices,
+            )
+        else:
+            sample_bgr = self._prepare_inference_buffer(frame_bgr)
+            crop_out = self.backend.detect_video_crops(
+                self._infer_rgb,
+                timestamp_ms,
+                infer_boxes,
+                slot_indices=infer_indices,
+            )
+
+        direct_map: dict[int, Tuple[Any, Any, Any]] = {}
+        for s_idx, (det_slot, snapped_box) in zip(infer_indices, crop_out, strict=False):
+            if det_slot is not None:
+                r_nlm, r_seg = self._remap_crop_detection(
+                    det_slot.norm_landmarks, det_slot.segmentation_mask, snapped_box
+                )
+                direct_map[s_idx] = (det_slot.world_landmarks, r_nlm, r_seg)
+
+        if not direct_map:
+            self._reset_crop_lanes()
+            return None, None, sample_bgr
+        if len(direct_map) < len(infer_indices):
+            self._parallel_2p_miss_cooldown = 4   # a missed crop: full picture next, the stage boxes stay
+        return direct_map, set(hold_indices), sample_bgr
+
+    def _run_parallel_2p_crops(
+        self, frame_bgr: np.ndarray, timestamp_ms: int, sample_bgr: Any, prepared_full_buf: bool
+    ) -> Tuple[Optional[List[RawPoseDetection]], Any, bool]:
+        """
+        2P (and elastic 3P/4P with two dancers in view): one crop per dancer when they stand apart. Returns
+        `(result, sample_bgr, prepared_full_buf)`; result is None when no crop ran or the frame must take the
+        full-picture search (both crops missed, or a second partial miss in a row).
+        """
+        p2_crops = self._compute_parallel_2p_crops()
+        if p2_crops is None:
+            return None, sample_bgr, prepared_full_buf
+        if backend_takes_bgr_crops(self.backend):
+            # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
+            # (skips full-frame 640px resize + BGR2RGB conversion completely!)
+            self._active_roi_box = None
+            crop_out = self.backend.detect_video_crops(
+                frame_bgr,
+                timestamp_ms,
+                p2_crops,
+                max_crop_w=256,
+                src_is_bgr=True,
+            )
+        else:
+            sample_bgr = self._prepare_inference_buffer(frame_bgr)
+            prepared_full_buf = True
+            crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
+
+        valid_crop_pairs = [(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None]
+        if len(crop_out) == 2 and len(valid_crop_pairs) == 2:
+            self._parallel_2p_partial_streak = 0
+            return self._remap_crop_pairs(valid_crop_pairs), sample_bgr, prepared_full_buf
+        if len(valid_crop_pairs) >= 1 and self._parallel_2p_partial_streak < 1:
+            # Partial miss (e.g. 1 player stepped outside crop): keep valid detections on THIS
+            # frame to avoid a ~55 ms synchronous double-inference spike, let the missing slot
+            # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
+            self._parallel_2p_partial_streak += 1
+            self._reset_crop_lanes()
+            return self._remap_crop_pairs(valid_crop_pairs), sample_bgr, prepared_full_buf
+        # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
+        self._parallel_2p_partial_streak = 0
+        self._reset_crop_lanes()
+        return None, sample_bgr, prepared_full_buf
 
     def prepare_relay_job(
         self,
