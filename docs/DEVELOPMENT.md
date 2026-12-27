@@ -107,7 +107,16 @@ python LegacyPSCam_Sensor/test_suite.py --module test_lan_wss -m tests/test_skal
 
 # Habilitar captura física ao vivo da PS4 Camera no PS4NativeBackend (opt-in)
 $env:LEGACYPSCAM_HW_TESTS = "1"; python LegacyPSCam_Sensor/test_suite.py --only PS4NativeBackend
+
+# Incluir os testes de tempo do heartbeat WebSocket em test_lan_wss (opt-in, cerca de 1 min)
+$env:LEGACYPSCAM_SLOW_TESTS = "1"; python LegacyPSCam_Sensor/test_suite.py --module test_lan_wss
 ```
+
+Variáveis dos testes de caracterização (golden). Use as de regravação **só para uma mudança de comportamento intencional**, e diga isso no commit:
+
+- `LEGACYPSCAM_REGEN_GOLDEN=1` (`tests/test_player_slot_characterization.py`): regrava `tests/fixtures/player_slot_golden.json` a partir do código atual antes de comparar.
+- `LEGACYPSCAM_GOLDEN_STRICT=1` (`tests/test_player_slot_characterization.py`): compara também o sha1 dos registros em precisão total de cada cenário (bit a bit, bytes da máscara incluídos), que só bate na máquina onde o fixture foi gravado; sem ela, a comparação usa floats arredondados com tolerância `1e-6` e contagem de pixels da máscara.
+- `LEGACYPSCAM_PRINT_GOLDEN=1` (`tests/test_refactor_characterization.py`): imprime os digests SHA-256 novos dos traços do `SkalitzTracker` e da admissão no jogo (`GOLDEN ...`); o teste continua falhando até os valores serem copiados para `_GOLDEN` / `_ADMISSION_GOLDEN` no próprio arquivo.
 
 Você também pode executar diretamente a suíte modular `unittest` (compatível com `unittest discover` e `pytest`):
 

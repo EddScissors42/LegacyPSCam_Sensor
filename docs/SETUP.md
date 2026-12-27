@@ -108,7 +108,7 @@ Para transformar qualquer smartphone **iPhone (Safari)** ou **Android (Chrome)**
 
 1. Conecte o celular na **mesma rede Wi-Fi local** do PC (desative dados móveis e VPNs).
 2. Na barra lateral do **Legacy PSCam Sensor**, selecione **Phone Controller**.
-3. Caso necessário, selecione o adaptador Wi-Fi/Ethernet correto no seletor de IP e clique em **`Allow Firewall`** (cria a regra de entrada TCP na porta `8444` sob `"Legacy PSCam Sensor (Phone Controller)"`).
+3. Caso necessário, selecione o adaptador Wi-Fi/Ethernet correto no seletor de IP e clique em **`Allow Firewall`** (cria a regra de entrada TCP sob `"Legacy PSCam Sensor (Phone Controller)"` na porta em que o servidor está escutando: `8444`, ou a porta reserva se a `8444` estiver ocupada, `8446` e depois uma porta livre escolhida pelo Windows; com o servidor ainda parado, a `phone_ctrl_port` configurada). A regra vale só para essa porta: se o servidor subir em outra, o botão volta a mostrar `Allow Firewall` e é preciso clicar de novo.
 4. Escaneie o QR Code com o celular, aceite o certificado HTTPS local e toque em **`Enable Motion Sensors`** (necessário no iOS Safari para liberar acelerômetro e giroscópio).
 5. Clique em **`START PHONE CONTROLLER`** no PC e selecione **Motion Controller / PlayStation Move** no Just Dance PC!
    - A página web exibe botões virtuais do PS Move, **Dance Lock** (bloqueio de toques acidentais durante a música), cor ao vivo da esfera do jogador e vibração háptica no Android.
@@ -148,7 +148,7 @@ Para usar qualquer smartphone Android ou iOS como câmera de rastreamento sem in
 2. Na barra lateral do **Legacy PSCam Sensor**, selecione **Phone Camera**.
 3. Confira o adaptador/IP selecionado no menu suspenso acima da URL (escolha o IP do seu **Wi-Fi** ou **Ethernet**, evitando adaptadores VPN/Virtuais como Radmin, Tailscale, WSL ou VirtualBox).
 4. **Se ocorrer `ERR_CONNECTION_TIMED_OUT` ao ler o QR Code:**
-   - Clique no botão **`Allow Firewall`** ao lado do seletor de IP e confirme a elevação UAC do Windows. Isso cria automaticamente a regra de entrada TCP (porta `8443`, todos os perfis de rede, **só para aparelhos da rede local** — `remoteip=localsubnet`) no Windows Defender Firewall. Uma regra criada por versões anteriores, aberta a qualquer endereço, aparece de novo como `Allow Firewall`: clique para restringi-la à rede local.
+   - Clique no botão **`Allow Firewall`** ao lado do seletor de IP e confirme a elevação UAC do Windows. Isso cria automaticamente a regra de entrada TCP (todos os perfis de rede, **só para aparelhos da rede local** — `remoteip=localsubnet`) no Windows Defender Firewall, na porta em que o servidor está escutando: `8443`, ou `8445` com o WebApp Controller experimental ligado. Se essa porta estiver ocupada, o servidor sobe numa porta livre escolhida pelo Windows e a regra vai para ela; se a porta mudar em outra sessão, o botão volta a mostrar `Allow Firewall` e é preciso clicar de novo. Uma regra criada por versões anteriores, aberta a qualquer endereço, aparece de novo como `Allow Firewall`: clique para restringi-la à rede local.
    - Caso o erro persista, verifique no roteador se a opção **AP Isolation / Isolamento de Clientes** está desativada.
 5. Escaneie o QR Code com a câmera do celular, aceite o aviso de certificado local HTTPS (*Avançado → Prosseguir*) e permita o acesso à câmera.
    - Em celulares **Android**, o **Cool Mode** (economia térmica) inicia ativado automaticamente com Auto-Dim e Standby Frio para evitar aquecimento prolongado.
