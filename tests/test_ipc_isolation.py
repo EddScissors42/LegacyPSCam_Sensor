@@ -5,7 +5,7 @@ and the Kinect emulator never attaches to a running game from a test (sensor/ipc
 from __future__ import annotations
 
 import os
-import time
+import threading
 import unittest
 from unittest import mock
 
@@ -41,14 +41,26 @@ class TestIpcIsolation(unittest.TestCase):
             move.close()
 
     def test_emulator_never_looks_for_a_game_under_a_test_namespace(self):
+        from sensor.ipc_names import ipc_namespace
         from sensor.kinect_emulator import KinectEmulatorDaemon
 
         daemon = KinectEmulatorDaemon()
         daemon.enabled = True
-        with mock.patch.object(daemon, "_scan_for_game_processes", return_value=[]) as scan:
+        reached = threading.Event()
+
+        def _spy_namespace():
+            # The monitor loop asks for the namespace right where it decides whether to look for a game
+            reached.set()
+            return ipc_namespace()
+
+        with mock.patch.object(daemon, "_scan_for_game_processes", return_value=[]) as scan, \
+                mock.patch("sensor.kinect_emulator.ipc_namespace", side_effect=_spy_namespace):
             daemon.start()
-            time.sleep(0.4)
-            daemon.stop()
+            try:
+                if daemon.available:
+                    self.assertTrue(reached.wait(3.0), "the monitor loop never reached the attach decision")
+            finally:
+                daemon.stop()
         scan.assert_not_called()
 
 

@@ -87,21 +87,44 @@ class TestPs4ReconnectAndDiagnostics(unittest.TestCase):
         dev = _FailingDevice()
         backend.usb_dev = dev
         backend.running = True
-        with mock.patch("sensor.ps4_backend.frame_streamer.ps4_log"):
-            th = threading.Thread(target=backend._iso_stream_loop, daemon=True)
-            th.start()
-            time.sleep(3.2)
-            backend.running = False
-            th.join(2)
-        # 0.8 + 1.6 + 3.2 s of waits: 3-4 attempts, where the old fixed 0.5 s retry made 7
-        self.assertLessEqual(dev.opens, 4)
-        self.assertGreaterEqual(backend.reconnect_failures, 3)
+        waits = []
+
+        def _record_wait(seconds):
+            # Stands in for the real wait: records it, and ends the loop after the 3rd failed attempt
+            waits.append(seconds)
+            if len(waits) >= 3:
+                backend.running = False
+
+        with mock.patch("sensor.ps4_backend.frame_streamer.ps4_log"), \
+                mock.patch.object(backend, "_sleep_while_running", _record_wait):
+            backend._iso_stream_loop()
+        # Each failed open waits twice as long (0.8 + 1.6 + 3.2 s), where the old fixed 0.5 s retry made 7 attempts
+        self.assertEqual(waits, [0.8, 1.6, 3.2])
+        self.assertEqual(dev.opens, 3)
+        self.assertEqual(backend.reconnect_failures, 3)
         delays = []
         for n in range(8):
             backend.reconnect_failures = n
             delays.append(backend._reconnect_delay_s())
         self.assertEqual(delays[:4], [0.4, 0.8, 1.6, 3.2])
         self.assertEqual(delays[-1], PS4CameraBackend.RECONNECT_MAX_S)
+
+    def test_backoff_wait_ends_as_soon_as_the_backend_stops(self):
+        backend = PS4CameraBackend(auto_reconnect=True)
+        backend.running = False
+        t0 = time.monotonic()
+        backend._sleep_while_running(5.0)
+        self.assertLess(time.monotonic() - t0, 0.15)
+
+        backend.running = True
+        stopper = threading.Timer(0.05, lambda: setattr(backend, "running", False))
+        stopper.start()
+        try:
+            t0 = time.monotonic()
+            backend._sleep_while_running(5.0)
+            self.assertLess(time.monotonic() - t0, 1.0)
+        finally:
+            stopper.cancel()
 
     def test_a_restart_that_streams_resets_the_backoff(self):
         backend = PS4CameraBackend(auto_reconnect=True)

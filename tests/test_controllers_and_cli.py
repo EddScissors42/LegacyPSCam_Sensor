@@ -262,19 +262,21 @@ class TestControllersAndCLI(unittest.TestCase):
                     os.environ["APPDATA"] = prev_appdata
 
     def test_camera_cancel_warmup_nonblocking_and_serialized(self):
+        import threading
         import time
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from ui.controllers import CameraController
 
         _ = QApplication.instance() or QApplication([])
+        gate = threading.Event()
 
         class _SlowFakeCamera:
             def __init__(self):
                 self.released = False
 
             def release(self):
-                time.sleep(0.35)
+                gate.wait(2.0)   # a slow DirectShow release: it ends when the test opens the gate
                 self.released = True
 
         with tempfile.TemporaryDirectory(prefix="legacy_warmup_cancel_test_") as td:
@@ -282,20 +284,26 @@ class TestControllersAndCLI(unittest.TestCase):
             cam_ctrl = CameraController(cfg_mgr)
             fake_cam = _SlowFakeCamera()
             cam_ctrl._prewarmed_camera = fake_cam
+            opener = threading.Timer(0.05, gate.set)
+            try:
+                t0 = time.perf_counter()
+                cam_ctrl.cancel_warmup(sync=False)
+                elapsed = time.perf_counter() - t0
 
-            t0 = time.perf_counter()
-            cam_ctrl.cancel_warmup(sync=False)
-            elapsed = time.perf_counter() - t0
+                # Must return immediately without blocking the Qt UI thread
+                self.assertLess(elapsed, 0.05, f"cancel_warmup(sync=False) blocked UI thread for {elapsed*1000:.1f}ms")
+                self.assertFalse(fake_cam.released, "Slow camera release should still be running in background")
 
-            # Must return immediately without blocking the Qt UI thread
-            self.assertLess(elapsed, 0.05, f"cancel_warmup(sync=False) blocked UI thread for {elapsed*1000:.1f}ms")
-            self.assertFalse(fake_cam.released, "Slow camera release should still be running in background")
-
-            # take_prewarmed_camera() must serialize behind _closer_thread so DirectShow handles never collide
-            taken = cam_ctrl.take_prewarmed_camera()
-            self.assertIsNone(taken)
-            self.assertTrue(fake_cam.released, "take_prewarmed_camera() did not wait for closer thread to finish")
-            cam_ctrl.set_closing(True)
+                # take_prewarmed_camera() must serialize behind _closer_thread so DirectShow handles never collide:
+                # the release only finishes 50 ms into the call, so returning early leaves it unreleased
+                opener.start()
+                taken = cam_ctrl.take_prewarmed_camera()
+                self.assertIsNone(taken)
+                self.assertTrue(fake_cam.released, "take_prewarmed_camera() did not wait for closer thread to finish")
+            finally:
+                opener.cancel()
+                gate.set()
+                cam_ctrl.set_closing(True)
 
     def test_ds4_dpad_synthetic_flick_and_physical_ds4_hide_flag(self):
         from sensor.ds4_controller import DS4DpadFlickController, extract_vid_pid_from_path

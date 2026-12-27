@@ -542,11 +542,13 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
 
         _ = QApplication.instance() or QApplication([])
         opened = []
+        entered, gate = threading.Event(), threading.Event()
 
         class _SlowCamera:
-            """Media Foundation takes about 3 s to open a webcam; scaled down here."""
+            """Media Foundation takes about 3 s to open a webcam: here the open lasts until the test opens the gate."""
             def __init__(self, **kw):
-                time.sleep(0.6)
+                entered.set()
+                gate.wait(5)
                 self.running, self.released = True, False
                 opened.append(self)
 
@@ -564,7 +566,7 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
             cam_ctrl = CameraController(cfg_mgr)
             cam_ctrl.camera_list = [SimpleNamespace(index=0, is_pscam=False, name="Webcam")]
             cam_ctrl.start_warmup_async()
-            time.sleep(0.1)
+            self.assertTrue(entered.wait(2))
             self.assertIsNone(cam_ctrl.take_prewarmed_camera(wait_s=0.0))   # still opening
             cam_ctrl.set_tracking_active(True)                               # the player pressed Start
 
@@ -575,10 +577,13 @@ class TestCameraHandoffAndInferenceWidth(unittest.TestCase):
                 side_effect=lambda cfg, stop_event=None, prewarmed_camera=None, headless=False: seen.setdefault("cam", prewarmed_camera),
             ):
                 done = threading.Event()
-                sess.start_tracking(
-                    prewarmed_provider=lambda: cam_ctrl.take_prewarmed_camera(wait_s=5.0),
-                    on_finished=lambda ok, err: done.set(),
-                )
+                try:
+                    sess.start_tracking(
+                        prewarmed_provider=lambda: cam_ctrl.take_prewarmed_camera(wait_s=5.0),
+                        on_finished=lambda ok, err: done.set(),
+                    )
+                finally:
+                    gate.set()   # the webcam finishes opening while the session waits for it
                 self.assertTrue(done.wait(5.0))
             self.assertEqual(len(opened), 1)
             self.assertIs(seen["cam"], opened[0])
