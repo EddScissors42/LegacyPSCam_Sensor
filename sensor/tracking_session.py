@@ -489,423 +489,611 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
         return run_phone_controller_session(
             config, on_close_callback=on_close_callback, stop_event=stop_event, headless=headless
         )
+    return _CameraTrackingSession(config, on_close_callback, stop_event, headless).run(prewarmed_camera)
 
-    cam_idx = _resolve_camera_index(mode, config.get("camera_index", 0))
-    w, h, target_fps = parse_preset(_preset_for_mode(config, mode))
-    smoothing_alpha = config.get("smoothing_alpha", 0.75)
-    det_conf = config.get("detection_confidence", 0.45)
-    target_height = config.get("target_height_m", 1.75)
-    show_hud = config.get("show_hud", True)
-    camera_orientation = int(config.get("camera_orientation", 0))
-    raw_ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
-    ps4_eye = raw_ps4_eye if raw_ps4_eye in ("left", "right") else "right"
-    ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
-    from sensor.config_manager import players_for_camera_mode
 
-    max_players = players_for_camera_mode(mode, config)  # PS4 Camera 4P, webcam 1P/2P (its setting), phone 1P
+class _CameraTrackingSession:
+    """
+    One camera tracking session (PS4 Camera, webcam or phone camera), run entirely on the calling thread:
+    the preview window and `configure_current_thread("preview")` are bound to it.
 
-    mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
-    print("\n==========================================")
-    print("  STARTING TRACKING SESSION")
-    print(f"  Mode: {mode_title} | Players: {max_players}P")
-    print(f"  Camera: {cam_idx if mode != 'phone_cam' else 'WebApp'} | Resolution: {w}x{h} @ {target_fps} FPS")
-    if mode == "pscam":
-        print(f"  PS4 Backend: {ps4_backend_mode} | Eye: {ps4_eye}")
-    print(f"  Smoothing: {smoothing_alpha}")
-    print("==========================================\n")
+    `run()` keeps the original order: setup phases, then `_loop()` inside try/except/finally with
+    `_teardown()` in the finally. The former locals of `run_tracking_session` are attributes.
+    """
 
-    low_end_mode = bool(config.get("low_end_mode", False))
-    logical_cores_init = os.cpu_count() or 4
-    low_core_guard_active = low_end_mode or (logical_cores_init <= 4)
+    PHONE_RECONNECT_GRACE_S = 6.0
 
-    # Enable Windows 1ms high-precision timer + Windows 11 EcoQoS opt-out (with Low-Core Guard on <= 4T)
-    set_high_resolution_timer(True)
-    set_realtime_process_qos(True, low_core_guard=low_core_guard_active)
-    from skalitz.engine.async_pipeline import (
-        AsyncBridgeImageWorker,
-        AsyncGPUCameraWorker,
-        AsyncPoseWorker,
-        compute_optimal_opencv_threads,
-    )
-    _prev_cv2_threads = None
-    _active_cv2_threads = compute_optimal_opencv_threads()
-    try:
-        _prev_cv2_threads = int(cv2.getNumThreads())
-        cv2.setNumThreads(_active_cv2_threads)
-    except Exception:
-        _prev_cv2_threads = None
+    def __init__(self, config, on_close_callback, stop_event, headless) -> None:
+        self.config = config
+        self.on_close_callback = on_close_callback
+        self.stop_event = stop_event
+        self.headless = headless
+        self.mode = config.get("camera_mode", "pscam")
+        self.window_name = "Legacy PSCam Sensor"
 
-    # Ensure PS4 Camera is initialized (firmware uploaded if in bootloader state)
-    if mode == "pscam":
-        if ps4_backend_mode == "pscam4win":
-            if CameraManager.is_legacy_pscam4win_installed() and not CameraManager.is_legacy_pscam4win_running():
-                CameraManager.launch_pscam_tray()
-        else:
-            CameraManager.initialize_ps4_camera()
-
-    # 1. Acquire process-wide singleton IPC Shared Memory Bridge (Pose V1/V2, Image V1/V2 & CoachX)
-    bridge = get_kinect_bridge()
-    bridge.set_pose_pacing(bool(config.get("body_output_pacing", True)))
-
-    # 1.1 Always run KinectEmulatorDaemon (Zero-File-Replacement Mode, always active)
-    local_kinect_emulator = None
-    started_emulator_locally = False
-    if bool(config.get("emulate_kinect_enabled", True)):
-        from sensor.kinect_emulator import get_kinect_emulator
-        local_kinect_emulator = get_kinect_emulator(config)
-        started_emulator_locally = not bool(getattr(local_kinect_emulator, "_running", False))
-        local_kinect_emulator.enabled = True
-        local_kinect_emulator.start()
-
-    from sensor.session_logger import get_session_logger
-    from skalitz.engine.gpu_accelerator import get_gpu_accelerator
-    session_logger = get_session_logger()
-    gpu_accel = get_gpu_accelerator()
-    gpu_accel.configure(bool(config.get("gpu_acceleration_enabled", False)))
-    gpu_accel.reset_session_stats()
-    session_logger.log_gpu_diagnostics(
-        gpu_accel.get_telemetry_snapshot(),
-        event_label="Tracking Session GPU Init",
-    )
-
-    def _cleanup_early(cam_obj=None):
-        if _prev_cv2_threads is not None:
+    # ------------------------------------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------------------------------------
+    def run(self, prewarmed_camera=None) -> bool:
+        self._resolve_settings()
+        self._print_banner()
+        self._apply_process_tuning()
+        self._prepare_ps4_camera()
+        self._open_bridge_and_emulator()
+        self._init_logger_and_gpu()
+        if not self._open_camera(prewarmed_camera):
+            return False
+        if not self._create_tracker():
+            return False
+        self._init_overlay_and_gesture()
+        self._create_preview_window()
+        self._init_session_counters()
+        self._log_session_start()
+        self._attach_phone_reference()
+        self._configure_scheduler_and_relay()
+        self._start_workers()
+        self._init_loop_state()
+        try:
+            self._loop()
+        except Exception as e:
+            import traceback
+            tb_str = traceback.format_exc()
+            print(f"[ERROR] Exception in tracking loop: {e}\n{tb_str}")
             try:
-                cv2.setNumThreads(_prev_cv2_threads)
+                self.session_logger.log_event("ERROR", "TRACKING", f"Exception in tracking loop: {e}\n{tb_str}")
+            except Exception:
+                pass
+        finally:
+            self._teardown()
+        return True
+
+    # ------------------------------------------------------------------------------------------------
+    # Setup
+    # ------------------------------------------------------------------------------------------------
+    def _resolve_settings(self) -> None:
+        config = self.config
+        mode = self.mode
+        self.cam_idx = _resolve_camera_index(mode, config.get("camera_index", 0))
+        self.w, self.h, self.target_fps = parse_preset(_preset_for_mode(config, mode))
+        self.smoothing_alpha = config.get("smoothing_alpha", 0.75)
+        self.det_conf = config.get("detection_confidence", 0.45)
+        self.target_height = config.get("target_height_m", 1.75)
+        self.show_hud = config.get("show_hud", True)
+        self.camera_orientation = int(config.get("camera_orientation", 0))
+        raw_ps4_eye = str(config.get("ps4_eye", "right")).strip().lower()
+        self.ps4_eye = raw_ps4_eye if raw_ps4_eye in ("left", "right") else "right"
+        self.ps4_backend_mode = str(config.get("ps4_camera_backend", "native")).strip().lower()
+        from sensor.config_manager import players_for_camera_mode
+
+        # PS4 Camera 4P, webcam 1P/2P (its setting), phone 1P
+        self.max_players = players_for_camera_mode(mode, config)
+
+    def _print_banner(self) -> None:
+        mode = self.mode
+        mode_title = "PlayStation Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam")
+        print("\n==========================================")
+        print("  STARTING TRACKING SESSION")
+        print(f"  Mode: {mode_title} | Players: {self.max_players}P")
+        print(
+            f"  Camera: {self.cam_idx if mode != 'phone_cam' else 'WebApp'} | "
+            f"Resolution: {self.w}x{self.h} @ {self.target_fps} FPS"
+        )
+        if mode == "pscam":
+            print(f"  PS4 Backend: {self.ps4_backend_mode} | Eye: {self.ps4_eye}")
+        print(f"  Smoothing: {self.smoothing_alpha}")
+        print("==========================================\n")
+
+    def _apply_process_tuning(self) -> None:
+        self.low_end_mode = bool(self.config.get("low_end_mode", False))
+        logical_cores_init = os.cpu_count() or 4
+        low_core_guard_active = self.low_end_mode or (logical_cores_init <= 4)
+
+        # Enable Windows 1ms high-precision timer + Windows 11 EcoQoS opt-out (with Low-Core Guard on <= 4T)
+        set_high_resolution_timer(True)
+        set_realtime_process_qos(True, low_core_guard=low_core_guard_active)
+        from skalitz.engine.async_pipeline import compute_optimal_opencv_threads
+        self.prev_cv2_threads = None
+        self.active_cv2_threads = compute_optimal_opencv_threads()
+        try:
+            self.prev_cv2_threads = int(cv2.getNumThreads())
+            cv2.setNumThreads(self.active_cv2_threads)
+        except Exception:
+            self.prev_cv2_threads = None
+
+    def _prepare_ps4_camera(self) -> None:
+        # Ensure PS4 Camera is initialized (firmware uploaded if in bootloader state)
+        if self.mode == "pscam":
+            if self.ps4_backend_mode == "pscam4win":
+                if CameraManager.is_legacy_pscam4win_installed() and not CameraManager.is_legacy_pscam4win_running():
+                    CameraManager.launch_pscam_tray()
+            else:
+                CameraManager.initialize_ps4_camera()
+
+    def _open_bridge_and_emulator(self) -> None:
+        config = self.config
+        # 1. Acquire process-wide singleton IPC Shared Memory Bridge (Pose V1/V2, Image V1/V2 & CoachX)
+        bridge = self.bridge = get_kinect_bridge()
+        bridge.set_pose_pacing(bool(config.get("body_output_pacing", True)))
+
+        # 1.1 Always run KinectEmulatorDaemon (Zero-File-Replacement Mode, always active)
+        self.local_kinect_emulator = None
+        self.started_emulator_locally = False
+        if bool(config.get("emulate_kinect_enabled", True)):
+            from sensor.kinect_emulator import get_kinect_emulator
+            emulator = self.local_kinect_emulator = get_kinect_emulator(config)
+            self.started_emulator_locally = not bool(getattr(emulator, "_running", False))
+            emulator.enabled = True
+            emulator.start()
+
+    def _init_logger_and_gpu(self) -> None:
+        from sensor.session_logger import get_session_logger
+        from skalitz.engine.gpu_accelerator import get_gpu_accelerator
+        self.session_logger = get_session_logger()
+        self.gpu_accel = get_gpu_accelerator()
+        self.gpu_accel.configure(bool(self.config.get("gpu_acceleration_enabled", False)))
+        self.gpu_accel.reset_session_stats()
+        self.session_logger.log_gpu_diagnostics(
+            self.gpu_accel.get_telemetry_snapshot(),
+            event_label="Tracking Session GPU Init",
+        )
+
+    def _cleanup_early(self, cam_obj=None) -> None:
+        """Undoes the setup done so far when the camera or the tracker cannot start."""
+        if self.prev_cv2_threads is not None:
+            try:
+                cv2.setNumThreads(self.prev_cv2_threads)
             except Exception:
                 pass
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
-        if local_kinect_emulator is not None and started_emulator_locally:
-            local_kinect_emulator.stop()
+        if self.local_kinect_emulator is not None and self.started_emulator_locally:
+            self.local_kinect_emulator.stop()
         if cam_obj is not None:
             try:
                 cam_obj.release()
             except Exception:
                 pass
-        bridge.write_empty()
-        if on_close_callback:
-            on_close_callback()
+        self.bridge.write_empty()
+        if self.on_close_callback:
+            self.on_close_callback()
 
-    # 2. Initialize Camera Grabber (pristine raw frames to tracker)
-    camera = None
-    if (
-        prewarmed_camera is not None
-        and getattr(prewarmed_camera, "running", False)
-        and getattr(prewarmed_camera, "is_compatible", lambda **kw: True)(
-            camera_index=cam_idx,
-            target_w=w,
-            target_h=h,
-            target_fps=target_fps,
+    def _camera_kwargs(self) -> dict:
+        mode = self.mode
+        return dict(
+            camera_index=self.cam_idx,
+            target_w=self.w,
+            target_h=self.h,
+            target_fps=self.target_fps,
             is_pscam=(mode == "pscam"),
-            orientation=camera_orientation,
-            ps4_eye=ps4_eye,
-            ps4_backend_mode=ps4_backend_mode,
+            orientation=self.camera_orientation,
+            ps4_eye=self.ps4_eye,
+            ps4_backend_mode=self.ps4_backend_mode,
             is_phone_cam=(mode == "phone_cam"),
         )
-    ):
-        camera = prewarmed_camera
-        camera.activate_live()
-        print(f"[CAMERA] Instância pré-aquecida adotada instantaneamente: {w}x{h}@{target_fps}fps")
-    else:
+
+    def _open_camera(self, prewarmed_camera) -> bool:
+        # 2. Initialize Camera Grabber (pristine raw frames to tracker)
+        self.camera = None
+        if (
+            prewarmed_camera is not None
+            and getattr(prewarmed_camera, "running", False)
+            and getattr(prewarmed_camera, "is_compatible", lambda **kw: True)(**self._camera_kwargs())
+        ):
+            self.camera = prewarmed_camera
+            self.camera.activate_live()
+            print(f"[CAMERA] Instância pré-aquecida adotada instantaneamente: {self.w}x{self.h}@{self.target_fps}fps")
+            return True
         if prewarmed_camera is not None:
             try:
                 prewarmed_camera.release()
             except Exception:
                 pass
         try:
-            camera = LatestFrameCamera(
-                camera_index=cam_idx,
-                target_w=w,
-                target_h=h,
-                target_fps=target_fps,
-                is_pscam=(mode == "pscam"),
-                orientation=camera_orientation,
-                ps4_eye=ps4_eye,
-                ps4_backend_mode=ps4_backend_mode,
-                is_phone_cam=(mode == "phone_cam"),
-            )
+            self.camera = LatestFrameCamera(**self._camera_kwargs())
         except Exception as e:
             print(f"[ERROR] Failed to start camera: {e}")
-            _cleanup_early()
+            self._cleanup_early()
             return False
+        return True
 
-    # 3. Initialize Skalitz Pose Tracker (with injected logger sink & MediaPipe PoseBackend)
-    set_logger_sink(session_logger)
-    from skalitz.engine.tracker import PoseTracker
-    from skalitz.overlay import TrackingOverlay
+    def _create_tracker(self) -> bool:
+        # 3. Initialize Skalitz Pose Tracker (with injected logger sink & MediaPipe PoseBackend)
+        set_logger_sink(self.session_logger)
+        from skalitz.engine.tracker import PoseTracker
+        from skalitz.overlay import TrackingOverlay
 
-    pose_model = "full"
+        self._overlay_factory = TrackingOverlay
+        mode = self.mode
+        pose_model = self.pose_model = "full"
 
-    if target_fps >= 50 and max_players >= 2:
-        print(
-            f"[PERF] Rastreamento ({max_players}P @ {target_fps} FPS) com modelo '{pose_model}'. "
-            f"Para maior estabilidade de FPS na CPU, recomenda-se o perfil 'Performance'."
-        )
-
-    room_key = f"{mode}:{cam_idx}"
-    session_cfg = dict(config)
-    session_cfg["_room_key"] = room_key
-    session_cfg["_target_fps"] = target_fps
-    session_cfg["_source_width"] = w
-
-    try:
-        tracker = PoseTracker(
-            detection_confidence=det_conf,
-            smoothing_alpha=smoothing_alpha,
-            target_height_m=target_height,
-            cfg=session_cfg,
-            model_variant=pose_model,
-            max_players=max_players,
-        )
-        # Stereo Vision is always active by default on PlayStation 4 Camera
-        if mode == "pscam" and getattr(tracker, "stereo_mode", "disabled") == "disabled":
-            tracker.stereo_mode = "sparse_metric"
-    except Exception as e:
-        print(f"[ERROR] Failed to start MediaPipe Pose Tracker: {e}")
-        _cleanup_early(camera)
-        return False
-
-    # 4. Initialize Overlay
-    overlay = TrackingOverlay(show_hud=show_hud)
-
-    # 5. Ensure virtual PS Move channel is inactive during Camera modes (body tracking only)
-    try:
-        from sensor.psmove_shared_memory import get_psmove_bridge
-        get_psmove_bridge().write_inactive()
-    except Exception:
-        pass
-
-    gesture_detector = ArmRaiseGestureDetector(
-        enabled=bool(config.get("arm_raise_gesture_enabled", True)),
-        hold_seconds=float(config.get("arm_raise_hold_seconds", 2.0)),
-        cooldown_seconds=2.5,
-        auto_disable_on_legacy_lab=True,
-        legacy_lab_checker=is_legacy_lab_running,
-        require_legacy_2018_foreground=True,
-        foreground_checker=is_legacy_2018_foreground,
-        keystroke_dispatcher=dispatch_enter_keystroke,
-    )
-
-    window_name = "Legacy PSCam Sensor"
-    # The *render* canvas is independent of the camera (crisp HUD/text, never stretched), but the
-    # *window* itself follows the camera image aspect so there are no black borders by default.
-    from skalitz.overlay import compute_ui_canvas_size
-    normal_win_size = fit_window_size(w, h)
-    window_hwnd = None
-    if not headless:
-        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
-        cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
-        apply_window_icon(window_name)
-        window_hwnd = _find_window_hwnd(window_name)
-    _ui_canvas_buf = None
-    _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
-    _last_canvas_probe_ts = 0.0
-    _last_frame_dims = None
-    _last_bg_preview_ts = 0.0
-    _hd_flip_buf = None
-
-    dev_label = "PS Camera" if mode == "pscam" else ("Phone Camera" if mode == "phone_cam" else "Webcam")
-    mode_label = f"{dev_label} ({camera.actual_w}x{camera.actual_h})"
-
-    t_start_session = time.time()
-    total_frames = 0
-    preview_frames = 0
-    phone_disconnect_since = None
-    PHONE_RECONNECT_GRACE_S = 6.0
-
-    # Clear previous session's rotating body-cache disk snapshot (mirrors session_telemetry.csv lifecycle)
-    try:
-        from skalitz.kinematics.body_cache import SessionBodyCache
-        SessionBodyCache.clear_session_snapshot()
-    except Exception:
-        pass
-
-    try:
-        preset_name = str(config.get("tracking_preset", "balanced"))
-        infer_q = str(config.get("infer_quality_mode", "auto"))
-        seg_m = str(config.get("segmentation_mode", "accurate"))
-        p_lock = bool(config.get("person_lock_enabled", True))
-        cfg_summary = (
-            f"{w}x{h}@{target_fps}FPS, mode={mode}, players={max_players}P, "
-            f"preset={preset_name}, model={pose_model}, infer={infer_q}, seg={seg_m}, lock={p_lock}, "
-            f"cv2_threads={_active_cv2_threads}/{os.cpu_count() or 4}c"
-        )
-        session_logger.log_event(
-            "INFO",
-            "PIPELINE",
-            f"Multi-core async pipeline started: cpu_cores={os.cpu_count() or 4}, "
-            f"cv2_threads={_active_cv2_threads}, "
-            f"webcam_backend={getattr(camera, '_webcam_backend_name', '') or mode}, "
-            f"fourcc={getattr(camera, '_webcam_fourcc', '') or 'native'}",
-        )
-        # Log Skalitz Tuner profile integration state for this camera
-        _log_tuner_profile(session_logger, session_cfg, room_key)
-        session_logger.map_active_controller(
-            controller_type="camera",
-            name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
-            details=cfg_summary,
-        )
-        session_logger.start_telemetry_tracking(
-            source="camera",
-            song_name="DanceSession",
-            coach_id=0,
-            config_summary=cfg_summary,
-        )
-    except Exception:
-        pass
-
-    # Optional temporary Experimental Phone IMU Reference Telemetry:
-    # If a phone is already paired via PhoneControllerServer (passive, _psmove_streaming=False),
-    # record synchronized IMU samples into `session_telemetry_phone.csv` sharing the exact same epoch.
-    _phone_ref_srv = None
-    _energy_cal = None
-    _ENERGY_CALIBRATION_STATUS.clear()
-    try:
-        import sys as _sys
-        _pc_mod = _sys.modules.get("sensor.phone_controller")
-        _cand_srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None) if _pc_mod is not None else None
-        if _cand_srv is not None and getattr(_cand_srv, "running", False):
-            _st = _cand_srv.get_status()
-            _slots = _st.get("slots") or []
-            _active_slot = next(
-                (s for s in _slots if bool(s.get("connected", False)) or bool(s.get("reserved", False))),
-                None,
+        if self.target_fps >= 50 and self.max_players >= 2:
+            print(
+                f"[PERF] Rastreamento ({self.max_players}P @ {self.target_fps} FPS) com modelo '{pose_model}'. "
+                f"Para maior estabilidade de FPS na CPU, recomenda-se o perfil 'Performance'."
             )
-            if _active_slot is not None:
-                _dev_name = str(_active_slot.get("device_name") or "Smartphone")
-                session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
-                from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
-                _energy_cal = PhoneEnergyCalibrator()
-                _ENERGY_CALIBRATION_STATUS.update(active=True, device_name=_dev_name, windows=0, ready=False)
 
-                def _on_phone_ref_imu(slot_idx, dev_name, accel_g, gyro_rad_s, hz, btns):
-                    _energy_cal.feed_phone(time.perf_counter(), accel_g)
-                    ts_ms = int(time.time() * 1000)
-                    btn_str = "+".join(sorted(k for k, v in (btns or {}).items() if v))
-                    session_logger.record_phone_telemetry_sample(
-                        ts_ms=ts_ms,
-                        slot_idx=slot_idx,
-                        device_name=dev_name,
-                        ax=float(accel_g[0]),
-                        ay=float(accel_g[1]),
-                        az=float(accel_g[2]),
-                        gx=float(gyro_rad_s[0]),
-                        gy=float(gyro_rad_s[1]),
-                        gz=float(gyro_rad_s[2]),
-                        hz=float(hz),
-                        buttons=btn_str,
-                    )
+        room_key = self.room_key = f"{mode}:{self.cam_idx}"
+        session_cfg = self.session_cfg = dict(self.config)
+        session_cfg["_room_key"] = room_key
+        session_cfg["_target_fps"] = self.target_fps
+        session_cfg["_source_width"] = self.w
 
-                _cand_srv.set_imu_observer(_on_phone_ref_imu)
-                _phone_ref_srv = _cand_srv
-    except Exception:
-        _phone_ref_srv = None
-
-    # Configure hybrid-aware CPU anti-contention scheduler (keeps Core 0/1 free for Just Dance,
-    # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
-    from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor, build_cpu_partition_plan
-    cpu_scheduler = CpuScheduler(build_cpu_partition_plan(low_end_mode=low_end_mode))
-    cpu_scheduler.configure_current_thread("preview")
-    res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
-
-    logical_cores = os.cpu_count() or 4
-    enable_1p_relay = _should_enable_1p_relay(config, low_end_mode, target_fps, logical_cores)
-    relay_workers = relay_worker_count(logical_cores)
-    if enable_1p_relay and getattr(tracker, "backend", None) is not None:
-        if hasattr(tracker.backend, "set_relay_worker_count"):
-            tracker.backend.set_relay_worker_count(relay_workers)
-        if hasattr(tracker.backend, "set_relay_thread_init"):
-            tracker.backend.set_relay_thread_init(
-                lambda w_idx: cpu_scheduler.configure_current_thread("relay_a" if w_idx % 2 == 0 else "relay_b")
-            )
-    try:
-        session_logger.log_event(
-            "INFO",
-            "SCHEDULER",
-            f"CPU anti-contention scheduler active: {cpu_scheduler.get_topology_summary()} | "
-            f"relay_1p={'ON x' + str(relay_workers) if enable_1p_relay else 'OFF'}",
-        )
-    except Exception:
-        pass
-
-    # Launch decoupled multi-core workers:
-    # - Optional Thread 5 (AsyncGPUCameraWorker): lightweight parallel OpenCL BGRA prep (30Hz iGPU Eco Cap)
-    # - Thread 3 (AsyncBridgeImageWorker): 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
-    # - Thread 2 (AsyncPoseWorker): MediaPipe (+ optional 2-worker 1P relay) + Stereo + Filters + Gesture + <0.1ms write_pose_only()
-    gpu_aux_worker = None
-    if getattr(gpu_accel, "is_opencl_aux_active", False):
-        gpu_aux_worker = AsyncGPUCameraWorker(
-            gpu_accel,
-            session_logger=session_logger,
-            thread_init_cb=cpu_scheduler.configure_current_thread,
-        )
-        gpu_aux_worker.start()
         try:
+            tracker = self.tracker = PoseTracker(
+                detection_confidence=self.det_conf,
+                smoothing_alpha=self.smoothing_alpha,
+                target_height_m=self.target_height,
+                cfg=session_cfg,
+                model_variant=pose_model,
+                max_players=self.max_players,
+            )
+            # Stereo Vision is always active by default on PlayStation 4 Camera
+            if mode == "pscam" and getattr(tracker, "stereo_mode", "disabled") == "disabled":
+                tracker.stereo_mode = "sparse_metric"
+        except Exception as e:
+            print(f"[ERROR] Failed to start MediaPipe Pose Tracker: {e}")
+            self._cleanup_early(self.camera)
+            return False
+        return True
+
+    def _init_overlay_and_gesture(self) -> None:
+        config = self.config
+        # 4. Initialize Overlay
+        self.overlay = self._overlay_factory(show_hud=self.show_hud)
+
+        # 5. Ensure virtual PS Move channel is inactive during Camera modes (body tracking only)
+        try:
+            from sensor.psmove_shared_memory import get_psmove_bridge
+            get_psmove_bridge().write_inactive()
+        except Exception:
+            pass
+
+        self.gesture_detector = ArmRaiseGestureDetector(
+            enabled=bool(config.get("arm_raise_gesture_enabled", True)),
+            hold_seconds=float(config.get("arm_raise_hold_seconds", 2.0)),
+            cooldown_seconds=2.5,
+            auto_disable_on_legacy_lab=True,
+            legacy_lab_checker=is_legacy_lab_running,
+            require_legacy_2018_foreground=True,
+            foreground_checker=is_legacy_2018_foreground,
+            keystroke_dispatcher=dispatch_enter_keystroke,
+        )
+
+    def _create_preview_window(self) -> None:
+        window_name = self.window_name
+        # The *render* canvas is independent of the camera (crisp HUD/text, never stretched), but the
+        # *window* itself follows the camera image aspect so there are no black borders by default.
+        from skalitz.overlay import compute_ui_canvas_size
+        self._compute_ui_canvas_size = compute_ui_canvas_size
+        self.normal_win_size = fit_window_size(self.w, self.h)
+        self.window_hwnd = None
+        if not self.headless:
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+            cv2.resizeWindow(window_name, self.normal_win_size[0], self.normal_win_size[1])
+            apply_window_icon(window_name)
+            self.window_hwnd = _find_window_hwnd(window_name)
+        self.ui_canvas_buf = None
+        self.ui_canvas_size = compute_ui_canvas_size(self.normal_win_size[0], self.normal_win_size[1])
+        self.last_canvas_probe_ts = 0.0
+        self.last_frame_dims = None
+        self.last_bg_preview_ts = 0.0
+        self.hd_flip_buf = None
+
+    def _init_session_counters(self) -> None:
+        mode = self.mode
+        dev_label = "PS Camera" if mode == "pscam" else ("Phone Camera" if mode == "phone_cam" else "Webcam")
+        self.mode_label = f"{dev_label} ({self.camera.actual_w}x{self.camera.actual_h})"
+
+        self.t_start_session = time.time()
+        self.total_frames = 0
+        self.preview_frames = 0
+        self.phone_disconnect_since = None
+
+        # Clear previous session's rotating body-cache disk snapshot (mirrors session_telemetry.csv lifecycle)
+        try:
+            from skalitz.kinematics.body_cache import SessionBodyCache
+            SessionBodyCache.clear_session_snapshot()
+        except Exception:
+            pass
+
+    def _log_session_start(self) -> None:
+        config = self.config
+        mode = self.mode
+        camera = self.camera
+        session_logger = self.session_logger
+        try:
+            preset_name = str(config.get("tracking_preset", "balanced"))
+            infer_q = str(config.get("infer_quality_mode", "auto"))
+            seg_m = str(config.get("segmentation_mode", "accurate"))
+            p_lock = bool(config.get("person_lock_enabled", True))
+            cfg_summary = (
+                f"{self.w}x{self.h}@{self.target_fps}FPS, mode={mode}, players={self.max_players}P, "
+                f"preset={preset_name}, model={self.pose_model}, infer={infer_q}, seg={seg_m}, lock={p_lock}, "
+                f"cv2_threads={self.active_cv2_threads}/{os.cpu_count() or 4}c"
+            )
             session_logger.log_event(
                 "INFO",
-                "GPU-AUX",
-                f"5th-thread GPU Camera Assist started: device={gpu_accel.caps.device_name}, "
-                f"type={gpu_accel.caps.device_type}, cap={gpu_aux_worker.base_cap_hz}Hz, "
-                f"slow_guard={gpu_aux_worker.slow_threshold_ms:.1f}ms",
+                "PIPELINE",
+                f"Multi-core async pipeline started: cpu_cores={os.cpu_count() or 4}, "
+                f"cv2_threads={self.active_cv2_threads}, "
+                f"webcam_backend={getattr(camera, '_webcam_backend_name', '') or mode}, "
+                f"fourcc={getattr(camera, '_webcam_fourcc', '') or 'native'}",
+            )
+            # Log Skalitz Tuner profile integration state for this camera
+            _log_tuner_profile(session_logger, self.session_cfg, self.room_key)
+            session_logger.map_active_controller(
+                controller_type="camera",
+                name="PlayStation 4 Camera" if mode == "pscam" else ("Phone Camera (Wi-Fi)" if mode == "phone_cam" else "Standard Webcam"),
+                details=cfg_summary,
+            )
+            session_logger.start_telemetry_tracking(
+                source="camera",
+                song_name="DanceSession",
+                coach_id=0,
+                config_summary=cfg_summary,
             )
         except Exception:
             pass
 
-    tracking_fps_cap, bgra_fps_cap, silhouette_hz = _compute_ipc_caps(config, low_end_mode)
-    image_worker = AsyncBridgeImageWorker(
-        bridge,
-        gpu_aux_worker=gpu_aux_worker,
-        thread_init_cb=cpu_scheduler.configure_current_thread,
-        bgra_fps_cap=bgra_fps_cap,
-        silhouette_process=bool(config.get("silhouette_process_enabled", True)),
-        max_players=max_players,
-    )
-    image_worker.start()
-    pose_worker = AsyncPoseWorker(
-        camera=camera,
-        tracker=tracker,
-        bridge=bridge,
-        image_worker=image_worker,
-        gesture_detector=gesture_detector,
-        session_logger=session_logger,
-        gpu_accel=gpu_accel,
-        ps4_eye=ps4_eye,
-        max_players=max_players,
-        stop_event=stop_event,
-        gpu_aux_worker=gpu_aux_worker,
-        enable_1p_relay=enable_1p_relay,
-        thread_init_cb=cpu_scheduler.configure_current_thread,
-        relay_workers=relay_workers,
-        silhouette_hz=silhouette_hz,
-        fps_cap=tracking_fps_cap,
-    )
-    if _energy_cal is not None:
-        pose_worker.body_observer = _energy_cal.feed_body
-    pose_worker.start()
-    try:
-        session_logger.log_event(
-            "INFO",
-            "PIPELINE",
-            (f"Tracking rate capped at {tracking_fps_cap:g} frames/s (camera captures at {target_fps} FPS)."
-             if tracking_fps_cap > 0.0 else "Tracking rate cap off: every camera frame is tracked."),
+    def _attach_phone_reference(self) -> None:
+        # Optional temporary Experimental Phone IMU Reference Telemetry:
+        # If a phone is already paired via PhoneControllerServer (passive, _psmove_streaming=False),
+        # record synchronized IMU samples into `session_telemetry_phone.csv` sharing the exact same epoch.
+        self.phone_ref_srv = None
+        self.energy_cal = None
+        _ENERGY_CALIBRATION_STATUS.clear()
+        session_logger = self.session_logger
+        try:
+            import sys as _sys
+            _pc_mod = _sys.modules.get("sensor.phone_controller")
+            _cand_srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None) if _pc_mod is not None else None
+            if _cand_srv is not None and getattr(_cand_srv, "running", False):
+                _st = _cand_srv.get_status()
+                _slots = _st.get("slots") or []
+                _active_slot = next(
+                    (s for s in _slots if bool(s.get("connected", False)) or bool(s.get("reserved", False))),
+                    None,
+                )
+                if _active_slot is not None:
+                    _dev_name = str(_active_slot.get("device_name") or "Smartphone")
+                    session_logger.start_phone_telemetry_tracking(device_name=_dev_name)
+                    from skalitz.kinematics.energy_scale import PhoneEnergyCalibrator
+                    _energy_cal = self.energy_cal = PhoneEnergyCalibrator()
+                    _ENERGY_CALIBRATION_STATUS.update(active=True, device_name=_dev_name, windows=0, ready=False)
+
+                    # Runs on the phone server thread: it closes over locals, never over the session object.
+                    def _on_phone_ref_imu(slot_idx, dev_name, accel_g, gyro_rad_s, hz, btns):
+                        _energy_cal.feed_phone(time.perf_counter(), accel_g)
+                        ts_ms = int(time.time() * 1000)
+                        btn_str = "+".join(sorted(k for k, v in (btns or {}).items() if v))
+                        session_logger.record_phone_telemetry_sample(
+                            ts_ms=ts_ms,
+                            slot_idx=slot_idx,
+                            device_name=dev_name,
+                            ax=float(accel_g[0]),
+                            ay=float(accel_g[1]),
+                            az=float(accel_g[2]),
+                            gx=float(gyro_rad_s[0]),
+                            gy=float(gyro_rad_s[1]),
+                            gz=float(gyro_rad_s[2]),
+                            hz=float(hz),
+                            buttons=btn_str,
+                        )
+
+                    _cand_srv.set_imu_observer(_on_phone_ref_imu)
+                    self.phone_ref_srv = _cand_srv
+        except Exception:
+            self.phone_ref_srv = None
+
+    def _configure_scheduler_and_relay(self) -> None:
+        tracker = self.tracker
+        # Configure hybrid-aware CPU anti-contention scheduler (keeps Core 0/1 free for Just Dance,
+        # pins auxiliary IPC/GPU/preview threads to upper/E-cores, assigns distinct ideal cores to Relay A/B)
+        from sensor.cpu_scheduler import CpuScheduler, ProcessResourceMonitor, build_cpu_partition_plan
+        cpu_scheduler = self.cpu_scheduler = CpuScheduler(build_cpu_partition_plan(low_end_mode=self.low_end_mode))
+        cpu_scheduler.configure_current_thread("preview")
+        self.res_monitor = ProcessResourceMonitor(sample_interval_s=0.5)
+
+        logical_cores = os.cpu_count() or 4
+        enable_1p_relay = self.enable_1p_relay = _should_enable_1p_relay(
+            self.config, self.low_end_mode, self.target_fps, logical_cores
         )
-    except Exception:
-        pass
+        relay_workers = self.relay_workers = relay_worker_count(logical_cores)
+        if enable_1p_relay and getattr(tracker, "backend", None) is not None:
+            if hasattr(tracker.backend, "set_relay_worker_count"):
+                tracker.backend.set_relay_worker_count(relay_workers)
+            if hasattr(tracker.backend, "set_relay_thread_init"):
+                tracker.backend.set_relay_thread_init(
+                    lambda w_idx: cpu_scheduler.configure_current_thread("relay_a" if w_idx % 2 == 0 else "relay_b")
+                )
+        try:
+            self.session_logger.log_event(
+                "INFO",
+                "SCHEDULER",
+                f"CPU anti-contention scheduler active: {cpu_scheduler.get_topology_summary()} | "
+                f"relay_1p={'ON x' + str(relay_workers) if enable_1p_relay else 'OFF'}",
+            )
+        except Exception:
+            pass
 
-    last_rendered_seq = -1
-    last_pkt_w, last_pkt_h = int(camera.actual_w or w), int(camera.actual_h or h)
-    _eco_preview_interval_s = 0.10 if low_end_mode else 0.0
-    _last_eco_preview_ts = 0.0
+    def _start_workers(self) -> None:
+        config = self.config
+        bridge = self.bridge
+        session_logger = self.session_logger
+        gpu_accel = self.gpu_accel
+        cpu_scheduler = self.cpu_scheduler
+        max_players = self.max_players
+        from skalitz.engine.async_pipeline import (
+            AsyncBridgeImageWorker,
+            AsyncGPUCameraWorker,
+            AsyncPoseWorker,
+        )
 
-    def _handle_preview_hotkey(key_code: int, cur_fw: int, cur_fh: int) -> bool:
+        # Launch decoupled multi-core workers:
+        # - Optional Thread 5 (AsyncGPUCameraWorker): lightweight parallel OpenCL BGRA prep (30Hz iGPU Eco Cap)
+        # - Thread 3 (AsyncBridgeImageWorker): 640x480 BGRA + 320x240 Mask IPC writer (latest-only, zero pose stall)
+        # - Thread 2 (AsyncPoseWorker): MediaPipe (+ optional 2-worker 1P relay) + Stereo + Filters + Gesture + <0.1ms write_pose_only()
+        gpu_aux_worker = self.gpu_aux_worker = None
+        if getattr(gpu_accel, "is_opencl_aux_active", False):
+            gpu_aux_worker = self.gpu_aux_worker = AsyncGPUCameraWorker(
+                gpu_accel,
+                session_logger=session_logger,
+                thread_init_cb=cpu_scheduler.configure_current_thread,
+            )
+            gpu_aux_worker.start()
+            try:
+                session_logger.log_event(
+                    "INFO",
+                    "GPU-AUX",
+                    f"5th-thread GPU Camera Assist started: device={gpu_accel.caps.device_name}, "
+                    f"type={gpu_accel.caps.device_type}, cap={gpu_aux_worker.base_cap_hz}Hz, "
+                    f"slow_guard={gpu_aux_worker.slow_threshold_ms:.1f}ms",
+                )
+            except Exception:
+                pass
+
+        tracking_fps_cap, bgra_fps_cap, silhouette_hz = _compute_ipc_caps(config, self.low_end_mode)
+        image_worker = self.image_worker = AsyncBridgeImageWorker(
+            bridge,
+            gpu_aux_worker=gpu_aux_worker,
+            thread_init_cb=cpu_scheduler.configure_current_thread,
+            bgra_fps_cap=bgra_fps_cap,
+            silhouette_process=bool(config.get("silhouette_process_enabled", True)),
+            max_players=max_players,
+        )
+        image_worker.start()
+        pose_worker = self.pose_worker = AsyncPoseWorker(
+            camera=self.camera,
+            tracker=self.tracker,
+            bridge=bridge,
+            image_worker=image_worker,
+            gesture_detector=self.gesture_detector,
+            session_logger=session_logger,
+            gpu_accel=gpu_accel,
+            ps4_eye=self.ps4_eye,
+            max_players=max_players,
+            stop_event=self.stop_event,
+            gpu_aux_worker=gpu_aux_worker,
+            enable_1p_relay=self.enable_1p_relay,
+            thread_init_cb=cpu_scheduler.configure_current_thread,
+            relay_workers=self.relay_workers,
+            silhouette_hz=silhouette_hz,
+            fps_cap=tracking_fps_cap,
+        )
+        if self.energy_cal is not None:
+            pose_worker.body_observer = self.energy_cal.feed_body
+        pose_worker.start()
+        try:
+            session_logger.log_event(
+                "INFO",
+                "PIPELINE",
+                (f"Tracking rate capped at {tracking_fps_cap:g} frames/s (camera captures at {self.target_fps} FPS)."
+                 if tracking_fps_cap > 0.0 else "Tracking rate cap off: every camera frame is tracked."),
+            )
+        except Exception:
+            pass
+
+    def _init_loop_state(self) -> None:
+        self.last_rendered_seq = -1
+        self.last_pkt_w = int(self.camera.actual_w or self.w)
+        self.last_pkt_h = int(self.camera.actual_h or self.h)
+        self.eco_preview_interval_s = 0.10 if self.low_end_mode else 0.0
+        self.last_eco_preview_ts = 0.0
+
+    # ------------------------------------------------------------------------------------------------
+    # Loop
+    # ------------------------------------------------------------------------------------------------
+    def _loop(self) -> None:
+        self.applied_energy_scale = None
+        while True:
+            if self._pre_tick_should_stop():
+                return
+            if self.headless:
+                self._idle_headless()
+                continue
+            if self._preview_tick():
+                return
+
+    def _pre_tick_should_stop(self) -> bool:
+        """Stop request, pose worker failure (raised), energy scale sync and the phone link grace window."""
+        if self.stop_event is not None and self.stop_event.is_set():
+            return True
+        if self.pose_worker.last_error is not None:
+            raise self.pose_worker.last_error
+        self.applied_energy_scale = _sync_energy_scale(self.config, self.tracker, self.applied_energy_scale)
+        if self.energy_cal is not None:
+            _publish_energy_calibration(self.energy_cal, self.applied_energy_scale, self.session_logger)
+        return self._phone_link_expired()
+
+    def _phone_link_expired(self) -> bool:
+        camera = self.camera
+        if self.mode == "phone_cam" and getattr(camera, "phone_cam_server", None) is not None:
+            if camera.phone_cam_server.is_client_connected:
+                if self.phone_disconnect_since is not None:
+                    print("[PHONE-CAM] Smartphone reconnected seamlessly within grace window.")
+                    self.phone_disconnect_since = None
+            else:
+                now_dc = time.monotonic()
+                if self.phone_disconnect_since is None:
+                    self.phone_disconnect_since = now_dc
+                    print("[PHONE-CAM] Smartphone link interrupted; waiting up to 6s for auto-reconnect...")
+                elif (now_dc - self.phone_disconnect_since) >= self.PHONE_RECONNECT_GRACE_S:
+                    print("[PHONE-CAM] Smartphone disconnected (grace window expired). Ending tracking session...")
+                    return True
+        return False
+
+    def _idle_headless(self) -> None:
+        # No preview window: the pose worker keeps feeding the game; skip every preview job
+        self.pose_worker.set_preview_visibility(False, False)
+        if self.stop_event is not None:
+            self.stop_event.wait(0.05)
+        else:
+            time.sleep(0.05)
+
+    def _update_preview_visibility(self):
+        """Publishes preview visibility so AsyncPoseWorker optimizes frame sizing behind the fullscreen game."""
+        if not self.window_hwnd:
+            self.window_hwnd = _find_window_hwnd(self.window_name)
+        preview_minimized = is_window_minimized(self.window_hwnd)
+        preview_fg = (not preview_minimized) and (self.overlay.pip_mode or not is_window_background(self.window_hwnd))
+        need_bg_thumb = (
+            (not preview_minimized)
+            and (not preview_fg)
+            and ((time.perf_counter() - self.last_bg_preview_ts) >= 1.50)
+        )
+        self.pose_worker.set_preview_visibility(preview_fg, need_bg_thumb)
+        return preview_minimized, preview_fg, need_bg_thumb
+
+    def _preview_tick(self) -> bool:
+        """One preview iteration. Returns True to end the session."""
+        preview_minimized, preview_fg, need_bg_thumb = self._update_preview_visibility()
+        pkt = self.pose_worker.get_latest_packet(self.last_rendered_seq)
+        if pkt is None:
+            if self._pump_events(self.last_pkt_w, self.last_pkt_h):
+                return True
+            time.sleep(0.002)
+            return False
+        try:
+            fw, fh = self._render_packet(pkt, preview_minimized, preview_fg, need_bg_thumb)
+        finally:
+            self.pose_worker.release_packet(pkt)
+        return self._pump_events(fw, fh)
+
+    def _pump_events(self, cur_fw: int, cur_fh: int) -> bool:
+        """waitKey + hotkeys + window-closed check. Returns True to end the session."""
+        key = cv2.waitKey(1) & 0xFF
+        if self._handle_preview_hotkey(key, cur_fw, cur_fh):
+            return True
+        return cv2.getWindowProperty(self.window_name, cv2.WND_PROP_VISIBLE) < 1
+
+    def _handle_preview_hotkey(self, key_code: int, cur_fw: int, cur_fh: int) -> bool:
         """Processes keyboard shortcuts on the OpenCV main thread. Returns True to exit session."""
-        nonlocal camera_orientation, _last_canvas_probe_ts
+        overlay = self.overlay
         if key_code in (27, ord('q'), ord('Q')):  # ESC or Q
             print("[INFO] Exit requested by user.")
             return True
         elif key_code in (ord('c'), ord('C')):
-            pose_worker.request_recalibrate()
+            self.pose_worker.request_recalibrate()
             print("[INFO] Height/skeleton & identity memory recalibration triggered!")
         elif key_code in (ord('h'), ord('H')):
             overlay.toggle_hud()
@@ -914,332 +1102,324 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
             print(f"[INFO] Spatial debug overlay toggled to: {dbg_on}")
         elif key_code in (ord('p'), ord('P')):
             pip_on = overlay.toggle_pip()
-            apply_pip_window_state(window_name, pip_on, cur_fw, cur_fh, normal_win_size)
+            apply_pip_window_state(self.window_name, pip_on, cur_fw, cur_fh, self.normal_win_size)
             if not pip_on:
-                _last_canvas_probe_ts = 0.0
+                self.last_canvas_probe_ts = 0.0
             print(f"[INFO] Picture-in-Picture (PiP) mode toggled to: {pip_on}")
         elif key_code in (ord('o'), ord('O')):
-            camera_orientation = (camera_orientation + 90) % 360
-            camera.set_orientation(camera_orientation)
-            print(f"[INFO] Camera orientation toggled to: {camera_orientation}°")
+            self.camera_orientation = (self.camera_orientation + 90) % 360
+            self.camera.set_orientation(self.camera_orientation)
+            print(f"[INFO] Camera orientation toggled to: {self.camera_orientation}°")
         return False
 
-    try:
-        _applied_energy_scale = None
-        while True:
-            if stop_event is not None and stop_event.is_set():
-                break
-            if pose_worker.last_error is not None:
-                raise pose_worker.last_error
-            _applied_energy_scale = _sync_energy_scale(config, tracker, _applied_energy_scale)
-            if _energy_cal is not None:
-                _publish_energy_calibration(_energy_cal, _applied_energy_scale, session_logger)
-
-            if mode == "phone_cam" and getattr(camera, "phone_cam_server", None) is not None:
-                if camera.phone_cam_server.is_client_connected:
-                    if phone_disconnect_since is not None:
-                        print("[PHONE-CAM] Smartphone reconnected seamlessly within grace window.")
-                        phone_disconnect_since = None
-                else:
-                    now_dc = time.monotonic()
-                    if phone_disconnect_since is None:
-                        phone_disconnect_since = now_dc
-                        print("[PHONE-CAM] Smartphone link interrupted; waiting up to 6s for auto-reconnect...")
-                    elif (now_dc - phone_disconnect_since) >= PHONE_RECONNECT_GRACE_S:
-                        print("[PHONE-CAM] Smartphone disconnected (grace window expired). Ending tracking session...")
-                        break
-
-            if headless:
-                # No preview window: the pose worker keeps feeding the game; skip every preview job
-                pose_worker.set_preview_visibility(False, False)
-                if stop_event is not None:
-                    stop_event.wait(0.05)
-                else:
-                    time.sleep(0.05)
-                continue
-
-            # Publish preview visibility state so AsyncPoseWorker optimizes frame sizing behind fullscreen game
-            if not window_hwnd:
-                window_hwnd = _find_window_hwnd(window_name)
-            preview_minimized = is_window_minimized(window_hwnd)
-            preview_fg = (not preview_minimized) and (overlay.pip_mode or not is_window_background(window_hwnd))
-            need_bg_thumb = (
-                (not preview_minimized)
-                and (not preview_fg)
-                and ((time.perf_counter() - _last_bg_preview_ts) >= 1.50)
-            )
-            pose_worker.set_preview_visibility(preview_fg, need_bg_thumb)
-
-            pkt = pose_worker.get_latest_packet(last_rendered_seq)
-            if pkt is None:
-                key = cv2.waitKey(1) & 0xFF
-                if _handle_preview_hotkey(key, last_pkt_w, last_pkt_h):
-                    break
-                if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
-                    break
-                time.sleep(0.002)
-                continue
-
-            try:
-                last_rendered_seq = pkt.seq
-                fw, fh = pkt.fw, pkt.fh
-                last_pkt_w, last_pkt_h = fw, fh
-                prev_w, prev_h = pkt.prev_w, pkt.prev_h
-                display_frame = pkt.display_frame
-                display_mask = pkt.display_mask
-
-                should_render_preview = False
-                is_bg_preview = False
-                if not preview_minimized:
-                    if preview_fg:
-                        if _eco_preview_interval_s > 0.0:
-                            now_eco = time.perf_counter()
-                            if (now_eco - _last_eco_preview_ts) >= _eco_preview_interval_s:
-                                _last_eco_preview_ts = now_eco
-                                should_render_preview = True
-                        else:
-                            should_render_preview = True
-                    elif need_bg_thumb:
-                        _last_bg_preview_ts = time.perf_counter()
+    def _choose_render_mode(self, preview_minimized, preview_fg, need_bg_thumb):
+        """(should_render_preview, is_bg_preview): eco-mode pacing in the foreground, 1.5 s thumbnails behind."""
+        should_render_preview = False
+        is_bg_preview = False
+        if not preview_minimized:
+            if preview_fg:
+                if self.eco_preview_interval_s > 0.0:
+                    now_eco = time.perf_counter()
+                    if (now_eco - self.last_eco_preview_ts) >= self.eco_preview_interval_s:
+                        self.last_eco_preview_ts = now_eco
                         should_render_preview = True
-                        is_bg_preview = True
+                else:
+                    should_render_preview = True
+            elif need_bg_thumb:
+                self.last_bg_preview_ts = time.perf_counter()
+                should_render_preview = True
+                is_bg_preview = True
+        return should_render_preview, is_bg_preview
 
-                if should_render_preview and is_bg_preview and display_frame is not None:
-                    # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
-                    cv2.imshow(window_name, display_frame)
-                    preview_frames += 1
-                elif should_render_preview and display_frame is not None:
-                    now_canvas = time.perf_counter()
-                    if (fw, fh) != _last_frame_dims:
-                        _last_frame_dims = (fw, fh)
-                        if not overlay.pip_mode:
-                            normal_win_size = fit_window_size(fw, fh)
-                            try:
-                                cv2.resizeWindow(window_name, normal_win_size[0], normal_win_size[1])
-                            except Exception:
-                                pass
-                            _ui_canvas_size = compute_ui_canvas_size(normal_win_size[0], normal_win_size[1])
-                            _last_canvas_probe_ts = 0.0
-                    if (now_canvas - _last_canvas_probe_ts) >= 0.25:
-                        _last_canvas_probe_ts = now_canvas
-                        try:
-                            _, _, win_cw, win_ch = cv2.getWindowImageRect(window_name)
-                            if int(win_cw) > 64 and int(win_ch) > 64:
-                                _ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
-                        except Exception:
-                            pass
-                    cw_ui, ch_ui = _ui_canvas_size
-                    if _ui_canvas_buf is None or _ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
-                        _ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
-                    # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
-                    # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
-                    if fw > prev_w and cw_ui > prev_w and pkt.raw_frame is not None:
-                        if _hd_flip_buf is None or _hd_flip_buf.shape != pkt.raw_frame.shape:
-                            _hd_flip_buf = np.empty_like(pkt.raw_frame)
-                        cv2.flip(pkt.raw_frame, 1, dst=_hd_flip_buf)
-                        preview_src_bgr = _hd_flip_buf
-                    else:
-                        preview_src_bgr = display_frame
+    def _render_packet(self, pkt, preview_minimized, preview_fg, need_bg_thumb):
+        """Renders one RenderPacket (or skips it). Returns the packet frame size (fw, fh)."""
+        self.last_rendered_seq = pkt.seq
+        fw, fh = pkt.fw, pkt.fh
+        self.last_pkt_w, self.last_pkt_h = fw, fh
+        display_frame = pkt.display_frame
 
-                    ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
-                        preview_src_bgr,
-                        cw_ui,
-                        ch_ui,
-                        players_px=pkt.players_px,
-                        src_size=(prev_w, prev_h),
-                        gesture_info=pkt.gesture_info,
-                        gesture_src_size=(prev_w, prev_h),
-                        canvas_buf=_ui_canvas_buf,
-                    )
-                    vx, vy, vw, vh = video_rect
+        should_render_preview, is_bg_preview = self._choose_render_mode(preview_minimized, preview_fg, need_bg_thumb)
+        if should_render_preview and is_bg_preview and display_frame is not None:
+            # Lightweight Alt-Tab thumbnail refresh only (never flip 1280x800 or compose HD canvas behind game)
+            cv2.imshow(self.window_name, display_frame)
+            self.preview_frames += 1
+        elif should_render_preview and display_frame is not None:
+            self._render_full_preview(pkt, fw, fh)
+        return fw, fh
 
-                    # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
-                    if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
-                        # Fast silhouette keeps its square pixels on screen (mode can change mid-session)
-                        try:
-                            pixel_sil = tracker._effective_segmentation_mode() == "fast"
-                        except Exception:
-                            pixel_sil = False
-                        overlay.draw_multi_player_silhouettes(
-                            ui_frame[vy : vy + vh, vx : vx + vw], display_mask, pixelated=pixel_sil
-                        )
-                    rendered_frame = ui_frame
+    def _render_full_preview(self, pkt, fw: int, fh: int) -> None:
+        overlay = self.overlay
+        prev_w, prev_h = pkt.prev_w, pkt.prev_h
+        self._refresh_canvas_size(fw, fh)
+        cw_ui, ch_ui = self.ui_canvas_size
+        if self.ui_canvas_buf is None or self.ui_canvas_buf.shape[:2] != (ch_ui, cw_ui):
+            self.ui_canvas_buf = np.empty((ch_ui, cw_ui, 3), dtype=np.uint8)
+        preview_src_bgr = self._select_preview_source(pkt, fw, prev_w, cw_ui)
 
-                    # Render Skeletons on top for each active player
-                    for s_idx, p_px in enumerate(ui_players_px):
-                        if p_px:
-                            raw_p_hd = (
-                                pkt.players_hand_details[s_idx]
-                                if s_idx < len(pkt.players_hand_details)
-                                else None
-                            )
-                            ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
-                            rendered_frame = overlay.draw_skeleton(
-                                rendered_frame,
-                                p_px,
-                                player_idx=s_idx,
-                                show_badge=(max_players >= 2 and not overlay.pip_mode),
-                                scoring_hand="right",
-                                hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
-                                hand_details=ui_p_hd,
-                            )
+        ui_frame, video_rect, ui_players_px, ui_gesture_info = overlay.compose_video_on_canvas(
+            preview_src_bgr,
+            cw_ui,
+            ch_ui,
+            players_px=pkt.players_px,
+            src_size=(prev_w, prev_h),
+            gesture_info=pkt.gesture_info,
+            gesture_src_size=(prev_w, prev_h),
+            canvas_buf=self.ui_canvas_buf,
+        )
+        self._draw_silhouettes(ui_frame, video_rect, pkt)
+        rendered_frame = self._draw_skeletons(ui_frame, ui_players_px, pkt, video_rect, prev_w, prev_h)
 
-                    if not overlay.pip_mode:
-                        emu_st = local_kinect_emulator.get_status() if local_kinect_emulator is not None else None
-                        rendered_frame = overlay.draw_hud(
-                            rendered_frame,
-                            camera_info_str=mode_label,
-                            is_tracked=pkt.is_tracked,
-                            cam_fps=pkt.cam_fps,
-                            track_fps=pkt.track_fps,
-                            is_calibrated=pkt.primary_calibrated,
-                            calibration_tier=pkt.primary_tier,
-                            max_players=max_players,
-                            tracked_mask=pkt.tracked_mask,
-                            phone_portrait_warning=(mode == "phone_cam" and fh > fw),
-                            kinect_emu_status=emu_st,
-                            small_space_notice=(
-                                next((s.small_space.notice for s in tracker.slots[:max_players] if s.small_space.notice), "")
-                                if session_cfg.get("small_space_assist_enabled", False) else None
-                            ),
-                        )
+        if not overlay.pip_mode:
+            rendered_frame = self._draw_hud_layers(rendered_frame, pkt, fw, fh, ui_gesture_info)
 
-                        # Render modern gesture radial progress ring & success pulse
-                        rendered_frame = overlay.draw_gesture_feedback(
-                            rendered_frame,
-                            ui_gesture_info,
-                            max_players=max_players,
-                        )
+        # Optional preview-only spatial debug overlay ([D] key — also stays visible in PiP!)
+        if overlay.debug_overlay:
+            rendered_frame = self._draw_debug(rendered_frame, pkt, ui_players_px, video_rect)
 
-                    # Optional preview-only spatial debug overlay ([D] key — also stays visible in PiP!)
-                    if overlay.debug_overlay:
-                        cpu_pct, ram_mb = res_monitor.sample()
-                        p0_slot = tracker.slots[0]
-                        d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
-                        p0_px = ui_players_px[0] if ui_players_px else None
-                        rendered_frame = overlay.draw_spatial_debug(
-                            rendered_frame,
-                            kinect_joints=pkt.kinect_joints,
-                            body_cache_summary=p0_slot.body_cache.get_summary(),
-                            depth_source=d_src,
-                            stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
-                            low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
-                            pixel_joints=p0_px,
-                            camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
-                            video_rect=video_rect,
-                            cpu_usage_pct=cpu_pct,
-                            ram_usage_mb=ram_mb,
-                            cam_fps=pkt.cam_fps,
-                            track_fps=pkt.track_fps,
-                            pip_mode=overlay.pip_mode,
-                        )
+        cv2.imshow(self.window_name, rendered_frame)
+        self.preview_frames += 1
 
-                    cv2.imshow(window_name, rendered_frame)
-                    preview_frames += 1
-            finally:
-                pose_worker.release_packet(pkt)
-
-            key = cv2.waitKey(1) & 0xFF
-            if _handle_preview_hotkey(key, fw, fh):
-                break
-
-            if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
-                break
-
-    except Exception as e:
-        import traceback
-        tb_str = traceback.format_exc()
-        print(f"[ERROR] Exception in tracking loop: {e}\n{tb_str}")
-        try:
-            session_logger.log_event("ERROR", "TRACKING", f"Exception in tracking loop: {e}\n{tb_str}")
-        except Exception:
-            pass
-    finally:
-        # Detach passive Phone IMU telemetry observer before stopping & flushing CSVs
-        if _phone_ref_srv is not None:
+    def _refresh_canvas_size(self, fw: int, fh: int) -> None:
+        """Refits the window on a frame-size change and probes the window client rect every 0.25 s."""
+        compute_ui_canvas_size = self._compute_ui_canvas_size
+        now_canvas = time.perf_counter()
+        if (fw, fh) != self.last_frame_dims:
+            self.last_frame_dims = (fw, fh)
+            if not self.overlay.pip_mode:
+                self.normal_win_size = fit_window_size(fw, fh)
+                try:
+                    cv2.resizeWindow(self.window_name, self.normal_win_size[0], self.normal_win_size[1])
+                except Exception:
+                    pass
+                self.ui_canvas_size = compute_ui_canvas_size(self.normal_win_size[0], self.normal_win_size[1])
+                self.last_canvas_probe_ts = 0.0
+        if (now_canvas - self.last_canvas_probe_ts) >= 0.25:
+            self.last_canvas_probe_ts = now_canvas
             try:
-                _phone_ref_srv.set_imu_observer(None)
+                _, _, win_cw, win_ch = cv2.getWindowImageRect(self.window_name)
+                if int(win_cw) > 64 and int(win_ch) > 64:
+                    self.ui_canvas_size = compute_ui_canvas_size(int(win_cw), int(win_ch))
             except Exception:
                 pass
-            _phone_ref_srv = None
-        pose_worker.body_observer = None
+
+    def _select_preview_source(self, pkt, fw: int, prev_w: int, cw_ui: int):
+        # Use full native camera frame (e.g. 1280x800 PS4 Camera) when preview is larger than work_frame,
+        # reusing a pre-allocated flip buffer to avoid 3 MB/frame GC pressure at 60 FPS
+        if fw > prev_w and cw_ui > prev_w and pkt.raw_frame is not None:
+            if self.hd_flip_buf is None or self.hd_flip_buf.shape != pkt.raw_frame.shape:
+                self.hd_flip_buf = np.empty_like(pkt.raw_frame)
+            cv2.flip(pkt.raw_frame, 1, dst=self.hd_flip_buf)
+            return self.hd_flip_buf
+        return pkt.display_frame
+
+    def _draw_silhouettes(self, ui_frame, video_rect, pkt) -> None:
+        vx, vy, vw, vh = video_rect
+        display_mask = pkt.display_mask
+        # Render Player Silhouette Shadow & Contour ("sombrinha") directly at HD canvas resolution
+        if pkt.is_tracked and display_mask is not None and vw > 0 and vh > 0:
+            # Fast silhouette keeps its square pixels on screen (mode can change mid-session)
+            try:
+                pixel_sil = self.tracker._effective_segmentation_mode() == "fast"
+            except Exception:
+                pixel_sil = False
+            self.overlay.draw_multi_player_silhouettes(
+                ui_frame[vy : vy + vh, vx : vx + vw], display_mask, pixelated=pixel_sil
+            )
+
+    def _draw_skeletons(self, rendered_frame, ui_players_px, pkt, video_rect, prev_w, prev_h):
+        overlay = self.overlay
+        # Render Skeletons on top for each active player
+        for s_idx, p_px in enumerate(ui_players_px):
+            if p_px:
+                raw_p_hd = (
+                    pkt.players_hand_details[s_idx]
+                    if s_idx < len(pkt.players_hand_details)
+                    else None
+                )
+                ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
+                rendered_frame = overlay.draw_skeleton(
+                    rendered_frame,
+                    p_px,
+                    player_idx=s_idx,
+                    show_badge=(self.max_players >= 2 and not overlay.pip_mode),
+                    scoring_hand="right",
+                    hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
+                    hand_details=ui_p_hd,
+                )
+        return rendered_frame
+
+    def _small_space_notice(self):
+        max_players = self.max_players
+        if self.session_cfg.get("small_space_assist_enabled", False):
+            return next((s.small_space.notice for s in self.tracker.slots[:max_players] if s.small_space.notice), "")
+        return None
+
+    def _draw_hud_layers(self, rendered_frame, pkt, fw: int, fh: int, ui_gesture_info):
+        overlay = self.overlay
+        max_players = self.max_players
+        local_kinect_emulator = self.local_kinect_emulator
+        emu_st = local_kinect_emulator.get_status() if local_kinect_emulator is not None else None
+        rendered_frame = overlay.draw_hud(
+            rendered_frame,
+            camera_info_str=self.mode_label,
+            is_tracked=pkt.is_tracked,
+            cam_fps=pkt.cam_fps,
+            track_fps=pkt.track_fps,
+            is_calibrated=pkt.primary_calibrated,
+            calibration_tier=pkt.primary_tier,
+            max_players=max_players,
+            tracked_mask=pkt.tracked_mask,
+            phone_portrait_warning=(self.mode == "phone_cam" and fh > fw),
+            kinect_emu_status=emu_st,
+            small_space_notice=self._small_space_notice(),
+        )
+
+        # Render modern gesture radial progress ring & success pulse
+        return overlay.draw_gesture_feedback(
+            rendered_frame,
+            ui_gesture_info,
+            max_players=max_players,
+        )
+
+    def _draw_debug(self, rendered_frame, pkt, ui_players_px, video_rect):
+        overlay = self.overlay
+        tracker = self.tracker
+        cpu_pct, ram_mb = self.res_monitor.sample()
+        p0_slot = tracker.slots[0]
+        d_src = "STEREO" if (p0_slot.calibrator.stereo_baseline_z is not None) else "MONO-SCALE"
+        p0_px = ui_players_px[0] if ui_players_px else None
+        return overlay.draw_spatial_debug(
+            rendered_frame,
+            kinect_joints=pkt.kinect_joints,
+            body_cache_summary=p0_slot.body_cache.get_summary(),
+            depth_source=d_src,
+            stereo_lean_m=float(getattr(p0_slot.calibrator, "_stereo_lean_z_ema", 0.0)),
+            low_light_gamma=float(getattr(tracker, "_low_light_gamma", 1.0)),
+            pixel_joints=p0_px,
+            camera_pitch_deg=float(getattr(p0_slot.calibrator, "camera_pitch_deg", 0.0)),
+            video_rect=video_rect,
+            cpu_usage_pct=cpu_pct,
+            ram_usage_mb=ram_mb,
+            cam_fps=pkt.cam_fps,
+            track_fps=pkt.track_fps,
+            pip_mode=overlay.pip_mode,
+        )
+
+    # ------------------------------------------------------------------------------------------------
+    # Teardown
+    # ------------------------------------------------------------------------------------------------
+    def _teardown(self) -> None:
+        self._detach_phone_reference()
+        self._stop_workers()
+        self._restore_process_tuning()
+        try:
+            self._log_session_summary()
+        except Exception:
+            pass
+        self._save_room_calibration()
+        self._release_resources()
+
+    def _detach_phone_reference(self) -> None:
+        # Detach passive Phone IMU telemetry observer before stopping & flushing CSVs
+        if self.phone_ref_srv is not None:
+            try:
+                self.phone_ref_srv.set_imu_observer(None)
+            except Exception:
+                pass
+            self.phone_ref_srv = None
+        self.pose_worker.body_observer = None
         _ENERGY_CALIBRATION_STATUS["active"] = False
 
+    def _stop_workers(self) -> None:
         # Stop async workers in dependency order before closing bridge, camera, or tracker
         try:
-            pose_worker.stop(timeout=2.0)
+            self.pose_worker.stop(timeout=2.0)
         except Exception:
             pass
         try:
-            image_worker.stop(timeout=1.5)
+            self.image_worker.stop(timeout=1.5)
         except Exception:
             pass
-        if gpu_aux_worker is not None:
+        if self.gpu_aux_worker is not None:
             try:
-                gpu_aux_worker.stop(timeout=1.5)
+                self.gpu_aux_worker.stop(timeout=1.5)
             except Exception:
                 pass
-        total_frames = int(getattr(pose_worker, "total_frames", 0))
+        self.total_frames = int(getattr(self.pose_worker, "total_frames", 0))
 
-        if _prev_cv2_threads is not None:
+    def _restore_process_tuning(self) -> None:
+        if self.prev_cv2_threads is not None:
             try:
-                cv2.setNumThreads(_prev_cv2_threads)
+                cv2.setNumThreads(self.prev_cv2_threads)
             except Exception:
                 pass
         try:
-            cpu_scheduler.restore_current_thread()
+            self.cpu_scheduler.restore_current_thread()
         except Exception:
             pass
         set_realtime_process_qos(False)
         set_high_resolution_timer(False)
-        try:
-            dur = round(time.time() - t_start_session, 2)
-            # Log & save rotating per-session body cache summary before discarding on session close
-            for s_idx, slot in enumerate(tracker.slots[:max_players]):
-                bc = getattr(slot, "body_cache", None)
-                if bc is not None:
-                    summ = bc.get_summary()
-                    if summ.get("bones_cm"):
-                        if s_idx == 0:
-                            bc.save_session_snapshot(slot_index=s_idx)
-                        session_logger.log_event(
-                            "INFO",
-                            "TRACKING",
-                            f"SessionBodyCache P{s_idx + 1} (learned={summ.get('learning_pct', 0)}%): "
-                            f"bones_cm={summ['bones_cm']}, comp_h={summ.get('composite_height_m')}m, "
-                            f"room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
-                        )
-            session_logger.log_event(
-                "INFO",
-                "PIPELINE",
-                f"Multi-core session summary: pose_frames={total_frames}, preview_frames={preview_frames}, "
-                f"ipc_img_writes={image_worker.writes_completed}, ipc_img_dropped={image_worker.dropped_stale}, "
-                f"ipc_img_ema={image_worker.write_ms_ema:.2f}ms, cv2_threads={_active_cv2_threads}, "
-                f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}, "
-                f"gpu_aux_jobs={gpu_aux_worker.jobs_completed if gpu_aux_worker else 0}, "
-                f"gpu_aux_hits={gpu_aux_worker.cache_hits if gpu_aux_worker else 0}, "
-                f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms, "
-                f"warm_reacquires={getattr(tracker, 'warm_reacquires', 0)}, "
-                f"low_fps_tracking={bool(getattr(getattr(tracker, 'backend', None), 'low_fps_tracking', False))}",
-            )
-            gpu_snap = gpu_accel.get_telemetry_snapshot()
-            turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}
-            pool_stats = (
-                pose_worker.get_frame_pool_stats() if hasattr(pose_worker, "get_frame_pool_stats") else (0, 0)
-            )
-            session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
-            session_logger.stop_telemetry_tracking(_build_telemetry_summary(
-                dur, total_frames, preview_frames, _active_cv2_threads, image_worker, camera, gpu_snap,
-                gpu_aux_worker, turbo_stats, pool_stats,
-            ))
-        except Exception:
-            pass
+
+    def _log_session_summary(self) -> None:
+        """Body-cache summaries, the pipeline summary and the telemetry stop: one unit (any error skips the rest)."""
+        session_logger = self.session_logger
+        tracker = self.tracker
+        image_worker = self.image_worker
+        gpu_aux_worker = self.gpu_aux_worker
+        pose_worker = self.pose_worker
+        camera = self.camera
+        total_frames = self.total_frames
+        preview_frames = self.preview_frames
+
+        dur = round(time.time() - self.t_start_session, 2)
+        # Log & save rotating per-session body cache summary before discarding on session close
+        for s_idx, slot in enumerate(tracker.slots[:self.max_players]):
+            bc = getattr(slot, "body_cache", None)
+            if bc is not None:
+                summ = bc.get_summary()
+                if summ.get("bones_cm"):
+                    if s_idx == 0:
+                        bc.save_session_snapshot(slot_index=s_idx)
+                    session_logger.log_event(
+                        "INFO",
+                        "TRACKING",
+                        f"SessionBodyCache P{s_idx + 1} (learned={summ.get('learning_pct', 0)}%): "
+                        f"bones_cm={summ['bones_cm']}, comp_h={summ.get('composite_height_m')}m, "
+                        f"room_z={summ['room_z_m']}m, floor_y={summ['floor_y_norm']}",
+                    )
+        session_logger.log_event(
+            "INFO",
+            "PIPELINE",
+            f"Multi-core session summary: pose_frames={total_frames}, preview_frames={preview_frames}, "
+            f"ipc_img_writes={image_worker.writes_completed}, ipc_img_dropped={image_worker.dropped_stale}, "
+            f"ipc_img_ema={image_worker.write_ms_ema:.2f}ms, cv2_threads={self.active_cv2_threads}, "
+            f"webcam_recoveries={getattr(camera, '_stall_recovery_count', 0)}, "
+            f"gpu_aux_jobs={gpu_aux_worker.jobs_completed if gpu_aux_worker else 0}, "
+            f"gpu_aux_hits={gpu_aux_worker.cache_hits if gpu_aux_worker else 0}, "
+            f"gpu_aux_ema={gpu_aux_worker.gpu_ms_ema if gpu_aux_worker else 0.0:.2f}ms, "
+            f"warm_reacquires={getattr(tracker, 'warm_reacquires', 0)}, "
+            f"low_fps_tracking={bool(getattr(getattr(tracker, 'backend', None), 'low_fps_tracking', False))}",
+        )
+        gpu_snap = self.gpu_accel.get_telemetry_snapshot()
+        turbo_stats = tracker.get_turbo_stats() if hasattr(tracker, "get_turbo_stats") else {}
+        pool_stats = (
+            pose_worker.get_frame_pool_stats() if hasattr(pose_worker, "get_frame_pool_stats") else (0, 0)
+        )
+        session_logger.log_gpu_diagnostics(gpu_snap, event_label="Tracking Session GPU Summary")
+        session_logger.stop_telemetry_tracking(_build_telemetry_summary(
+            dur, total_frames, preview_frames, self.active_cv2_threads, image_worker, camera, gpu_snap,
+            gpu_aux_worker, turbo_stats, pool_stats,
+        ))
+
+    def _save_room_calibration(self) -> None:
+        config = self.config
+        room_key = self.room_key
         # Persist fixed-room camera geometry (pitch + floor_y) when converged during a valid session
         # (Never overwrite an explicit Skalitz Tuner calibration with passive session drift)
         _has_wizard_profile = _has_wizard_room_profile(config, room_key)
-        if bool(config.get("room_memory_enabled", True)) and total_frames >= 60 and not _has_wizard_profile:
+        if bool(config.get("room_memory_enabled", True)) and self.total_frames >= 60 and not _has_wizard_profile:
             try:
-                save_pitch, save_floor = _room_calibration_values(tracker)
+                save_pitch, save_floor = _room_calibration_values(self.tracker)
                 if save_pitch is not None or save_floor is not None:
                     from sensor.config_manager import ConfigManager
                     cm = ConfigManager()
@@ -1253,17 +1433,17 @@ def run_tracking_session(config, on_close_callback=None, stop_event=None, prewar
                         config["room_calibration_cache"] = dict(cm.config.get("room_calibration_cache") or {})
             except Exception:
                 pass
-        if local_kinect_emulator is not None and started_emulator_locally:
-            local_kinect_emulator.stop()
-        bridge.write_empty()
-        camera.release()
-        tracker.close()
-        _safe_destroy_window(window_name)
-        print("[INFO] Tracking session ended.")
-        if on_close_callback:
-            on_close_callback()
 
-    return True
+    def _release_resources(self) -> None:
+        if self.local_kinect_emulator is not None and self.started_emulator_locally:
+            self.local_kinect_emulator.stop()
+        self.bridge.write_empty()
+        self.camera.release()
+        self.tracker.close()
+        _safe_destroy_window(self.window_name)
+        print("[INFO] Tracking session ended.")
+        if self.on_close_callback:
+            self.on_close_callback()
 
 
 class _DS4AutoReconnect:
