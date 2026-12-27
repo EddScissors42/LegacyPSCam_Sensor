@@ -70,6 +70,18 @@ class _ProbView:
         return self._arr
 
 
+def _builder_for(builders: "OrderedDict[int, Any]", state_key: int, keep: int, factory: Any) -> Any:
+    """The child's builder for `state_key` (made on first use), dropping the least recently used beyond `keep`."""
+    builder = builders.get(state_key)
+    if builder is None:
+        builder = builders[state_key] = factory()
+        while len(builders) > keep:
+            builders.popitem(last=False)
+    else:
+        builders.move_to_end(state_key)
+    return builder
+
+
 def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
     """Child process: waits for jobs, builds the masks with the app's own code, replies."""
     from skalitz.vision.body_mask import SilhouetteMaskBuilder, build_body_mask
@@ -95,13 +107,7 @@ def _child_main(conn: Any, shm_name: str, max_slots: int) -> None:
             seq, items = msg
             done: List[bool] = []
             for k, state_key, has_seg, has_bg, lms, others, crowded in items:
-                builder = builders.get(state_key)
-                if builder is None:
-                    builder = builders[state_key] = SilhouetteMaskBuilder()
-                    while len(builders) > 2 * max_slots:
-                        builders.popitem(last=False)
-                else:
-                    builders.move_to_end(state_key)
+                builder = _builder_for(builders, state_key, 2 * max_slots, SilhouetteMaskBuilder)
                 norm_lm = [_Landmark(*p) for p in lms] if lms is not None else None
                 other_list = [[_Landmark(*p) for p in o] for o in others] if others else None
                 try:
