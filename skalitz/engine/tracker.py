@@ -198,7 +198,8 @@ class SkalitzTracker(
         self._low_light_lut: Optional[np.ndarray] = None
         self._low_light_gamma: float = 1.0
         self._luma_check_counter: int = 0
-        # Parallel 2P/4P per-slot crop state (1P Stage Focus crop was removed)
+        # Parallel 2P/4P per-slot crop state (1P Stage Focus crop was removed) [owner: TrackerCropSchedulerMixin,
+        # except _roi_miss_streak and _parallel_2p_partial_streak, which SkalitzTracker keeps]
         self._roi_box: Optional[Tuple[float, float, float, float]] = None
         self._active_roi_box: Optional[Tuple[float, float, float, float]] = None
         self._roi_miss_streak: int = 0
@@ -215,7 +216,7 @@ class SkalitzTracker(
         self._warm_anchor_1p: Optional[Tuple[float, float, float]] = None
         self._warm_anchors_mp: Dict[int, Tuple[float, float, float]] = {}
         self.warm_reacquires: int = 0
-        # Turbo pipeline telemetry counters
+        # Turbo pipeline telemetry counters (_duo_lane: TrackerCropSchedulerMixin)
         self.frames_parallel_2p: int = 0
         self.frames_checkerboard_4p: int = 0
         self.frames_fullframe: int = 0
@@ -227,21 +228,24 @@ class SkalitzTracker(
         self._relay_ring_idx: int = 0
         # 2P with one dancer in view runs the fast relay path; the second-player probe (num_poses=2,
         # own thread, every SOLO_2P_PROBE_INTERVAL_S) switches to the full 2P path when someone joins
+        # [owners: _duo_hold_until, _squad_seed: TrackerProbeAndIdleMixin; _admission: TrackerGameSlotsMixin]
         self._duo_hold_until: float = 0.0
         self._squad_seed: List[Any] = []
         self._admission: List[Dict[str, Any]] = [self._new_admission() for _ in range(4)]
-        # (time, x, y, shoulder width, game slot) of in-game players lost moments ago
+        # (time, x, y, shoulder width, game slot) of in-game players lost moments ago [owner: TrackerGameSlotsMixin]
         self._admit_ghosts: List[Tuple[float, float, float, float, Optional[int]]] = []
         # Still ghosts: [time last seen, x, y, shoulder width, wrists relative to the shoulders last seen]
+        # [owner: TrackerProbeAndIdleMixin]
         self._static_ghosts: List[List[Any]] = []
         # Game slots (2P-4P): the game's body id is its slot (TrackingId 1001 + slot), so a player keeps
-        # one game slot while the engine moves them between its own slots
+        # one game slot while the engine moves them between its own slots [owner: TrackerGameSlotsMixin]
         self._game_slot_of: Dict[int, int] = {}
         self._game_hold: Dict[int, Tuple[float, Any]] = {}
         self._last_game_out: List[Any] = []
         self._last_live_game_slots: set = set()
         self._dup_since: Dict[Tuple[int, int], float] = {}
         # 1P relay: shrinks the picture inside a grey border while the dancer fills it (too close)
+        # [owner: TrackerCropSchedulerMixin; from _squad_seed_frames on: TrackerProbeAndIdleMixin]
         self._close_pad_on: bool = False
         self._close_pad_streak: int = 0
         self._close_pad_lost_at: Optional[float] = None
@@ -251,9 +255,10 @@ class SkalitzTracker(
         self._probe_last_run: float = 0.0
         self._probe_thumb: Optional[np.ndarray] = None
         # Which path 2P frames took since the last diagnostics line, and why the fast one was refused
+        # [_path_counts: SkalitzTracker, counted by every mixin; _probe_streak: TrackerProbeAndIdleMixin]
         self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0, "idle_runs": 0, "idle_skips": 0}
         self._probe_streak = 0
-        # Idle mode (empty, still room)
+        # Idle mode (empty, still room) [owner: TrackerProbeAndIdleMixin]
         self._room_empty_since: Optional[float] = None
         self._idle_last_run: float = -1e9
         self._idle_thumb: Optional[np.ndarray] = None
@@ -261,9 +266,10 @@ class SkalitzTracker(
         self._idle_decided_frame: Any = None
         self._idle_decided_skip: bool = False
         self._idle_decided_at: float = -1e9
-        # 3P/4P: crop credit per slot (fair-share crop scheduling)
+        # 3P/4P: crop credit per slot (fair-share crop scheduling) [owner: TrackerCropSchedulerMixin]
         self._slot_crop_credit: List[float] = [0.0, 0.0, 0.0, 0.0]
         # Relay timing since the last path_diagnostics(): time blocked waiting on MediaPipe
+        # (_solo_block_reason: TrackerProbeAndIdleMixin)
         # and time spent after it (filters, stereo, kinematics, IPC) per frame.
         self._relay_wait_ms_sum = 0.0
         self._relay_post_ms_sum = 0.0

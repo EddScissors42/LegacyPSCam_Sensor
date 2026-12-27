@@ -68,7 +68,27 @@ def _partial_pose_inside(small: Any, big: Any) -> bool:
 
 
 class TrackerGameSlotsMixin:
-    """Game admission, duplicate-slot release, and stable Kinect v2 game-slot mapping for SkalitzTracker."""
+    """
+    Game admission, duplicate-slot release, and stable Kinect v2 game-slot mapping for SkalitzTracker.
+
+    The annotations below are annotations only (no class attributes): SkalitzTracker.__init__ sets each of
+    them, and tests/test_refactor_characterization.py checks that it does. The methods here still read
+    them through getattr with defaults, because tests build trackers with SkalitzTracker.__new__.
+    """
+
+    # Host methods this mixin calls
+    _GAME_SLOTS_HOST_METHODS = (
+        "_remember_static_ghost",       # TrackerProbeAndIdleMixin
+    )
+
+    # Owned state (initialized in SkalitzTracker.__init__)
+    _admission: List[Dict[str, Any]]
+    _admit_ghosts: List[Tuple[float, float, float, float, Optional[int]]]
+    _game_slot_of: Dict[int, int]
+    _game_hold: Dict[int, Tuple[float, Any]]
+    _last_game_out: List[Any]
+    _last_live_game_slots: set
+    _dup_since: Dict[Tuple[int, int], float]
 
     # Game admission (2P-4P): the first dancer goes to the game at once; anyone joining while another is
     # in the game is tracked but kept out of it until they dance: ADMIT_MIN_S in view, wrists moving

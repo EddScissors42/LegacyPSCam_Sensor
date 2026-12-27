@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -21,7 +21,42 @@ from skalitz.logging_bridge import log_event, log_throttled
 
 
 class TrackerProbeAndIdleMixin:
-    """Newcomer probe, static-ghost suppression, and empty-room idle mode for SkalitzTracker."""
+    """
+    Newcomer probe, static-ghost suppression, and empty-room idle mode for SkalitzTracker.
+
+    The annotations below are annotations only (no class attributes): SkalitzTracker.__init__ sets each of
+    them, and tests/test_refactor_characterization.py checks that it does.
+    """
+
+    # Host contract (SkalitzTracker.__init__)
+    cfg: Dict[str, Any]
+    max_players: int
+    slots: List[Any]
+    backend: Any
+    _path_counts: Dict[str, int]
+    # Host methods this mixin calls
+    _PROBE_HOST_METHODS = (
+        "_shoulder_centre",             # TrackerGameSlotsMixin
+    )
+
+    # Owned state (initialized in SkalitzTracker.__init__)
+    _duo_hold_until: float
+    _solo_block_reason: str
+    _squad_seed: List[Any]
+    _squad_seed_frames: int
+    _static_ghosts: List[List[Any]]
+    _solo_probe_future: Any
+    _solo_probe_next_ts: float
+    _probe_last_run: float
+    _probe_thumb: Optional[np.ndarray]
+    _probe_streak: int
+    _room_empty_since: Optional[float]
+    _idle_last_run: float
+    _idle_thumb: Optional[np.ndarray]
+    idle_active: bool
+    _idle_decided_frame: Any
+    _idle_decided_skip: bool
+    _idle_decided_at: float
 
     # 2P, one dancer in view: how often the second-player probe runs, and how long the full 2P path
     # stays on after the probe sees someone (or after the second dancer was last tracked)

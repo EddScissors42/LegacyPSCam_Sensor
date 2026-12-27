@@ -77,7 +77,50 @@ class PendingRelayJob:
 
 
 class TrackerCropSchedulerMixin:
-    """Crop scheduling, partner rescue, close-dancer padding, and crop remapping for SkalitzTracker."""
+    """
+    Crop scheduling, partner rescue, close-dancer padding, and crop remapping for SkalitzTracker.
+
+    The annotations below declare what this mixin needs from its host and which state it owns. They are
+    annotations only (no values, so no class attributes are created): SkalitzTracker.__init__ sets every
+    one of them, and tests/test_refactor_characterization.py checks that it does.
+    """
+
+    # Host contract (SkalitzTracker.__init__; _squad_seed / _squad_seed_frames belong to the probe mixin)
+    cfg: Dict[str, Any]
+    max_players: int
+    slots: List[PlayerSlotState]
+    backend: Any
+    associator: Any
+    frame_index: int
+    segmentation_mode: str
+    _path_counts: Dict[str, int]
+    _squad_seed: List[Any]
+    _squad_seed_frames: int
+    # Host methods and class constants this mixin calls or reads
+    _CROP_HOST_METHODS = (
+        "_crops_ready",                 # SkalitzTracker
+        "_next_monotonic_timestamp",    # SkalitzTracker
+        "_shoulder_centre",             # TrackerGameSlotsMixin
+        "_tracked_slot_indices",        # TrackerProbeAndIdleMixin
+        "_maybe_probe_second_player",   # TrackerProbeAndIdleMixin
+    )
+    _CROP_HOST_CONSTANTS = ("MASK_INTERNAL_W", "MASK_INTERNAL_H")
+
+    # Owned state (initialized in SkalitzTracker.__init__)
+    _roi_box: Optional[Tuple[float, float, float, float]]
+    _active_roi_box: Optional[Tuple[float, float, float, float]]
+    _roi_oversize_streak: int
+    _slot_stage_rois: List[Optional[Tuple[float, float, float, float]]]
+    _slot_roi_oversize: List[int]
+    _parallel_2p_miss_cooldown: int
+    _slot_crop_credit: List[float]
+    _duo_lane: int
+    _close_pad_on: bool
+    _close_pad_streak: int
+    _close_pad_lost_at: Optional[float]
+    # Created on first use, read through getattr with a default: never give them a class-level value
+    # (getattr(self, "_close_pad_since", now) defaults to `now`; None there would raise TypeError)
+    _CROP_LAZY_STATE = ("_close_pad_since", "_rescue_buf")
 
     # 3P/4P crop scheduling: any two tracked players' crops overlapping more than CB_CROSSOVER_IOU is a
     # crossover, which takes the full-picture search

@@ -13,14 +13,17 @@ The trace is pinned by its SHA-256 digest; a few readable totals are pinned next
 A digest that changes means the tracker's behavior changed. If that change is intended, regenerate the
 digests with LEGACYPSCAM_PRINT_GOLDEN=1 and say so in the commit.
 
-Also here: the pose-first `on_pose_ready` contract, the once-per-frame stereo rectification and per-frame
-traces of the game admission (_admit_for_game) on scripted 4P scenes.
+Also here: the pose-first `on_pose_ready` contract, the once-per-frame stereo rectification, per-frame
+traces of the game admission (_admit_for_game) on scripted 4P scenes, and the host contract of the three
+tracker mixins (every annotated name is set by SkalitzTracker.__init__, every listed host method exists).
 """
 from __future__ import annotations
 
 import hashlib
+import inspect
 import math
 import os
+import sys
 import threading
 import unittest
 from concurrent.futures import Future
@@ -32,8 +35,11 @@ import numpy as np
 
 from sensor.config_manager import DEFAULT_CONFIG
 from skalitz.engine import tracker as tracker_mod
+from skalitz.engine.crop_scheduler import TrackerCropSchedulerMixin
+from skalitz.engine.game_slots import TrackerGameSlotsMixin
 from skalitz.engine.gpu_accelerator import GPUAccelerator
 from skalitz.engine.player_slot import PlayerFrame, PlayerSlotState
+from skalitz.engine.second_player_probe import TrackerProbeAndIdleMixin
 from skalitz.engine.tracker import SkalitzTracker
 from skalitz.types import RawPoseDetection
 
@@ -875,6 +881,65 @@ class TestAdmissionGoldenTraces(unittest.TestCase):
 
     def test_no_ankles_and_low_wrists(self):
         self._check("no_ankles_and_low_wrists", admission_no_ankles_and_low_wrists, [{0, 1, 2}, {0, 1, 2}, {1, 2, 3}])
+
+
+# ---------------------------------------------------------------------------
+# Host contract of the tracker mixins
+# ---------------------------------------------------------------------------
+_MIXINS = (
+    (TrackerCropSchedulerMixin, "_CROP_HOST_METHODS"),
+    (TrackerGameSlotsMixin, "_GAME_SLOTS_HOST_METHODS"),
+    (TrackerProbeAndIdleMixin, "_PROBE_HOST_METHODS"),
+)
+
+
+class TestTrackerMixinContracts(unittest.TestCase):
+    """Each mixin's annotations name host state and owned state; SkalitzTracker.__init__ must set all of it."""
+
+    def setUp(self) -> None:
+        self.tr = SkalitzTracker(max_players=4, backend=_ScriptedBackend(), cfg=_default_cfg(max_players=4))
+        self.addCleanup(self.tr.close)
+
+    @staticmethod
+    def _declared(mixin) -> set:
+        return set(inspect.get_annotations(mixin))
+
+    def test_every_annotated_name_is_set_by_init(self):
+        state = vars(self.tr)
+        for mixin, _ in _MIXINS:
+            names = self._declared(mixin)
+            self.assertTrue(names, f"{mixin.__name__} declares its contract")
+            lazy = set(vars(mixin).get("_CROP_LAZY_STATE", ()))
+            self.assertFalse(names & lazy, "lazy state is not annotated")
+            missing = sorted(n for n in names if n not in state)
+            self.assertEqual(missing, [], f"{mixin.__name__}: not set by SkalitzTracker.__init__")
+
+    def test_lazy_state_stays_lazy(self):
+        for name in TrackerCropSchedulerMixin._CROP_LAZY_STATE:
+            self.assertNotIn(name, vars(self.tr), f"{name} is created on first use")
+            self.assertFalse(hasattr(SkalitzTracker, name), f"{name} has no class-level default")
+
+    def test_annotations_create_no_class_attributes(self):
+        # The __new__-built trackers in tests/ rely on getattr defaults; a class attribute would shadow them
+        for mixin, _ in _MIXINS:
+            for name in self._declared(mixin):
+                self.assertNotIn(name, vars(mixin), f"{mixin.__name__}.{name} must stay annotation-only")
+                self.assertFalse(hasattr(SkalitzTracker, name), f"SkalitzTracker.{name} has a class value")
+
+    def test_host_methods_and_constants_exist(self):
+        for mixin, attr in _MIXINS:
+            for name in vars(mixin)[attr]:
+                self.assertTrue(callable(getattr(SkalitzTracker, name, None)), f"{mixin.__name__} needs {name}")
+                self.assertNotIn(name, vars(mixin), f"{name} is a host method, not {mixin.__name__}'s own")
+        for name in TrackerCropSchedulerMixin._CROP_HOST_CONSTANTS:
+            self.assertTrue(hasattr(SkalitzTracker, name), name)
+
+    def test_annotated_names_are_used_by_the_mixin(self):
+        # A declared name that the mixin's code no longer mentions is a stale contract line
+        for mixin, _ in _MIXINS:
+            src = inspect.getsource(sys.modules[mixin.__module__])
+            for name in self._declared(mixin):
+                self.assertGreaterEqual(src.count(name), 2, f"{mixin.__name__}.{name} is declared but unused")
 
 
 if __name__ == "__main__":
