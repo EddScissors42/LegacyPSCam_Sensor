@@ -8,15 +8,99 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from ui.theme import CALIB_PRESETS, PALETTE
 
+if TYPE_CHECKING:
+    from PySide6.QtCore import SignalInstance
+    from PySide6.QtWidgets import QComboBox, QFrame, QLabel, QProgressBar, QPushButton, QSlider, QWidget
+
+    from sensor.kinect_emulator import KinectEmulatorDaemon
+    from ui.controllers import SensorAppController
+    from ui.play_space_wizard import PlaySpaceWizardPage
+    from ui.tray import BackgroundTray
+    from ui.widgets import SettingRow, SlidingStackedWidget, ToggleSwitch
+
 
 class UITrackingHandlersMixin:
-    """Mixin handling calibration presets, AI model caching, and live tracking lifecycle."""
+    """Mixin handling calibration presets, AI model caching, and live tracking lifecycle.
+
+    Host methods it calls: `_save_settings` (LegacySensorQtGUI); `is_device_ready_for_tracking`,
+    `_update_start_button_state`, `_update_pscam_status`, `_refresh_cameras_async`
+    (UICameraHandlersMixin); `_update_phone_cam_status` (UIDeviceReadoutMixin);
+    `_refresh_phone_cam_qr` (UIPhoneHandlersMixin); `_reconnect_ds4` (UIDS4HandlersMixin);
+    `_style_room_score_badge` (UICalibrationPageMixin); and the QWidget window methods `show`,
+    `close`, `raise_`, `activateWindow`, `isVisible`, `isMinimized`, `showMinimized`,
+    `windowState`, `setWindowState`.
+    """
+
+    # Host contract. Annotations only: no class attribute is created, so every hasattr() guard
+    # below behaves the same on the full window and on the partial windows the tests build.
+    # Always present after LegacySensorQtGUI.__init__ / _build_ui (read directly):
+    cfg: dict
+    controller: SensorAppController
+    current_calib_preset: str
+    is_adv_calib_open: bool
+    calib_cards: dict
+    adv_drawer: QFrame
+    btn_toggle_adv: QPushButton
+    lbl_conf: QLabel
+    lbl_smooth: QLabel
+    lbl_calib_cam_val: QLabel
+    lbl_calib_dist_val: QLabel
+    lbl_calib_light_val: QLabel
+    lbl_calib_space_val: QLabel
+    lbl_room_calib_tip: QLabel
+    lbl_room_score_badge: QLabel
+    lbl_room_score_headline: QLabel
+    bar_room_score: QProgressBar
+    room_metrics_host: QWidget
+    game_status_signal: SignalInstance
+    model_download_signal: SignalInstance
+    pre_tracking_validated_signal: SignalInstance
+    _quit_requested: bool  # written only
+    # Read directly in some handlers, behind hasattr/getattr guards in others:
+    is_tracking_active: bool
+    btn_start: QPushButton
+    btn_calibrate_room: QPushButton
+    btn_reset_room_calib: QPushButton
+    cb_infer_quality: QComboBox
+    cb_player_lock: QComboBox
+    cb_silhouette_mode: QComboBox
+    slider_conf: QSlider
+    slider_smooth: QSlider
+    lbl_2p_model_warning: QLabel
+    lbl_model_dl_status: QLabel
+    lbl_play_space_sub: QLabel
+    lbl_room_score_value: QLabel
+    model_dl_box: QFrame
+    two_player_warn_box: QFrame
+    row_webcam_players: SettingRow
+    root_stack: SlidingStackedWidget
+    play_space_wizard: PlaySpaceWizardPage
+    # Optional (only read behind hasattr/getattr guards):
+    _is_closing: bool
+    _is_preparing_tracking: bool
+    _background_mode: bool
+    _bg_session: bool
+    _bg_wake_pending: bool
+    _bg_wake_deadline: float
+    _bg_last_nudge: float
+    _bg_poll_armed: bool
+    _pending_headless: bool
+    _current_pscam_state: str
+    _tray: Optional[BackgroundTray]
+    camera_list: list
+    chk_low_end_mode: ToggleSwitch
+    kinect_emulator: KinectEmulatorDaemon
+    timer_device_readout: Optional[QTimer]
+    # Owned state (lazy: absent until first set here):
+    _downloading_model_variant: Optional[str]  # set by _ensure_pose_model_async
+    _tracking_session_mode: Optional[str]  # set by _on_pre_tracking_validated
 
     # =========================================================================
     # AI MODEL PRE-WARMING & ON-DEMAND DOWNLOAD

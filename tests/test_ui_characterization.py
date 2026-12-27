@@ -904,14 +904,17 @@ _UI_MIXINS = {
     "phone_handlers": "UIPhoneHandlersMixin",
     "phone_ctrl_handlers": "UIPhoneCtrlHandlersMixin",
     "ds4_handlers": "UIDS4HandlersMixin",
+    "tracking_handlers": "UITrackingHandlersMixin",
 }
 # State a mixin creates on first use, so it is absent from a freshly built window
 LAZY_UI_STATE = {
+    "_downloading_model_variant",
     "_is_installing_ps4_driver",
     "_last_phone_cam_conn",
     "_phone_cam_dc_since",
     "_qr_dialog_allow_empty",
     "_qr_dialog_base_conn_count",
+    "_tracking_session_mode",
 }
 
 
@@ -929,6 +932,8 @@ def _mixin_self_usage(module_name: str):
     tree = ast.parse(src)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == _UI_MIXINS[module_name])
     own = {n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    # Class constants the mixin defines itself (not part of the host contract)
+    own |= {t.id for n in cls.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
     calls, attrs = set(), set()
     for node in ast.walk(cls):
         if isinstance(node, ast.Call):
