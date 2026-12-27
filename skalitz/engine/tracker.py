@@ -477,6 +477,10 @@ class SkalitzTracker(
             self._warm_anchors_mp.clear()
         for slot in self.slots:
             slot.reset(reset_identity=True)
+        # The admission records end here, not on the next frame: that frame may find every dancer again in
+        # other engine slots (always left to right), and a record carried on would keep its old game slot.
+        # Ended, each in-game player leaves a handover ghost carrying their game slot to whoever stands there.
+        self._end_admission_records(time.perf_counter())
         self.associator.reset()
         self.static_rejector.reset()
         self.stereo_engine.reset_calibration()

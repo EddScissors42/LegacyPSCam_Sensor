@@ -254,6 +254,29 @@ class TrackerGameSlotsMixin:
         return out
 
     # --- _admit_for_game steps -------------------------------------------------------------------
+    def _end_admission_record(self, i: int, a: Dict[str, Any], now: float) -> None:
+        """
+        Ends slot `i`'s admission record (its person is gone from the slot): a still pose that never danced
+        becomes a static ghost, an in-game player leaves a handover ghost carrying their game slot.
+        """
+        if a["since"] is None:
+            return
+        still_ghost = (
+            not a["in_game"] and a["last_active"] == 0.0 and a["pos"] is not None
+            and (a["shadow_t"] is None or now - a["shadow_t"] > self.ADMIT_SHADOW_S)
+        )
+        if still_ghost:
+            self._remember_static_ghost(now, a["pos"])
+        if a["in_game"] and a["pos"] is not None:
+            self._admit_ghosts = getattr(self, "_admit_ghosts", [])
+            self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
+        self._admission[i] = self._new_admission()
+
+    def _end_admission_records(self, now: float) -> None:
+        """Every slot starts over (recalibrate): each record ends now, as on a frame its slot is not tracked."""
+        for i, a in enumerate(list(getattr(self, "_admission", []))):
+            self._end_admission_record(i, a, now)
+
     def _update_admission_activity(self, i: int, a: Dict[str, Any], slot: Any, pf: Any, now: float) -> None:
         """
         One slot's admission bookkeeping for this frame. A slot no longer tracked ends its record (a still
@@ -262,17 +285,7 @@ class TrackerGameSlotsMixin:
         ACTIVITY_SAMPLE_S) and its drift to the windows, and refreshes `last_active` while it dances.
         """
         if not slot.is_currently_tracked:
-            if a["since"] is not None:
-                still_ghost = (
-                    not a["in_game"] and a["last_active"] == 0.0 and a["pos"] is not None
-                    and (a["shadow_t"] is None or now - a["shadow_t"] > self.ADMIT_SHADOW_S)
-                )
-                if still_ghost:
-                    self._remember_static_ghost(now, a["pos"])
-                if a["in_game"] and a["pos"] is not None:
-                    self._admit_ghosts = getattr(self, "_admit_ghosts", [])
-                    self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
-                self._admission[i] = self._new_admission()
+            self._end_admission_record(i, a, now)
             return
         if a["since"] is None:
             a["since"] = now

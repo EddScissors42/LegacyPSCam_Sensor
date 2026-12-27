@@ -240,11 +240,12 @@ class TestTurboStats(unittest.TestCase):
 
 class TestRecalibrateKeepsTheGame(golden._CharacterizationBase):
     """
-    recalibrate() resets every engine slot but leaves the admission records and the game-slot map alone on
-    purpose: the next frame ends each record (an in-game player leaves a handover ghost carrying their game
-    slot), so each dancer found again where they stood keeps playing in the same game slot, and the game
-    hold covers the frames in between. Clearing them would drop P2+ until they dance in again, and clearing
-    the game-slot map alone would swap players between game slots (bodies) mid-song.
+    recalibrate() resets every engine slot and ends each admission record at once (an in-game player leaves a
+    handover ghost carrying their game slot), so each dancer found again where they stood keeps playing in
+    the same game slot, and the game hold covers the frames in between. Clearing the records would drop P2+
+    until they dance in again; leaving them to the next frame lets that frame (which may find every dancer
+    again, in other engine slots) carry each record on with someone else, swapping players between game
+    slots (bodies) mid-song.
     """
 
     def _step(self, tr, backend, people, f):
@@ -261,19 +262,37 @@ class TestRecalibrateKeepsTheGame(golden._CharacterizationBase):
             out[g] = round(0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x)), 2)
         return out
 
-    def test_three_players_keep_their_game_slots_through_a_recalibration(self):
+    def _recalibrate_mid_song(self, script):
         backend = golden._ScriptedBackend(supports_bgr_crops=True)
         tr = self._make(3, backend)
-        people = [golden._Dancer(0.18, swing=0.06), golden._Dancer(0.50, swing=0.07), golden._Dancer(0.82, swing=0.08)]
+        people = script[-1]
         f = 0
-        for f in range(250):
-            res = self._step(tr, backend, people, f)
+        for f, now_in_view in enumerate(script):
+            res = self._step(tr, backend, now_in_view, f)
         self.assertEqual(res.tracked_mask, 0b111, "all three dancers in the game before [C]")
         before = self._dancer_x_by_game_slot(tr)
         self.assertEqual(len(before), 3)
+        return tr, backend, people, f, before
+
+    def test_three_players_keep_their_game_slots_through_a_recalibration(self):
+        people = [golden._Dancer(0.18, swing=0.06), golden._Dancer(0.50, swing=0.07), golden._Dancer(0.82, swing=0.08)]
+        tr, backend, people, f, before = self._recalibrate_mid_song([people] * 250)
 
         tr.recalibrate()
         self.assertFalse(any(s.is_currently_tracked for s in tr.slots), "every engine slot starts over")
+        masks = [self._step(tr, backend, people, f + 1 + k).tracked_mask for k in range(60)]
+        self.assertEqual(set(masks), {0b111}, "no player leaves the game")
+        self.assertEqual(self._dancer_x_by_game_slot(tr), before, "each dancer keeps their game slot")
+
+    def test_game_slots_hold_when_the_engine_slots_were_not_left_to_right(self):
+        # The rightmost dancer comes in first, so engine slot 0 follows them; after [C] the next frame
+        # finds all three again, left to right, in other engine slots
+        a, b, c = golden._Dancer(0.82, swing=0.08), golden._Dancer(0.50, swing=0.08), golden._Dancer(0.18, swing=0.08)
+        tr, backend, people, f, before = self._recalibrate_mid_song([[a]] * 60 + [[a, b, c]] * 250)
+        engine_x = [round(float(s.last_norm_landmarks[LEFT_SHOULDER].x), 1) for s in tr.slots[:3]]
+        self.assertNotEqual(engine_x, sorted(engine_x), "the scene must start with the engine slots out of order")
+
+        tr.recalibrate()
         masks = [self._step(tr, backend, people, f + 1 + k).tracked_mask for k in range(60)]
         self.assertEqual(set(masks), {0b111}, "no player leaves the game")
         self.assertEqual(self._dancer_x_by_game_slot(tr), before, "each dancer keeps their game slot")
