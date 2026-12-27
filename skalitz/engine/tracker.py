@@ -19,6 +19,7 @@ import cv2
 from skalitz.logging_bridge import log_throttled
 from skalitz.types import (
     PoseBackend,
+    PoseBackendFactory,
     RawPoseDetection,
     backend_crops_ready,
     backend_detector_handle,
@@ -143,6 +144,7 @@ class SkalitzTracker(
         model_variant=None,
         max_players=None,
         backend: Optional[PoseBackend] = None,
+        backend_factory: Optional[PoseBackendFactory] = None,
     ):
         self.cfg = dict(cfg) if cfg else {}
         self.model_variant = str(model_variant or self.cfg.get("pose_model", "full")).strip().lower()
@@ -162,6 +164,8 @@ class SkalitzTracker(
         self._fixed_infer_max_w: int = self.INFER_AUTO_W
         self._apply_quality_settings(self.cfg)
 
+        # Builds the backend when none is injected, and again after close() if a reinit needs one
+        self._backend_factory: Optional[PoseBackendFactory] = backend_factory
         self._injected_backend = backend is not None
         self.backend: Optional[PoseBackend] = backend
         self.detector = None
@@ -376,8 +380,8 @@ class SkalitzTracker(
             self.detector = backend_detector_handle(self.backend)
             return
 
-        from pose_backends import create_pose_backend
-        self.backend = create_pose_backend(
+        factory = self._resolve_backend_factory()
+        self.backend = factory(
             self.cfg,
             model_path=self.model_path,
             model_variant=self.model_variant,
@@ -392,6 +396,15 @@ class SkalitzTracker(
         if self.model_path is None and hasattr(self.backend, "model_path"):
             self.model_path = self.backend.model_path
         self.detector = backend_detector_handle(self.backend)
+
+    def _resolve_backend_factory(self) -> PoseBackendFactory:
+        """The injected `backend_factory`, else the MediaPipe factory from `pose_backends`."""
+        factory = getattr(self, "_backend_factory", None)
+        if factory is not None:
+            return factory
+        # legacy default: removed once all callers inject backend_factory
+        from pose_backends import create_pose_backend
+        return create_pose_backend
 
     def update_settings(
         self,

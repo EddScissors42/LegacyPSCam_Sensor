@@ -354,6 +354,41 @@ class TestDefaultFactoryCall(unittest.TestCase):
         finally:
             tracker.close()
 
+    def test_injected_factory_receives_identical_call(self):
+        record: list = []
+        sentinel = object()
+        with mock.patch("pose_backends.create_pose_backend", side_effect=AssertionError("default factory used")):
+            tracker = SkalitzTracker(
+                cfg=dict(self.CFG), max_players=2, detection_confidence=0.6,
+                backend_factory=_factory_spy(record, _spy_backend(sentinel)),
+            )
+        try:
+            self._assert_pinned_call(tracker, record, sentinel)
+        finally:
+            tracker.close()
+
+    def test_injected_backend_wins_over_the_factory(self):
+        record: list = []
+        be = _CoreBackend()
+        tracker = SkalitzTracker(
+            max_players=1, cfg={"stereo_mode": "disabled"}, backend=be, backend_factory=_factory_spy(record)
+        )
+        try:
+            self.assertIs(tracker.backend, be)
+            self.assertEqual(record, [])
+        finally:
+            tracker.close()
+
+    def test_positional_order_is_unchanged(self):
+        import inspect
+
+        params = list(inspect.signature(SkalitzTracker.__init__).parameters)
+        self.assertEqual(
+            params,
+            ["self", "model_path", "detection_confidence", "smoothing_alpha", "target_height_m", "cfg",
+             "model_variant", "max_players", "backend", "backend_factory"],
+        )
+
 
 class TestInjectedBackendLifecycle(unittest.TestCase):
     def test_injected_backend_reconfigure_and_close_contract(self):
@@ -395,6 +430,31 @@ class TestInjectedBackendLifecycle(unittest.TestCase):
             self.assertEqual(be.reconfigure_calls[1:], [], "the closed backend is not touched again")
         finally:
             tracker.close()
+
+    def test_rebuild_after_close_goes_through_the_stored_factory(self):
+        record: list = []
+        be = _CoreBackend()
+        rebuilt = _spy_backend()
+        tracker = SkalitzTracker(
+            max_players=1, cfg={"stereo_mode": "disabled"}, backend=be, backend_factory=_factory_spy(record, rebuilt)
+        )
+        try:
+            tracker.close()
+            with mock.patch("pose_backends.create_pose_backend", side_effect=AssertionError("default factory used")):
+                tracker.update_settings(detection_confidence=tracker.detection_confidence + 0.2)
+            self.assertEqual(len(record), 1)
+            self.assertIs(record[0][0][0], tracker.cfg)
+            self.assertIs(tracker.backend, rebuilt)
+            self.assertIs(tracker.detector, rebuilt.detector)
+        finally:
+            tracker.close()
+
+    def test_patched_init_detector_trackers_still_resolve_the_default(self):
+        """Trackers built with __new__ (no __init__) have no stored factory and use the legacy default."""
+        from pose_backends import create_pose_backend
+
+        tracker = SkalitzTracker.__new__(SkalitzTracker)
+        self.assertIs(tracker._resolve_backend_factory(), create_pose_backend)
 
 
 class TestDetectorHandle(unittest.TestCase):
