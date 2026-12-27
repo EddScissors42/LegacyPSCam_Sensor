@@ -1577,22 +1577,120 @@ class SkalitzTracker(
         direct_slot_dets: Optional[Dict[int, Tuple[Any, Any, Any]]] = None,
         staggered_hold_slots: Optional[set] = None,
     ) -> MultiPoseFrame:
+        """
+        Shared tail of every path (sync, relay, duo crops): candidates -> stereo rectify -> per-slot kinematics
+        -> game slots -> pose-first `on_pose_ready` -> 320x240 masks (built, deferred or offloaded).
+        """
         active_slots = self.slots[: self.max_players]
         # Translate PS4 Camera's viewer-perspective eye name into its geometric place in the stereo pair
         stereo_eye = geometric_stereo_eye(primary_eye, int(self.cfg.get("camera_orientation", 0) or 0))
         if stereo_eye is None:
             frame_left = None
         primary_eye = stereo_eye or "right"
-        if capture_ts is not None:
-            raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
-            if self._pipeline_latency_ms_ema is None:
-                self._pipeline_latency_ms_ema = raw_lat_ms
-            else:
-                self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
+        self._update_pipeline_latency(capture_ts)
 
         if self.max_players >= 2 and direct_slot_dets is None and self._squad_seed_frames > 0:
             result = self._take_squad_seed(result)
 
+        warm_anchor = self._frame_warm_anchor(dt_infer, now_perf, is_acquiring_empty_room)
+        valid_dets, raw_pose_count, norm_list, seg_list = self._frame_candidates(
+            result, w, h, roi_box, is_acquiring_empty_room, warm_anchor, direct_slot_dets
+        )
+        rectified_stereo, stereo_frame_token = self._rectify_stereo_once(valid_dets, frame_bgr, frame_left, primary_eye)
+
+        defer_mask = (on_pose_ready is not None) or bool(offload_mask)
+
+        if not valid_dets and direct_slot_dets is None:
+            self._roi_miss_streak += 1
+            self._roi_box = None
+            self._roi_oversize_streak = 0
+            players_out = self._handle_no_detections(
+                active_slots,
+                raw_pose_count,
+                norm_list,
+                dt_infer,
+                w,
+                h,
+                acquiring=is_acquiring_empty_room,
+                seg_list=seg_list,
+            )
+        elif self.max_players == 1:
+            players_out = self._track_single_player(
+                active_slots=active_slots,
+                valid_dets=valid_dets,
+                warm_anchor=warm_anchor,
+                frame_bgr=frame_bgr,
+                frame_left=frame_left,
+                sample_bgr=sample_bgr,
+                dt_infer=dt_infer,
+                w=w,
+                h=h,
+                primary_eye=primary_eye,
+                rectified_stereo=rectified_stereo,
+                stereo_frame_token=stereo_frame_token,
+                defer_mask=defer_mask,
+                now_perf=now_perf,
+            )
+        else:
+            players_out = self._dispatch_two_players(
+                active_slots, valid_dets, raw_pose_count, frame_bgr, frame_left,
+                sample_bgr, dt_infer, now_perf, w, h, primary_eye,
+                rectified_stereo=rectified_stereo,
+                stereo_frame_token=stereo_frame_token,
+                defer_mask=defer_mask,
+                direct_slot_dets=direct_slot_dets,
+                staggered_hold_slots=staggered_hold_slots,
+            )
+            self._remember_warm_anchors_mp(players_out, now_perf)
+
+        game_to_engine: Optional[Dict[int, int]] = None
+        if self.max_players >= 2:
+            players_out, game_to_engine = self._game_slot_pipeline(
+                active_slots, players_out, now_perf, stereo=frame_left is not None
+            )
+
+        tracked_mask, active_count = self._tracked_mask_and_count(players_out)
+
+        # Pose-First IPC hook: publish skeleton BEFORE building 320x240 masks (-1.5 to -5 ms latency)
+        if on_pose_ready is not None:
+            try:
+                on_pose_ready(players_out, tracked_mask)
+            except Exception:
+                pass
+
+        index_mask, pending_mask_jobs = self._collect_player_masks(
+            players_out, active_slots, game_to_engine, offload_mask, defer_mask
+        )
+
+        if not getattr(self, "_external_loop_timing", False):
+            # Frame timing when process_frame_multi is called directly (tests / headless); a live session
+            # reports the whole pose-worker loop through report_loop_cpu_ms().
+            self._record_frame_cpu_ms((time.perf_counter() - t_infer_start) * 1000.0)
+
+        return MultiPoseFrame(
+            players=players_out,
+            tracked_mask=tracked_mask,
+            player_index_mask=index_mask,
+            active_count=active_count,
+            pending_mask_jobs=pending_mask_jobs,
+        )
+
+    # --- _finalize_detections steps, in the order it runs them ---------------------------------
+    def _update_pipeline_latency(self, capture_ts: Optional[float]) -> None:
+        """Capture-to-now latency EMA (ms, clamped to 0-60) that the player slots' prediction horizon reads."""
+        if capture_ts is None:
+            return
+        raw_lat_ms = max(0.0, min(60.0, (time.perf_counter() - float(capture_ts)) * 1000.0))
+        if self._pipeline_latency_ms_ema is None:
+            self._pipeline_latency_ms_ema = raw_lat_ms
+        else:
+            self._pipeline_latency_ms_ema = 0.85 * self._pipeline_latency_ms_ema + 0.15 * raw_lat_ms
+
+    def _frame_warm_anchor(self, dt_infer: Optional[float], now_perf: float, is_acquiring_empty_room: bool) -> Any:
+        """
+        1P: runs the low pose rate assist, then (empty room only) the single warm anchor `(x, y, radius)`.
+        2P-4P (empty room only): the list of warm anchors of every slot. None otherwise.
+        """
         warm_anchor: Any = None
         if self.max_players == 1:
             self._update_low_fps_assist(dt_infer, now_perf)
@@ -1600,23 +1698,42 @@ class SkalitzTracker(
                 warm_anchor = self._warm_reacquire_anchor(now_perf)
         elif is_acquiring_empty_room:
             warm_anchor = self._warm_reacquire_anchors_mp(now_perf)
+        return warm_anchor
 
+    def _frame_candidates(
+        self,
+        result: Any,
+        w: int,
+        h: int,
+        roi_box: Optional[Tuple[float, float, float, float]],
+        is_acquiring_empty_room: bool,
+        warm_anchor: Any,
+        direct_slot_dets: Optional[Dict[int, Tuple[Any, Any, Any]]],
+    ) -> Tuple[List[Any], int, List[Any], List[Any]]:
+        """(valid_dets, raw_pose_count, norm_list, seg_list): the 3P/4P crop results as they are, else filtered."""
         if direct_slot_dets is not None:
             valid_dets = list(direct_slot_dets.values())
-            raw_pose_count = len(valid_dets)
-            norm_list = [d[1] for d in valid_dets]
-            seg_list = [d[2] for d in valid_dets]
-        else:
-            valid_dets, raw_pose_count, norm_list, seg_list = self._extract_valid_candidates(
-                result,
-                w,
-                h,
-                roi_box=roi_box,
-                acquiring=is_acquiring_empty_room,
-                warm_anchor=warm_anchor,
-            )
+            return valid_dets, len(valid_dets), [d[1] for d in valid_dets], [d[2] for d in valid_dets]
+        return self._extract_valid_candidates(
+            result,
+            w,
+            h,
+            roi_box=roi_box,
+            acquiring=is_acquiring_empty_room,
+            warm_anchor=warm_anchor,
+        )
 
-        # Rectify stereo pair ONCE per frame (shared across 1P/2P/4P slots instead of rectifying per slot)
+    def _rectify_stereo_once(
+        self,
+        valid_dets: List[Any],
+        frame_bgr: np.ndarray,
+        frame_left: Optional[np.ndarray],
+        primary_eye: str,
+    ) -> Tuple[Optional[tuple], Optional[int]]:
+        """
+        Rectifies the stereo pair ONCE per frame (shared across 1P/2P/4P slots instead of rectifying per slot).
+        Returns `(rectified_pair, stereo_frame_token)`; the token (_stereo_frame_seq) advances only on success.
+        """
         rectified_stereo = None
         stereo_frame_token: Optional[int] = None
         if (
@@ -1637,89 +1754,90 @@ class SkalitzTracker(
             if rectified_stereo is not None:
                 self._stereo_frame_seq += 1
                 stereo_frame_token = self._stereo_frame_seq
+        return rectified_stereo, stereo_frame_token
 
-        defer_mask = (on_pose_ready is not None) or bool(offload_mask)
+    def _track_single_player(
+        self,
+        *,
+        active_slots: List[PlayerSlotState],
+        valid_dets: List[Any],
+        warm_anchor: Any,
+        frame_bgr: np.ndarray,
+        frame_left: Optional[np.ndarray],
+        sample_bgr: Optional[np.ndarray],
+        dt_infer: Optional[float],
+        w: int,
+        h: int,
+        primary_eye: str,
+        rectified_stereo: Optional[tuple],
+        stereo_frame_token: Optional[int],
+        defer_mask: bool,
+        now_perf: float,
+    ) -> List[Optional[PlayerFrame]]:
+        """1P: the best candidate through slot 0 (single-person gate), then the warm re-acquire bookkeeping."""
+        self._roi_miss_streak = 0
+        w_lm, n_lm, seg_obj = valid_dets[0]
+        warm_reacquiring_1p = bool(
+            warm_anchor is not None
+            and not isinstance(warm_anchor, list)
+            and self._is_near_warm_anchor(n_lm, warm_anchor)
+        )
+        pf0 = active_slots[0].process_detection(
+            world_lm=w_lm,
+            norm_lm=n_lm,
+            seg_mask_obj=seg_obj,
+            frame_bgr=frame_bgr,
+            frame_left=frame_left,
+            stereo_engine=self.stereo_engine,
+            stereo_mode=self.stereo_mode,
+            extract_joints_2d_fn=self._extract_joints_2d,
+            build_body_mask_fn=self.build_body_mask,
+            dt_infer=dt_infer,
+            w=w,
+            h=h,
+            enforce_single_person_gate=True,
+            bypass_entry_confirm=warm_reacquiring_1p,
+            sample_bgr=sample_bgr,
+            primary_eye=primary_eye,
+            infer_ms_ema=self._infer_ms_ema,
+            pipeline_latency_ms=self._pipeline_latency_ms_ema,
+            rectified_stereo=rectified_stereo,
+            stereo_frame_token=stereo_frame_token,
+            defer_mask=defer_mask,
+            segmentation_mode=self._effective_segmentation_mode(),
+        )
+        if pf0 is not None and not pf0.coasting:
+            if warm_anchor is not None:
+                self._note_warm_reacquire(n_lm, w, h, seg_obj, now_perf)
+            self._remember_warm_anchor(n_lm, now_perf, slot_idx=0)
+        if pf0 is None or pf0.coasting:
+            log_throttled(
+                "1p_impostor_gate",
+                "INFO",
+                "TRACKING_1P",
+                f"DancerIdentityLock gated candidate (coasting={bool(pf0 and pf0.coasting)}, streak={active_slots[0].person_lock.identity.rejected_streak}).",
+                interval_s=2.5,
+            )
+        return [pf0]
 
-        if not valid_dets and direct_slot_dets is None:
-            self._roi_miss_streak += 1
-            self._roi_box = None
-            self._roi_oversize_streak = 0
-            players_out = self._handle_no_detections(
-                active_slots,
-                raw_pose_count,
-                norm_list,
-                dt_infer,
-                w,
-                h,
-                acquiring=is_acquiring_empty_room,
-                seg_list=seg_list,
-            )
-        elif self.max_players == 1:
-            self._roi_miss_streak = 0
-            w_lm, n_lm, seg_obj = valid_dets[0]
-            warm_reacquiring_1p = bool(
-                warm_anchor is not None
-                and not isinstance(warm_anchor, list)
-                and self._is_near_warm_anchor(n_lm, warm_anchor)
-            )
-            pf0 = active_slots[0].process_detection(
-                world_lm=w_lm,
-                norm_lm=n_lm,
-                seg_mask_obj=seg_obj,
-                frame_bgr=frame_bgr,
-                frame_left=frame_left,
-                stereo_engine=self.stereo_engine,
-                stereo_mode=self.stereo_mode,
-                extract_joints_2d_fn=self._extract_joints_2d,
-                build_body_mask_fn=self.build_body_mask,
-                dt_infer=dt_infer,
-                w=w,
-                h=h,
-                enforce_single_person_gate=True,
-                bypass_entry_confirm=warm_reacquiring_1p,
-                sample_bgr=sample_bgr,
-                primary_eye=primary_eye,
-                infer_ms_ema=self._infer_ms_ema,
-                pipeline_latency_ms=self._pipeline_latency_ms_ema,
-                rectified_stereo=rectified_stereo,
-                stereo_frame_token=stereo_frame_token,
-                defer_mask=defer_mask,
-                segmentation_mode=self._effective_segmentation_mode(),
-            )
-            players_out = [pf0]
-            if pf0 is not None and not pf0.coasting:
-                if warm_anchor is not None:
-                    self._note_warm_reacquire(n_lm, w, h, seg_obj, now_perf)
-                self._remember_warm_anchor(n_lm, now_perf, slot_idx=0)
-            if pf0 is None or pf0.coasting:
-                log_throttled(
-                    "1p_impostor_gate",
-                    "INFO",
-                    "TRACKING_1P",
-                    f"DancerIdentityLock gated candidate (coasting={bool(pf0 and pf0.coasting)}, streak={active_slots[0].person_lock.identity.rejected_streak}).",
-                    interval_s=2.5,
-                )
-        else:
-            players_out = self._dispatch_two_players(
-                active_slots, valid_dets, raw_pose_count, frame_bgr, frame_left,
-                sample_bgr, dt_infer, now_perf, w, h, primary_eye,
-                rectified_stereo=rectified_stereo,
-                stereo_frame_token=stereo_frame_token,
-                defer_mask=defer_mask,
-                direct_slot_dets=direct_slot_dets,
-                staggered_hold_slots=staggered_hold_slots,
-            )
-            for s_idx, pf_mp in enumerate(players_out):
-                if pf_mp is not None and pf_mp.tracked and not pf_mp.coasting and pf_mp.norm_landmarks is not None:
-                    self._remember_warm_anchor(pf_mp.norm_landmarks, now_perf, slot_idx=s_idx)
+    def _remember_warm_anchors_mp(self, players_out: List[Optional[PlayerFrame]], now_perf: float) -> None:
+        """2P-4P: every live (tracked, not coasting) player leaves a warm anchor for a quick re-acquisition."""
+        for s_idx, pf_mp in enumerate(players_out):
+            if pf_mp is not None and pf_mp.tracked and not pf_mp.coasting and pf_mp.norm_landmarks is not None:
+                self._remember_warm_anchor(pf_mp.norm_landmarks, now_perf, slot_idx=s_idx)
 
-        game_to_engine: Optional[Dict[int, int]] = None
-        if self.max_players >= 2:
-            players_out = self._release_duplicate_slots(active_slots, players_out, now_perf, stereo=frame_left is not None)
-            if bool(self.cfg.get("game_admission_enabled", True)):
-                players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=frame_left is not None)
-            players_out, game_to_engine = self._to_game_slots(active_slots, players_out, now_perf)
+    def _game_slot_pipeline(
+        self, active_slots: List[PlayerSlotState], players_out: List[Any], now_perf: float, stereo: bool
+    ) -> Tuple[List[Any], Dict[int, int]]:
+        """2P-4P: duplicate-slot release, game admission (unless disabled), then the stable game-slot order."""
+        players_out = self._release_duplicate_slots(active_slots, players_out, now_perf, stereo=stereo)
+        if bool(self.cfg.get("game_admission_enabled", True)):
+            players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=stereo)
+        return self._to_game_slots(active_slots, players_out, now_perf)
 
+    @staticmethod
+    def _tracked_mask_and_count(players_out: List[Optional[PlayerFrame]]) -> Tuple[int, int]:
+        """(tracked_mask bit per game slot, active_count) over the players tracked with Kinect joints."""
         tracked_mask = sum(
             (1 << i)
             for i, pf in enumerate(players_out)
@@ -1730,13 +1848,21 @@ class SkalitzTracker(
             for pf in players_out
             if pf is not None and pf.tracked and pf.kinect_joints is not None
         )
+        return tracked_mask, active_count
 
-        # Pose-First IPC hook: publish skeleton BEFORE building 320x240 masks (-1.5 to -5 ms latency)
-        if on_pose_ready is not None:
-            try:
-                on_pose_ready(players_out, tracked_mask)
-            except Exception:
-                pass
+    def _collect_player_masks(
+        self,
+        players_out: List[Optional[PlayerFrame]],
+        active_slots: List[PlayerSlotState],
+        game_to_engine: Optional[Dict[int, int]],
+        offload_mask: bool,
+        defer_mask: bool,
+    ) -> Tuple[Optional[np.ndarray], Optional[list]]:
+        """
+        Runs after `on_pose_ready`. `offload_mask`: detaches each tracked player's deferred mask build as a job
+        (no index mask). Otherwise finishes the deferred masks (if any) and composes the 320x240 index mask.
+        Returns `(index_mask, pending_mask_jobs)`.
+        """
 
         def _engine_slot(g: int) -> Optional[Any]:
             # Game slot g's engine slot; None for a player held after being lost (their mask is kept)
@@ -1745,7 +1871,6 @@ class SkalitzTracker(
             e = game_to_engine.get(g)
             return active_slots[e] if e is not None else None
 
-        pending_mask_jobs = None
         if offload_mask:
             jobs = []
             for g, pf in enumerate(players_out):
@@ -1760,30 +1885,16 @@ class SkalitzTracker(
                     job = None
                 if job is not None:
                     jobs.append(job)
-            pending_mask_jobs = jobs
-            index_mask = None
-        else:
-            if defer_mask:
-                for g, pf in enumerate(players_out):
-                    slot = _engine_slot(g)
-                    if pf is not None and slot is not None:
-                        slot.finalize_deferred_mask(pf)
-            index_mask = compose_player_index_mask(
-                players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
-            )
-
-        if not getattr(self, "_external_loop_timing", False):
-            # Frame timing when process_frame_multi is called directly (tests / headless); a live session
-            # reports the whole pose-worker loop through report_loop_cpu_ms().
-            self._record_frame_cpu_ms((time.perf_counter() - t_infer_start) * 1000.0)
-
-        return MultiPoseFrame(
-            players=players_out,
-            tracked_mask=tracked_mask,
-            player_index_mask=index_mask,
-            active_count=active_count,
-            pending_mask_jobs=pending_mask_jobs,
+            return None, jobs
+        if defer_mask:
+            for g, pf in enumerate(players_out):
+                slot = _engine_slot(g)
+                if pf is not None and slot is not None:
+                    slot.finalize_deferred_mask(pf)
+        index_mask = compose_player_index_mask(
+            players_out, width=self.MASK_INTERNAL_W, height=self.MASK_INTERNAL_H
         )
+        return index_mask, None
 
     def process_frame(self, frame_bgr, frame_left=None, primary_eye: str = "right"):
         """
