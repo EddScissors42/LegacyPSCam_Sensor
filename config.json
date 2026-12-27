@@ -76,7 +76,6 @@
     "webapp_pose_record": false,
     "adaptive_phase_lead_enabled": true,
     "kinect_target_latency_ms": 0.0,
-    "unified_estimator_enabled": true,
     "static_ghost_filter_enabled": true,
     "exclusion_zones": [],
     "room_memory_enabled": true,

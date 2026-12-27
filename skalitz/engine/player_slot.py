@@ -49,7 +49,7 @@ from skalitz.kinematics.landmarks import (
 from skalitz.kinematics.calibration import resolve_room_calibration_entry
 from skalitz.kinematics.energy_scale import LimbEnergyScaler, RootSwayFilter
 from skalitz.kinematics.pose_filters import (
-    HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator,
+    HandAnchorFilter, SkeletonCalibrator,
     CameraSpaceXTracker, CameraSpaceYTracker,
     apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
 )
@@ -144,7 +144,7 @@ class MultiPoseFrame:
 class PlayerSlotState:
     """
     Independent per-player tracking pipeline state (Slot 0 = Player 1, Slot 1 = Player 2).
-    Owns its own HandAnchorFilter, AdaptiveSmoother, SkeletonCalibrator, CameraSpaceXTracker,
+    Owns its own HandAnchorFilter, UnifiedSkeletonEstimator, SkeletonCalibrator, CameraSpaceXTracker,
     PersonLockController, temporal segmentation EMA, and LongTermIdentityProfile.
     """
     MASK_INTERNAL_W = 320
@@ -186,8 +186,7 @@ class PlayerSlotState:
         self.slot_index = int(slot_index)
         self.cfg = dict(cfg) if cfg else {}
         self.hand_filter = HandAnchorFilter(hand_length=0.12)
-        self.unified_estimator = bool(self.cfg.get("unified_estimator_enabled", True))
-        self.smoother = (UnifiedSkeletonEstimator if self.unified_estimator else AdaptiveSmoother)(
+        self.smoother = UnifiedSkeletonEstimator(
             base_alpha=smoothing_alpha,
             latency_lead_ms=self._resolve_velocity_lead_ms(self.cfg),
         )
@@ -198,7 +197,7 @@ class PlayerSlotState:
         self._own_latency_ms: float = 0.0
         self._pose_interval_ms: Optional[float] = None
         self.calibrator = SkeletonCalibrator(target_height_m=target_height_m, cfg=self.cfg)
-        self.calibrator.uncertainty_fusion = self.unified_estimator
+        self.calibrator.uncertainty_fusion = True
         self.body_cache = SessionBodyCache()
         rentry = resolve_room_calibration_entry(self.cfg, require_wizard=False)
         if isinstance(rentry, dict) and "floor_y_norm" in rentry:
@@ -948,16 +947,6 @@ class PlayerSlotState:
                 f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — SessionBodyCache reset.",
                 interval_s=5.0,
             )
-        stereo_active_arms = {
-            j_idx for j_idx, corr in self.calibrator._stereo_limb_corr.items()
-            if abs(corr) >= 0.015
-        } if stereo_depths is not None else set()
-        if not self.unified_estimator:
-            kinect_space = self.body_cache.constrain(
-                kinect_space,
-                use_monocular_z_recovery=True,
-                skip_z_recovery_joints=stereo_active_arms,
-            )
 
         # 4.07 Surgery 1: Forward-Backward PyrLK Optical Flow on Wrists + Skin/Shirt slip guard
         if bool(self.cfg.get("arm_optical_flow_enabled", True)):
@@ -969,10 +958,6 @@ class PlayerSlotState:
                 shared_luma_cache=shared_luma_cache,
             )
 
-        # 4.08 Surgery 2: Analytical 3D 2-Bone Arm IK with Continuous Pole Vector (fixes broken/flipped elbows)
-        if not self.unified_estimator and bool(self.cfg.get("arm_two_bone_ik_enabled", True)):
-            kinect_space = self.arm_ik.solve(kinect_space, self.body_cache)
-
         # 4.1 Smooth anatomical gestures (with learned forearm, palm & foot tether + percussive punch response)
         eff_measured_lat_ms = (
             pipeline_latency_ms
@@ -982,42 +967,26 @@ class PlayerSlotState:
         # Latency the prediction leaves uncompensated (default 0: compensate the whole end-to-end delay)
         kinect_target_ms = max(0.0, min(60.0, float(self.cfg.get("kinect_target_latency_ms", 0.0))))
         total_lat_ms = self._estimated_end_to_end_latency_ms(eff_measured_lat_ms, dt_infer)
-        if self.unified_estimator:
-            # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust
-            stereo_arm_z_sign = None
-            ref_tz = getattr(self.calibrator, "_last_raw_torso_z", None)
-            if stereo_depths and ref_tz is not None:
-                st_signs = {}
-                for w_idx in (6, 10):
-                    if w_idx in stereo_depths and float(stereo_depths[w_idx][3]) >= 0.55:
-                        st_signs[w_idx] = float(stereo_depths[w_idx][2]) - float(ref_tz)
-                if st_signs:
-                    stereo_arm_z_sign = st_signs
-            # Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)
-            smoothed_kinect = self.smoother.apply(
-                kinect_space,
-                dt=dt_infer,
-                body_cache=self.body_cache,
-                measured_latency_ms=total_lat_ms,
-                depth_sigma=self.calibrator.limb_depth_sigma or None,
-                stereo_arm_z_sign=stereo_arm_z_sign,
-                target_latency_ms=kinect_target_ms,
-            )
-        else:
-            legacy_lead_ms = (
-                max(0.0, float(total_lat_ms) - kinect_target_ms)
-                if total_lat_ms is not None
-                else None
-            )
-            smoothed_kinect = self.smoother.apply(
-                kinect_space,
-                dt=dt_infer,
-                learned_hand_length=self.body_cache.get_hand_length(),
-                learned_foot_length=self.body_cache.get_foot_length(),
-                learned_forearm_length=self.body_cache.get_bone_length("forearm"),
-                a_pose_locked=self.body_cache.a_pose_locked,
-                measured_latency_ms=legacy_lead_ms,
-            )
+        # Extract optional stereo wrist Z sign relative to torso for Bone-Constrained Z-Thrust
+        stereo_arm_z_sign = None
+        ref_tz = getattr(self.calibrator, "_last_raw_torso_z", None)
+        if stereo_depths and ref_tz is not None:
+            st_signs = {}
+            for w_idx in (6, 10):
+                if w_idx in stereo_depths and float(stereo_depths[w_idx][3]) >= 0.55:
+                    st_signs[w_idx] = float(stereo_depths[w_idx][2]) - float(ref_tz)
+            if st_signs:
+                stereo_arm_z_sign = st_signs
+        # Bones, joint limits, smoothing and prediction in a single fit (see skeleton_estimator.py)
+        smoothed_kinect = self.smoother.apply(
+            kinect_space,
+            dt=dt_infer,
+            body_cache=self.body_cache,
+            measured_latency_ms=total_lat_ms,
+            depth_sigma=self.calibrator.limb_depth_sigma or None,
+            stereo_arm_z_sign=stereo_arm_z_sign,
+            target_latency_ms=kinect_target_ms,
+        )
         try:
             energy_scale = float(self.cfg.get("energy_scale", 1.0))
         except (TypeError, ValueError):

@@ -882,7 +882,7 @@ class TestSilhouetteMaskBuilder(unittest.TestCase):
 class TestRetiredConfigKeys(unittest.TestCase):
     """Keys of removed features leave DEFAULT_CONFIG and config.json and are stripped from old user files."""
 
-    RETIRED = ("limb_angle_filter_enabled",)
+    RETIRED = ("limb_angle_filter_enabled", "unified_estimator_enabled")
 
     def test_retired_keys_are_gone_and_stripped_on_load(self):
         from sensor.config_manager import ConfigManager, DEFAULT_CONFIG
@@ -902,6 +902,24 @@ class TestRetiredConfigKeys(unittest.TestCase):
         self.assertFalse(hasattr(slot, "angle_filter"))
         import skalitz.kinematics.energy_scale as es
         self.assertFalse(hasattr(es, "LimbAngleTremorFilter"))
+
+    def test_unified_estimator_always_runs(self):
+        from skalitz.kinematics.skeleton_estimator import UnifiedSkeletonEstimator
+
+        for cfg in ({}, {"unified_estimator_enabled": False}):
+            slot = PlayerSlotState(0, 0.75, 1.75, dict(BASE_CFG, **cfg))
+            self.assertIsInstance(slot.smoother, UnifiedSkeletonEstimator)
+            self.assertTrue(slot.calibrator.uncertainty_fusion)
+            slot.update_config(cfg={"unified_estimator_enabled": False}, target_height_m=1.6)
+            self.assertIsInstance(slot.smoother, UnifiedSkeletonEstimator)
+            self.assertTrue(slot.calibrator.uncertainty_fusion)
+        # a hand-edited false key no longer brings back the old chain (body_cache.constrain / arm_ik.solve)
+        slot = PlayerSlotState(0, 0.75, 1.75, dict(BASE_CFG, unified_estimator_enabled=False))
+        with mock.patch.object(slot.body_cache, "constrain", side_effect=AssertionError("legacy chain")), \
+                mock.patch.object(slot.arm_ik, "solve", side_effect=AssertionError("legacy chain")):
+            for i in range(5):
+                world, norm = dancer(i / 30.0)
+                self.assertTrue(_call(slot, world, norm).tracked)
 
 
 if __name__ == "__main__":

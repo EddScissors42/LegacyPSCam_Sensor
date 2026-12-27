@@ -83,7 +83,6 @@ DEFAULT_CONFIG = {
     "emulate_kinect_enabled": True,
     "adaptive_phase_lead_enabled": True,
     "kinect_target_latency_ms": 0.0,
-    "unified_estimator_enabled": True,
     "static_ghost_filter_enabled": True,
     "exclusion_zones": [],
     "room_memory_enabled": True,
@@ -327,6 +326,8 @@ class ConfigManager:
             "shutter_exposure_ev",
             # LimbAngleTremorFilter was removed (it was off by default)
             "limb_angle_filter_enabled",
+            # The legacy smoother chain is gone: the unified skeleton estimator always runs
+            "unified_estimator_enabled",
         ):
             clean.pop(obsolete_key, None)
 
