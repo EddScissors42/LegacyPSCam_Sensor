@@ -576,7 +576,10 @@ class TestAuthRateLimitCharacterization(unittest.TestCase):
             now = time.monotonic()
             srv._auth_fail_log = {f"10.0.{i // 256}.{i % 256}": [now] for i in range(300)}
             self._bad(srv, kind)
-            self.assertEqual(len(srv._auth_fail_log), 301, kind)  # fresh entries are never evicted
+            # Hard cap: the IPs whose latest failure is oldest are evicted, the newest is kept
+            self.assertEqual(len(srv._auth_fail_log), 257, kind)
+            self.assertIn("127.0.0.1", srv._auth_fail_log, kind)
+            self.assertNotIn("10.0.0.0", srv._auth_fail_log, kind)
             # Expired entries are pruned (the log dict is replaced) once it holds more than 256 IPs
             srv._auth_fail_log = {f"10.1.{i // 256}.{i % 256}": [now - 40.0] for i in range(300)}
             before = srv._auth_fail_log

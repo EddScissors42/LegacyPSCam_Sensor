@@ -622,7 +622,7 @@ class PhoneControllerServer:
         self._lock = threading.RLock()
         self._conn_sem = threading.Semaphore(16)
         self._auth_limiter = AuthFailureLimiter(
-            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=False, lock=self._lock
+            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=True, lock=self._lock
         )
 
         # Pairing session token (shared across all 4 slots)

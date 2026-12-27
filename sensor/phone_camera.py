@@ -347,7 +347,7 @@ class PhoneCameraServer:
         self._ws_box = WsOutbox(maxlen=64)
         self._conn_sem = threading.Semaphore(8)
         self._auth_limiter = AuthFailureLimiter(
-            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=False, lock=self._lock
+            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=True, lock=self._lock
         )
 
         # Connected smartphone client state
