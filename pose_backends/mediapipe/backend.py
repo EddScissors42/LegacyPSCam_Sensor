@@ -144,6 +144,8 @@ class MediaPipePoseBackend:
         self.background_warmup = bool(background_warmup)
         self._warm_lock = threading.Lock()
         self._warm_threads: Dict[str, threading.Thread] = {}
+        self._warm_thread_gen: Dict[str, int] = {}  # generation each `_warm_threads` entry builds for
+        self._warm_stale_threads: List[threading.Thread] = []  # cancelled builds replaced while running
         self._warm_gen: Dict[str, int] = {}
         self._warm_retry_at: Dict[str, float] = {}
         # Landmarkers replaced while the pose thread may still be inside one; closed on that thread
@@ -165,14 +167,18 @@ class MediaPipePoseBackend:
 
         `install` runs under `_warm_lock` only if no `_cancel_warm(key)` happened since the start;
         otherwise the result goes to `discard`. A failed build is retried after WARM_RETRY_S.
+        A build still running for a cancelled generation (e.g. the config `reconfigure()` replaced) does
+        not hold back the new one: both run, and the stale one discards its result.
         """
         with self._warm_lock:
+            gen = self._warm_gen.get(key, 0)
             running = self._warm_threads.get(key)
             if running is not None and running.is_alive():
-                return
+                if self._warm_thread_gen.get(key) == gen:
+                    return
+                self._warm_stale_threads.append(running)  # still joined by wait_warm()
             if time.monotonic() < self._warm_retry_at.get(key, 0.0):
                 return
-            gen = self._warm_gen.get(key, 0)
 
             def _run() -> None:
                 t0 = time.perf_counter()
@@ -180,7 +186,8 @@ class MediaPipePoseBackend:
                     built = build()
                 except Exception as exc:
                     with self._warm_lock:
-                        self._warm_retry_at[key] = time.monotonic() + self.WARM_RETRY_S
+                        if self._warm_gen.get(key, 0) == gen:
+                            self._warm_retry_at[key] = time.monotonic() + self.WARM_RETRY_S
                     log_event("WARN", "TRACKING", f"Background MediaPipe build '{key}' failed: {exc}")
                     return
                 with self._warm_lock:
@@ -197,6 +204,7 @@ class MediaPipePoseBackend:
 
             th = threading.Thread(target=_run, name=f"MPWarm-{key}", daemon=True)
             self._warm_threads[key] = th
+            self._warm_thread_gen[key] = gen
         th.start()
 
     def _cancel_warm(self, *keys: str) -> None:
@@ -208,8 +216,12 @@ class MediaPipePoseBackend:
     def wait_warm(self, timeout: float = 30.0) -> None:
         """Waits for the background builds in flight (tests and shutdown)."""
         deadline = time.monotonic() + timeout
-        for th in list(self._warm_threads.values()):
+        with self._warm_lock:
+            threads = list(self._warm_stale_threads) + list(self._warm_threads.values())
+        for th in threads:
             th.join(max(0.0, deadline - time.monotonic()))
+        with self._warm_lock:
+            self._warm_stale_threads = [th for th in self._warm_stale_threads if th.is_alive()]
 
     def _prewarm_multi(self) -> None:
         """2P-4P: builds the crop detectors and the second-dancer probe before the first time they are needed."""
