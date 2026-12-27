@@ -32,6 +32,32 @@ def _landmark_height(lms: Any) -> float:
     return max(ys) - min(ys)
 
 
+def _rel_points(lms: Any, indices: Tuple[int, ...], sh_x: float, sh_y: float, unit: float, guard_len: bool) -> list:
+    """
+    Landmarks `indices` relative to the shoulder centre, in `unit`s; None for one seen with visibility or
+    presence under 0.5. `guard_len`: an index past the end of `lms` (no ankles) is None instead of an error.
+    """
+    pts = []
+    for idx in indices:
+        if guard_len:
+            p = lms[idx] if len(lms) > idx else None
+            ok = p is not None and min(float(getattr(p, "visibility", 1.0)), float(getattr(p, "presence", 1.0))) >= 0.5
+        else:
+            p = lms[idx]
+            ok = min(float(getattr(p, "visibility", 1.0)), float(getattr(p, "presence", 1.0))) >= 0.5
+        pts.append(((float(p.x) - sh_x) / unit, (float(p.y) - sh_y) / unit) if ok else None)
+    return pts
+
+
+def _step_sum(prev_pts: Any, cur_pts: Any, deadband: float) -> float:
+    """Motion between two samples: per point seen in both, its move (capped at 1.5) less `deadband`, summed."""
+    step = 0.0
+    for r0, r1 in zip(prev_pts, cur_pts, strict=True):
+        if r0 is not None and r1 is not None:
+            step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - deadband)
+    return step
+
+
 def _landmark_box(lms: Any, min_vis: float = 0.3) -> Optional[Tuple[float, float, float, float]]:
     """(x0, y0, x1, y1) of a pose's landmarks seen with at least `min_vis` (all of them if too few are)."""
     if not lms:
@@ -213,96 +239,101 @@ class TrackerGameSlotsMixin:
             adm.append(self._new_admission())
         # Per-slot activity: wrist motion relative to the dancer's own shoulders, and how far the body drifts
         for i, slot in enumerate(active_slots):
-            a = adm[i]
             pf = players_out[i] if i < len(players_out) else None
-            if not slot.is_currently_tracked:
-                if a["since"] is not None:
-                    still_ghost = (
-                        not a["in_game"] and a["last_active"] == 0.0 and a["pos"] is not None
-                        and (a["shadow_t"] is None or now - a["shadow_t"] > self.ADMIT_SHADOW_S)
-                    )
-                    if still_ghost:
-                        self._remember_static_ghost(now, a["pos"])
-                    if a["in_game"] and a["pos"] is not None:
-                        self._admit_ghosts = getattr(self, "_admit_ghosts", [])
-                        self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
-                    adm[i] = self._new_admission()
-                continue
-            if a["since"] is None:
-                a["since"] = now
-            lms = getattr(pf, "norm_landmarks", None) if pf is not None and pf.tracked and not pf.coasting else None
-            c = self._shoulder_centre(lms) if lms is not None else None
-            tick, a["tick"] = a.get("tick"), now
-            if c is None or c[2] < 1e-3:
-                # Not seen this frame (coasting, overlap, held lock): the standing-still clock waits
-                if a["in_game"] and tick is not None:
-                    a["unseen_s"] = a.get("unseen_s", 0.0) + (now - tick)
-                continue
-            sh_x, sh_y, sh_w = c
-            a["pos"] = (sh_x, sh_y, sh_w)
-            unit = max(sh_w, 0.25 * _landmark_height(lms), 1e-3)
-            raw = []
-            for wi in (LEFT_WRIST, RIGHT_WRIST):
-                wl = lms[wi]
-                ok = min(float(getattr(wl, "visibility", 1.0)), float(getattr(wl, "presence", 1.0))) >= 0.5
-                raw.append(((float(wl.x) - sh_x) / unit, (float(wl.y) - sh_y) / unit) if ok else None)
-            # Short smoothing of the wrist positions (time-based, so the same at 30 and 60 FPS)
-            ema = a["ema"]
-            k = 1.0 if ema is None else 1.0 - math.exp(-max(0.0, now - a["ema_t"]) / self.ACTIVITY_SMOOTH_S)
-            rel = []
-            for j, r in enumerate(raw):
-                e = ema[j] if ema is not None else None
-                if r is None:
-                    rel.append(None)
-                elif e is None:
-                    rel.append(r)
-                else:
-                    rel.append((e[0] + k * (r[0] - e[0]), e[1] + k * (r[1] - e[1])))
-            a["ema"], a["ema_t"] = rel, now
-            legs = []
-            for ai in (LEFT_ANKLE, RIGHT_ANKLE):
-                al = lms[ai] if len(lms) > ai else None
-                ok = al is not None and min(float(getattr(al, "visibility", 1.0)), float(getattr(al, "presence", 1.0))) >= 0.5
-                legs.append(((float(al.x) - sh_x) / unit, (float(al.y) - sh_y) / unit) if ok else None)
-            sh_w = unit
-            prev = a["prev"]
-            if prev is not None and now - prev[0] < self.ACTIVITY_SAMPLE_S:
-                continue
-            step = 0.0
-            if prev is not None:
-                for r0, r1 in zip(prev[1], rel, strict=True):
-                    if r0 is not None and r1 is not None:
-                        step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - self.ACTIVITY_DEADBAND)
-            a["prev"] = (now, rel)
-            leg_step = 0.0
-            if a.get("legs_prev") is not None:
-                for r0, r1 in zip(a["legs_prev"], legs, strict=True):
-                    if r0 is not None and r1 is not None:
-                        leg_step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - self.ACTIVITY_DEADBAND)
-            a["legs_prev"] = legs
-            a.setdefault("legs", deque()).append((now, leg_step))
-            while a["legs"] and now - a["legs"][0][0] > self.ADMIT_WINDOW_S:
-                a["legs"].popleft()
-            a["moves"].append((now, step))
-            a["drift"].append((now, sh_x / sh_w))
-            while a["moves"] and now - a["moves"][0][0] > self.ADMIT_WINDOW_S:
-                a["moves"].popleft()
-            while a["drift"] and now - a["drift"][0][0] > 1.0:
-                a["drift"].popleft()
-            arms = sum(s for _, s in a["moves"])
-            if arms >= self.ACTIVE_LEVEL or (a["in_game"] and arms + sum(s for _, s in a["legs"]) >= self.STAY_LEVEL):
-                a["last_active"] = now
-                a["unseen_s"] = 0.0
-
-        def activity(i: int) -> float:
-            return sum(s for _, s in adm[i]["moves"])
-
-        def drift(i: int) -> float:
-            d = adm[i]["drift"]
-            return abs(d[-1][1] - d[0][1]) if len(d) >= 2 else 0.0
+            self._update_admission_activity(i, adm[i], slot, pf, now)
 
         tracked = [i for i, s in enumerate(active_slots) if s.is_currently_tracked]
-        # Poses kept out of the game that sit on an in-game player (one person seen twice)
+        self._mark_admission_shadows(adm, tracked, now)
+        for i in tracked:
+            self._decide_admission(i, adm, tracked, players_out, now, stereo)
+
+        out = list(players_out)
+        for i, pf in enumerate(out):
+            if pf is not None and pf.tracked and i < len(adm) and not adm[i]["in_game"]:
+                out[i] = dc_replace(pf, tracked=False)
+        return out
+
+    # --- _admit_for_game steps -------------------------------------------------------------------
+    def _update_admission_activity(self, i: int, a: Dict[str, Any], slot: Any, pf: Any, now: float) -> None:
+        """
+        One slot's admission bookkeeping for this frame. A slot no longer tracked ends its record (a still
+        pose that never danced becomes a static ghost, an in-game player leaves a handover ghost). A tracked
+        slot seen this frame adds its wrist and ankle motion (relative to its own shoulders, sampled every
+        ACTIVITY_SAMPLE_S) and its drift to the windows, and refreshes `last_active` while it dances.
+        """
+        if not slot.is_currently_tracked:
+            if a["since"] is not None:
+                still_ghost = (
+                    not a["in_game"] and a["last_active"] == 0.0 and a["pos"] is not None
+                    and (a["shadow_t"] is None or now - a["shadow_t"] > self.ADMIT_SHADOW_S)
+                )
+                if still_ghost:
+                    self._remember_static_ghost(now, a["pos"])
+                if a["in_game"] and a["pos"] is not None:
+                    self._admit_ghosts = getattr(self, "_admit_ghosts", [])
+                    self._admit_ghosts.append((now, *a["pos"], self._game_slots().pop(i, None)))
+                self._admission[i] = self._new_admission()
+            return
+        if a["since"] is None:
+            a["since"] = now
+        lms = getattr(pf, "norm_landmarks", None) if pf is not None and pf.tracked and not pf.coasting else None
+        c = self._shoulder_centre(lms) if lms is not None else None
+        tick, a["tick"] = a.get("tick"), now
+        if c is None or c[2] < 1e-3:
+            # Not seen this frame (coasting, overlap, held lock): the standing-still clock waits
+            if a["in_game"] and tick is not None:
+                a["unseen_s"] = a.get("unseen_s", 0.0) + (now - tick)
+            return
+        sh_x, sh_y, sh_w = c
+        a["pos"] = (sh_x, sh_y, sh_w)
+        unit = max(sh_w, 0.25 * _landmark_height(lms), 1e-3)
+        raw = _rel_points(lms, (LEFT_WRIST, RIGHT_WRIST), sh_x, sh_y, unit, guard_len=False)
+        rel = self._smooth_admission_wrists(a, raw, now)
+        legs = _rel_points(lms, (LEFT_ANKLE, RIGHT_ANKLE), sh_x, sh_y, unit, guard_len=True)
+        prev = a["prev"]
+        if prev is not None and now - prev[0] < self.ACTIVITY_SAMPLE_S:
+            return
+        step = _step_sum(prev[1], rel, self.ACTIVITY_DEADBAND) if prev is not None else 0.0
+        a["prev"] = (now, rel)
+        legs_prev = a.get("legs_prev")
+        leg_step = _step_sum(legs_prev, legs, self.ACTIVITY_DEADBAND) if legs_prev is not None else 0.0
+        a["legs_prev"] = legs
+        self._push_admission_sample(a, now, step, leg_step, sh_x / unit)
+
+    def _smooth_admission_wrists(self, a: Dict[str, Any], raw: List[Any], now: float) -> List[Any]:
+        """Short smoothing of the wrist positions (time-based, so the same at 30 and 60 FPS); stored in `a`."""
+        ema = a["ema"]
+        k = 1.0 if ema is None else 1.0 - math.exp(-max(0.0, now - a["ema_t"]) / self.ACTIVITY_SMOOTH_S)
+        rel = []
+        for j, r in enumerate(raw):
+            e = ema[j] if ema is not None else None
+            if r is None:
+                rel.append(None)
+            elif e is None:
+                rel.append(r)
+            else:
+                rel.append((e[0] + k * (r[0] - e[0]), e[1] + k * (r[1] - e[1])))
+        a["ema"], a["ema_t"] = rel, now
+        return rel
+
+    def _push_admission_sample(self, a: Dict[str, Any], now: float, step: float, leg_step: float, drift_x: float) -> None:
+        """Adds one activity sample to the ADMIT_WINDOW_S windows (1 s for drift); marks the slot active."""
+        a.setdefault("legs", deque()).append((now, leg_step))
+        while a["legs"] and now - a["legs"][0][0] > self.ADMIT_WINDOW_S:
+            a["legs"].popleft()
+        a["moves"].append((now, step))
+        a["drift"].append((now, drift_x))
+        while a["moves"] and now - a["moves"][0][0] > self.ADMIT_WINDOW_S:
+            a["moves"].popleft()
+        while a["drift"] and now - a["drift"][0][0] > 1.0:
+            a["drift"].popleft()
+        arms = sum(s for _, s in a["moves"])
+        if arms >= self.ACTIVE_LEVEL or (a["in_game"] and arms + sum(s for _, s in a["legs"]) >= self.STAY_LEVEL):
+            a["last_active"] = now
+            a["unseen_s"] = 0.0
+
+    def _mark_admission_shadows(self, adm: List[Dict[str, Any]], tracked: List[int], now: float) -> None:
+        """Poses kept out of the game that sit on an in-game player (one person seen twice) get `shadow_t`."""
         for i in tracked:
             pos = adm[i]["pos"]
             if adm[i]["in_game"] or pos is None:
@@ -315,62 +346,77 @@ class TrackerGameSlotsMixin:
                 if math.hypot(pos[0] - q[0], pos[1] - q[1]) <= reach:
                     adm[i]["shadow_t"] = now
                     break
-        for i in tracked:
-            a = adm[i]
-            others = [j for j in tracked if j != i and adm[j]["in_game"]]
-            if a["in_game"]:
-                # Standing still while someone else dances: out of the game until they dance again
-                dancing_others = [j for j in others if now - adm[j]["last_active"] < 2.0]
-                quiet_s = now - max(a["last_active"], a["since"]) - a.get("unseen_s", 0.0)
-                if dancing_others and quiet_s > self.OUT_STILL_S:
-                    a["in_game"] = False
-                    a["unseen_s"] = 0.0
-                    a["held"] = True
-                    a["since"] = now
-                    a["moves"].clear()
-                    log_throttled(
-                        f"admit_out_{i}", "INFO", "TRACKING_MP",
-                        f"P{i + 1} stood still while others danced: out of the game until they dance.",
-                        interval_s=5.0,
-                    )
-                continue
-            ghost = self._take_admission_handover(i, now)
-            if ghost is not None:
-                # The same person, lost from their slot and found in this one (or a second pose that sat on
-                # them taking over): keeps playing, in the same game slot, instead of waiting to dance again
-                game_slot = ghost[4] if len(ghost) > 4 else None
-                if game_slot is not None and game_slot not in self._game_slots().values():
-                    self._game_slots()[i] = game_slot
-                a["in_game"] = True
-                a["held"] = False
-                a["since"] = now
-                a["last_active"] = now
-                continue
-            if not others and not a["held"]:
-                a["in_game"] = True   # the first dancer into an empty game plays at once
-                a["last_active"] = now
-                continue
-            # Kept out once (watching, filming, walking past): they join only by dancing, even when alone
-            a["held"] = True
-            if now - a["since"] < self.ADMIT_MIN_S or activity(i) < self.ADMIT_ACTIVITY or drift(i) > self.ADMIT_MAX_DRIFT:
-                continue
-            if stereo:
-                pf = players_out[i] if i < len(players_out) else None
-                zs = [
-                    float(players_out[j].center_z) for j in others
-                    if j < len(players_out) and players_out[j] is not None and players_out[j].tracked
-                ]
-                if pf is not None and zs and min(abs(float(pf.center_z) - z) for z in zs) > self.ADMIT_MAX_DZ_M:
-                    continue
-            a["in_game"] = True
-            a["last_active"] = now
-            log_throttled(f"admit_in_{i}", "INFO", "TRACKING_MP", f"P{i + 1} is dancing: joins the game.", interval_s=5.0)
 
-        out = list(players_out)
-        for i, pf in enumerate(out):
-            if pf is not None and pf.tracked and i < len(adm) and not adm[i]["in_game"]:
-                out[i] = dc_replace(pf, tracked=False)
-        return out
+    @staticmethod
+    def _admission_activity(a: Dict[str, Any]) -> float:
+        return sum(s for _, s in a["moves"])
+
+    @staticmethod
+    def _admission_drift(a: Dict[str, Any]) -> float:
+        d = a["drift"]
+        return abs(d[-1][1] - d[0][1]) if len(d) >= 2 else 0.0
+
+    def _decide_admission(
+        self, i: int, adm: List[Dict[str, Any]], tracked: List[int], players_out: List[Any], now: float, stereo: bool
+    ) -> None:
+        """
+        Tracked slot `i` this frame: an in-game player standing still while others dance leaves the game; a
+        player lost moments ago and found here keeps their place; the first dancer of an empty game joins at
+        once; anyone else joins after dancing in place (and, on stereo, close enough in depth to the others).
+        """
+        a = adm[i]
+        others = [j for j in tracked if j != i and adm[j]["in_game"]]
+        if a["in_game"]:
+            # Standing still while someone else dances: out of the game until they dance again
+            dancing_others = [j for j in others if now - adm[j]["last_active"] < 2.0]
+            quiet_s = now - max(a["last_active"], a["since"]) - a.get("unseen_s", 0.0)
+            if dancing_others and quiet_s > self.OUT_STILL_S:
+                a["in_game"] = False
+                a["unseen_s"] = 0.0
+                a["held"] = True
+                a["since"] = now
+                a["moves"].clear()
+                log_throttled(
+                    f"admit_out_{i}", "INFO", "TRACKING_MP",
+                    f"P{i + 1} stood still while others danced: out of the game until they dance.",
+                    interval_s=5.0,
+                )
+            return
+        ghost = self._take_admission_handover(i, now)
+        if ghost is not None:
+            # The same person, lost from their slot and found in this one (or a second pose that sat on
+            # them taking over): keeps playing, in the same game slot, instead of waiting to dance again
+            game_slot = ghost[4] if len(ghost) > 4 else None
+            if game_slot is not None and game_slot not in self._game_slots().values():
+                self._game_slots()[i] = game_slot
+            a["in_game"] = True
+            a["held"] = False
+            a["since"] = now
+            a["last_active"] = now
+            return
+        if not others and not a["held"]:
+            a["in_game"] = True   # the first dancer into an empty game plays at once
+            a["last_active"] = now
+            return
+        # Kept out once (watching, filming, walking past): they join only by dancing, even when alone
+        a["held"] = True
+        if (
+            now - a["since"] < self.ADMIT_MIN_S
+            or self._admission_activity(a) < self.ADMIT_ACTIVITY
+            or self._admission_drift(a) > self.ADMIT_MAX_DRIFT
+        ):
+            return
+        if stereo:
+            pf = players_out[i] if i < len(players_out) else None
+            zs = [
+                float(players_out[j].center_z) for j in others
+                if j < len(players_out) and players_out[j] is not None and players_out[j].tracked
+            ]
+            if pf is not None and zs and min(abs(float(pf.center_z) - z) for z in zs) > self.ADMIT_MAX_DZ_M:
+                return
+        a["in_game"] = True
+        a["last_active"] = now
+        log_throttled(f"admit_in_{i}", "INFO", "TRACKING_MP", f"P{i + 1} is dancing: joins the game.", interval_s=5.0)
 
     def _game_slots(self) -> Dict[int, int]:
         if not hasattr(self, "_game_slot_of"):
