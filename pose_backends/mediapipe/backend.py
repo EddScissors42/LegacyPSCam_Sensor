@@ -176,7 +176,9 @@ class MediaPipePoseBackend:
             if running is not None and running.is_alive():
                 if self._warm_thread_gen.get(key) == gen:
                     return
-                self._warm_stale_threads.append(running)  # still joined by wait_warm()
+                # still joined by wait_warm(); finished ones are dropped here, since the app never calls it
+                self._warm_stale_threads = [th for th in self._warm_stale_threads if th.is_alive()]
+                self._warm_stale_threads.append(running)
             if time.monotonic() < self._warm_retry_at.get(key, 0.0):
                 return
 
