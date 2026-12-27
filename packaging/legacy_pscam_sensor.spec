@@ -150,6 +150,7 @@ a = Analysis(
         'sensor.ipc_names',
         'sensor.kinect_emulator',
         'sensor.kinect_shared_memory',
+        'sensor.lan_wss',
         'sensor.phone_camera',
         'sensor.phone_controller',
         'sensor.platform_support',

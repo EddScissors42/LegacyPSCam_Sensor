@@ -982,5 +982,356 @@ class TestLegacyLabClientCodecCharacterization(unittest.TestCase):
         self.assertEqual(cli.last_error, "Legacy Lab WS rejected: HTTP/1.1 403 Forbidden")
 
 
+
+# ============================================================================= sensor/lan_wss.py
+class TestLanWssModule(unittest.TestCase):
+    def test_module_imports_nothing_from_webapp_ui_or_skalitz(self):
+        import ast
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "sensor" / "lan_wss.py").read_text(encoding="utf-8")
+        roots = set()
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Import):
+                roots.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                roots.add(node.module.split(".")[0])
+        for forbidden in ("webapp", "ui", "skalitz", "PySide6", "mediapipe", "ctypes", "pose_backends", "cv2"):
+            self.assertNotIn(forbidden, roots)
+        self.assertNotIn("session_logger", src)
+
+    def test_encode_parse_round_trip(self):
+        from sensor import lan_wss as w
+
+        for n in (0, 1, 125, 126, 65535, 65536, 70000):
+            payload = os.urandom(n)
+            for key in (None, b"\x01\x02\x03\x04"):
+                fr = w.encode_frame(0x02, payload, mask_key=key)
+                h = w.parse_frame_header(fr)
+                self.assertEqual((h.fin, h.opcode, h.masked, h.length), (True, 0x02, key is not None, n))
+                self.assertEqual(h.mask_key, key)
+                body = fr[h.header_len:]
+                self.assertEqual(w.unmask(body, key) if key else body, payload)
+                for cut in range(0, min(h.header_len - (4 if key else 0), 10)):
+                    self.assertIsNone(w.parse_frame_header(fr[:cut]))
+        h = w.parse_frame_header(b"\x81\x85\x01\x02")
+        self.assertEqual((h.length, h.header_len, h.mask_key), (5, 6, None))
+        self.assertEqual(w.encode_frame(0x01, b"ab", fin=False)[:1], b"\x01")
+
+    def test_numpy_unmask_matches_the_generator(self):
+        from sensor import lan_wss as w
+
+        key = b"\xa1\x02\x7f\xee"
+        for n in list(range(0, 300)) + [70000]:
+            p = os.urandom(n)
+            want = bytes(b ^ key[i & 3] for i, b in enumerate(p))
+            self.assertEqual(w.unmask(p, key), want)
+            buf = bytearray(p)
+            arr = w.unmask_inplace(buf, key)
+            self.assertEqual(bytes(buf), want)
+            self.assertEqual(arr.tobytes(), want)
+        self.assertEqual(w.pong_payload(bytes(200)), bytes(125))
+        self.assertEqual(w.close_payload(4401, b"x"), b"\x11\x31x")
+
+    def test_accept_and_switching_protocols(self):
+        from sensor import lan_wss as w
+
+        self.assertEqual(w.ws_accept(RFC_KEY), RFC_ACCEPT)
+        with self.assertRaises(UnicodeEncodeError):
+            w.ws_accept("\u00e9")
+        self.assertEqual(w.ws_accept("\u00e9" + RFC_KEY, errors="ignore"), RFC_ACCEPT)
+        self.assertEqual(
+            w.ws_switching_protocols("abc"),
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: abc\r\n\r\n",
+        )
+
+    def test_message_assembler_matrices(self):
+        from sensor.lan_wss import MessageAssembler, WsProtocolError
+
+        cam = MessageAssembler(8)
+        self.assertEqual(cam.feed(True, 0x02, b"ab"), (0x02, b"ab"))
+        self.assertIsNone(cam.feed(False, 0x01, b"ab"))
+        self.assertTrue(cam.fragmenting)
+        self.assertIsNone(cam.feed(False, 0x00, b"cd"))
+        self.assertEqual(cam.feed(True, 0x00, b"ef"), (0x01, b"abcdef"))
+        self.assertFalse(cam.fragmenting)
+        self.assertIsNone(cam.feed(True, 0x03, b"?"))
+        with self.assertRaisesRegex(WsProtocolError, "Unexpected WS continuation frame"):
+            cam.feed(True, 0x00, b"x")
+        cam.feed(False, 0x02, b"abcde")
+        with self.assertRaisesRegex(WsProtocolError, "Fragmented WS message exceeded limit"):
+            cam.feed(True, 0x00, b"fghi")
+        restart = MessageAssembler(64)
+        restart.feed(False, 0x01, b"old")
+        self.assertEqual(restart.feed(True, 0x01, b"new"), (0x01, b"new"))
+        self.assertIsInstance(ConnectionError("x"), Exception)
+        self.assertTrue(issubclass(WsProtocolError, ConnectionError))
+
+        ctrl = MessageAssembler(8, text_only=True, orphan_continuation_closes=False)
+        self.assertIsNone(ctrl.feed(True, 0x00, b"orphan"))
+        self.assertIsNone(ctrl.feed(True, 0x02, b"bin"))
+        self.assertIsNone(ctrl.feed(False, 0x01, b"ab"))
+        self.assertIsNone(ctrl.feed(True, 0x02, b"bin"))
+        self.assertTrue(ctrl.fragmenting)
+        self.assertEqual(ctrl.feed(True, 0x00, b"cd"), (0x01, b"abcd"))
+        self.assertIsNone(ctrl.feed(False, 0x02, b"x"))
+        self.assertIsNone(ctrl.feed(True, 0x00, b"y"))
+
+    def test_auth_failure_limiter_both_policies(self):
+        from sensor.lan_wss import AuthFailureLimiter
+
+        cam = AuthFailureLimiter(window_s=30.0, threshold=15, count_blocked=True, evict_oldest=False)
+        res = [cam.register_failure("1.1.1.1", now=100.0 + i) for i in range(17)]
+        self.assertEqual(res, [False] * 15 + [True, True])
+        self.assertEqual(len(cam.log["1.1.1.1"]), 17)
+        self.assertFalse(cam.register_failure("1.1.1.1", now=200.0))
+
+        web = AuthFailureLimiter(window_s=60.0, threshold=10, count_blocked=False, evict_oldest=True)
+        res = [web.register_failure("2.2.2.2", now=100.0 + i) for i in range(12)]
+        self.assertEqual(res, [False] * 10 + [True, True])
+        self.assertEqual(len(web.log["2.2.2.2"]), 10)
+        self.assertFalse(web.is_limited("2.2.2.2", now=1000.0))
+        self.assertNotIn("2.2.2.2", web.log)
+
+        for i in range(300):
+            web.record(f"10.0.{i // 256}.{i % 256}", now=500.0 + i)
+        self.assertLessEqual(len(web.log), 257)
+        self.assertNotIn("10.0.0.0", web.log)
+        self.assertIn("10.0.1.43", web.log)
+
+        before = cam.log
+        for i in range(300):
+            cam.log[f"10.9.{i // 256}.{i % 256}"] = [1.0]
+        cam.record("3.3.3.3", now=1000.0)
+        self.assertIsNot(cam.log, before)
+        self.assertEqual(list(cam.log), ["3.3.3.3"])
+        cam.clear()
+        self.assertEqual(cam.log, {})
+
+    def test_parse_request_head_modes(self):
+        from sensor.lan_wss import parse_request_head
+
+        raw = b"GET /ws?t=abc&cid=%20x%20 HTTP/1.1\r\nUpgrade: WebSocket\r\nX-A: 1\r\nx-a: 2\r\n\r\nLEFT"
+        req = parse_request_head(raw)
+        self.assertEqual((req.method, req.raw_path, req.path), ("GET", "/ws?t=abc&cid=%20x%20", "/ws"))
+        self.assertEqual((req.arg("t"), req.arg("cid"), req.arg("nope")), ("abc", " x ", ""))
+        self.assertEqual(req.headers["x-a"], "2")
+        self.assertTrue(req.is_ws_upgrade)
+        self.assertEqual(req.leftover, b"LEFT")
+        self.assertIsNone(parse_request_head(b"GET\r\n\r\n"))
+        self.assertEqual(parse_request_head(b"GET\r\n\r\n", lenient_request_line=True).raw_path, "/")
+        self.assertEqual(parse_request_head(b"GET  /x HTTP/1.1\r\n\r\n").raw_path, "/")
+        self.assertEqual(parse_request_head(b"GET  /x HTTP/1.1\r\n\r\n", lenient_request_line=True).raw_path, "/x")
+        for target in (b"//evil.example/p", b"http://evil/", b"x"):
+            self.assertEqual(parse_request_head(b"GET " + target + b" HTTP/1.1\r\n\r\n").raw_path, "/")
+        self.assertEqual(parse_request_head(b"GET /\xe9 H\r\n\r\n").raw_path, "/\u00e9")
+        self.assertEqual(parse_request_head(b"GET /\xe9 H\r\n\r\n", encoding="utf-8", errors="ignore").raw_path, "/")
+
+    def test_token_redirect_and_response_builders(self):
+        from sensor.lan_wss import http_response, https_redirect, token_matches
+
+        self.assertTrue(token_matches("abc", "abc"))
+        self.assertFalse(token_matches("abd", "abc"))
+        self.assertFalse(token_matches("", "abc"))
+        self.assertFalse(token_matches("\u00e9", "abc"))
+        self.assertEqual(
+            https_redirect("10.0.0.2", 8443, "/a\r\nX: y\u00e9"),
+            b"HTTP/1.1 302 Found\r\nLocation: https://10.0.0.2:8443/aX: y\r\nCache-Control: no-store\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        with self.assertRaises(UnicodeEncodeError):
+            https_redirect("10.0.0.2", 1, "/\u00e9", errors="strict")
+        self.assertEqual(
+            http_response(429, "Too Many Requests", [("Retry-After", 30), ("Content-Length", 0)]),
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\n\r\n",
+        )
+        self.assertEqual(http_response(200, "OK", [("X", "a\r\nb")], b"body"), b"HTTP/1.1 200 OK\r\nX: ab\r\n\r\nbody")
+
+    def test_read_request_head_statuses(self):
+        from sensor import lan_wss as w
+
+        def run(data: bytes, *, shut: bool = True, total: float = 2.0, per: float = 2.0):
+            a, b = socket.socketpair()
+            try:
+                if data:
+                    a.sendall(data)
+                if shut:
+                    a.shutdown(socket.SHUT_WR)
+                try:
+                    return w.read_request_head(b, total_s=total, per_recv_s=per)
+                except socket.timeout:
+                    return "recv_timeout", b""
+            finally:
+                a.close()
+                b.close()
+
+        self.assertEqual(run(b"GET / HTTP/1.1\r\n\r\nX"), (w.HEAD_OK, b"GET / HTTP/1.1\r\n\r\nX"))
+        self.assertEqual(run(b""), (w.HEAD_EMPTY, b""))
+        self.assertEqual(run(b"GET /"), (w.HEAD_PARTIAL_EOF, b"GET /"))
+        self.assertEqual(run(b"a" * 16384, shut=False)[0], w.HEAD_TOO_LARGE)
+        # The total deadline only shows up as HEAD_TIMEOUT when bytes keep trickling in
+        class _Drip:
+            def settimeout(self, t):
+                pass
+
+            def recv(self, n):
+                time.sleep(0.06)
+                return b"x"
+
+        status, data = w.read_request_head(_Drip(), total_s=0.2, per_recv_s=1.0)
+        self.assertEqual(status, w.HEAD_TIMEOUT)
+        self.assertTrue(data and set(data) == {ord("x")})
+        self.assertEqual(run(b"GET /", shut=False, total=2.0, per=0.1)[0], "recv_timeout")
+
+    def _reader(self, sock, **kw):
+        from sensor.lan_wss import BufferedWsReader
+
+        opts = dict(drain=lambda: True, deadline_s=0.05, reset_deadline_on_progress=False,
+                    raise_on_deadline=True, poll_s=lambda: 0.005, min_read=4096)
+        opts.update(kw)
+        return BufferedWsReader(sock, b"ab", **opts)
+
+    def test_buffered_reader_deadline_modes(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        r = self._reader(b)
+        self.assertEqual(r.recv_exact(0), b"")
+        self.assertEqual(r.recv_exact(0, as_bytearray=True), bytearray())
+        self.assertEqual(r.recv_exact(1), b"a")
+        self.assertEqual(r.buffered, 1)
+        t0 = time.monotonic()
+        with self.assertRaises(socket.timeout):
+            r.recv_exact(5)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        r2 = self._reader(b, raise_on_deadline=False)
+        self.assertIsNone(r2.recv_exact(5))
+        # Progress resets the deadline: three chunks 30 ms apart beat a 50 ms deadline
+        r3 = self._reader(b, raise_on_deadline=False, reset_deadline_on_progress=True)
+
+        def feed():
+            for _ in range(3):
+                time.sleep(0.03)
+                a.sendall(b"x")
+
+        th = threading.Thread(target=feed)
+        th.start()
+        self.assertEqual(r3.recv_exact(5), b"abxxx")
+        th.join()
+        out = self._reader(b).recv_exact(2, as_bytearray=True)
+        self.assertIsInstance(out, bytearray)
+        self.assertIsNone(self._reader(b, drain=lambda: False).recv_exact(5))
+        a.close()
+        self.assertIsNone(self._reader(b, deadline_s=1.0).recv_exact(5))
+
+    def test_read_client_frame_idle_vs_mid_frame(self):
+        from sensor.lan_wss import WsMidFrameTimeout, read_client_frame
+
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        r = self._reader(b)
+        r.buf.clear()
+        with self.assertRaises(socket.timeout):
+            read_client_frame(r, max_len=100, check_mask_first=True)
+        a.sendall(mframe(0x01, b"hello")[:4])
+        with self.assertRaises(WsMidFrameTimeout):
+            read_client_frame(r, max_len=100, check_mask_first=True)
+        r.buf.clear()
+        a.sendall(mframe(0x01, b"hello"))
+        self.assertEqual(read_client_frame(r, max_len=100, check_mask_first=True), (True, 0x01, b"hello"))
+        a.sendall(mframe(0x02, b"jpeg"))
+        fin, op, arr = read_client_frame(r, max_len=100, check_mask_first=False, inplace_binary=lambda f, o: o == 2)
+        self.assertIsInstance(arr, np.ndarray)
+        self.assertEqual(arr.tobytes(), b"jpeg")
+        a.sendall(mframe(0x02, b""))
+        self.assertEqual(read_client_frame(r, max_len=100, check_mask_first=False, inplace_binary=lambda f, o: True)[2], b"")
+        a.sendall(mframe(0x01, b"x" * 101))
+        self.assertIsNone(read_client_frame(r, max_len=100, check_mask_first=False))
+        r.buf.clear()
+        a.sendall(mframe(0x01, b"x" * 200, masked=False)[:2])
+        self.assertIsNone(read_client_frame(r, max_len=1000, check_mask_first=True))
+        a.sendall(mframe(0x01, b"x" * 200, masked=False)[:4])
+        self.assertIsNone(read_client_frame(r, max_len=1000, check_mask_first=False))
+
+    def test_outbox_claim_enqueue_close_and_drain_order(self):
+        from sensor.lan_wss import WsOutbox
+
+        class _Sock:
+            def __init__(self):
+                self.sent = []
+
+            def sendall(self, b):
+                self.sent.append(b)
+
+        s, other = _Sock(), _Sock()
+        box = WsOutbox(maxlen=2)
+        self.assertFalse(box.drain(s))
+        self.assertFalse(box.enqueue(b"n", accept=lambda: box.owner is s))
+        box.claim(s)
+        self.assertTrue(box.is_owner(s))
+        self.assertTrue(box.enqueue(b"1", accept=lambda: box.owner is s))
+        self.assertTrue(box.drain(s))
+        self.assertEqual(s.sent, [b"1"])
+        self.assertFalse(box.request_close(other, [b"C"]))
+        self.assertTrue(box.request_close(other, [b"C"], also_if=lambda: True))
+        self.assertTrue(box.request_close(s, [b"K", b"C"]))
+        box.enqueue(b"2", accept=lambda: True)
+        box.enqueue(b"3", accept=lambda: True)
+        box.enqueue(b"4", accept=lambda: True)  # maxlen=2 drops the oldest queued frame, never a close frame
+        self.assertFalse(box.drain(s))
+        self.assertEqual(s.sent, [b"1", b"3", b"4", b"K", b"C"])
+        self.assertFalse(box.drain(s))
+        self.assertEqual(len(s.sent), 5)
+        box.release(other, clear_frames=True)
+        self.assertTrue(box.is_owner(s))
+        box.enqueue(b"5", accept=lambda: True)
+        box.release(s, clear_frames=False)
+        self.assertIsNone(box.owner)
+        self.assertEqual(list(box.frames), [b"5"])
+        box.claim(s)
+        self.assertEqual(list(box.frames), [])
+        box.request_close(s, [b"C"], after_pending=False)
+        box.enqueue(b"late", accept=lambda: True)
+        self.assertFalse(box.drain(s))
+        self.assertEqual(s.sent[-2:], [b"C", b"late"])
+        box.release(s, clear_frames=True)
+        self.assertFalse(box.close_requested)
+
+    def test_accept_loop_permits(self):
+        from sensor.lan_wss import run_accept_loop
+
+        sem = threading.Semaphore(1)
+        handled = []
+        gate = threading.Event()
+        conns = [mock.MagicMock(), mock.MagicMock(), mock.MagicMock()]
+        state = {"n": 0}
+
+        class _L:
+            def accept(self):
+                if state["n"] < len(conns):
+                    state["n"] += 1
+                    return conns[state["n"] - 1], ("127.0.0.1", state["n"])
+                raise OSError("closed")
+
+        def handler(conn, addr):
+            handled.append(addr)
+            gate.wait(2.0)
+
+        run_accept_loop(lambda: _L(), lambda: True, sem, handler, "T")
+        self.assertTrue(poll(lambda: len(handled) == 1))
+        conns[1].close.assert_called_once()  # over capacity: closed at once
+        conns[2].close.assert_called_once()
+        gate.set()
+        self.assertTrue(poll(lambda: sem._value == 1))
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("limit")):
+            state["n"] = 0
+            run_accept_loop(lambda: _L(), lambda: True, sem, handler, "T")
+        self.assertEqual(sem._value, 1)
+        run_accept_loop(lambda: None, lambda: True, sem, handler, "T")
+        run_accept_loop(lambda: _L(), lambda: False, sem, handler, "T")
+
+
 if __name__ == "__main__":
     unittest.main()
