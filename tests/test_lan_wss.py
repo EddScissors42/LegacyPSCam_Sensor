@@ -129,9 +129,7 @@ def handle(srv, kind: str, data: bytes, *, peer: str = "127.0.0.1", shut_wr: boo
     c1, c2 = socket.socketpair()
     c1.settimeout(timeout)
     addr: Any = peer if kind == "web" else (peer, 50000)
-    sem_before = srv._conn_sem._value
-    if kind == "cam":
-        srv._conn_sem.acquire()  # the camera releases the accept-loop permit in its own finally
+    sem_before = srv._conn_sem._value  # the accept-loop wrapper owns the permit, never _handle_connection
 
     def _run() -> None:
         try:

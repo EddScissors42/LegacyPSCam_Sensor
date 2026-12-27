@@ -13,28 +13,50 @@ Modular Architecture:
 """
 from __future__ import annotations
 
-import base64
-from collections import deque
 import ctypes
-import hashlib
 import ipaddress
 import json
 import os
 import secrets
-import select
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
 
+from sensor.lan_wss import (
+    HEAD_EMPTY,
+    HEAD_OK,
+    HEAD_TIMEOUT,
+    LOOPBACK_ADDRS,
+    OP_BINARY,
+    OP_CLOSE,
+    OP_PING,
+    OP_PONG,
+    OP_TEXT,
+    AuthFailureLimiter,
+    BufferedWsReader,
+    HttpRequest,
+    MessageAssembler,
+    WsOutbox,
+    WsProtocolError,
+    close_payload,
+    encode_frame,
+    https_redirect,
+    parse_request_head,
+    pong_payload,
+    read_client_frame,
+    read_request_head,
+    run_accept_loop,
+    sniff_tls,
+    ws_accept,
+    ws_switching_protocols,
+)
 from sensor.qr_encoder import QRCodeGenerator
 from sensor.tls_manager import SelfSignedTLSManager
 
@@ -90,7 +112,6 @@ MOBILE_WEBAPP_HTML = load_webapp_html("mobile_webapp.html", _FALLBACK_MOBILE_HTM
 # 4. PHONE CAMERA SERVER (AUTO HTTP/HTTPS + RFC 6455 WEBSOCKET + EDGE METRICS)
 # =============================================================================
 
-_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone Camera)"
 
 _VIRTUAL_ADAPTER_KEYWORDS = (
@@ -320,12 +341,12 @@ class PhoneCameraServer:
         self._accept_thread: Optional[threading.Thread] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = None
         self._lock = threading.Lock()
-        self._ws_send_lock = threading.Lock()
-        self._ws_outbox: deque = deque(maxlen=64)
-        self._ws_owner_sock: Optional[socket.socket] = None
-        self._ws_close_requested: bool = False
+        # Single-owner outbox: the WS session thread that owns the phone socket sends what is queued here
+        self._ws_box = WsOutbox(maxlen=64)
         self._conn_sem = threading.Semaphore(8)
-        self._auth_fail_log: Dict[str, List[float]] = {}
+        self._auth_limiter = AuthFailureLimiter(
+            window_s=30.0, threshold=15, count_blocked=True, evict_oldest=False, lock=self._lock
+        )
 
         # Connected smartphone client state
         self.session_token: str = secrets.token_urlsafe(12)
@@ -359,6 +380,15 @@ class PhoneCameraServer:
         self.latest_edge_metrics: Optional[Dict[str, Any]] = None
         self.edge_metrics_seq: int = 0
         self.last_consumed_edge_seq: int = 0
+
+    @property
+    def _auth_fail_log(self) -> Dict[str, List[float]]:
+        """Per-IP bad-token timestamps (the limiter replaces this dict when it prunes)."""
+        return self._auth_limiter.log
+
+    @_auth_fail_log.setter
+    def _auth_fail_log(self, value: Dict[str, List[float]]) -> None:
+        self._auth_limiter.log = value
 
     @staticmethod
     def _probe_outbound_udp_ip() -> str:
@@ -746,23 +776,20 @@ class PhoneCameraServer:
             if rotate_token:
                 self.session_token = secrets.token_urlsafe(12)
         if sock is not None:
-            owned_by_ws_loop = False
-            with self._ws_send_lock:
-                if self._ws_owner_sock is sock:
-                    owned_by_ws_loop = True
-                    self._ws_outbox.append(
-                        self._build_ws_frame(0x01, json.dumps({"type": "disconnect"}).encode("utf-8"))
-                    )
-                    # RFC 6455 Close Frame with custom code 4001 (explicitly disconnected by PC)
-                    self._ws_outbox.append(self._build_ws_frame(0x08, struct.pack("!H", 4001)))
-                    self._ws_close_requested = True
+            disconnect_json = json.dumps({"type": "disconnect"}).encode("utf-8")
+            # RFC 6455 Close Frame with custom code 4001 (explicitly disconnected by PC)
+            owned_by_ws_loop = self._ws_box.request_close(
+                sock,
+                [self._build_ws_frame(OP_TEXT, disconnect_json), self._build_ws_frame(OP_CLOSE, close_payload(4001))],
+                after_pending=False,
+            )
             if not owned_by_ws_loop:
                 try:
-                    self._ws_send_frame_locked(sock, 0x01, json.dumps({"type": "disconnect"}).encode("utf-8"))
+                    self._ws_send_frame_locked(sock, OP_TEXT, disconnect_json)
                 except Exception:
                     pass
                 try:
-                    self._ws_send_frame_locked(sock, 0x08, struct.pack("!H", 4001))
+                    self._ws_send_frame_locked(sock, OP_CLOSE, close_payload(4001))
                 except Exception:
                     pass
                 try:
@@ -873,32 +900,17 @@ class PhoneCameraServer:
             return self.latest_edge_metrics
 
     def _accept_loop(self) -> None:
-        while self.running and self._server_sock is not None:
-            try:
-                conn, addr = self._server_sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if not self._conn_sem.acquire(blocking=False):
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                continue
-            try:
-                threading.Thread(
-                    target=self._handle_connection,
-                    args=(conn, addr),
-                    daemon=True,
-                    name="PhoneCameraClientThread",
-                ).start()
-            except Exception:
-                self._conn_sem.release()
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        run_accept_loop(
+            get_listener=lambda: self._server_sock,
+            is_running=lambda: self.running,
+            sem=self._conn_sem,
+            handler=self._handle_connection,
+            thread_name="PhoneCameraClientThread",
+        )
+
+    def _snapshot_ssl_ctx(self) -> Optional[ssl.SSLContext]:
+        with self._lock:
+            return self._ssl_ctx
 
     def _handle_connection(self, raw_conn: socket.socket, addr: Tuple[str, int]) -> None:
         conn = raw_conn
@@ -911,35 +923,17 @@ class PhoneCameraServer:
                 pass
 
             # Auto-detect TLS ClientHello (first byte 0x16) vs plain HTTP on the same port
-            first_byte = conn.recv(1, socket.MSG_PEEK)
-            if not first_byte:
+            sniffed, is_tls, ssl_ctx = sniff_tls(conn, self._snapshot_ssl_ctx)
+            if sniffed is None:
                 conn.close()
                 return
+            conn = sniffed
 
-            with self._lock:
-                ssl_ctx = self._ssl_ctx
-            is_tls = False
-            if first_byte[0] == 0x16 and ssl_ctx is not None:
-                conn = ssl_ctx.wrap_socket(conn, server_side=True)
-                is_tls = True
-
-            req_data = b""
-            hdr_deadline = time.monotonic() + 8.0
-            while b"\r\n\r\n" not in req_data and len(req_data) < 16384:
-                rem = hdr_deadline - time.monotonic()
-                if rem <= 0.0:
-                    conn.close()
-                    return
-                conn.settimeout(min(5.0, rem))
-                chunk = conn.recv(4096)
-                if not chunk:
-                    break
-                req_data += chunk
-
-            if not req_data:
+            status, req_data = read_request_head(conn, total_s=8.0, per_recv_s=5.0)
+            if status in (HEAD_TIMEOUT, HEAD_EMPTY):
                 conn.close()
                 return
-            if b"\r\n\r\n" not in req_data:
+            if status != HEAD_OK:
                 conn.sendall(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
                     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -947,113 +941,31 @@ class PhoneCameraServer:
                 conn.close()
                 return
 
-            head_bytes, _, leftover = req_data.partition(b"\r\n\r\n")
-            header_text = head_bytes.decode("latin-1", errors="replace")
-            lines = header_text.split("\r\n")
-            req_line = lines[0].split()
-            raw_path = req_line[1] if len(req_line) >= 2 else "/"
-            if not raw_path.startswith("/") or raw_path.startswith("//"):
-                raw_path = "/"
-            parsed_url = urlsplit(raw_path)
-            path = parsed_url.path or "/"
-            qs = parse_qs(parsed_url.query)
-            req_token = qs.get("t", [""])[0]
+            req = parse_request_head(req_data, encoding="latin-1", errors="replace", lenient_request_line=True)
+            req_token = req.arg("t")
             with self._lock:
                 cur_token = self.session_token
             token_valid = bool(req_token and secrets.compare_digest(req_token, cur_token))
-            if not token_valid:
-                now_ts = time.monotonic()
-                peer_ip = addr[0]
-                with self._lock:
-                    if len(self._auth_fail_log) > 256:
-                        self._auth_fail_log = {
-                            k: [t for t in v if now_ts - t < 30.0]
-                            for k, v in self._auth_fail_log.items()
-                        }
-                        self._auth_fail_log = {k: v for k, v in self._auth_fail_log.items() if v}
-                    hist = [t for t in self._auth_fail_log.get(peer_ip, []) if now_ts - t < 30.0]
-                    hist.append(now_ts)
-                    self._auth_fail_log[peer_ip] = hist
-                    too_many = len(hist) > 15
-                if too_many:
-                    conn.sendall(
-                        b"HTTP/1.1 429 Too Many Requests\r\n"
-                        b"Retry-After: 30\r\n"
-                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    conn.close()
-                    return
-
-            headers: Dict[str, str] = {}
-            for line in lines[1:]:
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    headers[k.strip().lower()] = v.strip()
-
-            # Enforce HTTPS on non-loopback LAN clients via non-cached 302 redirect to our own LAN IP
-            # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
-            if not is_tls and ssl_ctx is not None and addr[0] not in ("127.0.0.1", "::1"):
-                local_ip = self.get_active_ip()
-                safe_loc = f"https://{local_ip}:{self.actual_port}{raw_path}".replace("\r", "").replace("\n", "")
-                redir = (
-                    "HTTP/1.1 302 Found\r\n"
-                    f"Location: {safe_loc}\r\n"
-                    "Cache-Control: no-store\r\n"
-                    "Content-Length: 0\r\n"
-                    "Connection: close\r\n\r\n"
-                ).encode("ascii", errors="ignore")
-                conn.sendall(redir)
+            if not token_valid and self._auth_limiter.register_failure(addr[0]):
+                conn.sendall(
+                    b"HTTP/1.1 429 Too Many Requests\r\n"
+                    b"Retry-After: 30\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
                 conn.close()
                 return
 
-            if headers.get("upgrade", "").lower() == "websocket" or path.startswith("/ws"):
-                if not token_valid:
-                    resp = (
-                        "HTTP/1.1 403 Forbidden\r\n"
-                        "Content-Type: text/plain\r\n"
-                        "Cache-Control: no-store\r\n"
-                        "Connection: close\r\n\r\n"
-                        "Invalid or expired pairing token"
-                    )
-                    conn.sendall(resp.encode("ascii"))
-                    conn.close()
-                    return
-                ws_key = headers.get("sec-websocket-key", "")
-                if not ws_key:
-                    conn.close()
-                    return
-                accept_val = base64.b64encode(
-                    hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()
-                ).decode("ascii")
-                resp = (
-                    "HTTP/1.1 101 Switching Protocols\r\n"
-                    "Upgrade: websocket\r\n"
-                    "Connection: Upgrade\r\n"
-                    f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
-                )
-                conn.sendall(resp.encode("ascii"))
-                self._run_websocket_session(conn, addr[0], initial_buf=leftover)
-            else:
-                if not token_valid:
-                    body = load_webapp_html("expired_session.html", EXPIRED_SESSION_HTML).encode("utf-8")
-                    status_line = "HTTP/1.1 403 Forbidden\r\n"
-                else:
-                    body = load_webapp_html("mobile_webapp.html", MOBILE_WEBAPP_HTML).encode("utf-8")
-                    status_line = "HTTP/1.1 200 OK\r\n"
-                resp_hdr = (
-                    status_line
-                    + "Content-Type: text/html; charset=utf-8\r\n"
-                    + f"Content-Length: {len(body)}\r\n"
-                    + "Cache-Control: no-cache, no-store, must-revalidate\r\n"
-                    + "Pragma: no-cache\r\n"
-                    + "Expires: 0\r\n"
-                    + "Referrer-Policy: no-referrer\r\n"
-                    + "X-Content-Type-Options: nosniff\r\n"
-                    + "X-Frame-Options: DENY\r\n"
-                    + "Connection: close\r\n\r\n"
-                ).encode("ascii")
-                conn.sendall(resp_hdr + body)
+            # Enforce HTTPS on non-loopback LAN clients via non-cached 302 redirect to our own LAN IP
+            # (never reflect untrusted Host headers, preventing Open Redirect / Host Header Injection)
+            if not is_tls and ssl_ctx is not None and addr[0] not in LOOPBACK_ADDRS:
+                conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
                 conn.close()
+                return
+
+            if req.is_ws_upgrade or req.path.startswith("/ws"):
+                self._upgrade_websocket(conn, req, addr, token_valid)
+            else:
+                self._send_webapp_page(conn, token_valid)
         except Exception as e:
             try:
                 from sensor.session_logger import get_session_logger
@@ -1069,70 +981,63 @@ class PhoneCameraServer:
                 conn.close()
             except Exception:
                 pass
-        finally:
-            self._conn_sem.release()
+
+    def _upgrade_websocket(self, conn: socket.socket, req: HttpRequest, addr: Tuple[str, int], token_valid: bool) -> None:
+        if not token_valid:
+            resp = (
+                "HTTP/1.1 403 Forbidden\r\n"
+                "Content-Type: text/plain\r\n"
+                "Cache-Control: no-store\r\n"
+                "Connection: close\r\n\r\n"
+                "Invalid or expired pairing token"
+            )
+            conn.sendall(resp.encode("ascii"))
+            conn.close()
+            return
+        ws_key = req.header("sec-websocket-key")
+        if not ws_key:
+            conn.close()
+            return
+        conn.sendall(ws_switching_protocols(ws_accept(ws_key)))
+        self._run_websocket_session(conn, addr[0], initial_buf=req.leftover)
 
     @staticmethod
-    def _recv_exact(
-        sock: socket.socket,
-        n: int,
-        prefetched: Optional[bytearray] = None,
-        return_bytearray: bool = False,
-    ) -> Optional[Any]:
-        """
-        Reads exactly `n` bytes using `prefetched` as a read-ahead buffer so each
-        WebSocket frame typically completes in a single TLS `sock.recv(65536)` syscall.
-        """
-        if n == 0:
-            return bytearray() if return_bytearray else b""
-        if prefetched is not None:
-            while len(prefetched) < n:
-                need = n - len(prefetched)
-                read_sz = max(need, 65536) if need <= 65536 else need
-                chunk = sock.recv(read_sz)
-                if not chunk:
-                    return None
-                prefetched.extend(chunk)
-            out = bytearray(prefetched[:n]) if return_bytearray else bytes(prefetched[:n])
-            del prefetched[:n]
-            return out
-
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = sock.recv(n - len(buf))
-            if not chunk:
-                return None
-            buf.extend(chunk)
-        return buf if return_bytearray else bytes(buf)
+    def _send_webapp_page(conn: socket.socket, token_valid: bool) -> None:
+        if not token_valid:
+            body = load_webapp_html("expired_session.html", EXPIRED_SESSION_HTML).encode("utf-8")
+            status_line = "HTTP/1.1 403 Forbidden\r\n"
+        else:
+            body = load_webapp_html("mobile_webapp.html", MOBILE_WEBAPP_HTML).encode("utf-8")
+            status_line = "HTTP/1.1 200 OK\r\n"
+        resp_hdr = (
+            status_line
+            + "Content-Type: text/html; charset=utf-8\r\n"
+            + f"Content-Length: {len(body)}\r\n"
+            + "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+            + "Pragma: no-cache\r\n"
+            + "Expires: 0\r\n"
+            + "Referrer-Policy: no-referrer\r\n"
+            + "X-Content-Type-Options: nosniff\r\n"
+            + "X-Frame-Options: DENY\r\n"
+            + "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        conn.sendall(resp_hdr + body)
+        conn.close()
 
     @staticmethod
     def _build_ws_frame(opcode: int, payload: bytes) -> bytes:
-        length = len(payload)
-        if length < 126:
-            hdr = struct.pack("!BB", 0x80 | (opcode & 0x0F), length)
-        elif length < 65536:
-            hdr = struct.pack("!BBH", 0x80 | (opcode & 0x0F), 126, length)
-        else:
-            hdr = struct.pack("!BBQ", 0x80 | (opcode & 0x0F), 127, length)
-        return hdr + payload
-
-    @classmethod
-    def _ws_send_frame(cls, sock: socket.socket, opcode: int, payload: bytes) -> None:
-        sock.sendall(cls._build_ws_frame(opcode, payload))
+        return encode_frame(opcode, payload)
 
     def _ws_send_frame_locked(self, sock: socket.socket, opcode: int, payload: bytes) -> None:
         # Enqueue into the single-owner outbox whenever the WS loop owns `sock` so OpenSSL
         # SSLSocket recv() and sendall() never execute concurrently across threads.
         frame = self._build_ws_frame(opcode, payload)
-        with self._ws_send_lock:
-            if self._ws_owner_sock is sock:
-                self._ws_outbox.append(frame)
+        box = self._ws_box
+        with box.lock:
+            if box.owner is sock:
+                box.frames.append(frame)
                 return
             sock.sendall(frame)
-
-    @classmethod
-    def _ws_send_text(cls, sock: socket.socket, text: str) -> None:
-        cls._ws_send_frame(sock, 0x01, text.encode("utf-8"))
 
     def _ws_send_text_locked(self, sock: socket.socket, text: str) -> None:
         self._ws_send_frame_locked(sock, 0x01, text.encode("utf-8"))
@@ -1166,10 +1071,8 @@ class PhoneCameraServer:
             self._fps_counter = 0
             self._fps_last_time = time.time()
 
-        with self._ws_send_lock:
-            self._ws_owner_sock = sock
-            self._ws_close_requested = False
-            self._ws_outbox.clear()
+        box = self._ws_box
+        box.claim(sock)
 
         if old_sock is not None and old_sock is not sock:
             try:
@@ -1180,175 +1083,20 @@ class PhoneCameraServer:
         # Push current target configuration immediately upon WebSocket connect (queued in outbox)
         self.configure_stream(force_push=True)
 
-        prefetched = bytearray(initial_buf)
-        frag_opcode: Optional[int] = None
-        frag_buf = bytearray()
-        max_msg_bytes = 4 * 1024 * 1024
-        idle_timeouts = 0
-        max_idle_timeouts = 3  # 3 * 5s = 15s tolerance before dropping a silent peer
-
-        def _drain_outbox() -> bool:
-            pending: List[bytes] = []
-            close_after = False
-            with self._ws_send_lock:
-                if self._ws_owner_sock is not sock:
-                    return False
-                if self._ws_outbox:
-                    pending = list(self._ws_outbox)
-                    self._ws_outbox.clear()
-                close_after = self._ws_close_requested
-            for fr in pending:
-                try:
-                    sock.sendall(fr)
-                except Exception:
-                    return False
-            return not close_after
-
-        def _recv_ws_exact(n: int, return_bytearray: bool = False) -> Optional[Any]:
-            if n == 0:
-                return bytearray() if return_bytearray else b""
-            deadline = time.perf_counter() + 5.0
-            while len(prefetched) < n:
-                if not _drain_outbox():
-                    return None
-                has_ssl_pending = bool(getattr(sock, "pending", lambda: 0)())
-                if not has_ssl_pending:
-                    rem = deadline - time.perf_counter()
-                    if rem <= 0.0:
-                        raise socket.timeout("ws recv idle")
-                    try:
-                        rlist, _, _ = select.select([sock], [], [], min(0.012, rem))
-                    except (OSError, ValueError):
-                        return None
-                    if not rlist:
-                        continue
-                need = n - len(prefetched)
-                read_sz = max(need, 65536) if need <= 65536 else need
-                chunk = sock.recv(read_sz)
-                if not chunk:
-                    return None
-                prefetched.extend(chunk)
-            out = bytearray(prefetched[:n]) if return_bytearray else bytes(prefetched[:n])
-            del prefetched[:n]
-            return out
-
+        # Read-ahead buffer: each JPEG frame typically completes in one TLS recv(65536)
+        reader = BufferedWsReader(
+            sock,
+            initial_buf,
+            drain=lambda: box.drain(sock),
+            deadline_s=5.0,
+            reset_deadline_on_progress=False,
+            raise_on_deadline=True,
+            poll_s=lambda: 0.012,
+            min_read=65536,
+        )
         try:
-            if not _drain_outbox():
-                return
-            while self.running:
-                if not _drain_outbox():
-                    break
-                try:
-                    hdr2 = _recv_ws_exact(2)
-                except socket.timeout:
-                    # Only tolerate idle timeout cleanly between frames (not mid-frame)
-                    if prefetched:
-                        break
-                    idle_timeouts += 1
-                    if idle_timeouts > max_idle_timeouts:
-                        break
-                    # Probe peer liveness using RFC 6455 Ping on this owning thread
-                    try:
-                        sock.sendall(self._build_ws_frame(0x09, b"hb"))
-                    except Exception:
-                        break
-                    continue
-
-                if not hdr2:
-                    break
-                idle_timeouts = 0
-                b0, b1 = hdr2[0], hdr2[1]
-                fin = bool(b0 & 0x80)
-                opcode = b0 & 0x0F
-                masked = bool(b1 & 0x80)
-                length = b1 & 0x7F
-
-                if length == 126:
-                    ext = _recv_ws_exact(2)
-                    if not ext:
-                        break
-                    length = struct.unpack("!H", ext)[0]
-                elif length == 127:
-                    ext = _recv_ws_exact(8)
-                    if not ext:
-                        break
-                    length = struct.unpack("!Q", ext)[0]
-
-                if length > max_msg_bytes:
-                    break
-
-                if not masked:
-                    # RFC 6455 §5.1: All client-to-server WebSocket frames MUST be masked
-                    break
-                mask_key = _recv_ws_exact(4)
-                if not mask_key:
-                    break
-
-                is_fast_bin = (opcode == 0x02 and fin and frag_opcode is None)
-                payload = (
-                    _recv_ws_exact(length, return_bytearray=bool(masked and is_fast_bin))
-                    if length > 0
-                    else b""
-                )
-                if payload is None:
-                    break
-
-                unmasked_arr: Optional[np.ndarray] = None
-                if masked and mask_key and payload:
-                    # Fast in-place 4-byte strided XOR unmasking (zero redundant buffer copy for binary JPEG frames)
-                    if isinstance(payload, bytearray):
-                        arr = np.frombuffer(payload, dtype=np.uint8)
-                    else:
-                        arr = np.frombuffer(payload, dtype=np.uint8).copy()
-                    arr[0::4] ^= mask_key[0]
-                    arr[1::4] ^= mask_key[1]
-                    arr[2::4] ^= mask_key[2]
-                    arr[3::4] ^= mask_key[3]
-                    if is_fast_bin:
-                        unmasked_arr = arr
-                    else:
-                        payload = arr.tobytes()
-
-                # Control frames (may arrive interleaved inside fragmented messages)
-                if opcode == 0x08:  # Close
-                    break
-                elif opcode == 0x09:  # Ping -> Pong
-                    sock.sendall(self._build_ws_frame(0x0A, bytes(payload[:125])))
-                    continue
-                elif opcode == 0x0A:  # Pong
-                    continue
-
-                # RFC 6455 fragmented data frame reassembly
-                if opcode in (0x01, 0x02):
-                    if not fin:
-                        frag_opcode = opcode
-                        frag_buf = bytearray(payload)
-                        continue
-                    # Unfragmented complete message
-                    frag_opcode = None
-                    frag_buf.clear()
-                    msg_op = opcode
-                elif opcode == 0x00:  # Continuation frame
-                    if frag_opcode is None:
-                        break
-                    if len(frag_buf) + len(payload) > max_msg_bytes:
-                        break
-                    frag_buf.extend(payload)
-                    if not fin:
-                        continue
-                    msg_op = frag_opcode
-                    payload = bytes(frag_buf)
-                    unmasked_arr = None
-                    frag_opcode = None
-                    frag_buf.clear()
-                else:
-                    continue
-
-                if msg_op == 0x01:  # Text JSON message (hello / edge_metrics / ping)
-                    self._handle_json_message(payload.decode("utf-8", errors="replace"), sock=sock)
-                    _drain_outbox()
-                elif msg_op == 0x02:  # Binary JPEG frame
-                    self._handle_binary_frame(unmasked_arr if unmasked_arr is not None else payload)
+            if box.drain(sock):
+                self._ws_session_loop(sock, reader)
         except Exception as e:
             try:
                 from sensor.session_logger import get_session_logger
@@ -1361,11 +1109,7 @@ class PhoneCameraServer:
             except Exception:
                 pass
         finally:
-            with self._ws_send_lock:
-                if self._ws_owner_sock is sock:
-                    self._ws_owner_sock = None
-                    self._ws_close_requested = False
-                    self._ws_outbox.clear()
+            box.release(sock, clear_frames=True)
             with self._lock:
                 if self._client_sock is sock:
                     self._client_sock = None
@@ -1375,6 +1119,63 @@ class PhoneCameraServer:
                 sock.close()
             except Exception:
                 pass
+
+    def _ws_session_loop(self, sock: socket.socket, reader: BufferedWsReader) -> None:
+        box = self._ws_box
+        assembler = MessageAssembler(4 * 1024 * 1024)
+        idle_timeouts = 0
+        max_idle_timeouts = 3  # 3 * 5s = 15s tolerance before dropping a silent peer
+
+        def _fast_binary(fin: bool, opcode: int) -> bool:
+            # An unfragmented binary JPEG frame is unmasked in place and handed over as an ndarray (no copy)
+            return opcode == OP_BINARY and fin and not assembler.fragmenting
+
+        while self.running:
+            if not box.drain(sock):
+                break
+            try:
+                frame = read_client_frame(
+                    reader, max_len=4 * 1024 * 1024, check_mask_first=False, inplace_binary=_fast_binary
+                )
+            except socket.timeout:
+                # Only tolerate idle timeout cleanly between frames (not mid-frame)
+                if reader.buffered:
+                    break
+                idle_timeouts += 1
+                if idle_timeouts > max_idle_timeouts:
+                    break
+                # Probe peer liveness using RFC 6455 Ping on this owning thread
+                try:
+                    sock.sendall(self._build_ws_frame(OP_PING, b"hb"))
+                except Exception:
+                    break
+                continue
+            if frame is None:
+                break
+            idle_timeouts = 0
+            fin, opcode, payload = frame
+
+            # Control frames (may arrive interleaved inside fragmented messages)
+            if opcode == OP_CLOSE:
+                break
+            if opcode == OP_PING:
+                sock.sendall(self._build_ws_frame(OP_PONG, pong_payload(payload)))
+                continue
+            if opcode == OP_PONG:
+                continue
+
+            try:
+                message = assembler.feed(fin, opcode, payload)
+            except WsProtocolError:
+                break
+            if message is None:
+                continue
+            msg_op, data = message
+            if msg_op == OP_TEXT:  # Text JSON message (hello / edge_metrics / ping)
+                self._handle_json_message(bytes(data).decode("utf-8", errors="replace"), sock=sock)
+                box.drain(sock)
+            elif msg_op == OP_BINARY:  # Binary JPEG frame
+                self._handle_binary_frame(data)
 
     def _handle_json_message(self, raw_json: str, sock: Optional[socket.socket] = None) -> None:
         try:
