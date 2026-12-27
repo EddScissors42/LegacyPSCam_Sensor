@@ -452,18 +452,15 @@ class MessageAssembler:
     """
     Reassembles fragmented data messages. Control frames are the caller's job (feed them nothing).
 
-    `feed()` returns `(opcode, payload)` for a complete message, None while one is in progress or for a
-    frame it ignores, and raises WsProtocolError when the connection must close:
-      - text_only=True: binary frames are ignored and never touch a text message in progress;
-      - orphan_continuation_closes=False: a continuation with no start is ignored.
-    A new data frame in the middle of a fragmented message restarts reassembly. An unfragmented message
-    is returned as given (no copy); a reassembled one as bytes.
+    `feed()` returns `(opcode, payload)` for a complete text or binary message, None while one is in
+    progress or for an unknown opcode, and raises WsProtocolError when the connection must close (a
+    continuation with no start, or a message longer than `max_bytes`). A new data frame in the middle of
+    a fragmented message restarts reassembly. An unfragmented message is returned as given (no copy); a
+    reassembled one as bytes.
     """
 
-    def __init__(self, max_bytes: int, *, text_only: bool = False, orphan_continuation_closes: bool = True) -> None:
+    def __init__(self, max_bytes: int) -> None:
         self.max_bytes = int(max_bytes)
-        self.text_only = bool(text_only)
-        self.orphan_continuation_closes = bool(orphan_continuation_closes)
         self._op: Optional[int] = None
         self._buf = bytearray()
 
@@ -472,7 +469,7 @@ class MessageAssembler:
         return self._op is not None
 
     def feed(self, fin: bool, opcode: int, payload: Payload) -> Optional[Tuple[int, Payload]]:
-        if opcode == OP_TEXT or (opcode == OP_BINARY and not self.text_only):
+        if opcode in (OP_TEXT, OP_BINARY):
             if not fin:
                 self._op = opcode
                 self._buf = bytearray(payload)
@@ -482,9 +479,7 @@ class MessageAssembler:
             return opcode, payload
         if opcode == OP_CONT:
             if self._op is None:
-                if self.orphan_continuation_closes:
-                    raise WsProtocolError("Unexpected WS continuation frame")
-                return None
+                raise WsProtocolError("Unexpected WS continuation frame")
             if len(self._buf) + len(payload) > self.max_bytes:
                 raise WsProtocolError("Fragmented WS message exceeded limit")
             self._buf.extend(payload)

@@ -691,12 +691,8 @@ class TestWsSessionCharacterization(unittest.TestCase):
             _, sess, texts, _ = self._session(kind)
             self.assertTrue(sess.wait_for(welcome_seen(kind)), kind)
             sess.send(mframe(0x00, b"zz") + mframe(0x01, b'{"t":"after"}'))
-            if kind == "ctrl":
-                self.assertTrue(poll(lambda t=texts: len(t) == 1), kind)
-                self.assertFalse(sess.wait_closed(0.3), kind)
-            else:
-                self.assertTrue(sess.wait_closed(), kind)
-                self.assertEqual(texts, [], kind)
+            self.assertTrue(sess.wait_closed(), kind)
+            self.assertEqual(texts, [], kind)
 
     def test_fragmented_binary(self):
         for kind in KINDS:
@@ -711,13 +707,8 @@ class TestWsSessionCharacterization(unittest.TestCase):
                 self.assertEqual(bins, [], kind)
 
     def test_binary_inside_text_fragment(self):
-        # Controller: binary frames never disturb a text message in progress
-        _, sess, texts, _ = self._session("ctrl")
-        sess.send(mframe(0x01, b'{"a":', fin=False) + mframe(0x02, b"bin") + mframe(0x00, b"2}"))
-        self.assertTrue(poll(lambda t=texts: len(t) == 1))
-        self.assertEqual(texts[0], {"a": 2})
-        # Camera and webapp: a new data frame restarts reassembly, so the continuation is complete garbage
-        for kind in ("cam", "web"):
+        # A new data frame restarts reassembly, so the continuation that follows is an orphan and closes
+        for kind in KINDS:
             _, sess, texts, bins = self._session(kind)
             sess.send(mframe(0x01, b'{"a":', fin=False) + mframe(0x01, b'{"b":3}') + mframe(0x00, b"x"))
             self.assertTrue(poll(lambda t=texts: len(t) == 1), kind)
@@ -1081,16 +1072,6 @@ class TestLanWssModule(unittest.TestCase):
         self.assertEqual(restart.feed(True, 0x01, b"new"), (0x01, b"new"))
         self.assertIsInstance(ConnectionError("x"), Exception)
         self.assertTrue(issubclass(WsProtocolError, ConnectionError))
-
-        ctrl = MessageAssembler(8, text_only=True, orphan_continuation_closes=False)
-        self.assertIsNone(ctrl.feed(True, 0x00, b"orphan"))
-        self.assertIsNone(ctrl.feed(True, 0x02, b"bin"))
-        self.assertIsNone(ctrl.feed(False, 0x01, b"ab"))
-        self.assertIsNone(ctrl.feed(True, 0x02, b"bin"))
-        self.assertTrue(ctrl.fragmenting)
-        self.assertEqual(ctrl.feed(True, 0x00, b"cd"), (0x01, b"abcd"))
-        self.assertIsNone(ctrl.feed(False, 0x02, b"x"))
-        self.assertIsNone(ctrl.feed(True, 0x00, b"y"))
 
     def test_auth_failure_limiter_both_policies(self):
         from sensor.lan_wss import AuthFailureLimiter

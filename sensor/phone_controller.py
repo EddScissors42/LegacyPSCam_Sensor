@@ -40,6 +40,7 @@ from sensor.lan_wss import (
     OP_CLOSE,
     OP_PING,
     OP_PONG,
+    OP_TEXT,
     AuthFailureLimiter,
     BufferedWsReader,
     HttpRequest,
@@ -1754,8 +1755,8 @@ class PhoneControllerServer:
         )
 
     def _ws_read_loop(self, slot: PhoneControllerSlot, conn: socket.socket, reader: BufferedWsReader) -> None:
-        # Text-only reassembly; binary frames and a continuation with no start are ignored
-        assembler = MessageAssembler(65536, text_only=True, orphan_continuation_closes=False)
+        # RFC 6455 reassembly (a continuation with no start closes); only text messages are used
+        assembler = MessageAssembler(65536)
         missed_pings = 0
         while self.running:
             try:
@@ -1784,7 +1785,7 @@ class PhoneControllerServer:
                 message = assembler.feed(fin, opcode, payload)
             except WsProtocolError:
                 break
-            if message is None:
+            if message is None or message[0] != OP_TEXT:
                 continue
             try:
                 msg = json.loads(bytes(message[1]).decode("utf-8", errors="ignore"))
