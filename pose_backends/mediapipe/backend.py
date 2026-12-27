@@ -404,11 +404,20 @@ class MediaPipePoseBackend:
         self._init_detector()
         return True
 
-    def _build_slot_detectors(self, n_slots: int) -> Tuple[List[Any], ThreadPoolExecutor, str]:
+    def _crop_thresholds(self) -> Tuple[float, float, float]:
+        """(det_c, pres_c, track_c) of every per-player crop landmarker: the slot detectors and all 2P lanes.
+
+        Pipelined 2P sends a dancer's consecutive frames to lane 0 and lanes 1.. in turn, so they share one
+        set of thresholds.
+        """
         det_c = max(0.42, min(0.65, float(self.detection_confidence)))
         # Match full-frame multi-player continuity so 2P-4P crops hold floor moves equally well.
         pres_c = max(0.28, min(0.45, det_c * 0.72))
         track_c = max(0.22, min(0.38, det_c * 0.58))
+        return det_c, pres_c, track_c
+
+    def _build_slot_detectors(self, n_slots: int) -> Tuple[List[Any], ThreadPoolExecutor, str]:
+        det_c, pres_c, track_c = self._crop_thresholds()
         crop_model_path = (
             ModelManager.resolve_optional_lite_crop_model()
             if n_slots >= 3
@@ -948,9 +957,7 @@ class MediaPipePoseBackend:
         return out
 
     def _build_crop_lanes(self, n_extra: int) -> List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]]:
-        det_c = max(0.42, min(0.65, float(self.detection_confidence)))
-        pres_c = max(0.38, min(0.58, det_c * 0.85))
-        track_c = max(0.35, min(0.55, det_c * 0.78))
+        det_c, pres_c, track_c = self._crop_thresholds()
         built: List[Tuple[List[Any], ThreadPoolExecutor, List[int], list, list]] = []
         try:
             for lane in range(1, n_extra + 1):
