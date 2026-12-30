@@ -175,22 +175,35 @@ class RootSwayFilter:
     body's slow sway and wobble inflating the lightest moves most: with this filter the lightest 10 % of moves lose
     ~23 % of their energy, the median ~6 % and the strongest ~0 %, for ~2.4 cm of mean root offset.
     Fast travel (steps, jumps) raises the cutoff and passes through. Config key `root_sway_filter_enabled`.
+
+    The distance to the camera (z) goes through a second, slower stage. On the PS4 Camera the whole body drifts
+    ~4.5 cm back and forth in depth at 0.25-1.6 Hz with the dancer nearly still (x: ~3 cm), and in the sessions of
+    2026-12-26 and 2026-12-29 depth made about half of the estimated energy of light moves. On the right arm of
+    those sessions, with the rest of the body assumed to move like the shoulder, this stage takes ~30 % off light
+    moves and 6-19 % off the strongest, for ~3 cm of mean depth offset.
     """
 
     MIN_CUTOFF_HZ = 1.0
     BETA_HZ_PER_MPS = 2.0
     SPEED_CUTOFF_HZ = 1.0
     MAX_GAP_S = 0.25
+    Z_MIN_CUTOFF_HZ = 0.20
+    Z_BETA_HZ_PER_MPS = 3.0
+    Z_FREE_MPS = 0.20           # depth speed that still counts as sway
 
     def __init__(self) -> None:
         self._root: Optional[np.ndarray] = None
         self._raw: Optional[np.ndarray] = None
         self._vel = np.zeros(3)
+        self._z = 0.0
+        self._z_vel = 0.0
 
     def reset(self) -> None:
         self._root = None
         self._raw = None
         self._vel = np.zeros(3)
+        self._z = 0.0
+        self._z_vel = 0.0
 
     @staticmethod
     def _alpha(cutoff_hz: float, dt: float) -> float:
@@ -205,13 +218,21 @@ class RootSwayFilter:
             self._root = raw.copy()
             self._raw = raw.copy()
             self._vel = np.zeros(3)
+            self._z = float(raw[2])
+            self._z_vel = 0.0
             return list(joints)
         dt = float(dt)
         self._vel += self._alpha(self.SPEED_CUTOFF_HZ, dt) * ((raw - self._raw) / dt - self._vel)
         self._raw = raw
         cutoff = self.MIN_CUTOFF_HZ + self.BETA_HZ_PER_MPS * float(np.linalg.norm(self._vel))
+        z_before = float(self._root[2])
         self._root += self._alpha(cutoff, dt) * (raw - self._root)
-        sx, sy, sz = (float(c) for c in (self._root - raw))
+        z_now = float(self._root[2])
+        self._z_vel += self._alpha(self.SPEED_CUTOFF_HZ, dt) * ((z_now - z_before) / dt - self._z_vel)
+        z_cutoff = self.Z_MIN_CUTOFF_HZ + self.Z_BETA_HZ_PER_MPS * max(0.0, abs(self._z_vel) - self.Z_FREE_MPS)
+        self._z += self._alpha(z_cutoff, dt) * (z_now - self._z)
+        sx, sy = (float(c) for c in (self._root - raw)[:2])
+        sz = self._z - float(raw[2])
         return [(float(j[0]) + sx, float(j[1]) + sy, float(j[2]) + sz, float(j[3])) for j in joints]
 
 

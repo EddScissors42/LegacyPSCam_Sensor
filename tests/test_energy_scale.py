@@ -303,6 +303,33 @@ class TestRootSwayFilter(unittest.TestCase):
             out = f.apply(self._body((min(0.5, 1.5 * k / 30.0), 0.9, 2.5)), 1.0 / 30.0)
         self.assertGreater(out[0][0], 0.42)
 
+    def test_slow_depth_sway_is_cut_more_than_sideways_sway(self):
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+
+        f = RootSwayFilter()
+        xs, zs = [], []
+        for k in range(600):
+            s = 0.06 * math.sin(2 * math.pi * 0.5 * k / 30.0)
+            out = f.apply(self._body((s, 0.9, 2.5 + s)), 1.0 / 30.0)
+            if k > 200:
+                xs.append(out[0][0])
+                zs.append(out[0][2] - 2.5)
+        self.assertGreater(max(xs), 0.045)
+        self.assertLess(max(zs), 0.026)
+
+    def test_real_step_towards_the_camera_follows(self):
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+
+        f = RootSwayFilter()
+        for _ in range(30):
+            f.apply(self._body((0.0, 0.9, 2.5)), 1.0 / 30.0)
+        z = []
+        for k in range(1, 61):
+            z.append(f.apply(self._body((0.0, 0.9, 2.5 - min(0.6, 1.5 * k / 30.0))), 1.0 / 30.0)[0][2])
+        self.assertLess(z[14], 2.16)     # 0.1 s after a 0.4 s step of 60 cm: more than half of the way
+        self.assertLess(z[-1], 1.96)     # ends where the dancer is
+        self.assertGreater(min(z), 1.89)
+
     def test_gap_restarts_and_config_defaults_on(self):
         from skalitz.kinematics.energy_scale import RootSwayFilter
         from sensor.config_manager import DEFAULT_CONFIG
