@@ -25,7 +25,7 @@ LegacyPSCam_Sensor/
 │   ├── __init__.py             # API pública com PEP 562 lazy-loading (re-exporta ENGINE_VERSION de version.py)
 │   ├── types.py                # Contratos neutros: RawPoseDetection, PoseBackend, PoseBackendFactory, protocolos opcionais de capacidades e helpers de sondagem
 │   ├── logging_bridge.py       # Ponte de logs injetável (set_logger_sink, log_event, log_throttled)
-│   ├── overlay.py              # Renderização visual do esqueleto (P1 Azul / P2 Laranja Claro), silhueta e HUD
+│   ├── overlay.py              # Prévia no visual do Kinect Studio (fundo cinza, esqueleto colorido pelo TrackingState publicado), silhueta e HUD
 │   ├── engine/                 # Orquestração interna do motor de rastreamento
 │   │   ├── tracker.py          # SkalitzTracker / PoseTracker (orquestração 1P–4P, exige backend= ou backend_factory=, warm re-acquire, relay FIFO e diagnósticos)
 │   │   ├── crop_scheduler.py   # Mixin de recortes 2P/3P/4P, partner rescue, close-dancer padding e remapeamento de crops

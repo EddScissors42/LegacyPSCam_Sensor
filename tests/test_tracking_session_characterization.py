@@ -225,7 +225,7 @@ def _packet(seq, fw=640, fh=480, prev_w=None, prev_h=None, tracked=True, mask=Tr
         prev_w=prev_w,
         prev_h=prev_h,
         players_px=players_px,
-        players_hand_details=[None] * len(players_px),
+        players_conf=["conf"] * len(players_px),
         gesture_info={"g": seq},
         is_tracked=tracked,
         tracked_mask=1,
@@ -341,7 +341,7 @@ class _Harness:
         ov.draw_hud.side_effect = frame_passthrough("hud")
         ov.draw_gesture_feedback.side_effect = frame_passthrough("gesture")
         ov.draw_spatial_debug.side_effect = frame_passthrough("spatial_debug")
-        ov.project_hand_details_to_canvas.return_value = "hd"
+        ov.draw_depth_room.side_effect = lambda *a: self.events.append("room")
         ov.toggle_pip.side_effect = toggle_pip
         ov.toggle_debug.side_effect = toggle_debug
         return ov
@@ -895,13 +895,13 @@ class TestRendering(unittest.TestCase):
         h.keys = [ESC]
         h.run()
         render = [e for e in h.events if e in (
-            "compose", "silhouettes", "skeleton", "hud", "gesture", "spatial_debug", "imshow")]
-        self.assertEqual(render, ["compose", "silhouettes", "skeleton", "hud", "gesture", "spatial_debug", "imshow"])
+            "compose", "room", "silhouettes", "skeleton", "hud", "gesture", "spatial_debug", "imshow")]
+        self.assertEqual(render, ["compose", "room", "silhouettes", "skeleton", "hud", "gesture", "spatial_debug", "imshow"])
         sil = h.overlay.draw_multi_player_silhouettes.call_args
         self.assertFalse(sil.kwargs["pixelated"])
         sk = h.overlay.draw_skeleton.call_args
         self.assertEqual(sk.kwargs, dict(
-            player_idx=0, show_badge=False, scoring_hand="right", hand_speed=1.5, hand_details="hd",
+            player_idx=0, show_badge=False, joint_conf="conf",
         ))
         hud = dict(h.overlay.draw_hud.call_args.kwargs)
         self.assertEqual(hud, dict(
@@ -972,7 +972,6 @@ class TestRendering(unittest.TestCase):
         calls = h.overlay.draw_skeleton.call_args_list
         self.assertEqual([c.kwargs["player_idx"] for c in calls], [1, 2])
         self.assertEqual([c.kwargs["show_badge"] for c in calls], [True, True])
-        self.assertEqual([c.kwargs["hand_speed"] for c in calls], [0.0, 0.0])
         self.assertEqual(h.overlay.draw_hud.call_args.kwargs["max_players"], 2)
 
     def test_hud_small_space_notice_and_emulator_status(self):

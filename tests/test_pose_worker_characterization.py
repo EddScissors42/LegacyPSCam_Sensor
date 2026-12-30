@@ -936,30 +936,21 @@ class TestDisplayMatrix(PoseWorkerHarness):
         self.assertEqual(len(self.image_worker.calls), 3)
         self.assertEqual(self.worker.silhouette_paced_skips, 0)
 
-    def test_hand_details_are_mirrored(self):
-        hd = {
-            "left": {"state": 3, "conf": 1.7, "index": (100.0, 50.0, 0.5), "pinky": (1.0, 2.0), "thumb": None},
-            "right": "bad",
-        }
+    def test_published_confidences_reach_the_preview(self):
+        """The preview colors come from the confidences written for the game, not from the pixel joints."""
+        body25 = {"joints": [(0.0, 0.0, 2.0, 0.01 * i) for i in range(25)]}
 
         def result_for(frame):
             return make_result(
-                [
-                    make_player(1, pixel_hand_details=hd),
-                    make_player(2, pixel_hand_details={"left": None}),
-                    make_player(3, pixel_hand_details=[1, 2]),
-                    make_player(4, tracked=False, pixel_hand_details=hd),
-                    None,
-                ],
-                0b111,
+                [make_player(1, body25=body25), make_player(2, body25=None), make_player(3, tracked=False, body25=body25), None],
+                0b011,
             )
 
-        self.build([(make_frame(1), 30.0)], tracker=FakeTracker(self.trace, result_for), max_players=5)
+        self.build([(make_frame(1), 30.0)], tracker=FakeTracker(self.trace, result_for), max_players=4)
         self.run_loop()
         pkt = self.latest()
-        self.assertEqual(pkt.players_hand_details, [{"left": {"state": 3, "conf": 1, "index": (539, 50, 0.5)}}, {}, None, None, None])
-        self.assertEqual([p is None for p in pkt.players_px], [False, False, False, True, True])
-        self.assertIsInstance(pkt.players_hand_details[0]["left"]["index"][2], float)
+        self.assertEqual(pkt.players_conf, [[0.01 * i for i in range(25)], None, None, None])
+        self.assertEqual([p is None for p in pkt.players_px], [False, False, True, True])
 
 
 class TestPacketAndRefcounts(PoseWorkerHarness):

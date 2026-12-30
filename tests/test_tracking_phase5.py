@@ -22,6 +22,16 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+from skalitz.overlay import (
+    COLOR_BONE_INFERRED,
+    COLOR_BONE_TRACKED,
+    COLOR_JOINT_TRACKED,
+    COLOR_P1_SILHOUETTE,
+    COLOR_P2_SILHOUETTE,
+    INFERRED_MIN_CONF,
+    TRACKED_MIN_CONF,
+    TrackingOverlay,
+)
 
 
 class _LM:
@@ -377,9 +387,7 @@ class TestOfflineKinematicRegression(unittest.TestCase):
 
 
 class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
-    def test_draw_skeleton_with_neck_and_hand_details(self):
-        from skalitz.overlay import TrackingOverlay
-
+    def test_joint_and_bone_colors_follow_the_tracking_state(self):
         ov = TrackingOverlay(show_hud=True)
         canvas = np.zeros((480, 640, 3), dtype=np.uint8)
         px = [
@@ -404,36 +412,61 @@ class TestKinectV2StyleSkeletonOverlay(unittest.TestCase):
             (348, 430, 0.95),  # 18 AnkleRight
             (352, 448, 0.90),  # 19 FootRight
             (320, 165, 0.95),  # 20 SpineShoulder
-            (0, 0, 0.0),       # 21..24 HandTip / Thumb (drawn from hand_details)
-            (0, 0, 0.0),
-            (0, 0, 0.0),
-            (0, 0, 0.0),
+            (212, 312, 0.90),  # 21 HandTipLeft
+            (236, 286, 0.88),  # 22 ThumbLeft
+            (445, 310, 0.92),  # 23 HandTipRight
+            (416, 282, 0.90),  # 24 ThumbRight
         ]
-        raw_hd = {
-            "left": {
-                "index": (212, 312, 0.90),
-                "pinky": (228, 308, 0.85),
-                "thumb": (236, 286, 0.88),
-                "state": 3,  # Closed
-                "conf": 1,
-            },
-            "right": {
-                "index": (445, 310, 0.92),
-                "pinky": (428, 306, 0.88),
-                "thumb": (416, 282, 0.90),
-                "state": 2,  # Open
-                "conf": 1,
-            },
-        }
-        mapped_hd = ov.project_hand_details_to_canvas(raw_hd, (0, 0, 640, 480), (640, 480))
-        self.assertIsNotNone(mapped_hd)
-        out = ov.draw_skeleton(canvas.copy(), px, player_idx=0, scoring_hand="right", hand_speed=1.5, hand_details=mapped_hd)
-        # Neck midpoint (320, ~136) and right finger tip (445, 310) must be drawn
-        self.assertGreater(int(out[136, 320].sum()), 0)
-        self.assertGreater(int(out[310, 445].sum()), 0)
-        # Fallback mode (hand_details=None) must also render cleanly
-        out_fb = ov.draw_skeleton(canvas.copy(), px, player_idx=1, hand_details=None)
-        self.assertGreater(int(out_fb[136, 320].sum()), 0)
+        green, orange, white = COLOR_BONE_TRACKED, COLOR_BONE_INFERRED, COLOR_JOINT_TRACKED
+        # Published confidences: left forearm guessed, right foot lost
+        conf = [0.95] * 25
+        conf[6], conf[19] = INFERRED_MIN_CONF, INFERRED_MIN_CONF - 0.01
+        out = ov.draw_skeleton(canvas.copy(), px, joint_conf=conf)
+
+        def at(joint):
+            return tuple(int(v) for v in out[px[joint][1], px[joint][0]])
+
+        def bone(a, b):
+            """The color family of the strongest pixel around the middle of the bone (its edges are anti-aliased)."""
+            x, y = (px[a][0] + px[b][0]) // 2, (px[a][1] + px[b][1]) // 2
+            c = max(out[y - 2 : y + 3, x - 2 : x + 3].reshape(-1, 3).tolist(), key=sum)
+            return None if sum(c) == 0 else (green if c[1] > c[2] else orange)
+
+        for j in (0, 2, 3, 5, 7, 21, 24):
+            self.assertEqual(at(j), white, j)
+        self.assertEqual(at(6), orange)
+        self.assertEqual(at(19), (0, 0, 0))
+        self.assertEqual([bone(0, 1), bone(16, 17), bone(5, 6), bone(18, 19)], [green, green, orange, None])
+        # Without published confidences the pixel ones decide
+        px[13] = (*px[13][:2], TRACKED_MIN_CONF - 0.01)
+        out = ov.draw_skeleton(canvas.copy(), px, player_idx=1, show_badge=True)
+        self.assertEqual(at(13), orange)
+
+    def test_thresholds_match_the_dll(self):
+        """The colors must say what the game gets: same limits as confToTrackingState."""
+        import re
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "tools/legacy20_src/legacy20.cpp").read_text(encoding="utf-8")
+        body = src[src.index("TrackingState confToTrackingState") :][:300]
+        self.assertEqual([float(v) for v in re.findall(r"conf >= ([0-9.]+)f", body)], [TRACKED_MIN_CONF, INFERRED_MIN_CONF])
+
+    def test_room_is_dark_grey_and_the_player_light(self):
+        ov = TrackingOverlay()
+        frame = np.full((240, 320, 3), (200, 90, 30), dtype=np.uint8)
+        ov.draw_depth_room(frame, (40, 0, 240, 240))
+        self.assertEqual(tuple(frame[10, 10]), (200, 90, 30))   # outside the video
+        room = frame[10, 60]
+        self.assertTrue(room[0] == room[1] == room[2] and room[0] < 90)
+        mask = np.zeros((240, 320), dtype=np.uint8)
+        mask[60:200, 80:140] = 1
+        one = ov.draw_multi_player_silhouettes(frame.copy(), mask)
+        self.assertGreater(int(one[120, 110, 0]), int(room[0]) + 60)
+        self.assertEqual(int(np.ptp(one[60:200, 78:142].astype(int), axis=2).max()), 0)   # alone: no player color
+        mask[60:200, 180:240] = 2
+        two = ov.draw_multi_player_silhouettes(frame.copy(), mask)
+        colors = {tuple(int(v) for v in c) for c in two.reshape(-1, 3)}
+        self.assertTrue({COLOR_P1_SILHOUETTE, COLOR_P2_SILHOUETTE} <= colors)
 
 
 class TestCreditsAndInfoDialog(unittest.TestCase):

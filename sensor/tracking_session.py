@@ -1212,8 +1212,9 @@ class _CameraTrackingSession:
             gesture_src_size=(prev_w, prev_h),
             canvas_buf=self.ui_canvas_buf,
         )
+        overlay.draw_depth_room(ui_frame, video_rect)
         self._draw_silhouettes(ui_frame, video_rect, pkt)
-        rendered_frame = self._draw_skeletons(ui_frame, ui_players_px, pkt, video_rect, prev_w, prev_h)
+        rendered_frame = self._draw_skeletons(ui_frame, ui_players_px, pkt)
 
         if not overlay.pip_mode:
             rendered_frame = self._draw_hud_layers(rendered_frame, pkt, fw, fh, ui_gesture_info)
@@ -1272,25 +1273,17 @@ class _CameraTrackingSession:
                 ui_frame[vy : vy + vh, vx : vx + vw], display_mask, pixelated=pixel_sil
             )
 
-    def _draw_skeletons(self, rendered_frame, ui_players_px, pkt, video_rect, prev_w, prev_h):
+    def _draw_skeletons(self, rendered_frame, ui_players_px, pkt):
         overlay = self.overlay
         # Render Skeletons on top for each active player
         for s_idx, p_px in enumerate(ui_players_px):
             if p_px:
-                raw_p_hd = (
-                    pkt.players_hand_details[s_idx]
-                    if s_idx < len(pkt.players_hand_details)
-                    else None
-                )
-                ui_p_hd = overlay.project_hand_details_to_canvas(raw_p_hd, video_rect, (prev_w, prev_h))
                 rendered_frame = overlay.draw_skeleton(
                     rendered_frame,
                     p_px,
                     player_idx=s_idx,
                     show_badge=(self.max_players >= 2 and not overlay.pip_mode),
-                    scoring_hand="right",
-                    hand_speed=pkt.hand_speed if s_idx == 0 else 0.0,
-                    hand_details=ui_p_hd,
+                    joint_conf=pkt.players_conf[s_idx] if s_idx < len(pkt.players_conf) else None,
                 )
         return rendered_frame
 

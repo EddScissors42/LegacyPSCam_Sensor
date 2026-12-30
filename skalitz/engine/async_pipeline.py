@@ -129,7 +129,7 @@ class RenderPacket:
     prev_w: int
     prev_h: int
     players_px: List[Any]
-    players_hand_details: List[Any]
+    players_conf: List[Any]   # per slot: the 25 joint confidences published to the game
     gesture_info: Any
     is_tracked: bool
     tracked_mask: int
@@ -773,42 +773,21 @@ def _mirror_pixel_joints(pixel_joints, fw: int, sx: float, sy: float) -> List[Tu
     return [(int(round((fw - 1 - p[0]) * sx)), int(round(p[1] * sy)), p[2]) for p in pixel_joints]
 
 
-def _mirror_hand_details(raw_hd, fw: int, sx: float, sy: float) -> Optional[dict]:
-    """Mirrors the per-side hand detail points; None unless `raw_hd` is a dict."""
-    if not isinstance(raw_hd, dict):
-        return None
-    mir_hd = {}
-    for side in ("left", "right"):
-        sd = raw_hd.get(side)
-        if isinstance(sd, dict):
-            msd = {"state": int(sd.get("state", 2)), "conf": int(sd.get("conf", 0))}
-            for k in ("index", "pinky", "thumb"):
-                pt = sd.get(k)
-                if pt is not None and len(pt) >= 3:
-                    msd[k] = (
-                        int(round((fw - 1 - pt[0]) * sx)),
-                        int(round(pt[1] * sy)),
-                        float(pt[2]),
-                    )
-            mir_hd[side] = msd
-    return mir_hd
-
-
 def _mirror_players(players, fw: int, sx: float, sy: float) -> Tuple[List[Any], List[Any]]:
-    """`(players_px, hand_details)` mirrored for the preview; None for empty or untracked slots."""
+    """`(players_px, players_conf)` for the preview, the pixels mirrored; None for empty or untracked slots."""
     players_px = [
         _mirror_pixel_joints(pf.pixel_joints, fw, sx, sy)
         if (pf is not None and pf.tracked and pf.pixel_joints)
         else None
         for pf in players
     ]
-    hand_details = [
-        _mirror_hand_details(
-            getattr(pf, "pixel_hand_details", None) if (pf is not None and pf.tracked) else None, fw, sx, sy
-        )
+    players_conf = [
+        [float(j[3]) for j in pf.body25["joints"]]
+        if (pf is not None and pf.tracked and isinstance(pf.body25, dict))
+        else None
         for pf in players
     ]
-    return players_px, hand_details
+    return players_px, players_conf
 
 
 def _arm_telemetry_sample(kinect_joints):
@@ -1362,7 +1341,7 @@ class AsyncPoseWorker:
         # Mirror mask & 2D preview coordinates AFTER un-mirrored MediaPipe inference
         display_mask, display_mask_slot = self._build_display_mask(body_mask, pending_mask_jobs, is_tracked)
         out = _DisplayOutputs(display_slot, display_frame, prev_w, prev_h, display_mask, display_mask_slot)
-        players_px, hand_details = _mirror_players(multi_res.players, fw, sx_prev, sy_prev)
+        players_px, players_conf = _mirror_players(multi_res.players, fw, sx_prev, sy_prev)
 
         gesture_info = self._gesture.update_multi(players_px, is_tracked=is_tracked)
 
@@ -1390,7 +1369,7 @@ class AsyncPoseWorker:
         # 6. Publish latest snapshot for the OpenCV preview thread (ZERO-COPY via FrameBufferPool!)
         self._publish_render_packet(
             frame, cam_fps, multi_res, is_tracked, kinect_joints, primary_p, hand_speed,
-            out, players_px, hand_details, gesture_info, preview_fg,
+            out, players_px, players_conf, gesture_info, preview_fg,
         )
 
     def _tick_track_fps(self, st: _PoseLoopState) -> None:
@@ -1680,7 +1659,7 @@ class AsyncPoseWorker:
         hand_speed: float,
         out: _DisplayOutputs,
         players_px: List[Any],
-        hand_details: List[Any],
+        players_conf: List[Any],
         gesture_info: Any,
         preview_fg: bool,
     ) -> None:
@@ -1713,7 +1692,7 @@ class AsyncPoseWorker:
                 prev_w=out.prev_w,
                 prev_h=out.prev_h,
                 players_px=players_px,
-                players_hand_details=hand_details,
+                players_conf=players_conf,
                 gesture_info=gesture_info,
                 is_tracked=is_tracked,
                 tracked_mask=int(multi_res.tracked_mask),

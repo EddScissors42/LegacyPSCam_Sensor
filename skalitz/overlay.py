@@ -2,11 +2,11 @@
 Tracking HUD, Player Silhouette & Skeleton Visualizer for Legacy PSCam Sensor.
 Features:
 - Modern PlayStation / Just Dance floating "Glass Pills" with rounded corners.
-- Neon contour silhouette rendering ("sombrinha") with dual-pass edge glow.
-- Scoring Hand Aura: dynamic pulsing glow on the scoring hand reacting to movement speed.
+- Kinect Studio look: the camera image as a dark grey room, the player as a flat light grey cutout, thin green bones
+  and small white joints. Orange = the game reads the joint as Inferred, missing = NotTracked.
 - Radial Progress Ring for arm-raised gesture ([ENTER]) centered directly on the dancer's hand.
 - 3 HUD display tiers: Full HUD (0), Minimalist Clean Dance (1), and Immersive Mirror (2).
-- Full 1-Player (Solo Blue) and 2-Player (Duo Light Orange) support.
+- With 2+ players each silhouette is outlined in its player color (P1 blue, P2 orange, P3 green, P4 magenta).
 """
 import time
 import math
@@ -14,87 +14,54 @@ import cv2
 import numpy as np
 from typing import Optional, List, Tuple, Dict, Any
 from skalitz.kinematics.pose_filters import KINECT_CONNECTIONS
-from skalitz.kinematics.landmarks import JOINT_COUNT, SPINE_SHOULDER, HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT
+from skalitz.kinematics.landmarks import HEAD, JOINT_COUNT
 from skalitz.kinematics.energy_meter import ARTICULATION_NAMES, ArticulationEnergyMeter
 
-# HandTip / Thumb: the hand instrumentation draws the real MediaPipe fingers instead of these derived joints
-_HAND_DETAIL_JOINTS = frozenset({HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT})
+# TrackingState the game gets for a joint, from its published confidence (confToTrackingState in legacy20.cpp)
+TRACKED_MIN_CONF = 0.38
+INFERRED_MIN_CONF = 0.15
+
+# Kinect Studio look (BGR)
+COLOR_BONE_TRACKED = (96, 165, 20)     # Green: both ends seen
+COLOR_BONE_INFERRED = (20, 150, 245)   # Orange: at least one end guessed
+COLOR_JOINT_TRACKED = (255, 255, 255)
+COLOR_PLAYER_GREY = (182, 182, 182)
+COLOR_PLAYER_EDGE = (34, 34, 34)
+ROOM_GREY_GAIN = 0.42                  # brightness of the camera image behind the player
 
 # Color Palette (BGR) — Player 1 (Refined Azure Blue) & Player 2 (Warm Amber Coral)
 COLOR_P1_SILHOUETTE = (255, 150, 30)   # Vibrant Blue (#1E96FF)
-COLOR_P1_SPINE = (255, 224, 130)       # Soft Sky Highlight
 COLOR_P1_LEFT = (248, 146, 36)         # Clean Cobalt
 COLOR_P1_RIGHT = (255, 198, 72)        # Luminous Cyan-Azure
 COLOR_P1_HAND_L = (255, 236, 165)      # Ice Blue Core
 COLOR_P1_HAND_R = (255, 222, 125)      # Glowing Azure Core
 
 COLOR_P2_SILHOUETTE = (95, 185, 255)   # Light Orange (#FFB95F)
-COLOR_P2_SPINE = (165, 230, 255)       # Soft Golden Highlight
-COLOR_P2_LEFT = (78, 168, 255)         # Warm Coral Orange
-COLOR_P2_RIGHT = (135, 206, 255)       # Soft Peach Gold
-COLOR_P2_HAND_L = (180, 235, 255)      # Glowing Light Amber
-COLOR_P2_HAND_R = (160, 222, 255)      # Glowing Warm Gold
 
 COLOR_P3_SILHOUETTE = (110, 230, 120)  # Vibrant Emerald Mint (#78E66E)
-COLOR_P3_SPINE = (155, 250, 175)       # Soft Mint Highlight
-COLOR_P3_LEFT = (95, 215, 110)         # Clean Emerald
-COLOR_P3_RIGHT = (140, 240, 165)       # Luminous Seafoam
-COLOR_P3_HAND_L = (185, 255, 195)      # Glowing Mint Core
-COLOR_P3_HAND_R = (165, 245, 180)      # Glowing Emerald Core
 
 COLOR_P4_SILHOUETTE = (230, 95, 255)   # Neon Magenta-Violet (#FF5FE6)
-COLOR_P4_SPINE = (245, 155, 255)       # Soft Orchid Highlight
-COLOR_P4_LEFT = (210, 80, 245)         # Vivid Violet
-COLOR_P4_RIGHT = (245, 115, 255)       # Luminous Pink-Magenta
-COLOR_P4_HAND_L = (255, 175, 255)      # Glowing Orchid Core
-COLOR_P4_HAND_R = (245, 145, 255)      # Glowing Magenta Core
 
 PLAYER_PALETTES = {
     0: {
         "label": "P1",
         "silhouette": COLOR_P1_SILHOUETTE,
-        "spine": COLOR_P1_SPINE,
-        "left": COLOR_P1_LEFT,
-        "right": COLOR_P1_RIGHT,
-        "hand_l": COLOR_P1_HAND_L,
-        "hand_r": COLOR_P1_HAND_R,
     },
     1: {
         "label": "P2",
         "silhouette": COLOR_P2_SILHOUETTE,
-        "spine": COLOR_P2_SPINE,
-        "left": COLOR_P2_LEFT,
-        "right": COLOR_P2_RIGHT,
-        "hand_l": COLOR_P2_HAND_L,
-        "hand_r": COLOR_P2_HAND_R,
     },
     2: {
         "label": "P3",
         "silhouette": COLOR_P3_SILHOUETTE,
-        "spine": COLOR_P3_SPINE,
-        "left": COLOR_P3_LEFT,
-        "right": COLOR_P3_RIGHT,
-        "hand_l": COLOR_P3_HAND_L,
-        "hand_r": COLOR_P3_HAND_R,
     },
     3: {
         "label": "P4",
         "silhouette": COLOR_P4_SILHOUETTE,
-        "spine": COLOR_P4_SPINE,
-        "left": COLOR_P4_LEFT,
-        "right": COLOR_P4_RIGHT,
-        "hand_l": COLOR_P4_HAND_L,
-        "hand_r": COLOR_P4_HAND_R,
     },
 }
 
 # General UI Colors (BGR)
-COLOR_SPINE = COLOR_P1_SPINE
-COLOR_LEFT = COLOR_P1_LEFT
-COLOR_RIGHT = COLOR_P1_RIGHT
-COLOR_HEAD = (255, 255, 255)          # White
-COLOR_HAND_L = COLOR_P1_HAND_L
-COLOR_HAND_R = COLOR_P1_HAND_R
 COLOR_GLASS_BG = (18, 20, 26)         # Deep Obsidian Glass
 COLOR_CANVAS_BG = (14, 16, 22)        # PlayStation Studio Matte Slate (for letterbox/pillarbox)
 COLOR_GLASS_BORDER = (60, 70, 85)     # Frosted Outline
@@ -103,7 +70,6 @@ COLOR_TEXT_DIM = (185, 190, 200)      # Soft Silver
 COLOR_STATUS_OK = (80, 220, 110)      # Neon Emerald (#10B981)
 COLOR_STATUS_WAIT = (40, 170, 250)    # Warm Amber Gold
 COLOR_NEON_CYAN = (245, 225, 30)      # Vibrant Cyan
-COLOR_SILHOUETTE = COLOR_P1_SILHOUETTE
 
 # Default resolution-independent HD preview canvas (16:9) decoupled from camera stream quality/aspect
 DEFAULT_UI_CANVAS_W = 1120
@@ -385,39 +351,6 @@ class TrackingOverlay:
 
         return canvas, (vx, vy, vw, vh), mapped_players, mapped_gesture
 
-    @staticmethod
-    def project_hand_details_to_canvas(
-        hand_details: Optional[Dict[str, Any]],
-        video_rect: Tuple[int, int, int, int],
-        src_size: Tuple[int, int],
-    ) -> Optional[Dict[str, Any]]:
-        """Projects mirrored preview hand finger points (`index`, `pinky`, `thumb`) onto the HD UI canvas."""
-        if not hand_details:
-            return None
-        vx, vy, vw, vh = video_rect
-        ref_w, ref_h = src_size
-        sx = vw / float(max(1, ref_w))
-        sy = vh / float(max(1, ref_h))
-        out: Dict[str, Any] = {}
-        for side in ("left", "right"):
-            side_d = hand_details.get(side)
-            if not isinstance(side_d, dict):
-                continue
-            mapped_side = {
-                "state": int(side_d.get("state", 2)),
-                "conf": int(side_d.get("conf", 0)),
-            }
-            for k in ("index", "pinky", "thumb"):
-                pt = side_d.get(k)
-                if pt is not None and len(pt) >= 3:
-                    mapped_side[k] = (
-                        int(round(vx + float(pt[0]) * sx)),
-                        int(round(vy + float(pt[1]) * sy)),
-                        float(pt[2]),
-                    )
-            out[side] = mapped_side
-        return out
-
     def draw_spatial_debug(
         self,
         frame: np.ndarray,
@@ -624,7 +557,7 @@ class TrackingOverlay:
                 if not (0 <= hx < fw and 0 <= hy < fh):
                     continue
                 conf_h = float(kinect_joints[hi][3]) if (kinect_joints and len(kinect_joints) > hi) else float(hd[2])
-                is_inferred = conf_h < 0.38
+                is_inferred = conf_h < TRACKED_MIN_CONF
                 col = (40, 195, 255) if is_inferred else base_col  # Amber if INFERRED
 
                 # Glove size scales naturally with observed 2D wrist->hand length
@@ -879,9 +812,10 @@ class TrackingOverlay:
         color: Tuple[int, int, int] = COLOR_P1_SILHOUETTE,
         alpha: float = 0.28,
         pixelated: bool = False,
+        outline: Optional[Tuple[int, int, int]] = None,
     ) -> np.ndarray:
         """
-        Renders the player silhouette shadow ("sombrinha") and contour from the segmentation mask,
+        Renders the player silhouette ("sombrinha") and its contour (`outline`, default `color`) from the mask,
         preserving interior gaps (e.g., between arms and waist or between legs).
         Smooth anti-aliased edge by default (Accurate cutout); with `pixelated=True` (Fast silhouette)
         the mask blocks are kept as square pixels with a stepped outline, like the PS Camera
@@ -956,7 +890,7 @@ class TrackingOverlay:
             # 2. Smooth anti-aliased contour (CHAIN_APPROX_SIMPLE cuts contour vertex overhead by ~6x)
             contours, _ = cv2.findContours(bin_roi, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
             if contours:
-                cv2.drawContours(roi, contours, -1, color, 2, cv2.LINE_8 if pixelated else cv2.LINE_AA)
+                cv2.drawContours(roi, contours, -1, outline or color, 2, cv2.LINE_8 if pixelated else cv2.LINE_AA)
         except Exception as exc:
             if not self._warned_silhouette_err:
                 print(f"[WARN] Silhouette overlay rendering error: {exc}")
@@ -967,20 +901,22 @@ class TrackingOverlay:
         self,
         frame: np.ndarray,
         player_index_mask: np.ndarray,
-        alpha: float = 0.28,
+        alpha: float = 0.66,
         pixelated: bool = False,
     ) -> np.ndarray:
         """
-        Renders silhouettes for Player 1 (Blue, index 1) and Player 2 (Light Orange, index 2).
+        Renders each player of the index mask as a flat light grey cutout. A single player gets a dark edge; with
+        two or more in the mask the edge is the player color.
         """
         if player_index_mask is None or not np.any(player_index_mask):
             return frame
 
         max_val = int(np.max(player_index_mask))
         if max_val > 6:
-            # Legacy binary mask (255) -> draw as Player 1 (Blue)
+            # Legacy binary mask (255): a single player
             return self.draw_player_silhouette(
-                frame, player_index_mask, color=COLOR_P1_SILHOUETTE, alpha=alpha, pixelated=pixelated
+                frame, player_index_mask, color=COLOR_PLAYER_GREY, alpha=alpha, pixelated=pixelated,
+                outline=COLOR_PLAYER_EDGE,
             )
 
         if self._p_mask_buf is None or self._p_mask_buf.shape != player_index_mask.shape:
@@ -991,134 +927,20 @@ class TrackingOverlay:
             p_idx = slot_idx + 1
             cv2.compare(player_index_mask, p_idx, cv2.CMP_EQ, dst=self._p_mask_buf)
             if cv2.countNonZero(self._p_mask_buf) > 0:
-                pal = PLAYER_PALETTES[slot_idx]
                 frame = self.draw_player_silhouette(
-                    frame, self._p_mask_buf, color=pal["silhouette"], alpha=alpha, pixelated=pixelated
+                    frame, self._p_mask_buf, color=COLOR_PLAYER_GREY, alpha=alpha, pixelated=pixelated,
+                    outline=PLAYER_PALETTES[slot_idx]["silhouette"] if max_val >= 2 else COLOR_PLAYER_EDGE,
                 )
         return frame
 
-    @staticmethod
-    def _draw_hand_detail_overlay(
-        frame: np.ndarray,
-        elbow_pt: Tuple[float, float, float],
-        wrist_pt: Tuple[float, float, float],
-        hand_pt: Tuple[float, float, float],
-        side_details: Optional[Dict[str, Any]],
-        limb_color: Tuple[int, int, int],
-        hand_color: Tuple[int, int, int],
-        shadow_col: Tuple[int, int, int],
-        is_left: bool,
-        w: int,
-        h: int,
-    ) -> None:
-        """
-        Draws subtle, refined Kinect-v2-inspired hand instrumentation showing live detection of:
-          - Wrist: sleek perpendicular cuff marker aligned to the forearm axis (bright when locked)
-          - Palm: fine anatomical palm contour + compact state ring (Open / Closed / Lasso)
-          - Fingers: delicate HandTip (Index), Pinky & Thumb tips that light up when tracked
-        """
-        wx, wy, w_conf = int(wrist_pt[0]), int(wrist_pt[1]), float(wrist_pt[2])
-        hx, hy, h_conf = int(hand_pt[0]), int(hand_pt[1]), float(hand_pt[2])
-        if not (0 <= wx < w and 0 <= wy < h and 0 <= hx < w and 0 <= hy < h):
+    def draw_depth_room(self, frame: np.ndarray, video_rect: Tuple[int, int, int, int]) -> None:
+        """Turns the camera picture into the dark grey room of the Kinect Studio depth view (in place)."""
+        vx, vy, vw, vh = video_rect
+        roi = frame[vy : vy + vh, vx : vx + vw]
+        if roi.size == 0:
             return
-
-        # Forearm unit axis for wrist cuff & synthetic fallback geometry
-        fax = float(wx - int(elbow_pt[0]))
-        fay = float(wy - int(elbow_pt[1]))
-        fa_len = math.hypot(fax, fay)
-        if fa_len > 4.0:
-            ux, uy = fax / fa_len, fay / fa_len
-        else:
-            ux, uy = 0.0, -1.0
-        # Perpendicular axis for wrist cuff
-        px_u, py_u = -uy, ux
-
-        # 1. Wrist detection cuff (crisp perpendicular bracket right across the wrist)
-        wrist_ok = w_conf >= 0.45
-        cuff_half = 7.0 if wrist_ok else 5.0
-        c1 = (int(round(wx - px_u * cuff_half)), int(round(wy - py_u * cuff_half)))
-        c2 = (int(round(wx + px_u * cuff_half)), int(round(wy + py_u * cuff_half)))
-        cuff_col = (235, 250, 255) if wrist_ok else (130, 145, 165)
-        cv2.line(frame, c1, c2, shadow_col, 4, lineType=cv2.LINE_AA)
-        cv2.line(frame, c1, c2, limb_color if wrist_ok else (105, 118, 135), 2, lineType=cv2.LINE_AA)
-        if wrist_ok:
-            cv2.circle(frame, c1, 2, cuff_col, -1, lineType=cv2.LINE_AA)
-            cv2.circle(frame, c2, 2, cuff_col, -1, lineType=cv2.LINE_AA)
-
-        # 2. Finger tips (real MediaPipe Index / Pinky / Thumb when confident, subtle Kinect-v2 fallback otherwise)
-        max_finger_reach = max(24.0, min(64.0, fa_len * 0.58 if fa_len > 12.0 else 38.0))
-        idx_pt = pnk_pt = thm_pt = None
-        real_fingers = 0
-        hand_state = 2
-
-        if isinstance(side_details, dict):
-            hand_state = int(side_details.get("state", 2))
-            for key_name in ("index", "pinky", "thumb"):
-                raw = side_details.get(key_name)
-                if raw is None or len(raw) < 3:
-                    continue
-                fx_i, fy_i, f_c = int(raw[0]), int(raw[1]), float(raw[2])
-                if f_c < 0.30 or not (0 <= fx_i < w and 0 <= fy_i < h):
-                    continue
-                d_w = math.hypot(fx_i - wx, fy_i - wy)
-                if d_w > max_finger_reach or d_w < 3.0:
-                    continue
-                real_fingers += 1
-                if key_name == "index":
-                    idx_pt = (fx_i, fy_i, f_c)
-                elif key_name == "pinky":
-                    pnk_pt = (fx_i, fy_i, f_c)
-                else:
-                    thm_pt = (fx_i, fy_i, f_c)
-
-        # Palm direction unit vector (wrist -> hand) for sleek synthetic HandTip & Thumb fallback
-        hdx, hdy = float(hx - wx), float(hy - wy)
-        h_len = math.hypot(hdx, hdy)
-        hux, huy = (hdx / h_len, hdy / h_len) if h_len > 3.0 else (ux, uy)
-        side_sign = 1.0 if is_left else -1.0
-
-        if idx_pt is None:
-            tip_len = max(8.0, min(18.0, h_len * 0.72 if h_len > 4.0 else 11.0))
-            tx = max(0, min(w - 1, int(round(hx + hux * tip_len))))
-            ty = max(0, min(h - 1, int(round(hy + huy * tip_len))))
-            idx_pt = (tx, ty, 0.25)
-        if thm_pt is None:
-            th_len = max(7.0, min(15.0, h_len * 0.65 if h_len > 4.0 else 10.0))
-            tx = max(0, min(w - 1, int(round(wx + hux * (th_len * 0.55) - huy * side_sign * (th_len * 0.78)))))
-            ty = max(0, min(h - 1, int(round(wy + huy * (th_len * 0.55) + hux * side_sign * (th_len * 0.78)))))
-            thm_pt = (tx, ty, 0.25)
-
-        # 3. Subtle anatomical palm triangle (Wrist -> Index -> Pinky) when both fingers are live
-        if idx_pt[2] >= 0.30 and pnk_pt is not None and pnk_pt[2] >= 0.30:
-            poly = np.array([(wx, wy), (idx_pt[0], idx_pt[1]), (pnk_pt[0], pnk_pt[1])], dtype=np.int32)
-            cv2.polylines(frame, [poly], True, shadow_col, 3, lineType=cv2.LINE_AA)
-            cv2.polylines(frame, [poly], True, hand_color, 1, lineType=cv2.LINE_AA)
-
-        # 4. Draw clean Kinect-v2 style HandTip (Index), Thumb, and Pinky stems + micro-dots
-        finger_specs = [
-            ((hx, hy), idx_pt, 3),
-            ((wx, wy), thm_pt, 2),
-        ]
-        if pnk_pt is not None:
-            finger_specs.append(((hx, hy), pnk_pt, 2))
-
-        for anchor_xy, fpt, dot_r in finger_specs:
-            f_live = fpt[2] >= 0.30
-            stem_col = hand_color if f_live else (120, 138, 160)
-            cv2.line(frame, anchor_xy, (fpt[0], fpt[1]), shadow_col, 3, lineType=cv2.LINE_AA)
-            cv2.line(frame, anchor_xy, (fpt[0], fpt[1]), stem_col, 1, lineType=cv2.LINE_AA)
-            cv2.circle(frame, (fpt[0], fpt[1]), dot_r + 1, shadow_col, -1, lineType=cv2.LINE_AA)
-            cv2.circle(frame, (fpt[0], fpt[1]), dot_r, (250, 255, 255) if f_live else (155, 170, 190), -1, lineType=cv2.LINE_AA)
-
-        # 5. Subtle palm-detection / HandState accent ring around palm center (non-intrusive, zero text)
-        if h_conf >= 0.35 and real_fingers >= 2:
-            if hand_state == 3:  # Closed fist -> compact double amber-white ring
-                cv2.circle(frame, (hx, hy), 11, (95, 200, 255), 1, lineType=cv2.LINE_AA)
-            elif hand_state == 4:  # Lasso -> crisp cyan arc
-                cv2.ellipse(frame, (hx, hy), (12, 12), 0, -40, 220, COLOR_NEON_CYAN, 1, lineType=cv2.LINE_AA)
-            else:  # Open palm -> clean emerald-mint subtle confirmation arc pair
-                cv2.ellipse(frame, (hx, hy), (12, 12), 0, -55, 55, (140, 245, 185), 1, lineType=cv2.LINE_AA)
-                cv2.ellipse(frame, (hx, hy), (12, 12), 0, 125, 235, (140, 245, 185), 1, lineType=cv2.LINE_AA)
+        grey = cv2.convertScaleAbs(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), alpha=ROOM_GREY_GAIN)
+        cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR, dst=roi)
 
     def draw_skeleton(
         self,
@@ -1126,127 +948,39 @@ class TrackingOverlay:
         pixel_joints: List[Tuple[float, float, float]],
         player_idx: int = 0,
         show_badge: bool = False,
-        scoring_hand: str = "right",
-        hand_speed: float = 0.0,
-        hand_details: Optional[Dict[str, Any]] = None,
+        joint_conf: Optional[List[float]] = None,
     ) -> np.ndarray:
         """
-        Renders console-style Kinect-v2-inspired skeleton (including Neck + Wrist/Palm/Finger detail)
-        with crisp antialiasing and Scoring Hand Aura.
+        Renders the 25 Kinect v2 joints like Kinect Studio: thin bones and small square joints, green / white when
+        the game reads them as Tracked, orange when Inferred, nothing when NotTracked.
+        joint_conf: the confidences published to the game (default: the ones in `pixel_joints`).
         """
         if not pixel_joints or len(pixel_joints) < JOINT_COUNT:
             return frame
 
         h, w = frame.shape[:2]
-        pal = PLAYER_PALETTES.get(int(player_idx), PLAYER_PALETTES[0])
-        now = time.time()
+        conf = joint_conf if joint_conf is not None and len(joint_conf) >= JOINT_COUNT else [p[2] for p in pixel_joints]
+        pts = [(int(p[0]), int(p[1])) for p in pixel_joints[:JOINT_COUNT]]
+        shown = [conf[i] >= INFERRED_MIN_CONF and 0 <= x < w and 0 <= y < h for i, (x, y) in enumerate(pts)]
+        scale = min(w, h) / 330.0
+        thick = max(1, int(round(scale)))
+        half = max(2, int(round(scale * 1.6)))
 
-        # 1. Draw bones with subtle contrast under-stroke + crisp luminous core (dual-pass anti-aliased)
-        shadow_col = (24, 28, 38)
-        for start_idx, end_idx in KINECT_CONNECTIONS:
-            if end_idx in _HAND_DETAIL_JOINTS:
-                continue   # fingers are drawn by the hand instrumentation below
-            p1 = pixel_joints[start_idx]
-            p2 = pixel_joints[end_idx]
+        for a, b in KINECT_CONNECTIONS:
+            if shown[a] and shown[b]:
+                tracked = min(conf[a], conf[b]) >= TRACKED_MIN_CONF
+                cv2.line(frame, pts[a], pts[b], COLOR_BONE_TRACKED if tracked else COLOR_BONE_INFERRED, thick, cv2.LINE_AA)
+        for i, (x, y) in enumerate(pts):
+            if shown[i]:
+                color = COLOR_JOINT_TRACKED if conf[i] >= TRACKED_MIN_CONF else COLOR_BONE_INFERRED
+                cv2.rectangle(frame, (x - half, y - half), (x + half, y + half), color, -1)
 
-            if not (0 <= p1[0] < w and 0 <= p1[1] < h and 0 <= p2[0] < w and 0 <= p2[1] < h):
-                continue
-
-            pt1 = (int(p1[0]), int(p1[1]))
-            pt2 = (int(p2[0]), int(p2[1]))
-
-            if end_idx in (1, 2, 3, SPINE_SHOULDER):
-                color = pal["spine"]
-                core_t = 3
-                outer_t = 6
-            elif end_idx in (4, 5, 6, 7, 12, 13, 14, 15):
-                color = pal["left"]
-                core_t = 3 if end_idx in (5, 6, 7) else 2
-                outer_t = core_t + 3
-            else:
-                color = pal["right"]
-                core_t = 3 if end_idx in (9, 10, 11) else 2
-                outer_t = core_t + 3
-
-            # Subtle dark backdrop stroke for contrast over bright rooms/clothes, then clean colored bone
-            cv2.line(frame, pt1, pt2, shadow_col, outer_t, lineType=cv2.LINE_AA)
-            cv2.line(frame, pt1, pt2, color, core_t, lineType=cv2.LINE_AA)
-            # Fine bright inner specular thread on spine & active forearms
-            if end_idx in (1, 2, 3, SPINE_SHOULDER, 6, 7, 10, 11):
-                cv2.line(frame, pt1, pt2, (245, 250, 255), 1, lineType=cv2.LINE_AA)
-
-        # 1.5 Subtle Kinect-v2 hand instrumentation (Wrist cuff + Palm triangle/state + Fingers)
-        hd_dict = hand_details if isinstance(hand_details, dict) else {}
-        self._draw_hand_detail_overlay(
-            frame, pixel_joints[5], pixel_joints[6], pixel_joints[7],
-            hd_dict.get("left"), pal["left"], pal["hand_l"], shadow_col, True, w, h,
-        )
-        self._draw_hand_detail_overlay(
-            frame, pixel_joints[9], pixel_joints[10], pixel_joints[11],
-            hd_dict.get("right"), pal["right"], pal["hand_r"], shadow_col, False, w, h,
-        )
-
-        # Determine scoring hand index (Right hand by default: 11, Left: 7)
-        scoring_idx = 7 if str(scoring_hand).lower() == "left" else 11
-
-        # 2. Draw refined VisionOS/Kinect-v2-inspired joints (clean crisp white cores with colored rings)
-        for i, (px, py, _conf) in enumerate(pixel_joints[:JOINT_COUNT]):
-            px_i, py_i = int(px), int(py)
-            if i in _HAND_DETAIL_JOINTS or not (0 <= px_i < w and 0 <= py_i < h):
-                continue
-
-            if i == 3:  # Head — sleek dual-ring halo (never covers the face solidly)
-                cv2.circle(frame, (px_i, py_i), 12, shadow_col, 3, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 11, pal["silhouette"], 2, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 6, (248, 252, 255), -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 7, pal["spine"], 1, lineType=cv2.LINE_AA)
-                if show_badge:
-                    tag = pal["label"]
-                    bx = max(8, min(w - 42, px_i - 16))
-                    by = max(24, py_i - 20)
-                    draw_rounded_glass_pill(frame, bx - 2, by - 18, 36, 22, radius=7, bg_color=(18, 22, 30), alpha=0.82, border_color=pal["silhouette"])
-                    cv2.putText(
-                        frame, tag, (bx + 5, by - 2),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA
-                    )
-            elif i in (7, 11):  # Hands (Palm center)
-                is_scoring = (i == scoring_idx)
-                hand_color = pal["hand_l"] if i == 7 else pal["hand_r"]
-
-                if is_scoring:
-                    # Scoring Hand Aura: smooth pulsing ring reacting to movement speed
-                    pulse_r = int(15 + (math.sin(now * 4.5) + 1.0) * 2.0)
-                    speed_boost = min(10, int(hand_speed * 4.0))
-                    total_r = pulse_r + speed_boost
-                    aura_color = (70, 220, 255) if hand_speed > 1.2 else pal["silhouette"]
-
-                    cv2.circle(frame, (px_i, py_i), total_r + 1, shadow_col, 2, lineType=cv2.LINE_AA)
-                    cv2.circle(frame, (px_i, py_i), total_r, aura_color, 2, lineType=cv2.LINE_AA)
-                    cv2.circle(frame, (px_i, py_i), max(10, total_r - 4), (255, 255, 255), 1, lineType=cv2.LINE_AA)
-
-                cv2.circle(frame, (px_i, py_i), 7, shadow_col, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 6, hand_color, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 3, (255, 255, 255), -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 7, (255, 255, 255), 1, lineType=cv2.LINE_AA)
-            elif i == 2:  # Neck — small Kinect v2 dot between SpineShoulder and Head
-                cv2.circle(frame, (px_i, py_i), 4, shadow_col, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 3, pal["spine"], -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), 1, (255, 255, 255), -1, lineType=cv2.LINE_AA)
-            else:
-                if i in (0, 1, SPINE_SHOULDER):
-                    color = pal["spine"]
-                    r_outer = 5 if i == SPINE_SHOULDER else 4
-                elif i in (4, 5, 6, 12, 13, 14, 15):
-                    color = pal["left"]
-                    r_outer = 5 if i in (4, 5, 12, 13) else (4 if i in (6, 14) else 3)
-                else:
-                    color = pal["right"]
-                    r_outer = 5 if i in (8, 9, 16, 17) else (4 if i in (10, 18) else 3)
-                cv2.circle(frame, (px_i, py_i), r_outer + 1, shadow_col, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), r_outer, color, -1, lineType=cv2.LINE_AA)
-                cv2.circle(frame, (px_i, py_i), max(2, r_outer - 2), (250, 252, 255), -1, lineType=cv2.LINE_AA)
-
-
+        if show_badge and 0 <= pts[HEAD][0] < w and 0 <= pts[HEAD][1] < h:
+            pal = PLAYER_PALETTES.get(int(player_idx), PLAYER_PALETTES[0])
+            bx = max(8, min(w - 42, pts[HEAD][0] - 16))
+            by = max(24, pts[HEAD][1] - 20)
+            draw_rounded_glass_pill(frame, bx - 2, by - 18, 36, 22, radius=7, bg_color=(18, 22, 30), alpha=0.82, border_color=pal["silhouette"])
+            cv2.putText(frame, pal["label"], (bx + 5, by - 2), cv2.FONT_HERSHEY_DUPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
         return frame
 
     def draw_gesture_feedback(
