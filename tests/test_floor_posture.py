@@ -47,7 +47,17 @@ def _switches(bc, pose, frames=45):
 
 class TestFloorPosture(unittest.TestCase):
     def test_a_smaller_dancer_standing_is_still_a_switch(self):
-        self.assertTrue(_switches(_learned(), _pose(k=0.75)))
+        bc = _learned()
+        bc.note_absence()
+        self.assertTrue(_switches(bc, _pose(k=0.75)))
+
+    def test_no_switch_without_an_absence_or_after_the_same_dancer_was_recognized(self):
+        bc = _learned()
+        self.assertFalse(_switches(bc, _pose(k=0.75)), "never left the picture")
+        bc = _learned()
+        bc.note_absence()
+        self.assertFalse(_switches(bc, _pose()))
+        self.assertFalse(_switches(bc, _pose(k=0.75)), "recognized after coming back")
 
     def test_the_same_dancer_crouching_or_bent_over_is_not(self):
         for name, pose in (
@@ -57,6 +67,7 @@ class TestFloorPosture(unittest.TestCase):
         ):
             with self.subTest(name):
                 bc = _learned()
+                bc.note_absence()
                 self.assertFalse(_switches(bc, pose))
                 self.assertIsNotNone(bc._bones["torso"].value, "bones kept")
 

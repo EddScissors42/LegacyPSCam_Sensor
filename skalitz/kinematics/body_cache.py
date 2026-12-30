@@ -126,6 +126,11 @@ class _RunningBoneEstimator:
         self.value = None
         self.count = 0
 
+    def rescale(self, ratio: float) -> None:
+        self.buf = [b * ratio for b in self.buf]
+        if self.value is not None:
+            self.value *= ratio
+
     def lock_median(self) -> bool:
         """Immediately locks the running median into the converged scalar state (used by A-Pose Auto-Lock)."""
         if self.count < 4 or self.value is None:
@@ -424,6 +429,7 @@ class SessionBodyCache:
     FORESHORTEN_MAX_Z_RATIO = 0.55  # Reject limb bone obs pointing >~33 deg toward/away from camera
     SWITCH_DIVERGENCE_RATIO = 0.22  # >22% sustained torso/shoulder mismatch -> new dancer
     SWITCH_CONFIRM_FRAMES = 30      # ~1.0s consecutive frontal confirmation before auto-reset
+    SWITCH_MAX_OVERSIZE = 1.45
 
     def __init__(self) -> None:
         self._bones: Dict[str, _RunningBoneEstimator] = {
@@ -437,6 +443,8 @@ class SessionBodyCache:
         self._floor_drift_streak: int = 0
         # Automatic 1P dancer-switch detection state
         self._switch_streak: int = 0
+        self._same_streak: int = 0
+        self._maybe_new_dancer: bool = False    # tracking was lost since the body was last recognized
         self.last_switch_detected: bool = False
         # Monocular apparent-scale room depth state (1D One-Euro)
         self._mono_scale_ref: Optional[float] = None
@@ -464,6 +472,8 @@ class SessionBodyCache:
         self._floor_seeded = False
         self._floor_drift_streak = 0
         self._switch_streak = 0
+        self._same_streak = 0
+        self._maybe_new_dancer = False
         self.last_switch_detected = False
         self._mono_scale_ref = None
         self._mono_torso_ratio = None
@@ -518,14 +528,32 @@ class SessionBodyCache:
         knees = [kinect_joints[j] for j in (13, 17) if kinect_joints[j][3] >= 0.5]
         return bool(knees) and all(hip[1] - k[1] >= cls.STANDING_KNEE_DROP_M for k in knees)
 
+    def rescale_bones(self, ratio: float) -> None:
+        """The height scale changed: the bones were measured on a skeleton of the old size, so they follow it."""
+        for est in self._bones.values():
+            est.rescale(ratio)
+
+    def note_absence(self) -> None:
+        """The dancer was lost (coasting ended, or the identity lock gave up): the next one may be somebody else."""
+        if self._bones["torso"].count == 0:
+            return    # nobody was learned yet (empty room)
+        self._maybe_new_dancer = True
+        self._switch_streak = 0
+        self._same_streak = 0
+
     def _check_dancer_switch(self, kinect_joints: List[Tuple[float, float, float, float]], is_frontal: bool) -> bool:
         """
         Detects when a physically different dancer (e.g., taller/shorter person) steps in front
         of the camera in 1P mode without pressing `[C]` recalibrate.
         Requires both `torso` and `shoulder_width` to be mature (>=24 samples) and at least one
         of them to diverge >22% consistently for `SWITCH_CONFIRM_FRAMES` (30) frontal high-conf frames.
+
+        Only after `note_absence()`: a body that never left the picture is the same person, whatever its size reads
+        (walking from the PC back to the dance spot was taken for a new dancer). As many matching frames settle it.
         """
         self.last_switch_detected = False
+        if not self._maybe_new_dancer:
+            return False
         if not is_frontal:
             self._switch_streak = max(0, self._switch_streak - 1)
             return False
@@ -545,8 +573,9 @@ class SessionBodyCache:
 
         cur_torso = math.sqrt((sh_c[0] - hip[0]) ** 2 + (sh_c[1] - hip[1]) ** 2 + (sh_c[2] - hip[2]) ** 2)
         cur_sh = math.sqrt((sh_r[0] - sh_l[0]) ** 2 + (sh_r[1] - sh_l[1]) ** 2 + (sh_r[2] - sh_l[2]) ** 2)
-        torso_in_bounds = _BONE_BOUNDS["torso"][0] <= cur_torso <= _BONE_BOUNDS["torso"][1]
-        sh_in_bounds = _BONE_BOUNDS["shoulder_width"][0] <= cur_sh <= _BONE_BOUNDS["shoulder_width"][1]
+        # An adult after a child reads too large at the child's scale, hence the wider upper limit
+        torso_in_bounds = _BONE_BOUNDS["torso"][0] <= cur_torso <= _BONE_BOUNDS["torso"][1] * self.SWITCH_MAX_OVERSIZE
+        sh_in_bounds = _BONE_BOUNDS["shoulder_width"][0] <= cur_sh <= _BONE_BOUNDS["shoulder_width"][1] * self.SWITCH_MAX_OVERSIZE
         if not (torso_in_bounds and sh_in_bounds):
             self._switch_streak = 0
             return False
@@ -560,6 +589,7 @@ class SessionBodyCache:
         torso_div = abs(cur_torso - est_torso.value) / max(1e-4, est_torso.value)
         sh_div = abs(cur_sh - est_sh.value) / max(1e-4, est_sh.value)
         if torso_div > self.SWITCH_DIVERGENCE_RATIO or sh_div > self.SWITCH_DIVERGENCE_RATIO:
+            self._same_streak = 0
             self._switch_streak += 1
             if self._switch_streak >= self.SWITCH_CONFIRM_FRAMES:
                 self.reset()
@@ -567,6 +597,9 @@ class SessionBodyCache:
                 return True
         else:
             self._switch_streak = 0
+            self._same_streak += 1
+            if self._same_streak >= self.SWITCH_CONFIRM_FRAMES:
+                self._maybe_new_dancer = False
         return False
 
     def observe(

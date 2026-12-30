@@ -455,6 +455,7 @@ class PlayerSlotState:
         self._deferred_mask_args = None
         self._dt_since_detection = 0.0
         self._dt_since_advance = 0.0
+        self.body_cache.note_absence()
         self.identity_profile.mark_missing()
 
     def update_config(
@@ -712,8 +713,12 @@ class PlayerSlotState:
         if not self._entry_confirmed(det.norm_lm, det.bypass_entry_confirm):
             return False, None
         gate_img = ctx.sample_bgr if ctx.sample_bgr is not None else ctx.frame_bgr
+        lock = getattr(self.person_lock, "identity", None)
+        rejected = lock.rejected_streak if lock is not None else 0
         if not self.person_lock.validate_candidate(gate_img, det.norm_lm, dt=ctx.dt_infer):
             return False, self.handle_missing(dt=ctx.dt_infer, frame_w=ctx.w, frame_h=ctx.h)
+        if lock is not None and rejected >= lock.RELEASE_STREAK:
+            self.body_cache.note_absence()    # the lock gave up on the known dancer: this may be another one
         return True, None
 
     def _consume_pending_dt(self, dt_infer: Optional[float]) -> Tuple[Optional[float], Optional[float]]:
@@ -943,13 +948,16 @@ class PlayerSlotState:
             and float(norm_lm[RIGHT_ANKLE].y) <= 0.96
             and (not small_space or self.small_space.legs_trusted)
         )
+        old_scale = self.calibrator.scale if self.calibrator.is_calibrated else None
         if not self.calibrator.is_calibrated or (self.calibrator.calibration_tier != "full_body" and ankles_in_frame):
             self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=raw.hips_visible and (not small_space or self.small_space.hips_seen))
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
-        else:
-            # Posture-invariant scale refinement from learned bone lengths when ankles are occluded
-            self.calibrator.refine_scale_from_composite_height(self.body_cache.get_composite_height_m())
+        # Without the ankles the full-body scale is kept as it is. The learned bones cannot correct it: they are
+        # measured on the skeleton this scale already sized, so that loop shrank the body by ~20% in 30 s.
+        if old_scale is not None and self.calibrator.scale != old_scale:
+            # E.g. calibrated sitting at the PC, then seen from head to toe
+            self.body_cache.rescale_bones(self.calibrator.scale / old_scale)
         return anchored
 
     # ------------------------------------------------------------------ stereo (PS4 Camera)
@@ -1194,11 +1202,12 @@ class PlayerSlotState:
                 interval_s=5.0,
             )
         if self.body_cache.last_switch_detected:
+            self.calibrator.restart_height()
             log_throttled(
                 f"body_cache_switch_p{self.slot_index + 1}",
                 "INFO",
                 "TRACKING",
-                f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — SessionBodyCache reset.",
+                f"P{self.slot_index + 1} dancer switch detected (>22% proportion shift) — body cache and height scale restarted.",
                 interval_s=5.0,
             )
 

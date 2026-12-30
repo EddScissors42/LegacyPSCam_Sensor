@@ -2073,7 +2073,6 @@ class TestTrackingMath(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from skalitz.kinematics.body_cache import SessionBodyCache
-        from skalitz.kinematics.pose_filters import SkeletonCalibrator
         from sensor.config_manager import DEFAULT_CONFIG
 
         self.assertEqual(DEFAULT_CONFIG["pose_model"], "full")
@@ -2127,13 +2126,6 @@ class TestTrackingMath(unittest.TestCase):
             bc.observe(foreshortened_p)
         self.assertAlmostEqual(bc.get_bone_length("upper_arm"), before_ua, delta=0.005)
 
-        # 3) Composite-height continuous scale refinement nudges SkeletonCalibrator toward target_height_m
-        calib = SkeletonCalibrator(target_height_m=1.75)
-        calib.is_calibrated = True
-        calib.scale = 1.00
-        self.assertTrue(calib.refine_scale_from_composite_height(1.50))
-        self.assertGreater(calib.scale, 1.00)
-
         # 4) Dynamic learned foot tether in AdaptiveSmoother clamps detached foot to ~1.35 * learned_foot_length
         sm = AdaptiveSmoother(base_alpha=0.75, alpha_fast=0.92)
         sm.apply(clean_p, dt=1.0 / 30.0)
@@ -2152,7 +2144,9 @@ class TestTrackingMath(unittest.TestCase):
             self.assertFalse(snap_path.exists())
 
         # 6) Automatic 1P dancer-switch detection resets cache after 30 consecutive >22% divergent frontal frames
+        #    once tracking was lost (the same frames without a loss are the same person)
         smaller_dancer = _make_frontal_pose(0.75)  # 25% smaller torso & shoulders
+        bc.note_absence()
         switched = False
         for _ in range(32):
             bc.observe(smaller_dancer)

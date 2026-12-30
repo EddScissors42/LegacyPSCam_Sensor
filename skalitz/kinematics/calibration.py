@@ -456,24 +456,12 @@ class SkeletonCalibrator:
             return True
         return False
 
-    def refine_scale_from_composite_height(self, composite_height_m: Optional[float]) -> bool:
-        """
-        Posture-invariant continuous scale refinement using the sum of individually learned
-        anatomical bone lengths (`head_neck + torso + thigh + calf`).
-        Immune to squats/kicks/raised arms and nudges `self.scale` ultracalmly (`alpha=0.006`)
-        toward `target_height_m` (1.75m) if initial calibration occurred in a crouched/partial pose.
-        """
-        if not self.is_calibrated or composite_height_m is None:
-            return False
-        ch = float(composite_height_m)
-        if not (1.25 <= ch <= 2.35):
-            return False
-        ratio = max(0.88, min(1.12, self.target_height_m / ch))
-        if abs(ratio - 1.0) < 0.015:
-            return False
-        target_scale = _clamp(self.scale * ratio, 0.82, 1.42)
-        self.scale = 0.994 * self.scale + 0.006 * target_scale
-        return True
+    def restart_height(self) -> None:
+        """Another dancer: the height scale is learned again. The camera (pitch, room depth) is the same one."""
+        self.is_calibrated = False
+        self.calibration_tier = "none"
+        self.scale = 1.15
+        self._scale_samples = 0
 
     def calibrate(self, joints, legs_visible=True, hips_visible=True):
         # joints: the 25 Kinect v2 joints (x, y, z, conf)

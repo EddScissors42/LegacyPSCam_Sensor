@@ -369,6 +369,8 @@ class DancerIdentityLock:
     Prevents the tracker from jumping to bystanders walking behind/in front of the player or
     to background furniture during rapid dance moves.
     """
+    RELEASE_STREAK = 18    # rejected frames after which the lock takes whoever is there
+
     def __init__(self, cfg: Optional[Dict[str, Any]] = None):
         self.cfg = dict(cfg) if cfg else {}
         self.is_locked: bool = False
@@ -614,7 +616,7 @@ class DancerIdentityLock:
         if is_impostor:
             self.rejected_streak += 1
             # Release lock promptly (~0.6-1.2s, 18 frames) so legitimate fast re-entry never stalls
-            if self.rejected_streak > 18:
+            if self.rejected_streak > self.RELEASE_STREAK:
                 self.reset()
                 return self.validate_candidate(frame_bgr, norm_landmarks, dt=dt)
             return False
