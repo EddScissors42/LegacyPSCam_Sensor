@@ -865,7 +865,7 @@ class TestReidSwapFollowsTheDancer(unittest.TestCase):
         from skalitz.vision.player_reid import MultiPlayerAssociator
 
         a, b = PlayerSlotState(0), PlayerSlotState(1)
-        names = ("energy_scaler", "root_sway", "hand_quat_smoother", "small_space")
+        names = ("energy_scaler", "root_sway", "hand_quat_smoother", "conf_hold", "small_space")
         before = {n: (getattr(a, n), getattr(b, n)) for n in names}
         MultiPlayerAssociator._swap_slot_kinematics(a, b)
         for n in names:

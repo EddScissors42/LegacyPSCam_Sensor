@@ -73,6 +73,7 @@ from skalitz.vision.player_reid import (
     LongTermIdentityProfile,
     MultiPlayerAssociator,
 )
+from skalitz.kinematics.confidence_hold import JointConfidenceHold
 from skalitz.kinematics.durango_body25 import (
     _DURANGO_BONE_PARENTS as _DURANGO_BONE_PARENTS,
     _bone_orientation_quat as _bone_orientation_quat,
@@ -345,6 +346,9 @@ class PlayerSlotState:
         self.wrist_flow = WristOpticalFlowTracker()
         self.arm_ik = ArmTwoBoneIKSolver()
         self.hand_quat_smoother = HandQuaternionSmoother()
+        self.conf_hold = JointConfidenceHold()
+        # {joint: network confidence} of the leg joints _resolve_leg invented in this frame
+        self._guessed_legs: Dict[int, float] = {}
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
         self.camera_y_tracker = CameraSpaceYTracker(cfg=self.cfg)
         self.person_lock = PersonLockController(cfg=self.cfg)
@@ -413,6 +417,7 @@ class PlayerSlotState:
         self.wrist_flow.reset()
         self.arm_ik.reset()
         self.hand_quat_smoother.reset()
+        self.conf_hold.reset()
         self.smoother.reset()
         self.energy_scaler.reset()
         self.root_sway.reset()
@@ -439,6 +444,7 @@ class PlayerSlotState:
         self.wrist_flow.reset()
         self.arm_ik.reset()
         self.hand_quat_smoother.reset()
+        self.conf_hold.reset()
         self.smoother.reset(preserve_reacquire=True)
         self.camera_x_tracker.reset()
         self.root_sway.reset()
@@ -542,6 +548,7 @@ class PlayerSlotState:
                 scale=cal_scale,
                 depth_gain=cal_dg,
             )
+            self._hold_published_confidence(coasting_body25, dt, None, is_staggered_hold)
             return PlayerFrame(
                 slot_index=self.slot_index,
                 tracked=True,
@@ -669,7 +676,11 @@ class PlayerSlotState:
         own_ms = min(20.0, (time.perf_counter() - t_slot_start) * 1000.0)
         self._own_latency_ms = 0.9 * self._own_latency_ms + 0.1 * own_ms
 
-        return self._finish_frame(snapped, pixel_joints, body_mask, rd, world_lm, norm_lm, depth_gain, dt_infer)
+        frame = self._finish_frame(snapped, pixel_joints, body_mask, rd, world_lm, norm_lm, depth_gain, dt_infer)
+        self._hold_published_confidence(frame.body25, dt_advance, seen_norm_lm)
+        if frame.body25:
+            frame.kinect_joints = frame.body25["joints"]
+        return frame
 
     # ------------------------------------------------------------------ entry gate and dt bookkeeping
 
@@ -803,6 +814,18 @@ class PlayerSlotState:
             "right", right_leg_visible, hip_r, raw_knee_r, raw_ank_r, RIGHT_FOOT_INDEX, rd, thigh_len, calf_len,
             leg_decay_alpha,
         )
+
+        self._guessed_legs = {}
+        for idx, used, seen in (
+            (13, knee_l, raw_knee_l), (14, ank_l, raw_ank_l), (17, knee_r, raw_knee_r), (18, ank_r, raw_ank_r),
+        ):
+            if used is not seen:
+                self._guessed_legs[idx] = seen[3]
+        for idx, visible, foot_mp_idx in (
+            (15, left_leg_visible, LEFT_FOOT_INDEX), (19, right_leg_visible, RIGHT_FOOT_INDEX),
+        ):
+            if not visible:
+                self._guessed_legs[idx] = rd.joint(foot_mp_idx)[3]
 
         wrist_l = rd.joint(LEFT_WRIST)
         wrist_r = rd.joint(RIGHT_WRIST)
@@ -1507,6 +1530,28 @@ class PlayerSlotState:
             is_calibrated=self.calibrator.is_calibrated,
             center_z=cz,
         )
+
+    def _hold_published_confidence(
+        self, body25: Optional[Dict[str, Any]], dt: Optional[float], seen_norm_lm: Any, staggered: bool = False
+    ) -> None:
+        """
+        Keeps short confidence dips out of the published body (last step: the filters and the coasting state keep
+        the raw values).
+        """
+        if not self.cfg.get("confidence_hold_enabled", True):
+            self.conf_hold.reset()
+        elif body25 and staggered:
+            body25["joints"] = self.conf_hold.peek(body25["joints"])
+        elif body25 and seen_norm_lm is None:
+            body25["joints"] = self.conf_hold.apply(body25["joints"], dt)
+        elif body25:
+            both = bool(self.wrist_flow.last_optical_unswapped) != bool(self.smoother._last_tick_swapped)
+            body25["joints"] = self.conf_hold.apply(
+                body25["joints"], dt, seen_norm_lm,
+                elbows_swapped=both != self.smoother._last_cross_elbows_swapped,
+                hands_swapped=both != self.smoother._last_cross_unswapped,
+                guessed=self._guessed_legs,
+            )
 
     def take_deferred_mask_job(self, pf: Optional[PlayerFrame]) -> Optional[tuple]:
         """

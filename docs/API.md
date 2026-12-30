@@ -325,6 +325,7 @@ As preferências do usuário são persistidas em `config.json` via `ConfigManage
 - `energy_z_scale`: Escala seletiva de energia no eixo Z (`1.0` padrão = desligado, faixa `0.30`–`1.00`). Atenua apenas o balanço em profundidade Z dos membros mantendo a amplitude XY intacta e preservando comprimentos de osso.
 - `energy_deadzone_deg`: Deadzone angular suave quadro-a-quadro por osso em graus (`0.0` padrão = desligado, faixa `0.0`–`12.0`). Suprime micro-tremores angulares em repouso sem reduzir movimentos amplos reais.
 - `root_sway_filter_enabled`: Firma o balanço lento do corpo inteiro (`true` padrão; `RootSwayFilter`), com uma etapa mais lenta só na distância até a câmera. A pose não muda; passos e pulos passam. `false` desliga as duas etapas.
+- `confidence_hold_enabled`: Segura a confiança publicada de cada articulação durante quedas curtas (`true` padrão; `JointConfidenceHold`, 0,25 s + descida de 0,12 s). Só muda a confiança enviada ao jogo, nunca as posições. `false` publica o valor direto da IA.
 - `target_height_m`: Escala métrica alvo interna (1.75m) mantida constante pelo `SkeletonCalibrator`.
 - `webcam_index`: última webcam escolhida pelo usuário (`-1` = nenhuma, `0`–`64`). `camera_index` é compartilhado com o modo PlayStation Camera; `--camera` na linha de comando tem precedência sobre `webcam_index` na execução atual.
 - WebSocket do Phone WebApp (`:8445/ws`): token inválido ou expirado conclui o *upgrade* e fecha com o código `4403`, sem ocupar slot; requisições HTTP recebem `403`, e `429` após 10 falhas por minuto do mesmo IP (um token válido nunca é limitado).
@@ -571,7 +572,7 @@ O arquivo CSV de telemetria possui cabeçalho de 35 colunas (`TELEMETRY_CSV_HEAD
 | `gpu_backend` | `string` | Backend de aceleração auxiliar ativo (`cpu`, `opencl_aux`, ...). |
 | `gpu_preproc_ms` / `infer_ms` | `float32` | Tempo do pré-processamento e tempo de CPU do loop de inferência, em ms. |
 | `coasting` | `uint32` | `1` quando o esqueleto está sendo carregado por inércia durante uma falha de detecção; `0` caso contrário. |
-| `missing_joints` | `string` | Nomes, separados por `\|`, das articulações com confiança $\le 0.3$ no quadro rastreado (ex.: `HandLeft\|FootRight`); vazio quando todas aparecem ou quando não há rastreamento. |
+| `missing_joints` | `string` | Nomes, separados por `\|`, das articulações com confiança publicada (já segurada por `confidence_hold_enabled`) $\le 0.3$ no quadro rastreado (ex.: `HandLeft\|FootRight`); vazio quando todas aparecem ou quando não há rastreamento. |
 
 ### 12.3 API Pública (`SessionLogger`)
 - `initialize(wipe_old_logs=True, backup_previous=True) -> None`: Prepara diretórios, arquiva logs anteriores em `previous_sessions.zip` (mantendo as últimas 5 sessões) e inicia o consumidor assíncrono.

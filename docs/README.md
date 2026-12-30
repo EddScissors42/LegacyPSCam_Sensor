@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (--only, --module, --list; 19/19 PASSED)
-├── tests/                      # 85 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
+├── tests/                      # 86 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -95,6 +95,7 @@ LegacyPSCam_Sensor/
 │   │   └── gpu_accelerator.py  # Experimental GPU Camera Assist (OpenCL UMat, Eco Cap, Contention Guard & GPUPoseBackend hook)
 │   ├── kinematics/             # Metric calibration, Durango 25-joint builder, arm surgery, arm guards & kinematic filters
 │   │   ├── durango_body25.py   # Kinect v2 / Durango 25-joint skeleton, palm-roll quaternions & HandState builder
+│   │   ├── confidence_hold.py  # Holds each published joint confidence through short dips (last step before the game)
 │   │   ├── landmarks.py        # Canonical MediaPipe 33-landmark indices, KINECT_CONNECTIONS & avg/lerp helpers
 │   │   ├── arm_guards.py       # Torso frame, 360° spin continuity, entanglement, rear-occlusion & spike guards mixin
 │   │   ├── pose_filters.py     # HandAnchorFilter & AdaptiveSmoother (arm guards & 2D preview base; legacy 3D apply no longer used in live sessions)

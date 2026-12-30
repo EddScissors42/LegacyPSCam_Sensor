@@ -308,6 +308,7 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         self._cross_entry_v_r = (0.0, 0.0)
         self._cross_window_s = 0.0
         self._last_cross_unswapped = False
+        self._last_cross_elbows_swapped = False
         # Post-drop / gap soft-blend (~120 ms) preventing 1-frame teleport velocity spikes on re-acquisition
         self._reacquire_from_joints = None
         self._reacquire_saved_ts = None
@@ -372,6 +373,7 @@ class AdaptiveSmoother(_AdaptiveSmootherArmGuardsMixin):
         self._cross_entry_v_r = (0.0, 0.0)
         self._cross_window_s = 0.0
         self._last_cross_unswapped = False
+        self._last_cross_elbows_swapped = False
 
     def update_base_alpha(self, alpha):
         self.base_alpha = float(alpha)

@@ -997,6 +997,7 @@ class MultiPlayerAssociator:
         slot_a.energy_scaler, slot_b.energy_scaler = slot_b.energy_scaler, slot_a.energy_scaler
         slot_a.root_sway, slot_b.root_sway = slot_b.root_sway, slot_a.root_sway
         slot_a.hand_quat_smoother, slot_b.hand_quat_smoother = slot_b.hand_quat_smoother, slot_a.hand_quat_smoother
+        slot_a.conf_hold, slot_b.conf_hold = slot_b.conf_hold, slot_a.conf_hold
         slot_a.small_space, slot_b.small_space = slot_b.small_space, slot_a.small_space
         slot_a._last_leg_offsets, slot_b._last_leg_offsets = slot_b._last_leg_offsets, slot_a._last_leg_offsets
         slot_a._stereo_tick, slot_b._stereo_tick = slot_b._stereo_tick, slot_a._stereo_tick

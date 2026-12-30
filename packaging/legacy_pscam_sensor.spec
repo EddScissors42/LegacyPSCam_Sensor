@@ -120,6 +120,7 @@ a = Analysis(
         'skalitz.kinematics.small_space',
         'skalitz.kinematics.body_cache',
         'skalitz.kinematics.calibration',
+        'skalitz.kinematics.confidence_hold',
         'skalitz.kinematics.durango_body25',
         'skalitz.kinematics.landmarks',
         'skalitz.kinematics.play_space_calibrator',

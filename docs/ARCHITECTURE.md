@@ -37,6 +37,7 @@ LegacyPSCam_Sensor/
 │   │   └── gpu_accelerator.py  # GPU Camera Assist (5ª thread OpenCL auxiliar leve com Eco Cap iGPU, Contention Guard e hook GPUPoseBackend)
 │   ├── kinematics/             # Cinemática, Durango 25-joint, calibração métrica, guardas de braço e filtros anti-jitter
 │   │   ├── durango_body25.py   # Construtor Kinect v2 / Durango 25 joints, quatérnios de palma e HandState
+│   │   ├── confidence_hold.py  # Segura a confiança publicada das articulações em quedas curtas (último passo antes do jogo)
 │   │   ├── landmarks.py        # Índices canônicos dos 33 landmarks MediaPipe, KINECT_CONNECTIONS e helpers avg/lerp
 │   │   ├── arm_guards.py       # Mixin de guardas de braço (torso frame, giros 360°, anti-emaranhamento, oclusão traseira e spikes)
 │   │   ├── pose_filters.py     # HandAnchorFilter e classe base AdaptiveSmoother (guardas de braço e preview 2D; apply 3D legado fora do app)

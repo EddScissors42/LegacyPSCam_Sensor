@@ -653,6 +653,7 @@ class _AdaptiveSmootherArmGuardsMixin:
         reversing both wrists simultaneously at the crossing apex.
         """
         self._last_cross_unswapped = False
+        self._last_cross_elbows_swapped = False
         prev = self.prev_joints
         if prev is None or len(joints) < 12 or len(prev) < 12:
             return joints
@@ -732,6 +733,7 @@ class _AdaptiveSmootherArmGuardsMixin:
             el_swapped = math.hypot(out[5][0] - prev[9][0], out[5][1] - prev[9][1]) + math.hypot(out[9][0] - prev[5][0], out[9][1] - prev[5][1])
             if el_swapped < el_straight * 0.75:
                 out[5], out[9] = out[9], out[5]
+                self._last_cross_elbows_swapped = True
             self._last_cross_unswapped = True
 
         if wr_sep_xy >= 0.22:
