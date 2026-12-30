@@ -465,20 +465,20 @@ def scenario_two_player_masks(case: "_CharacterizationBase", **kw) -> List[tuple
 # Golden traces (regenerate with LEGACYPSCAM_PRINT_GOLDEN=1 only for an intended behavior change)
 # ---------------------------------------------------------------------------
 _GOLDEN = {
-    "one_player": "8339faf8292590afbbfcb246d06ec35942e537b69d060b12ec305f2e8c5fb44c",
-    "one_player_relay": "03233e11ac08ae15928511723cbb28108bc46ae428a4d7dd7178a17132c6ae17",
-    "one_player_warm_reacquire": "d1da90fcc17db2a54a02a47c256e88f1f0acf5942d41b0c68500e3f0beb0221b",
-    "one_player_idle": "c30ca8a1bc0d260af46530a15ecfdacc5053abdb806260f7fba5968f7ca822ac",
-    "two_player_bgr_crops": "5f157e8c25094ce5c17d0671b70eb1dee7fc10e5c26cdd1d3ae1cedc87d48d21",
-    "two_player_rgb_crops": "30e84145459d89528ad897f025b18bfe69d2cbf54c48e78e01e1fce6d75b638a",
-    "two_player_pipelined": "63938b820090c167627022889472d4408307f5571caec215b188cfb89f8da5c1",
-    "four_player_checkerboard": "824ebceb645a6f8a034a8050042e772954f67817e8bc64a6bde57824f317f04c",
-    "four_player_checkerboard_rgb": "6c097997cfa8f03e6f077558dfe36a4c8e4bc0deeb32aef47d0f21ae0a618db3",
-    "four_player_seed": "2e586c468f43553f6e7a846fcad209ede8a1703b83266adff1300ccd408b07bd",
-    "one_player_stereo": "78692bda7c57f9152b830f3ebed51854d92e0605769cff53bb9251e5632cde74",
-    "two_player_masks_inline": "678d759a3e1a8e0c94fe714db0b87bd6c632d9e67183c49286be5d1c357b0679",
-    "two_player_masks_pose_ready": "5ef93716c133da13ceecc4f6a35b351ad5352d4be523c8919886888ccc95e828",
-    "two_player_masks_offload": "70019cd26b8c699a84800811e9c1a9d9bc05466c6d4a7638a0b88ed9a3d1e20b",
+    "one_player": "09ebac2a8eb6cb40152c141de9f2aeeba8c0c85404ea977ad85df4313d983f70",
+    "one_player_relay": "e2d4c4c893f7b6ff98ba0aeec70b6ddd9a543b7f1f52fbd0c92a6be4c02ac20a",
+    "one_player_warm_reacquire": "25ac1b0d303f303a18dc2b2399f890687ce8972f75c9f36094d4e470baa69be6",
+    "one_player_idle": "1e64835627d5dc85f0cc90174664f54488bbfffca1d9014e18ad148be0894ba7",
+    "two_player_bgr_crops": "759743dc6751d9d3c710ffa9e709ce5fd314d26fc2f8867d84fac27c359d733e",
+    "two_player_rgb_crops": "0c7550a20dc7bb1ff25c58e5d9686ed0dd8c3bae71811adde84436c03e50842b",
+    "two_player_pipelined": "71a6babe88f0ec7fdba86fdb74636d62c8d96e536494ea7b8e4b04c9b34d8caf",
+    "four_player_checkerboard": "13e3afe165423facb6ac75954b03e376359eb65af8dc794cd69f651b0e549beb",
+    "four_player_checkerboard_rgb": "8db87b8639e7163f6fba2ef128725764d6eb881c9b4345028c0bf506931f8847",
+    "four_player_seed": "8d7b0b95547e802c735ac278c0808e0dcf5c8446c797a6a7abd8617f28cb7663",
+    "one_player_stereo": "20e8a3aa2eb29b689cc70736fbadb95318068d5a792e1f308b8756686ab07989",
+    "two_player_masks_inline": "2a28f2f60df8d84b6ebf961eb17728e42d50b0dc1975ce686c87d3569b783ee9",
+    "two_player_masks_pose_ready": "4cfd25ce91f4472c062edb412206bf1b1f93e2d89bd25299ebeea398e7565580",
+    "two_player_masks_offload": "fa904a026f7c390a1bf1ccf92d5ebe363b7f34c83f0e980c20657364116305f2",
 }
 
 

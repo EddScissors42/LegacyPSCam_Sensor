@@ -3,7 +3,11 @@ import math
 import unittest
 
 from sensor.kinect_shared_memory import BODY25_JOINT_NAMES, NEUTRAL_POSE, body25_from_joints
-from skalitz.kinematics.durango_body25 import build_durango_body25, refresh_derived_joints
+from skalitz.kinematics.durango_body25 import (
+    build_durango_body25,
+    refresh_derived_joints,
+    to_kinect_v2_proportions,
+)
 from skalitz.kinematics.landmarks import (
     DERIVED_JOINTS,
     EXTREMITY_JOINTS,
@@ -69,6 +73,42 @@ class TestKinect25Layout(unittest.TestCase):
         self.assertEqual(body["joints"][SPINE_SHOULDER], NEUTRAL_POSE[SPINE_SHOULDER])
         self.assertEqual(body["joints"], build_durango_body25(list(NEUTRAL_POSE))["joints"])
         self.assertIsNone(body25_from_joints(NEUTRAL_POSE[:20]), "a 20-joint Kinect v1 list is no longer accepted")
+
+
+class TestKinectV2Proportions(unittest.TestCase):
+    """The published skeleton has the proportions of the Kinect v2 the moves of the game are calibrated on."""
+
+    @staticmethod
+    def _turned(angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return [(x * c + (z - 2.0) * s, y, 2.0 - x * s + (z - 2.0) * c, 0.4 + 0.02 * i)
+                for i, (x, y, z, _c) in enumerate(NEUTRAL_POSE)]
+
+    def test_hips_spine_and_head_move_and_nothing_else(self):
+        for angle in (0.0, 0.7, math.pi / 2):   # the same bone lengths whichever way the dancer faces
+            src = self._turned(angle)
+            before = list(src)
+            out = to_kinect_v2_proportions(src)
+            self.assertEqual(src, before, "the engine keeps its own skeleton")
+            self.assertEqual([j[3] for j in out], [j[3] for j in src])
+            self.assertEqual([i for i in range(25) if out[i] != src[i]], [1, 3, 12, 16])
+            self.assertAlmostEqual(math.dist(out[12][:3], out[16][:3]), 0.65 * math.dist(src[12][:3], src[16][:3]))
+            for k in range(3):
+                self.assertAlmostEqual(out[12][k] + out[16][k], src[12][k] + src[16][k])
+            self.assertAlmostEqual(math.dist(out[3][:3], out[20][:3]), 1.17 * math.dist(src[3][:3], src[20][:3]))
+
+    def test_preview_pixels_stay_integers_and_keep_the_head_on_the_face(self):
+        px = [(int(300 + 200 * x), int(400 - 200 * y), c) for x, y, _z, c in NEUTRAL_POSE]
+        out = to_kinect_v2_proportions(px, pixels=True)
+        self.assertTrue(all(isinstance(v, int) for p in out for v in p[:2]))
+        self.assertEqual(out[3], px[3])
+        self.assertLess(abs(out[12][0] - out[16][0]), abs(px[12][0] - px[16][0]))
+        self.assertIsNone(to_kinect_v2_proportions(None, pixels=True))
+
+    def test_rebuilding_a_published_body_does_not_shrink_it_again(self):
+        out = to_kinect_v2_proportions([tuple(j) for j in NEUTRAL_POSE])
+        self.assertEqual(body25_from_joints(out)["joints"][12], out[12])
+        self.assertEqual(body25_from_joints(out)["joints"][3], out[3])
 
 
 if __name__ == "__main__":

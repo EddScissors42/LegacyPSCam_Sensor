@@ -45,6 +45,7 @@ DEFAULT_CONFIG = {
     "energy_deadzone_deg": 0.0,
     "root_sway_filter_enabled": True,
     "confidence_hold_enabled": True,
+    "kinect_proportions_enabled": True,
     "body_output_pacing": True,
     "show_hud": True,
     "ballistic_jump_physics": True,

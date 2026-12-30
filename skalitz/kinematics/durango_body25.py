@@ -350,6 +350,40 @@ def refresh_derived_joints(
     return j25
 
 
+# BlazePose -> Kinect v2 proportions. Medians of 117 upright frontal instants of one dancer, with the engine and a real
+# Kinect v2 on the same pictures (torso = SpineBase -> SpineShoulder): hip width 0.29 torso against our 0.45, SpineMid at
+# 0.573 against 0.52, SpineShoulder -> Head 0.432 against 0.369. Shoulder width and torso already match.
+KINECT_HIP_WIDTH = 0.65
+KINECT_SPINE_MID_SHIFT = 0.053   # of SpineBase -> SpineShoulder
+KINECT_HEAD_REACH = 1.17
+KINECT_HIP_WIDTH_PX = 0.79       # the 2D landmarks of the preview have narrower hips than the 3D ones
+
+
+def to_kinect_v2_proportions(joints: List[Tuple[float, ...]], pixels: bool = False) -> List[Tuple[float, ...]]:
+    """
+    The engine's 25 joints with hips, SpineMid and Head where a Kinect v2 puts them, on which the moves of the game are
+    recorded and calibrated. Last step before publishing: the engine must never get its output back (it would shrink
+    the hips again). Confidences, SpineBase and every other joint stay as they are; Neck follows in
+    `refresh_derived_joints`. pixels: (x, y, conf) preview joints; their Head stays on the face.
+    """
+    if not joints or len(joints) < JOINT_COUNT:
+        return joints
+    out = list(joints)
+    base, chest = joints[0], joints[SPINE_SHOULDER]
+    axes = range(len(base) - 1)
+    width = KINECT_HIP_WIDTH_PX if pixels else KINECT_HIP_WIDTH
+    left, right = joints[12], joints[16]
+    for i, hip in ((12, left), (16, right)):
+        out[i] = tuple(0.5 * (left[k] + right[k]) + width * (hip[k] - 0.5 * (left[k] + right[k])) for k in axes) + (hip[-1],)
+    out[1] = tuple(joints[1][k] + KINECT_SPINE_MID_SHIFT * (chest[k] - base[k]) for k in axes) + (joints[1][-1],)
+    if pixels:
+        for i in (1, 12, 16):
+            out[i] = (int(round(out[i][0])), int(round(out[i][1])), out[i][2])
+    else:
+        out[3] = tuple(chest[k] + KINECT_HEAD_REACH * (joints[3][k] - chest[k]) for k in axes) + (joints[3][-1],)
+    return out
+
+
 def build_durango_body25(
     joints: List[Tuple[float, float, float, float]],
     world_lm: Any = None,
@@ -515,4 +549,5 @@ __all__ = [
     "HandQuaternionSmoother",
     "refresh_derived_joints",
     "build_durango_body25",
+    "to_kinect_v2_proportions",
 ]

@@ -80,6 +80,7 @@ from skalitz.kinematics.durango_body25 import (
     _quat_from_basis as _quat_from_basis,
     HandQuaternionSmoother,
     build_durango_body25 as build_durango_body25,
+    to_kinect_v2_proportions,
 )
 
 
@@ -541,6 +542,7 @@ class PlayerSlotState:
             cz = float(c_3d[0][2]) if len(c_3d) > 0 else 2.0
             cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
             cal_dg = float(self.cfg.get("depth_gain", 0.78))
+            c_3d, c_2d = self._published_pose(c_3d, c_2d)
             coasting_body25 = build_durango_body25(
                 c_3d,
                 world_lm=None,
@@ -1500,6 +1502,12 @@ class PlayerSlotState:
             },
         }
 
+    def _published_pose(self, joints: List[Any], pixels: List[Any]) -> Tuple[List[Any], List[Any]]:
+        """Copies of the final skeleton and its preview pixels with the proportions of a Kinect v2."""
+        if not self.cfg.get("kinect_proportions_enabled", True):
+            return joints, pixels
+        return to_kinect_v2_proportions(joints), to_kinect_v2_proportions(pixels, pixels=True)
+
     def _finish_frame(
         self, snapped: List[Any], pixel_joints: List[Tuple[int, int, float]], body_mask: Optional[np.ndarray],
         rd: _LandmarkReader, world_lm: Any, norm_lm: Any, depth_gain: float, dt_infer: Optional[float],
@@ -1507,6 +1515,7 @@ class PlayerSlotState:
         """Durango body25 (joints + bone orientations + hand states) and the slot's PlayerFrame."""
         cz = float(snapped[0][2]) if len(snapped) > 0 else 2.0
         cal_scale = float(self.calibrator.scale) if self.calibrator.is_calibrated else 1.0
+        snapped, pixel_joints = self._published_pose(snapped, pixel_joints)
         body25 = build_durango_body25(
             snapped,
             world_lm=world_lm,

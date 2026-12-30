@@ -82,8 +82,8 @@ KINECT25_JOINT_NAMES = (
 # filtered on their own: Neck sits on the SpineShoulder->Head segment, hand tips and thumbs on the hand.
 DERIVED_JOINTS = frozenset({NECK, HAND_TIP_LEFT, THUMB_LEFT, HAND_TIP_RIGHT, THUMB_RIGHT})
 
-# Fraction of the SpineShoulder->Head segment where the Neck sits
-NECK_FRACTION = 0.52
+# Fraction of the SpineShoulder->Head segment where the Neck sits (measured on a Kinect v2)
+NECK_FRACTION = 0.315
 
 # Kinect v2 bone pairs (parent, child), for drawing and kinematic checks
 KINECT_CONNECTIONS = [
