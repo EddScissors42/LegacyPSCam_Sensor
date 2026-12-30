@@ -71,7 +71,7 @@ O **Legacy PSCam Sensor** conecta-se ao Just Dance PC automaticamente através d
 ## 4. Executando a Aplicação
 
 Escolha o formato que preferir na página de Releases:
-- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil com Splash Screen instantâneo (`"Hold on... and warm up!"`) e o modelo de IA **Full AI** (`pose_landmarker_full.task`) embutido offline.
+- **Executável Único (`LegacyPSCam.exe` — `--onefile`):** Arquivo único portátil que abre na hora uma janela branca com a logo cinza e `"Loading..."` enquanto se descompacta e o modelo de IA **Full AI** (`pose_landmarker_full.task`) embutido offline.
 - **Pasta Portátil Rápida (`LegacyPSCam-Portable-Windows.zip` — `--onedir`):** Extraia uma única vez em qualquer pasta e abra `LegacyPSCam.exe` em menos de 1 segundo (sem re-extração em `%TEMP%`).
 
 Você também pode executar diretamente via Python com `python main.py`:

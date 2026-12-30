@@ -174,6 +174,7 @@ a = Analysis(
         'ui.credits_dialog',
         'ui.update_dialog',
         'ui.gui_qt',
+        'ui.loading_window',
         'ui.play_space_wizard',
         'ui.pages',
         'ui.pages.video_page',
@@ -372,17 +373,54 @@ elif IS_ONEDIR:
         name='LegacyPSCam',
     )
 else:
-    # Slim Single-File Executable with instant PlayStation Blue boot Splash Screen
+    # Slim Single-File Executable. While it unpacks, the boot splash draws the app's loading window (same size,
+    # title bar and picture as ui/loading_window.py, which then opens right over it).
+    import base64
+    import io
+
+    from PIL import Image
+    from version import WINDOW_TITLE
+
+    def _tk_icons() -> str:
+        names = []
+        lines = []
+        for size in (32, 16):
+            buf = io.BytesIO()
+            Image.open(_icon_file).convert('RGBA').resize((size, size), Image.Resampling.LANCZOS).save(buf, 'PNG')
+            lines.append(f'image create photo app_icon_{size} -data {{{base64.b64encode(buf.getvalue()).decode()}}}')
+            names.append(f'app_icon_{size}')
+        return '\n'.join(lines + ['wm iconphoto . ' + ' '.join(names)])
+
+    class LoadingWindowSplash(Splash):
+        def generate_script(self):
+            script = super().generate_script()
+            borderless = 'wm overrideredirect . 1'
+            if script.count(borderless) != 1:
+                raise SystemExit('PyInstaller changed its splash script: update LoadingWindowSplash')
+            script = script.replace(borderless, '\n'.join([
+                f'wm title . {{{WINDOW_TITLE}}}',
+                'wm resizable . 0 0',
+                # The X does nothing while unpacking (an empty command would restore Tk's default: close)
+                'wm protocol . WM_DELETE_WINDOW {set _close_ignored 1}',
+                _tk_icons(),
+            ]))
+            # Shown only once it has its size and place (Tk maps a small empty window first)
+            script = script.replace('package require Tk\n', 'package require Tk\nwm withdraw .\n', 1)
+            script += '\nupdate idletasks\nwm deiconify .\nraise .\n'
+            Path(self.script_name).write_text(script, encoding='utf-8')
+            return script
+
     splash_args = []
     if Path(splash_path).exists():
-        splash = Splash(
+        splash = LoadingWindowSplash(
             splash_path,
             binaries=a.binaries,
             datas=a.datas,
             text_pos=None,
             text_size=12,
             minify_script=True,
-            always_on_top=True,
+            max_img_size=(960, 640),
+            always_on_top=False,
         )
         splash_args = [splash, splash.binaries]
 

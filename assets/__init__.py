@@ -24,6 +24,7 @@ SFX_GOLD_MOVE_PATH = SFX_DIR / "gold_move.mp3"
 
 ICON_APP_ICO_PATH = ICONS_DIR / "app_icon.ico" if (ICONS_DIR / "app_icon.ico").exists() else None
 SPLASH_IMAGE_PATH = ICONS_DIR / "splash.png" if (ICONS_DIR / "splash.png").exists() else None
+LOADING_IMAGE_PATH = ICONS_DIR / "loading.png"
 ICON_PSCAMERA_PATH = ICONS_DIR / "device_pscamera.png"
 ICON_SETTINGS_PATH = ICONS_DIR / "tab_settings.svg"
 ICON_TRACKING_PATH = ICONS_DIR / "tab_tracking.svg"
@@ -64,6 +65,7 @@ __all__ = [
     "SFX_GOLD_MOVE_PATH",
     "ICON_APP_ICO_PATH",
     "SPLASH_IMAGE_PATH",
+    "LOADING_IMAGE_PATH",
     "ICON_PSCAMERA_PATH",
     "ICON_SETTINGS_PATH",
     "ICON_TRACKING_PATH",

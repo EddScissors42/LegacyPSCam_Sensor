@@ -74,7 +74,6 @@ def run():
     from sensor.session_logger import get_session_logger
     logger = get_session_logger()
     logger.initialize()
-    logger.log_system_environment()
 
     cfg_mgr = ConfigManager()
     cfg = cfg_mgr.config
@@ -88,6 +87,7 @@ def run():
         cli_overrides["camera_index"] = args.camera
 
     if args.start:
+        logger.log_system_environment()
         from sensor.tracking_session import run_tracking_session
         print("[INFO] Starting direct tracking session (--start)...")
         run_tracking_session(cfg)

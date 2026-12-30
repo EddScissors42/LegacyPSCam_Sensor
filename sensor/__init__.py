@@ -16,55 +16,71 @@ try:
 except Exception:
     pass
 
-from .camera_manager import CameraManager, LatestFrameCamera, FrameBusReader
-from skalitz.kinematics.pose_filters import (
-    HandAnchorFilter, AdaptiveSmoother,
-    KINECT_CONNECTIONS, avg, lerp
-)
-from skalitz.kinematics.calibration import (
-    SkeletonCalibrator,
-    CameraSpaceXTracker, CameraSpaceYTracker,
-    apply_camera_space_translation, apply_camera_space_y_translation, apply_slot_snap,
-)
-from skalitz.vision.person_lock import (
-    InertialCoastingFilter,
-    DancerIdentityLock,
-    PersonLockController,
-)
-from skalitz.kinematics.body_cache import SessionBodyCache
-from skalitz.kinematics.arm_surgery import WristOpticalFlowTracker, ArmTwoBoneIKSolver
-from skalitz.engine.player_slot import (
-    AppearanceSignature,
-    LongTermIdentityProfile,
-    PlayerFrame,
-    MultiPoseFrame,
-    PlayerSlotState,
-    MultiPlayerAssociator,
-    compose_player_index_mask,
-    suppress_duplicate_poses,
-)
-from skalitz.vision.gesture_detector import (
-    ArmRaiseGestureDetector,
-    check_arm_raised,
-)
-from .gesture_win32 import dispatch_enter_keystroke
-from .kinect_shared_memory import (
-    KinectBridge, KinectBody25SharedMemory, KinectImageSharedMemory, KinectCoachXSharedMemory,
-    get_kinect_bridge, close_kinect_bridge, body25_from_joints,
-    BODY25_SHARED_NAME, BODY25_SHARED_SIZE, IMAGE_SHARED_NAME, IMAGE_SHARED_SIZE,
-    COACHX_SHARED_NAME, COACHX_SHARED_SIZE, NEUTRAL_POSE, BODY25_JOINT_NAMES
-)
-from .config_manager import (
-    ConfigManager, parse_preset, PRESETS_PSCAM, PRESETS_WEBCAM, PRESETS_PHONE_CAM,
-    get_app_data_dir, get_config_path, get_logs_dir, get_models_dir, is_portable_mode
-)
-from .kinect_emulator import KinectEmulatorDaemon, get_kinect_emulator
-from .session_logger import SessionLogger, get_session_logger
-
 import importlib
 
-# Lazy-loaded symbols (PEP 562) to keep cold startup fast (<100ms)
+# Lazy-loaded symbols (PEP 562): importing `sensor` loads no cv2/numpy, so the app window opens at once
 _LAZY_SYMBOL_MAP = {
+    # Camera, kinematics, player slots, IPC, config and logging
+    "CameraManager": (".camera_manager", "CameraManager"),
+    "LatestFrameCamera": (".camera_manager", "LatestFrameCamera"),
+    "FrameBusReader": (".camera_manager", "FrameBusReader"),
+    "HandAnchorFilter": ("skalitz.kinematics.pose_filters", "HandAnchorFilter"),
+    "AdaptiveSmoother": ("skalitz.kinematics.pose_filters", "AdaptiveSmoother"),
+    "KINECT_CONNECTIONS": ("skalitz.kinematics.pose_filters", "KINECT_CONNECTIONS"),
+    "avg": ("skalitz.kinematics.pose_filters", "avg"),
+    "lerp": ("skalitz.kinematics.pose_filters", "lerp"),
+    "SkeletonCalibrator": ("skalitz.kinematics.calibration", "SkeletonCalibrator"),
+    "CameraSpaceXTracker": ("skalitz.kinematics.calibration", "CameraSpaceXTracker"),
+    "CameraSpaceYTracker": ("skalitz.kinematics.calibration", "CameraSpaceYTracker"),
+    "apply_camera_space_translation": ("skalitz.kinematics.calibration", "apply_camera_space_translation"),
+    "apply_camera_space_y_translation": ("skalitz.kinematics.calibration", "apply_camera_space_y_translation"),
+    "apply_slot_snap": ("skalitz.kinematics.calibration", "apply_slot_snap"),
+    "InertialCoastingFilter": ("skalitz.vision.person_lock", "InertialCoastingFilter"),
+    "DancerIdentityLock": ("skalitz.vision.person_lock", "DancerIdentityLock"),
+    "PersonLockController": ("skalitz.vision.person_lock", "PersonLockController"),
+    "SessionBodyCache": ("skalitz.kinematics.body_cache", "SessionBodyCache"),
+    "WristOpticalFlowTracker": ("skalitz.kinematics.arm_surgery", "WristOpticalFlowTracker"),
+    "ArmTwoBoneIKSolver": ("skalitz.kinematics.arm_surgery", "ArmTwoBoneIKSolver"),
+    "AppearanceSignature": ("skalitz.engine.player_slot", "AppearanceSignature"),
+    "LongTermIdentityProfile": ("skalitz.engine.player_slot", "LongTermIdentityProfile"),
+    "PlayerFrame": ("skalitz.engine.player_slot", "PlayerFrame"),
+    "MultiPoseFrame": ("skalitz.engine.player_slot", "MultiPoseFrame"),
+    "PlayerSlotState": ("skalitz.engine.player_slot", "PlayerSlotState"),
+    "MultiPlayerAssociator": ("skalitz.engine.player_slot", "MultiPlayerAssociator"),
+    "compose_player_index_mask": ("skalitz.engine.player_slot", "compose_player_index_mask"),
+    "suppress_duplicate_poses": ("skalitz.engine.player_slot", "suppress_duplicate_poses"),
+    "ArmRaiseGestureDetector": ("skalitz.vision.gesture_detector", "ArmRaiseGestureDetector"),
+    "check_arm_raised": ("skalitz.vision.gesture_detector", "check_arm_raised"),
+    "dispatch_enter_keystroke": (".gesture_win32", "dispatch_enter_keystroke"),
+    "KinectBridge": (".kinect_shared_memory", "KinectBridge"),
+    "KinectBody25SharedMemory": (".kinect_shared_memory", "KinectBody25SharedMemory"),
+    "KinectImageSharedMemory": (".kinect_shared_memory", "KinectImageSharedMemory"),
+    "KinectCoachXSharedMemory": (".kinect_shared_memory", "KinectCoachXSharedMemory"),
+    "get_kinect_bridge": (".kinect_shared_memory", "get_kinect_bridge"),
+    "close_kinect_bridge": (".kinect_shared_memory", "close_kinect_bridge"),
+    "body25_from_joints": (".kinect_shared_memory", "body25_from_joints"),
+    "BODY25_SHARED_NAME": (".kinect_shared_memory", "BODY25_SHARED_NAME"),
+    "BODY25_SHARED_SIZE": (".kinect_shared_memory", "BODY25_SHARED_SIZE"),
+    "IMAGE_SHARED_NAME": (".kinect_shared_memory", "IMAGE_SHARED_NAME"),
+    "IMAGE_SHARED_SIZE": (".kinect_shared_memory", "IMAGE_SHARED_SIZE"),
+    "COACHX_SHARED_NAME": (".kinect_shared_memory", "COACHX_SHARED_NAME"),
+    "COACHX_SHARED_SIZE": (".kinect_shared_memory", "COACHX_SHARED_SIZE"),
+    "NEUTRAL_POSE": (".kinect_shared_memory", "NEUTRAL_POSE"),
+    "BODY25_JOINT_NAMES": (".kinect_shared_memory", "BODY25_JOINT_NAMES"),
+    "ConfigManager": (".config_manager", "ConfigManager"),
+    "parse_preset": (".config_manager", "parse_preset"),
+    "PRESETS_PSCAM": (".config_manager", "PRESETS_PSCAM"),
+    "PRESETS_WEBCAM": (".config_manager", "PRESETS_WEBCAM"),
+    "PRESETS_PHONE_CAM": (".config_manager", "PRESETS_PHONE_CAM"),
+    "get_app_data_dir": (".config_manager", "get_app_data_dir"),
+    "get_config_path": (".config_manager", "get_config_path"),
+    "get_logs_dir": (".config_manager", "get_logs_dir"),
+    "get_models_dir": (".config_manager", "get_models_dir"),
+    "is_portable_mode": (".config_manager", "is_portable_mode"),
+    "KinectEmulatorDaemon": (".kinect_emulator", "KinectEmulatorDaemon"),
+    "get_kinect_emulator": (".kinect_emulator", "get_kinect_emulator"),
+    "SessionLogger": (".session_logger", "SessionLogger"),
+    "get_session_logger": (".session_logger", "get_session_logger"),
     # Heavy AI / Tracking (delegated to skalitz/ and pose_backends/mediapipe/)
     "PoseTracker": ("skalitz.engine.tracker", "PoseTracker"),
     "SkalitzTracker": ("skalitz.engine.tracker", "SkalitzTracker"),
@@ -140,6 +156,11 @@ _LAZY_SYMBOL_MAP = {
 }
 
 _LAZY_SUBMODULES = {
+    "camera_manager",
+    "config_manager",
+    "kinect_emulator",
+    "kinect_shared_memory",
+    "session_logger",
     "camera_capture",
     "camera_win32",
     "framebus_reader",

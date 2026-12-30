@@ -12,7 +12,7 @@ O sistema é baseado em uma **arquitetura modular em pacotes**, onde cada etapa 
 LegacyPSCam_Sensor/
 ├── main.py                     # Ponto de entrada (CLI dispatcher e inicializador)
 ├── test_suite.py               # Suíte de testes automatizados isolados (19/19 suítes integradas + tests/; --only, --module, --list)
-├── tests/                      # 84 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
+├── tests/                      # 85 suítes modulares unittest (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── config.json                 # Template local de configurações (persistência real em %APPDATA%)
 ├── packaging/                  # Empacotamento PyInstaller (--onefile / --onedir)
 │   ├── legacy_pscam_sensor.spec
@@ -94,6 +94,7 @@ LegacyPSCam_Sensor/
 ├── ui/                         # Pacote da Interface Gráfica
 │   ├── __init__.py             # Exporta LegacySensorGUI, UIPagesMixin, widgets reutilizáveis e launch_app
 │   ├── gui_qt.py               # Casca principal da janela em PySide6 / Qt 6 (sinais, layout base, pixmaps e ciclo de vida)
+│   ├── loading_window.py       # Janela de carregamento (primeira a abrir; não importa nada pesado)
 │   ├── update_dialog.py        # Modal limpo de Auto-Update (notas da versão, barra de progresso MB/% e Download & Install)
 │   ├── pages/                  # Pacote declarativo das 5 telas Qt 6 (UIPagesMixin + ExperimentalPage)
 │   │   ├── __init__.py         # Combina os 4 mixins de aba + exporta ExperimentalPage e helpers (_create_scroll_page, _create_reload_button)
@@ -123,7 +124,7 @@ LegacyPSCam_Sensor/
 │       ├── device_controller.py# DeviceController (Phone Camera HTTPS/WSS, Phone Controller HTTPS/WSS, DS4 HID/Bluetooth e readout PS Move ZCM2)
 │       └── session_controller.py# SessionController (orquestrador do loop de rastreamento, Kinect/PS Move daemon e IPC)
 ├── assets/                     # Recursos visuais e mídias
-│   ├── icons/                  # Ícones SVG/PNG, app_icon.ico e splash.png ("Hold on... and warm up!")
+│   ├── icons/                  # Ícones SVG/PNG, app_icon.ico, loading.png (janela de carregamento) e splash.png (a mesma imagem para o .exe)
 │   ├── fonts/                  # Fontes TTF (Kanit, InterTight, NationalPark)
 │   ├── sfx/                    # SFX funcional de gameplay (`gold_move.mp3`, servido em Base64 para cue de Gold Move no iOS Safari)
 │   └── webapp/                 # Templates HTML5/CSS/JS dos WebApps antigos (`mobile_webapp.html`, `phone_controller.html`, `expired_session.html`)
@@ -233,6 +234,8 @@ flowchart TD
 - **Guardas de Plataforma & Carregamento Preguiçoso (`PlatformCapabilities` / `_ensure_play_space_wizard`):** A janela lê dinamicamente `sensor.platform_support.CAPABILITIES` para ocultar recursos exclusivos do Windows (cards de PS4 Camera, DualShock 4 e o cartão de manutenção de driver WinUSB em *Settings → General*) e fazer fallback automático do modo inicial em plataformas como macOS. Além disso, `PlaySpaceWizardPage` só é importada e instanciada sob demanda quando `play_space_calibration_enabled()` está ativo, mantendo o startup enxuto.
 - **Ciclo de Vida do Driver e Hotplug Reativo:** Monitora a cada 1.0 segundo o hardware PnP e o ciclo de vida da PS4 Camera (`NOT_INSTALLED`, `DISCONNECTED`, `DRIVER_STOPPED`, `BOOTLOADER_UPLOADING`, `WAITING_VCAM`, `READY`).
 - **Threading Não-Bloqueante:** Tanto a enumeração de câmeras do OpenCV quanto o desligamento de câmeras pré-aquecidas em standby (`CameraController.cancel_warmup(sync=False)` com thread `CameraPrewarmCloser` serializada) e a sessão de rastreamento executam em threads assíncronas dedicadas, mantendo a janela do Qt 6 totalmente fluida a 60 FPS e sem congelamentos ao trocar de modo (ex.: `Webcam → DualShock 4` ou `Phone Camera`).
+
+- **Abertura (`ui/loading_window.py`, `launch_app`):** a primeira coisa na tela é uma janela branca, no tamanho e lugar da janela principal, com a logo cinza e `Loading...`. Para isso `sensor/__init__.py` e `ui/__init__.py` carregam tudo sob demanda (PEP 562): `cv2`, `numpy`, PIL e o menu só entram depois que ela aparece. `_load_engine` importa a camada de sensores e grava o cabeçalho do log numa thread auxiliar, com a janela respondendo; depois `LoadingWindow.reveal` põe o menu exatamente no mesmo lugar, com a mesma imagem por cima, que some em 220 ms. Fechar a janela durante o carregamento encerra o app. No `.exe` de arquivo único, a splash do PyInstaller desenha essa mesma janela enquanto descompacta (`LoadingWindowSplash` no `.spec`) e a do app abre por cima. No Modo Segundo Plano aparece só o ícone da bandeja. As duas imagens vêm de `tools/generate_splash.py`.
 
 ### 3. `camera_manager.py`, `camera_win32.py`, `framebus_reader.py` e `camera_capture.py` — Subsistema de Câmera e Captura Assíncrona
 - **Classe `LatestFrameCamera` (`camera_capture.py`, re-exportada por `camera_manager.py`):** Executa um loop contínuo de captura de quadros em thread separada com um buffer atômico de profundidade 1 e contador monotônico de sequência (`frame_seq`). Com `read(only_new=True)`, o loop de rastreamento consome apenas quadros de hardware inéditos, eliminando 100% do reprocessamento de frames duplicados quando o loop roda mais rápido que a câmera.
