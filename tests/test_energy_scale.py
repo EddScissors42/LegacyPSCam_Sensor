@@ -317,6 +317,23 @@ class TestRootSwayFilter(unittest.TestCase):
         self.assertGreater(max(xs), 0.045)
         self.assertLess(max(zs), 0.026)
 
+    def test_head_stays_over_the_hips_while_the_body_sways_in_depth(self):
+        from skalitz.kinematics.calibration import SkeletonCalibrator
+        from skalitz.kinematics.energy_scale import RootSwayFilter
+        from tests.test_skeleton_estimator import _body, _joints
+
+        pose = [(-x, -y, z - 2.2, c) for x, y, z, c in _joints(_body())]     # MediaPipe axes: y down
+        cal, f = SkeletonCalibrator(cfg={"baseline_z_m": 2.4}), RootSwayFilter()
+        rel, head = [], []
+        for k in range(300):
+            depth = 2.4 + 0.06 * math.sin(2 * math.pi * 0.5 * k / 30.0)
+            out = f.apply(cal.transform(pose, monocular_baseline_z=depth), 1.0 / 30.0)
+            if k > 90:
+                rel.append(out[3][2] - out[0][2])
+                head.append(out[3][2])
+        self.assertLess(max(rel) - min(rel), 0.005)
+        self.assertLess(max(head) - min(head), 0.06)     # half of the 12 cm the body swayed
+
     def test_real_step_towards_the_camera_follows(self):
         from skalitz.kinematics.energy_scale import RootSwayFilter
 

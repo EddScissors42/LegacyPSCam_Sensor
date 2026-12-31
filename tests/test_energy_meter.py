@@ -65,6 +65,16 @@ class TestArticulationEnergyMeter(unittest.TestCase):
             self.assertGreater(snap.per_joint[leg_idx], 0.15)
         self.assertGreater(snap.legs_energy, 5.0 * max(0.01, snap.arms_energy))
 
+    def test_guessed_legs_do_not_count(self):
+        seen, guessed = ArticulationEnergyMeter(), ArticulationEnergyMeter()
+        for k in range(90):
+            pose = _joints(_squat_cycle(k / 30.0))
+            s_seen = seen.update(pose, dt=1.0 / 30.0)
+            hidden = [(*j[:3], 0.35) if 12 <= i <= 19 else j for i, j in enumerate(pose)]   # what the body model fills in
+            s_guess = guessed.update(hidden, dt=1.0 / 30.0)
+        self.assertGreater(s_seen.legs_energy, 0.20)
+        self.assertEqual(s_guess.legs_energy, 0.0)
+
     def test_rigid_translation_and_yaw_do_not_leak_into_energy(self):
         meter = ArticulationEnergyMeter()
         for k in range(90):

@@ -139,12 +139,16 @@ class ArticulationEnergyMeter:
     derivative estimates stay anchored to the real skeleton update cadence.
     """
 
-    REF_OMEGA_RAD_S: float = 4.5
-    PERFECT_THRESHOLD: float = 0.40
+    # 100 % = every articulation at 6 rad/s. On a 2026-12-30 recording (one dancer) light arm moves read ~27 % and
+    # fast ones ~53 %; at the former 4.5 rad/s they read 36 % and 68 %. The tick keeps its 1.8 rad/s.
+    REF_OMEGA_RAD_S: float = 6.0
+    SWEAT_THRESHOLD: float = 0.56  # 3.4 rad/s
+    STILL_THRESHOLD: float = 0.09  # 0.54 rad/s
+    PERFECT_THRESHOLD: float = 0.30
     SMOOTH_TAU_S: float = 0.22
     DECAY_TAU_S: float = 0.25
     MAX_OMEGA_RAD_S: float = 18.0
-    MIN_CONF: float = 0.25
+    MIN_CONF: float = 0.38      # what the game takes as Tracked: legs filled in by the body model (0.32-0.35) do not count
     DUPLICATE_EPS_M: float = 1e-7
     DUPLICATE_HOLD_S: float = 0.15
     MIN_DT_S: float = 0.008

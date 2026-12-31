@@ -390,7 +390,7 @@ class TrackingOverlay:
              TRACKED vs INFERRED state and pulsing with live hand energy).
           4. Top-Down X-Z Mini-Radar (Kinect Studio style) showing real room Z [1.5m..3.6m],
              ideal Kinect play-zone [1.75m..3.40m], torso position, and frontal hand reach.
-          5. Live 8-articulation EnergyFactor bar (`SL/EL/SR/ER | HL/KL/HR/KR`, `0.40` Perfect
+          5. Live 8-articulation EnergyFactor bar (`SL/EL/SR/ER | HL/KL/HR/KR`, `0.30` Perfect
              threshold tick, Arms/Legs split, `rad/s`) + Right-Hand `m/s` / `g` force readout
              (for phone accelerometer correlation), SessionBodyCache (`Arm`, `Leg`), `Pitch`,
              low-light gamma, and live process `CPU` (%) + `RAM` (MB) usage.
@@ -605,12 +605,12 @@ class TrackingOverlay:
         ef_pct = ef_snap.percent
         arms_pct = int(round(min(1.5, ef_snap.arms_energy) * 100.0))
         legs_pct = int(round(min(1.5, ef_snap.legs_energy) * 100.0))
-        if ef_val >= 0.75:
+        if ef_val >= self._energy_meter.SWEAT_THRESHOLD:
             ef_tag, ef_col = "SWEAT", (220, 95, 255)      # High intensity (Sweat peak)
         elif ef_val >= self._energy_meter.PERFECT_THRESHOLD:
-            ef_tag, ef_col = "PERF+", COLOR_STATUS_OK     # Above JD2022 0.40 Perfect floor
-        elif ef_val >= 0.12:
-            ef_tag, ef_col = "LOW", COLOR_STATUS_WAIT     # Moving lightly (below 0.40)
+            ef_tag, ef_col = "PERF+", COLOR_STATUS_OK     # Above the Perfect floor (1.8 rad/s)
+        elif ef_val >= self._energy_meter.STILL_THRESHOLD:
+            ef_tag, ef_col = "LOW", COLOR_STATUS_WAIT     # Moving lightly
         else:
             ef_tag, ef_col = "STILL", COLOR_NEON_CYAN     # Calm / resting
 
@@ -760,7 +760,7 @@ class TrackingOverlay:
             1,
             cv2.LINE_AA,
         )
-        # Main EnergyFactor bar (0.00..1.00) with crisp 0.40 Perfect-floor tick
+        # Main EnergyFactor bar (0.00..1.00) with crisp Perfect-floor tick
         bar_x, bar_y, bar_w, bar_h = bx + 8, by + 22, bw - 16, 6
         cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (42, 54, 68), -1)
         fill_w = int(bar_w * min(1.0, ef_val))
@@ -778,11 +778,11 @@ class TrackingOverlay:
         for j_i, j_name in enumerate(ARTICULATION_NAMES):
             sx = bx + 8 + j_i * (slot_w + slot_gap) + (split_gap if j_i >= 4 else 0)
             j_val = min(1.0, max(0.0, ef_snap.per_joint[j_i]))
-            if j_val >= 0.75:
+            if j_val >= self._energy_meter.SWEAT_THRESHOLD:
                 j_col = (220, 95, 255)
             elif j_val >= self._energy_meter.PERFECT_THRESHOLD:
                 j_col = COLOR_STATUS_OK
-            elif j_val >= 0.12:
+            elif j_val >= self._energy_meter.STILL_THRESHOLD:
                 j_col = COLOR_STATUS_WAIT
             else:
                 j_col = (95, 145, 165)

@@ -174,7 +174,7 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
         class _SlowBridge:
             def write_image_only(self, frame_bgr, mask, **kwargs):
                 calls.append((frame_bgr is not None, mask is not None, kwargs))
-                gate.wait(timeout=0.3)
+                gate.wait(timeout=2.0)
 
         worker = AsyncBridgeImageWorker(_SlowBridge())
         worker.start()
@@ -183,7 +183,9 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
             mask = np.ones((240, 320), dtype=np.uint8)
             # First submit wakes worker and blocks inside write_image_only
             worker.submit(frame, mask, tracked=True, tracked_mask=1)
-            time.sleep(0.03)
+            started = time.perf_counter() + 5.0   # the very first write also imports modules (~0.2 s)
+            while not calls and time.perf_counter() < started:
+                time.sleep(0.002)
             # Burst 3 overwrites while first is busy -> at least 2 stale frames dropped (depth-1)
             worker.submit(frame, mask, tracked=True, tracked_mask=1)
             worker.submit(frame, mask, tracked=True, tracked_mask=1)

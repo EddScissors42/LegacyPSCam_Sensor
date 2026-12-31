@@ -116,8 +116,6 @@ class SkeletonCalibrator:
         Tier 2: Flexible Torso (Head to Hips)
         Tier 3: Upper-Body / Desk framing (Head to Shoulders)
     """
-    HEAD_Z_LEASH_M = 0.12  # Max depth gap between the damped head and the body
-
     # Uncertainty-weighted stereo fusion (used by the unified skeleton estimator)
     DISPARITY_SIGMA_PX = 0.30          # sub-pixel matching error of a perfect match
     STEREO_FLOOR_M = 0.015             # calibration / torso-reference error that averaging does not remove
@@ -145,7 +143,7 @@ class SkeletonCalibrator:
         self.scale = 1.15               # Default human proportion scale
         self.origin = [0.0, 0.0, 0.0]
         self.stereo_baseline_z = None   # Smoothed metric baseline Z from stereo triangulation
-        self._head_z_ema = None         # Stabilized monocular Head Z (prevents Just Dance face box zoom breathing)
+        self._head_dz_ema = None        # Damped head depth relative to the hips (Just Dance face box zoom breathing)
         self._scale_samples = 0         # Progressive upright full-body scale refinement count
         self._stereo_lean_z_ema = 0.0   # Smoothed forward/backward torso lean (shoulders Z - hips Z)
         self._last_raw_torso_z = None   # Persistent torso stereo Z reference for express wrist-only ticks
@@ -340,7 +338,7 @@ class SkeletonCalibrator:
         self.scale = 1.15
         self.origin = [0.0, 0.0, 0.0]
         self.stereo_baseline_z = None
-        self._head_z_ema = None
+        self._head_dz_ema = None
         self._scale_samples = 0
         self._stereo_lean_z_ema = 0.0
         self._last_raw_torso_z = None
@@ -795,19 +793,15 @@ class SkeletonCalibrator:
 
             if idx == 3:
                 raw_head_dz = _clamp((z - origin_z) * scale * (depth_gain * 0.15), -0.08, 0.08)
-                target_head_z = baseline_z + raw_head_dz
-                if self._head_z_ema is None:
-                    self._head_z_ema = target_head_z
+                # Relative to the hips: held at an absolute depth, the head took the body's sway backwards once
+                # RootSwayFilter steadied the body (18 cm over the hips and back with only the arms moving)
+                if self._head_dz_ema is None:
+                    self._head_dz_ema = raw_head_dz
                 else:
-                    diff_h = target_head_z - self._head_z_ema
+                    diff_h = raw_head_dz - self._head_dz_ema
                     if abs(diff_h) > 0.025:
-                        clamped_step = max(-0.015, min(0.015, diff_h))
-                        self._head_z_ema = self._head_z_ema + 0.08 * clamped_step
-                    # The damping above hides face-box zoom; the head must still follow the body in depth
-                    self._head_z_ema = max(
-                        baseline_z - self.HEAD_Z_LEASH_M, min(baseline_z + self.HEAD_Z_LEASH_M, self._head_z_ema)
-                    )
-                k_z = self._head_z_ema
+                        self._head_dz_ema += 0.08 * max(-0.015, min(0.015, diff_h))
+                k_z = baseline_z + self._head_dz_ema
 
             out.append((k_x, k_y, k_z, conf))
         return out
