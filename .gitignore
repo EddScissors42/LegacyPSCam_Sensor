@@ -36,6 +36,7 @@ dump_*.py
 test_*.py
 !test_suite.py
 !tests/test_*.py
+!tools/tuner_avatar/tuner_scene.zip
 *.bak
 
 # AI agent configurations

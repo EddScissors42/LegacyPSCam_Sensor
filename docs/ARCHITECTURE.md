@@ -45,7 +45,8 @@ LegacyPSCam_Sensor/
 │   │   ├── skeleton_estimator.py # Estimador único sempre ativo (UnifiedSkeletonEstimator): incerteza, ossos, limites e previsão
 │   │   ├── calibration.py      # Calibração métrica 3-tier (SkeletonCalibrator + fusão estéreo por incerteza), CameraSpaceX/YTracker e SlotSnap
 │   │   ├── arm_surgery.py      # Cirurgia de braços pós-detecção (PyrLK Optical Flow c/ Motion-Blur Hand Assist + utilitário ArmTwoBoneIKSolver)
-│   │   └── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
+│   │   ├── body_cache.py       # Aprendizado contínuo efêmero de proporções ósseas e Soft Rigid-Limb Solver
+│   │   └── tuner_flow.py       # Motor puro/isolado do Skalitz Tuner v2 (parede passiva ~body_mask, Canto→Centro estilo Kinect e Varredura Livre 11x7)
 │   └── vision/                 # Visão computacional, estéreo, Re-ID e gestos (puro, sem Win32)
 │       ├── body_mask.py        # SilhouetteMaskBuilder, geometria pura da máscara anatômica 320x240 e projeção 2D de 25 joints
 │       ├── stereo_matcher.py   # Motor de Visão Estéreo (Retificação, Triangulação Esparsa 3D e Máscara Densa)
@@ -145,6 +146,13 @@ LegacyPSCam_Sensor/
     ├── skalitz_studio_qt.py       # Interface PySide6 do Skalitz Studio no layout do Kinect Studio 2.0 (câmera e tracker numa thread de trabalho)
     ├── skalitz_studio_launcher.cs # Lançador C#/.NET 4 compilado em "SkalitzStudio.exe" na raiz (abre o Studio sem console)
     ├── build_studio_launcher.py   # Recompila SkalitzStudio.exe com o csc.exe do Windows
+    ├── skalitz_tuner.py           # Skalitz Tuner (standalone, exclusivo PS4 Camera): fluxo sem Sala Vazia (parede passiva ~body_mask, Canto→Centro estilo Kinect e Varredura Livre 11x7 "Pinte o Chão"); fora do build
+    ├── tuner_home.py              # Telas de abertura do Tuner: início com dois cartões, tutorial, aviso de câmera, linha de progresso e FadeStack (não conhecem câmera nem calibrador)
+    ├── tuner_walk_stage.py        # Etapa canto -> centro do Tuner, desenhada sobre a cena 3D
+    ├── tuner_scene.py             # Toca as imagens prontas da cena (sala, TV e boneco) com cache pequeno e transições
+    ├── tuner_avatar/              # Gerador offline da cena (model, pose, clips, scene, render, build) e tuner_scene.zip
+    ├── skalitz_tuner_launcher.cs  # Lançador C#/.NET 4 compilado em "SkalitzTuner.exe" na raiz (abre o Tuner sem console)
+    ├── build_tuner_launcher.py    # Recompila SkalitzTuner.exe com o csc.exe do Windows
     ├── Legacy20.dll               # DLL proxy Kinect v2 / Durango de 32 bits injetada em memória (Legacy.exe / Legacy 2018)
     ├── Legacy20_x64.dll           # DLL proxy Kinect v2 / Durango de 64 bits injetada em memória (Legacy Lab / Offline)
     ├── legacy20_src/              # Código-fonte C++ unificado, kinect20_abi.h e legacy20.def (Kinect SDK v2.0 x86 + x64)

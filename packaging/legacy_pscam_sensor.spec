@@ -124,6 +124,7 @@ a = Analysis(
         'skalitz.kinematics.durango_body25',
         'skalitz.kinematics.landmarks',
         'skalitz.kinematics.play_space_calibrator',
+        'skalitz.kinematics.tuner_flow',
         'skalitz.kinematics.pose_filters',
         'skalitz.vision',
         'skalitz.vision.body_mask',
