@@ -69,6 +69,9 @@ class SessionController:
                 err_msg = str(e)
             finally:
                 self.is_tracking_active = False
+                reason = tracking_session.take_last_failure()
+                if not success and not err_msg:
+                    err_msg = reason
                 if on_finished:
                     on_finished(success, err_msg)
 

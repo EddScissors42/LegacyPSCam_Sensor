@@ -87,6 +87,7 @@ class JointConfidenceHold:
     def reset(self) -> None:
         self._held: List[float] = [0.0] * JOINT_COUNT
         self._left_s: List[float] = [0.0] * JOINT_COUNT
+        self._shown: List[float] = [0.0] * JOINT_COUNT  # what was published, with the floor of the guessed joints
 
     @classmethod
     def _seen(cls, landmark: Any) -> bool:
@@ -149,9 +150,10 @@ class JointConfidenceHold:
             else:
                 self._held[j] = raw + (self._held[j] - raw) * keep
             floor = min(given, self.GUESSED_CONF) if j in guessed else 0.0
-            out[j] = (x, y, z, max(self._held[j], floor))
+            self._shown[j] = max(self._held[j], floor)
+            out[j] = (x, y, z, self._shown[j])
         return out
 
     def peek(self, joints: Sequence[Joint]) -> List[Joint]:
         """The last published confidences, no time spent: a staggered 3P/4P tick has no new observation."""
-        return [(*j[:3], self._held[i]) if i < JOINT_COUNT else j for i, j in enumerate(joints)]
+        return [(*j[:3], self._shown[i]) if i < JOINT_COUNT else j for i, j in enumerate(joints)]

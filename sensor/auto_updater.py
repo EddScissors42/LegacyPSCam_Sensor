@@ -50,6 +50,9 @@ _MAX_ZIP_ENTRIES = 10_000
 _MAX_ZIP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GB uncompressed Zip-Bomb ceiling
 
 
+UPDATE_FAILURE_FILE = "update_failed.txt"
+
+
 class _SafeGitHubRedirectHandler(HTTPRedirectHandler):
     """Blocks HTTP downgrades and redirects to untrusted external hosts during update downloads."""
 
@@ -418,7 +421,6 @@ def build_update_script(
         return str(val).replace("'", "''")
 
     target_dir = target_exe.parent
-    exe_name = target_exe.name
     expected_exe_sha = (staged.exe_sha256 or (staged.sha256 if staged.install_mode == "onefile" else "")).strip().lower()
     if len(expected_exe_sha) != 64:
         expected_exe_sha = ""
@@ -429,7 +431,14 @@ def build_update_script(
     wait_pids_ps = ", ".join(str(p) for p in wait_pids)
 
     log_file_str = _esc(log_path) if log_path is not None else ""
+    fail_file_str = _esc(log_path.with_name(UPDATE_FAILURE_FILE)) if log_path is not None else ""
     log_helper = f"""$UpdateLog = '{log_file_str}'
+$FailureFile = '{fail_file_str}'
+function Write-UpdateFailure([string]$Msg) {{
+    # Read and removed by the next start of the app, which shows it
+    if (-not $FailureFile) {{ return }}
+    try {{ [System.IO.File]::WriteAllText($FailureFile, $Msg) }} catch {{}}
+}}
 function Write-UpdateLog([string]$Msg) {{
     if (-not $UpdateLog) {{ return }}
     try {{
@@ -537,6 +546,7 @@ try {{
     Write-UpdateLog "Update finished cleanly."
 }} catch {{
     Write-UpdateLog "ERROR: $($_.Exception.Message)"
+    Write-UpdateFailure $_.Exception.Message
     if ($movedBackup -and (Test-Path -LiteralPath $BackupExe)) {{
         if (Test-Path -LiteralPath $TargetExe) {{ Remove-Item -LiteralPath $TargetExe -Force -ErrorAction SilentlyContinue }}
         Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
@@ -607,7 +617,7 @@ $BackupExe = '{_esc(target_exe)}.bak'
 $TargetInternal = Join-Path $TargetDir '_internal'
 $BackupInternal = Join-Path $TargetDir '_internal.bak'
 $StagedDir = '{_esc(staged.staged_path)}'
-$StagedExe = Join-Path $StagedDir '{_esc(exe_name)}'
+$StagedExe = Join-Path $StagedDir '{ASSET_ONEFILE_EXE}'
 $StagedInternal = Join-Path $StagedDir '_internal'
 $StageRoot = '{_esc(staged.staging_root)}'
 {log_helper}
@@ -644,6 +654,7 @@ try {{
     Write-UpdateLog "Portable update finished cleanly."
 }} catch {{
     Write-UpdateLog "ERROR: $($_.Exception.Message)"
+    Write-UpdateFailure $_.Exception.Message
     if ($movedInternal -and (Test-Path -LiteralPath $BackupInternal)) {{
         if (Test-Path -LiteralPath $TargetInternal) {{ Remove-Item -LiteralPath $TargetInternal -Recurse -Force -ErrorAction SilentlyContinue }}
         Move-Item -LiteralPath $BackupInternal -Destination $TargetInternal -Force -ErrorAction SilentlyContinue
@@ -659,6 +670,27 @@ try {{
     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 }}
 """
+
+
+def _relaunch_env() -> dict:
+    """
+    Environment for the helper that starts the updated app. A one-file app started with the variables of the running
+    one looks for its files in the folder that one deletes on exit ("Failed to load Python DLL").
+    """
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("_PYI_")}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def take_update_failure(logs_dir: Optional[Path] = None) -> str:
+    """Why the last in-app update failed, once ("" when it did not)."""
+    path = (logs_dir or get_app_data_dir() / "logs") / UPDATE_FAILURE_FILE
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+        path.unlink()
+        return text[:400]
+    except OSError:
+        return ""
 
 
 def launch_update_helper(
@@ -727,6 +759,7 @@ def launch_update_helper(
             stderr=subprocess.DEVNULL,
             creationflags=creation_flags,
             close_fds=True,
+            env=_relaunch_env(),
         )
         return True
 

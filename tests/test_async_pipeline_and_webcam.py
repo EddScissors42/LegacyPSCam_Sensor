@@ -153,7 +153,7 @@ class TestAsyncMultiCorePipeline(unittest.TestCase):
             # Induce 5 slow jobs (> 8.0 ms) to trigger Contention Guard (30 Hz -> 15 Hz)
             sim_ms["val"] = 12.5
             for i in range(5):
-                worker._last_submit_ts = 0.0
+                worker._next_due = 0.0
                 prev_jobs = worker.jobs_completed
                 self.assertTrue(worker.submit(10 + i, frame))
                 dl = time.perf_counter() + 1.0

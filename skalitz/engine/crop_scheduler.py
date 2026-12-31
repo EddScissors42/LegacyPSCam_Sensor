@@ -681,13 +681,16 @@ class TrackerCropSchedulerMixin:
             return None
         h, w = frame_bgr.shape[:2]
         t_infer_start = time.perf_counter()
+        clocks = (self.last_infer_perf, self._last_capture_ts)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
+        self._light_crops(frame_bgr)
         lane = self._duo_lane % lanes
         try:
             fut = submit(frame_bgr, timestamp_ms, boxes, lane, max_crop_w=256)
         except Exception:
             fut = None
         if fut is None:
+            self.last_infer_perf, self._last_capture_ts = clocks  # the synchronous path measures this frame again
             return None
         self._duo_lane = (lane + 1) % lanes
         self._active_roi_box = None

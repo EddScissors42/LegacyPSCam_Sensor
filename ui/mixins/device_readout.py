@@ -338,6 +338,14 @@ def _ds4_status_texts(st: dict) -> dict:
     if st.get("device_present"):
         det_name = st.get("controller_name", "DualShock 4")
         det_str = st.get("connection_type", "")
+        if st.get("open_denied"):
+            return {
+                "title": f"{det_name} is in use",
+                "info": "Another app is using this controller. Close DS4Windows or Steam Input.",
+                "status": f"Status: {det_name} is held by another app",
+                "color": "status_err",
+                "weight": "bold",
+            }
         return {
             "title": f"{det_name} detected {det_str}",
             "info": f"Connecting to {det_name} {det_str}...",

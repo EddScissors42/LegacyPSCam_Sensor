@@ -219,6 +219,20 @@ def draw_rounded_glass_pill(
         cv2.ellipse(roi, (r, rh - r), (r, r), 90, 0, 90, border_color, border_thickness, cv2.LINE_AA)
 
 
+def hook_problem_text(code: Any) -> str:
+    """Short advice for the error code of the game hook; "" when there is none or it may pass while the game boots."""
+    code = str(code or "")
+    if code in ("ACCESS_DENIED", "ACCESS_DENIED_ARCH"):
+        return "Run as Administrator!"
+    if code == "ACCESS_DENIED_ADMIN":
+        return "Blocked by AV/AntiCheat!"
+    if any(k in code for k in ("MISSING", "LOADLIB", "REMOTE_THREAD", "PROXY_NOT_LOADED")):
+        return "Check Antivirus/AV!"
+    if any(k in code for k in ("OPEN_PROC_FAIL", "IAT_PATCH_FAIL", "NO_EXPORTS", "HOOK_EXCEPTION")):
+        return "Could not attach (see log)"
+    return ""
+
+
 class TrackingOverlay:
     """Modern PlayStation & Just Dance visual overlay engine."""
 
@@ -458,10 +472,10 @@ class TrackingOverlay:
                 hip = kinect_joints[0]
                 hl = kinect_joints[7]
                 hr = kinect_joints[11]
-                # Mirror X visually so left on screen matches left on radar
-                hx, hy_r = _xz_to_px(-hip[0], hip[2])
-                lx, ly_r = _xz_to_px(-hl[0], hl[2])
-                rx_h, ry_h = _xz_to_px(-hr[0], hr[2])
+                # The engine's X already grows to the right of the mirrored preview
+                hx, hy_r = _xz_to_px(hip[0], hip[2])
+                lx, ly_r = _xz_to_px(hl[0], hl[2])
+                rx_h, ry_h = _xz_to_px(hr[0], hr[2])
                 cv2.line(frame, (hx, hy_r), (lx, ly_r), COLOR_P1_LEFT, 2, cv2.LINE_AA)
                 cv2.line(frame, (hx, hy_r), (rx_h, ry_h), COLOR_P1_RIGHT, 2, cv2.LINE_AA)
                 z_ok = 1.75 <= hip[2] <= 3.40
@@ -1228,19 +1242,10 @@ class TrackingOverlay:
             # IPC / Game Hook diagnostic status in Top-Right Pill
             emu_err = str((kinect_emu_status or {}).get("last_error_code") or "")
             emu_conn = bool((kinect_emu_status or {}).get("connected", False))
-            if emu_err == "ACCESS_DENIED":
+            problem = hook_problem_text(emu_err)
+            if problem:
                 ipc_dot_color = COLOR_STATUS_WAIT
-                bridge_text = "GAME: Run as Administrator!"
-            elif emu_err == "ACCESS_DENIED_ADMIN":
-                ipc_dot_color = COLOR_STATUS_WAIT
-                bridge_text = "GAME: Blocked by AV/AntiCheat!"
-            elif emu_err in (
-                "LOADLIB_RETURNED_NULL", "LOADLIB_RETURNED_NULL_64",
-                "PROXY_NOT_LOADED", "REMOTE_THREAD_FAIL", "REMOTE_THREAD_FAIL_64",
-                "DLL_MISSING", "DLL64_MISSING",
-            ):
-                ipc_dot_color = COLOR_STATUS_WAIT
-                bridge_text = "GAME: Check Antivirus/AV!"
+                bridge_text = f"GAME: {problem}"
             elif emu_conn:
                 ipc_dot_color = COLOR_STATUS_OK
                 bridge_text = f"Just Dance Linked ({max_players}P)" if max_players >= 2 else "Connected to Just Dance"
@@ -1267,11 +1272,11 @@ class TrackingOverlay:
                     border_color=COLOR_STATUS_WAIT, border_thickness=1,
                 )
                 cv2.putText(
-                    frame, "LOW FPS - Close background apps",
+                    frame, "CAMERA IS SLOW - Add light" if 1.0 < cam_fps < 26.0 else "LOW FPS - Close background apps",
                     (low_x + 12, low_y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.36, COLOR_STATUS_WAIT, 1, cv2.LINE_AA,
                 )
                 cv2.putText(
-                    frame, "Tip: Switch to Balanced (Fast Mask)",
+                    frame, "Dark rooms slow webcams down" if 1.0 < cam_fps < 26.0 else "Tip: try the Performance profile",
                     (low_x + 12, low_y + 29), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (215, 220, 230), 1, cv2.LINE_AA,
                 )
 

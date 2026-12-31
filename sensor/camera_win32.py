@@ -229,6 +229,7 @@ def get_windows_camera_names_win32() -> Optional[list[str]]:
         )
 
         names: list[str] = []
+        seen: set[int] = set()  # both queries list the same devices; two cameras may share one name
         invalid_handle = ctypes.c_void_p(-1).value
         queries = (
             (guid_video_cam, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE),
@@ -262,7 +263,8 @@ def get_windows_camera_names_win32() -> Optional[list[str]]:
                             val = re.sub(r"[\s\xa0]+", " ", buf.value).strip()
                             if val:
                                 break
-                    if val and val not in names:
+                    if val and int(dev_data.DevInst) not in seen:
+                        seen.add(int(dev_data.DevInst))
                         names.append(val)
             finally:
                 setupapi.SetupDiDestroyDeviceInfoList(h_info)

@@ -60,6 +60,7 @@ from sensor.lan_wss import (
     run_accept_loop,
     sniff_tls,
     token_matches,
+    send_replaced,
     ws_accept,
     ws_origin_allowed,
     ws_switching_protocols,
@@ -1332,7 +1333,6 @@ class PhoneControllerServer:
                 "accel_g": primary["accel_g"],
                 "total_g": primary["total_g"],
                 "buttons": primary["buttons"],
-                "url": self.get_url() if self.running else "",
                 "port": self.actual_port,
                 "tls": self._ssl_ctx is not None,
                 "rgb": primary["rgb"],
@@ -1527,9 +1527,6 @@ class PhoneControllerServer:
     ) -> None:
         path = req.path
         if path == "/ws" and req.is_ws_upgrade:
-            if not token_valid:
-                conn.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
-                return
             ws_origin = req.header("origin")
             if ws_origin:
                 allowed_hosts = [self.get_active_ip()]
@@ -1554,6 +1551,13 @@ class PhoneControllerServer:
             ws_key = req.header("sec-websocket-key")
             if not ws_key or not ws_key.isascii():
                 conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                return
+            if not token_valid:
+                # A 403 reaches the page as a plain lost link and it retried forever: 4403 says the pairing is over.
+                # No slot or data is exposed, and only our own pages get this answer (origin checked above).
+                conn.sendall(
+                    ws_switching_protocols(ws_accept(ws_key)) + encode_frame(OP_CLOSE, close_payload(4403, b"Session expired"))
+                )
                 return
             conn.sendall(ws_switching_protocols(ws_accept(ws_key)))
             self._serve_websocket(conn, addr[0], client_id=client_id, initial_buf=req.leftover)
@@ -1730,12 +1734,7 @@ class PhoneControllerServer:
         box = slot.ws_box
         box.claim(conn)
 
-        if prev_sock is not None and prev_sock is not conn:
-            try:
-                prev_sock.close()
-            except Exception:
-                pass
-
+        # The session of `prev_sock` sees that the outbox changed hands, says why and ends by itself
         reader = BufferedWsReader(
             conn,
             initial_buf,
@@ -1753,6 +1752,8 @@ class PhoneControllerServer:
             pass
         finally:
             box.release(conn, clear_frames=False)
+            if slot.client_sock is not conn and slot.client_sock is not None:
+                send_replaced(conn)
             with self._lock:
                 if slot.client_sock is conn:
                     slot.client_sock = None
@@ -1826,6 +1827,7 @@ class PhoneControllerServer:
         slot = self.slots[slot_idx]
         mtype = str(msg.get("t", "")).strip().lower()
         if mtype == "ping":
+            self._ws_send_frame(slot, slot.client_sock, OP_TEXT, b'{"t":"pong"}')  # the page watches for silence
             return
         if mtype == "hello":
             with self._lock:

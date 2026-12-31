@@ -62,6 +62,7 @@ class _FakeTracker:
         self.events = events
         self.slots = [_FakeSlot() for _ in range(4)]
         self.stereo_mode = "disabled"
+        self.cfg = {}
         self.backend = mock.MagicMock()
         self.seg_mode = "accurate"
         self.close_raises = False
@@ -766,7 +767,7 @@ class TestCameraAcquisition(unittest.TestCase):
             ("cv2_threads", 7), ("qos", False, False), ("timer", False),
             "camera.release", "bridge.write_empty", "on_close",
         ])
-        self.assertIn("[ERROR] Failed to start MediaPipe Pose Tracker: no model", h.stdout)
+        self.assertIn("[ERROR] Failed to start the pose tracker: no model", h.stdout)
         self.assertIsNone(h.overlay_kwargs)
         self.assertIsNone(h.pose_worker)
         h.m_destroy.assert_not_called()
@@ -837,7 +838,8 @@ class TestPreviewWindowAndHotkeys(unittest.TestCase):
         h.keys = [ord("o"), ord("O"), ord("c"), ord("h"), ord("d"), ord("p"), ESC]
         self.assertTrue(h.run())
         self.assertEqual(h.camera.orientations, [90, 180])
-        self.assertEqual(h.pose_worker.recalibrations, 1)
+        self.assertEqual(h.pose_worker.recalibrations, 3)  # [C], and each turn of the picture
+        self.assertEqual(h.tracker.cfg["camera_orientation"], 180)  # the tracker pairs the PS4 lenses by it
         h.overlay.toggle_hud.assert_called_once_with()
         h.overlay.toggle_debug.assert_called_once_with()
         h.overlay.toggle_pip.assert_called_once_with()

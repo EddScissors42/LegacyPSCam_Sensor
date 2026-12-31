@@ -269,11 +269,17 @@ def get_config_path(portable: Optional[bool] = None) -> Path:
             candidates.append(Path(__file__).resolve().parent / "config.json")
 
         seed_file = next((c for c in candidates if c.exists() and c.resolve() != target_config.resolve()), None)
+        seed = dict(DEFAULT_CONFIG)
         if seed_file:
-            shutil.copy2(seed_file, target_config)
-        else:
-            with open(target_config, "w", encoding="utf-8") as f:
-                json.dump(DEFAULT_CONFIG, f, indent=4, ensure_ascii=False)
+            try:
+                seed = json.loads(seed_file.read_text(encoding="utf-8-sig"))
+            except ValueError:
+                pass
+        if not seed_file or not (Path(sys.executable).resolve().parent == seed_file.parent):
+            # A new install, not a settings file the user keeps beside the exe: Eco Mode on for up to 4 threads
+            seed["low_end_mode"] = (os.cpu_count() or 8) <= 4
+        with open(target_config, "w", encoding="utf-8") as f:
+            json.dump(seed, f, indent=4, ensure_ascii=False)
     except Exception as e:
         print(f"[WARN] Failed to seed initial config at {target_config}: {e}")
 

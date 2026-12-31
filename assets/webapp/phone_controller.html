@@ -623,6 +623,7 @@
 
   const qs = new URLSearchParams(window.location.search);
   const token = qs.get("t") || "";
+  try { if (token) sessionStorage.setItem("lps_token", token); } catch (_) {}  // lets a reload of this tab reconnect
   if (token && window.history && typeof window.history.replaceState === "function") {
     try {
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -1052,6 +1053,8 @@
     }, waitMs);
   }
 
+  let lastRx = Date.now();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) lastRx = Date.now(); });
   function connectWS() {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -1071,6 +1074,7 @@
     sock.onopen = async () => {
       if (myGen !== wsGen) return;
       reconnectDelayMs = 250;
+      lastRx = Date.now();
       setConnStatus("Connected", "ok");
       let batt = null, charging = false;
       try {
@@ -1099,6 +1103,8 @@
       if (!keepaliveTimer) {
         keepaliveTimer = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
+            // A dropped Wi-Fi link can look open for minutes: the server answers every ping
+            if (Date.now() - lastRx > 10000) { connectWS(); return; }
             wsSend({ t: "ping" });
           }
         }, 3000);
@@ -1107,6 +1113,7 @@
 
     sock.onmessage = (ev) => {
       if (myGen !== wsGen) return;
+      lastRx = Date.now();
       try {
         const msg = JSON.parse(ev.data);
         if (typeof msg.dark_mode === "boolean") {
@@ -1157,7 +1164,7 @@
     sock.onclose = (ev) => {
       if (myGen !== wsGen) return;
       ws = null;
-      if (ev && (ev.code === 4401 || ev.code === 4403 || ev.code === 4409)) {
+      if (ev && (ev.code === 4401 || ev.code === 4403 || ev.code === 4409 || ev.code === 4410)) {
         sessionRevoked = true;
         if (keepaliveTimer) {
           clearInterval(keepaliveTimer);
@@ -1166,6 +1173,9 @@
         if (ev.code === 4409) {
           setConnStatus("Slots Full (4/4)", "err");
           readyTitle.textContent = "All 4 player slots are full";
+        } else if (ev.code === 4410) {
+          setConnStatus("Open on another tab", "err");
+          readyTitle.textContent = "This controller was opened on another tab";
         } else {
           setConnStatus("Session Ended", "err");
           readyTitle.textContent = "Removed — scan QR Code to rejoin";
@@ -1197,11 +1207,12 @@
     const ay = (acc.y || 0) * gInv * sign;
     const az = (acc.z || 0) * gInv * sign;
 
-    // Convert deg/s -> rad/s (beta=pitch X, gamma=yaw Y, alpha=roll Z)
+    // deg/s -> rad/s
     const d2r = Math.PI / 180.0;
-    const gx = (rot && rot.beta ? rot.beta : 0) * d2r;
-    const gy = (rot && rot.gamma ? rot.gamma : 0) * d2r;
-    const gz = (rot && rot.alpha ? rot.alpha : 0) * d2r;
+    // W3C rotationRate: alpha, beta, gamma are the rates about X, Y, Z (not the order of the orientation angles)
+    const gx = (rot && rot.alpha ? rot.alpha : 0) * d2r;
+    const gy = (rot && rot.beta ? rot.beta : 0) * d2r;
+    const gz = (rot && rot.gamma ? rot.gamma : 0) * d2r;
 
     wsSend({
       t: "imu",

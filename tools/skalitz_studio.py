@@ -215,7 +215,7 @@ class OrbitView:
         return w * 0.5 + f * q[:, 0] / safe, h * 0.5 - f * q[:, 1] / safe, zc
 
     def orbit(self, dx: float, dy: float) -> None:
-        self.yaw += dx * 0.008
+        self.yaw -= dx * 0.008  # the near side follows the mouse
         self.pitch = float(np.clip(self.pitch + dy * 0.008, -1.45, 1.45))
 
     def pan(self, dx: float, dy: float) -> None:

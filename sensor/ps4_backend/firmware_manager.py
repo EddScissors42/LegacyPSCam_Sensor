@@ -3,6 +3,7 @@ OV580 Firmware Manager for PlayStation 4 Camera.
 Handles local discovery, offline staging, automatic HTTPS download,
 SHA-1 / SHA-256 cryptographic validation, and 512-byte chunked USB control upload.
 """
+import contextlib
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -48,6 +49,28 @@ from .winusb_bindings import (
     get_winusb_api,
     find_ps4_device_paths,
 )
+
+
+@contextlib.contextmanager
+def _upload_mutex():
+    """The mutex LPSCamMonitor and LPSCamService take too: two uploads at once leave the camera in its bootloader."""
+    if os.name != "nt":
+        yield
+        return
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.ReleaseMutex.argtypes = k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.CreateMutexW(None, False, "Global\\LPSCamFirmwareUpload") or k32.CreateMutexW(None, False, "Local\\LPSCamFirmwareUpload")
+    owned = bool(handle) and k32.WaitForSingleObject(handle, 10000) in (0, 0x80)  # signaled, or left by a dead owner
+    try:
+        yield
+    finally:
+        if owned:
+            k32.ReleaseMutex(handle)
+        if handle:
+            k32.CloseHandle(handle)
 
 
 class PS4FirmwareManager:
@@ -297,7 +320,7 @@ class PS4FirmwareManager:
         Finds a connected PS4 Camera in bootloader state (05A9:0580), uploads verified firmware,
         and waits up to `wait_reenumerate_s` seconds for it to re-enumerate in streaming mode (058B/058A).
         """
-        with PS4FirmwareManager._FW_UPLOAD_LOCK:
+        with PS4FirmwareManager._FW_UPLOAD_LOCK, _upload_mutex():
             return PS4FirmwareManager._upload_to_bootloader_device_unlocked(
                 allow_download=allow_download,
                 wait_reenumerate_s=wait_reenumerate_s,

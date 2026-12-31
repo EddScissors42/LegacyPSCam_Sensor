@@ -73,7 +73,7 @@ def run():
     from sensor.config_manager import ConfigManager
     from sensor.session_logger import get_session_logger
     logger = get_session_logger()
-    logger.initialize()
+    logger.initialize(archive_async=True)
 
     cfg_mgr = ConfigManager()
     cfg = cfg_mgr.config

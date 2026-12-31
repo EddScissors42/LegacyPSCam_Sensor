@@ -15,6 +15,7 @@ import unittest
 
 import numpy as np
 
+from sensor.ps4_backend.frame_streamer import _PICTURE_RING
 from sensor.config_manager import ConfigManager
 from sensor.ps4_backend.constants import IspGeometry
 from sensor.ps4_backend.frame_streamer import (
@@ -77,13 +78,17 @@ class TestZeroCopyAndBgraCap(unittest.TestCase):
         self.assertIsNot(bgr1, bgr2)
         self.assertIsNot(mono1, mono2)
 
-        be._publish_raw_frame(raw3, geom, pts=3)
-        p3 = be.read_synced_pair(only_new=True)
-        self.assertIsNotNone(p3)
-        bgr3, mono3 = p3[0], p3[1]
-        # Frame 3 reuses slot 0 (zero new allocation after ring warm-up)
-        self.assertIs(bgr3, bgr1)
-        self.assertIs(mono3, mono1)
+        # A picture stays untouched while the slower readers (inference, preview) still use it...
+        for pts in range(3, _PICTURE_RING + 1):
+            be._publish_raw_frame(raw3, geom, pts=pts)
+            pn = be.read_synced_pair(only_new=True)
+            self.assertIsNot(pn[0], bgr1)
+            self.assertIsNot(pn[1], mono1)
+        # ...and after a whole turn of the ring its buffer is used again (no new allocation)
+        be._publish_raw_frame(raw3, geom, pts=_PICTURE_RING + 1)
+        again = be.read_synced_pair(only_new=True)
+        self.assertIs(again[0], bgr1)
+        self.assertIs(again[1], mono1)
 
     def test_async_bridge_image_worker_30hz_bgra_cap(self):
         # A wide cap window (5 Hz = 200 ms) and waiting for each write keep this deterministic on slow

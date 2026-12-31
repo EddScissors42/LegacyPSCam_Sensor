@@ -123,7 +123,8 @@ def acquire_single_instance(wait_s: float = 3.0) -> bool:
         deadline = time.monotonic() + max(0.0, float(wait_s))
         while True:
             handle = k32.CreateMutexW(None, False, ipc_name(MUTEX_NAME))
-            already = ctypes.get_last_error() == ERROR_ALREADY_EXISTS
+            # Access denied: it exists, made by a copy running as administrator
+            already = ctypes.get_last_error() in (ERROR_ALREADY_EXISTS, 5 if not handle else ERROR_ALREADY_EXISTS)
             if handle and not already:
                 _mutex_handle = handle
                 # Auto-reset event the next copy signals to bring this one to the front

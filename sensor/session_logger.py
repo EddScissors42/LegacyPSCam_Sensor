@@ -180,7 +180,30 @@ class SessionLogger:
             except OSError:
                 pass
 
-    def _archive_previous_sessions(self) -> None:
+    def _archive_in_background(self) -> bool:
+        """
+        Moves the last session's files aside (instant) and packs them on a thread: an hour of telemetry took seconds,
+        with the app waiting. An interrupted run leaves the `*_previous.*` files for the next start.
+        """
+        pairs = [
+            (self.session_log_path, self.session_prev_log_path),
+            (self.telemetry_csv_path, self.telemetry_prev_csv_path),
+            (self.phone_telemetry_csv_path, self.phone_telemetry_prev_csv_path),
+        ]
+        if any(prev.exists() for _, prev in pairs):
+            return False  # two sessions waiting: pack both now
+        try:
+            for cur, prev in pairs:
+                if cur.exists():
+                    os.replace(cur, prev)
+        except OSError:
+            return False
+        threading.Thread(
+            target=self._archive_previous_sessions, kwargs={"moved_only": True}, name="SessionLogArchive", daemon=True
+        ).start()
+        return True
+
+    def _archive_previous_sessions(self, moved_only: bool = False) -> None:
         """
         Packs previous loose session logs (plus any legacy `*_previous.*` backups) into
         `logs/previous_sessions.zip` under timestamped subfolders, pruning older sessions beyond
@@ -197,6 +220,8 @@ class SessionLogger:
             (self.phone_telemetry_csv_path, "session_telemetry_phone.csv"),
         ]
 
+        if moved_only:
+            current_pairs = []  # these already belong to the session that is running
         legacy_files = self._collect_non_empty_files(legacy_pairs)
         current_files = self._collect_non_empty_files(current_pairs)
         all_loose = [p for p, _ in legacy_pairs + current_pairs]
@@ -221,7 +246,7 @@ class SessionLogger:
                         if not folder or folder in (".", ".."):
                             continue
                         existing_sessions.setdefault(folder, []).append((norm_name, zf.read(info.filename)))
-            except (zipfile.BadZipFile, OSError):
+            except Exception:  # BadZipFile, OSError, zlib.error, EOFError: a damaged archive must not stop the app
                 existing_sessions = {}
 
         used_folders: set[str] = set(existing_sessions.keys())
@@ -258,7 +283,7 @@ class SessionLogger:
                         for arc_name, raw_bytes in existing_sessions[folder]:
                             zf_out.writestr(arc_name, raw_bytes)
             os.replace(tmp_zip, self.archive_zip_path)
-        except OSError:
+        except Exception:
             try:
                 if tmp_zip.exists():
                     tmp_zip.unlink(missing_ok=True)
@@ -284,7 +309,7 @@ class SessionLogger:
         except (zipfile.BadZipFile, OSError):
             return []
 
-    def initialize(self, wipe_old_logs: bool = True, backup_previous: bool = True) -> None:
+    def initialize(self, wipe_old_logs: bool = True, backup_previous: bool = True, archive_async: bool = False) -> None:
         """
         Initializes the session logger on application boot.
         Archives previous loose session files into `previous_sessions.zip` (retaining the last
@@ -298,7 +323,8 @@ class SessionLogger:
 
             if wipe_old_logs:
                 if backup_previous:
-                    self._archive_previous_sessions()
+                    if not (archive_async and self._archive_in_background()):
+                        self._archive_previous_sessions()
                 else:
                     self._unlink_paths([
                         self.session_log_path,

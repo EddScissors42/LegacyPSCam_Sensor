@@ -898,6 +898,8 @@ class MediaPipePoseBackend:
         py1 = max(py0 + 8, min(ih, int(round(ry1 * ih))))
         return (px0, py0, px1, py1), (px0 / float(iw), py0 / float(ih), px1 / float(iw), py1 / float(ih))
 
+    crop_gamma_lut: Optional[np.ndarray] = None  # dark-room curve for crops of the raw picture, set by the tracker
+
     def _cut_one_crop(
         self,
         image_rgb: np.ndarray,
@@ -933,6 +935,9 @@ class MediaPipePoseBackend:
         else:
             crop_in = self._ensure_slot_buf(crop_bufs, slot_idx, (ch, cw, 3))
             np.copyto(crop_in, crop)
+        lut = self.crop_gamma_lut
+        if src_is_bgr and lut is not None:
+            cv2.LUT(crop_in, lut, dst=crop_in)
         return crop_in, snapped
 
     def _detect_one_crop(self, det: Any, crop_img: np.ndarray, ts: int) -> Optional[RawPoseDetection]:

@@ -164,7 +164,7 @@ class TestWebSocketOriginValidation(unittest.TestCase):
             t = threading.Thread(target=srv._handle_connection, args=(server_sock, ("127.0.0.1", 55556)), daemon=True)
             t.start()
             req = (
-                "GET /ws?token=tok-ctrl-1 HTTP/1.1\r\n"
+                "GET /ws?t=tok-ctrl-1 HTTP/1.1\r\n"
                 "Host: 127.0.0.1:8444\r\n"
                 "Upgrade: websocket\r\n"
                 "Connection: Upgrade\r\n"

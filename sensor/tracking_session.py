@@ -185,6 +185,33 @@ def apply_window_icon(window_name: str) -> None:
         pass
 
 
+_last_failure = ""
+
+
+def _note_failure(tag: str, what: str, exc: BaseException) -> None:
+    """Keeps and logs why a session failed: the packaged app has no console to print to."""
+    global _last_failure
+    _last_failure = str(exc) or type(exc).__name__
+    print(f"[ERROR] {what}: {exc}")
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_event("ERROR", tag, f"{what}: {exc}")
+    except Exception:
+        pass
+
+
+def take_last_failure() -> str:
+    """Why the last session failed, once ("" when nothing was noted)."""
+    global _last_failure
+    text, _last_failure = _last_failure, ""
+    return text
+
+
+def hook_problem_text(code) -> str:
+    from skalitz.overlay import hook_problem_text as text
+    return text(code)
+
+
 def is_window_minimized(hwnd) -> bool:
     """Fast Win32 IsIconic check (<0.005 ms) to skip OpenCV preview work while minimized."""
     if os.name != "nt" or not hwnd:
@@ -377,7 +404,11 @@ def _room_calibration_values(tracker):
     p0_bc = getattr(p0_slot, "body_cache", None)
     save_pitch = (
         float(p0_cal.camera_pitch_deg)
-        if (p0_cal is not None and len(getattr(p0_cal, "_pitch_samples", ())) >= 20)
+        if (
+            p0_cal is not None
+            and len(getattr(p0_cal, "_pitch_samples", ())) >= 20
+            and not getattr(p0_cal, "_pitch_from_torso", False)  # a posture, not proven to be the camera
+        )
         else None
     )
     save_floor = (
@@ -728,7 +759,7 @@ class _CameraTrackingSession:
             self.camera = LatestFrameCamera(**self._camera_kwargs())
             self._camera_owned = True
         except Exception as e:
-            print(f"[ERROR] Failed to start camera: {e}")
+            _note_failure("CAMERA", "Failed to start camera", e)
             self._cleanup_early()
             return False
         return True
@@ -771,7 +802,7 @@ class _CameraTrackingSession:
             if mode == "pscam" and getattr(tracker, "stereo_mode", "disabled") == "disabled":
                 tracker.stereo_mode = "sparse_metric"
         except Exception as e:
-            print(f"[ERROR] Failed to start MediaPipe Pose Tracker: {e}")
+            _note_failure("TRACKING", "Failed to start the pose tracker", e)
             self._cleanup_early(self.camera)
             return False
         return True
@@ -1155,6 +1186,9 @@ class _CameraTrackingSession:
         elif key_code in (ord('o'), ord('O')):
             self.camera_orientation = (self.camera_orientation + 90) % 360
             self.camera.set_orientation(self.camera_orientation)
+            # The tracker pairs the two PS4 lenses by this angle; height, floor and stereo learned before are void
+            self.tracker.cfg["camera_orientation"] = self.camera_orientation
+            self.pose_worker.request_recalibrate()
             print(f"[INFO] Camera orientation toggled to: {self.camera_orientation}°")
         return False
 
@@ -1232,8 +1266,8 @@ class _CameraTrackingSession:
         now_canvas = time.perf_counter()
         if (fw, fh) != self.last_frame_dims:
             self.last_frame_dims = (fw, fh)
+            self.normal_win_size = fit_window_size(fw, fh)  # also in PiP: the shape to go back to
             if not self.overlay.pip_mode:
-                self.normal_win_size = fit_window_size(fw, fh)
                 try:
                     cv2.resizeWindow(self.window_name, self.normal_win_size[0], self.normal_win_size[1])
                 except Exception:
@@ -1684,7 +1718,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None, he
                 psmove_status = "Game Hooked"
                 psmove_connected = False
             else:
-                psmove_status = "Waiting for Game..."
+                psmove_status = hook_problem_text(emu_st.get("last_error_code")) or "Waiting for Game..."
                 psmove_connected = False
 
             ds4_samples_count += 1
@@ -1794,7 +1828,7 @@ def run_ds4_tracking_session(config, on_close_callback=None, stop_event=None, he
                 break
 
     except Exception as e:
-        print(f"[ERROR] Exception in DualShock 4 tracking loop: {e}")
+        _note_failure("DS4", "Exception in DualShock 4 tracking loop", e)
     finally:
         auto_reconnect.close()
         ds4.set_psmove_legacy2018_buttons(False)
@@ -1914,7 +1948,7 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             elif emu_st.get("connected"):
                 psmove_status = "Game Hooked"
             else:
-                psmove_status = "Waiting for Game..."
+                psmove_status = hook_problem_text(emu_st.get("last_error_code")) or "Waiting for Game..."
 
             samples_count += 1
             active_btns = st.get("buttons", [])
@@ -2004,7 +2038,7 @@ def run_phone_controller_session(config, on_close_callback=None, stop_event=None
             if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
                 break
     except Exception as e:
-        print(f"[ERROR] Exception in Phone Controller loop: {e}")
+        _note_failure("PHONE", "Exception in Phone Controller loop", e)
     finally:
         srv.stop_psmove_streaming()
         set_realtime_process_qos(False)

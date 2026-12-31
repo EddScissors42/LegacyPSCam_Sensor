@@ -187,6 +187,7 @@ class LegacySensorQtGUI(
         self._bg_last_nudge = 0.0
         self._bg_poll_armed = False
         self._pending_headless = False
+        self._energy_save_timer: Optional[QTimer] = None
         self._is_festive_season = is_festive_holiday_season()
         self.calib_cards = {}
         self._reload_buttons = []
@@ -249,6 +250,8 @@ class LegacySensorQtGUI(
             self.cfg["segmentation_mode"] = p.get("segmentation_mode", "accurate")
             self.cfg["infer_max_w"] = 320 if self.cfg["infer_quality_mode"] == "low" else 640
             if p.get("low_end_mode"):
+                if not self.cfg.get("low_end_mode"):
+                    self.cfg["low_end_by_preset"] = True
                 self.cfg["low_end_mode"] = True
 
     def _connect_ui_signals(self) -> None:
@@ -294,6 +297,7 @@ class LegacySensorQtGUI(
             # the camera closed (LED off) until Just Dance wakes tracking.
             self._schedule_camera_warmup(400)
 
+        QTimer.singleShot(1200, self, self._report_failed_update)
         # Non-blocking GitHub stable release check after startup settles (opt-out via `auto_check_updates: false`)
         if bool(self.cfg.get("auto_check_updates", True)):
             QTimer.singleShot(1500, self, self.controller.check_for_updates_async)
@@ -994,6 +998,7 @@ class LegacySensorQtGUI(
     def _on_low_end_mode_toggled(self, enabled: bool) -> None:
         """Persists Low-End PC / Eco Mode (Lite AI 256p + 12 Hz BGRA IPC + 10 FPS preview)."""
         self.cfg["low_end_mode"] = bool(enabled)
+        self.cfg.pop("low_end_by_preset", None)  # the user's own choice from here on
         if not enabled and self.current_calib_preset == "performance":
             # Performance means Eco Mode on: without it the settings are no longer that preset
             self.current_calib_preset = "custom"
@@ -1334,11 +1339,29 @@ class LegacySensorQtGUI(
         if self._pending_update_url:
             self.controller.open_release_url(self._pending_update_url)
 
+    def _report_failed_update(self) -> None:
+        """Says once why the last in-app update went back to the old version."""
+        from sensor.auto_updater import take_update_failure
+        reason = take_update_failure()
+        if not reason:
+            return
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "Update Not Installed",
+            "The last update could not be installed and the previous version was kept.\n\n"
+            f"Reason: {reason}\n\nYou can try again, or download it from the releases page.",
+            QMessageBox.StandardButton.Ok,
+            self,
+        )
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+
     def _apply_staged_update_and_restart(self, staged_update) -> None:
         """Applies a verified staged update and closes the window so the helper swaps & relaunches."""
         ok = self.controller.apply_staged_update(staged_update)
         if ok:
             self._is_closing = True
+            self._quit_requested = True  # Background Mode would only hide the window
             self.close()
             app = QApplication.instance()
             if app is not None:

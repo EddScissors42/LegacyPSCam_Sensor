@@ -195,7 +195,7 @@ class AsyncGPUCameraWorker:
         self._out_lock = threading.Lock()
         self._latest_pkt: Optional[GPUCameraPacket] = None
 
-        self._last_submit_ts: float = 0.0
+        self._next_due: float = 0.0
         self._slow_streak: int = 0
         self._throttle_until: float = 0.0
         self._error_streak: int = 0
@@ -232,9 +232,10 @@ class AsyncGPUCameraWorker:
             if not self._running:
                 return False
             min_interval = 1.0 / float(max(1, self.active_cap_hz))
-            if (now - self._last_submit_ts) < min_interval:
+            # An even grid with some slack: counted from the last accepted frame, a 30 Hz limit let through 19 of 30
+            if now < self._next_due - 0.25 * min_interval:
                 return False
-            self._last_submit_ts = now
+            self._next_due = max(self._next_due + min_interval, now + 0.5 * min_interval)
             self._pending = (int(frame_seq), frame_bgr)
             self._cond.notify()
             return True
@@ -388,6 +389,8 @@ class AsyncBridgeImageWorker:
         if silhouette_process:
             from skalitz.engine.silhouette_process import SilhouetteProcess
             self._sil_proc = SilhouetteProcess(max_slots=max_players)
+        self._sil_revivals_left = 3
+        self._sil_failed_ts: Optional[float] = None
         self._thread_init_cb = thread_init_cb
         self._bgra_fps_cap: float = max(0.0, float(bgra_fps_cap))
         self._last_bgra_write_ts: float = 0.0
@@ -535,6 +538,24 @@ class AsyncBridgeImageWorker:
         if stale_managed is not None:
             stale_managed.release()
 
+    def _revive_silhouette(self) -> None:
+        """One late answer (a busy PC) closes the silhouette process for good: start another one 30 s later."""
+        sp = self._sil_proc
+        if sp is None or not sp._failed or self._sil_revivals_left <= 0:
+            return
+        now = time.perf_counter()
+        if self._sil_failed_ts is None:
+            self._sil_failed_ts = now
+        elif now - self._sil_failed_ts >= 30.0:
+            self._sil_revivals_left -= 1
+            self._sil_failed_ts = None
+            fresh = type(sp)(max_slots=sp.max_slots)
+            with self._cond:
+                if not self._running:
+                    return
+                self._sil_proc = fresh
+            fresh.start_async()
+
     def _loop(self) -> None:
         from skalitz.engine.player_slot import compose_mask_jobs
 
@@ -554,6 +575,7 @@ class AsyncBridgeImageWorker:
 
             if job is None:
                 continue
+            self._revive_silhouette()
 
             (frame_bgr, precomp_bgra, mask, tracked, tracked_mask, skip_bgra, mask_jobs, held_managed,
              src_aspect, t_submit) = job

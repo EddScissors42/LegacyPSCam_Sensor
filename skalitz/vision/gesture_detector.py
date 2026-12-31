@@ -66,6 +66,8 @@ class ArmRaiseGestureDetector:
     triggers keyboard/virtual phone events, and reports progress for HUD rendering.
     In 2-player mode, accepts an arm raise from either Player 1 or Player 2.
     """
+    DIP_GRACE_S = 0.25  # a hand lost for less than this does not restart the hold
+
     def __init__(
         self,
         enabled: bool = True,
@@ -98,6 +100,8 @@ class ArmRaiseGestureDetector:
 
         self.start_time: Optional[float] = None
         self.triggered: bool = False
+        self._must_lower = False      # an ENTER went out and the arm is still up
+        self._last_up = 0.0
         self.last_trigger_time: float = 0.0
         self.feedback_duration: float = 1.4
         self.active_player_idx: Optional[int] = None
@@ -134,6 +138,8 @@ class ArmRaiseGestureDetector:
     def reset(self):
         self.start_time = None
         self.triggered = False
+        self._must_lower = False
+        self._last_up = 0.0
         self.active_player_idx = None
         self.last_hand_pos = None
 
@@ -199,7 +205,21 @@ class ArmRaiseGestureDetector:
         elapsed = 0.0
         progress = 0.0
 
-        if arm_up and not in_cooldown:
+        if arm_up:
+            self._last_up = now
+        elif now - self._last_up > self.DIP_GRACE_S:
+            self._must_lower = False
+        dipped = not arm_up and self.start_time is not None and now - self._last_up <= self.DIP_GRACE_S
+
+        if self._must_lower:  # one ENTER per raise: the arm comes down before the next hold counts
+            self.start_time = None
+            self.triggered = False
+            self.active_player_idx = None
+        elif dipped:  # a frame or two without the hand does not restart the hold
+            elapsed = now - self.start_time
+            progress = min(1.0, elapsed / self.hold_seconds)
+            holding = True
+        elif arm_up and not in_cooldown:
             player_switched = (
                 self.active_player_idx is not None
                 and self.active_player_idx != raising_player
@@ -234,6 +254,7 @@ class ArmRaiseGestureDetector:
                             "hand_pos": None,
                         }
                     self.triggered = True
+                    self._must_lower = True
                     just_triggered = True
                     self.last_trigger_time = now
 

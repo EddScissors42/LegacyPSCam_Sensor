@@ -296,7 +296,13 @@ class WristOpticalFlowTracker:
                     lr_sc = appearance.score_lr_match(frame_bgr, cur_l[0], cur_l[1], cur_r[0], cur_r[1])
                     if lr_sc is not None and lr_sc[1] < lr_sc[0] - 0.18:
                         swap_ratio_lim = 0.72
-                if straight_err >= 0.10 and swapped_err < straight_err * swap_ratio_lim:
+                # Arms that already fit their own shoulders clearly better than exchanged ones: the tracked points are on
+                # the wrong side (labels corrected after a crossing), and un-swapping would hold the error for good
+                fits_shoulders = (
+                    math.dist(out[9][:3], out[4][:3]) + math.dist(out[5][:3], out[8][:3])
+                    > math.dist(out[5][:3], out[4][:3]) + math.dist(out[9][:3], out[8][:3]) + 0.10
+                )
+                if straight_err >= 0.10 and swapped_err < straight_err * swap_ratio_lim and not fits_shoulders:
                     out[5], out[9] = out[9], out[5]
                     out[6], out[10] = out[10], out[6]
                     out[7], out[11] = out[11], out[7]

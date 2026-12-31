@@ -58,6 +58,7 @@ from sensor.lan_wss import (
     run_accept_loop,
     sniff_tls,
     token_matches,
+    send_replaced,
     ws_accept,
     ws_origin_allowed,
     ws_switching_protocols,
@@ -258,6 +259,20 @@ class PhoneWebAppSlot:
         fr = _ws_encode_server_frame(OP_TEXT, raw)
         return self.ws_box.enqueue(fr, accept=lambda: self.client_sock is not None)
 
+    LEAVE_GAME_S = 60.0     # a phone away for longer leaves the game (a locked phone may come back before)
+    FREE_SLOT_S = 600.0     # and after this its player number is free again
+
+    def expire(self, now: float) -> None:
+        """Ends what a phone that closed its page left behind: a ghost player in the game, then its slot."""
+        if self.is_client_connected or not self.reserved or self.away_since is None:
+            return
+        if now - self.away_since >= self.FREE_SLOT_S:
+            self.clear()
+        elif now - self.away_since >= self.LEAVE_GAME_S and self.ll_client is not None:
+            self.stop_legacylab()
+
+    away_since: Optional[float] = None
+
     def stop_legacylab(self) -> None:
         cli = self.ll_client
         self.ll_client = None
@@ -437,6 +452,7 @@ class PhoneWebAppServer:
                 daemon=True,
             )
             self._accept_thread.start()
+            threading.Thread(target=self._expire_loop, name="PhoneWebAppExpire", daemon=True).start()
             scheme = "https" if self._ssl_ctx is not None else "http"
             print(f"[PHONE-WEBAPP] Server listening on {scheme}://{self.get_active_ip()}:{self.actual_port}/?t=<redacted>")
             return True
@@ -544,6 +560,13 @@ class PhoneWebAppServer:
             "legacylab_console": str((ll_info or {}).get("consoleName") or ""),
             "legacylab_port": int((ll_info or {}).get("port") or LEGACYLAB_DEFAULT_WS_PORT),
         }
+
+    def _expire_loop(self) -> None:
+        while self.running:
+            time.sleep(1.0)
+            with self._lock:
+                for slot in self.slots:
+                    slot.expire(time.monotonic())
 
     def _accept_loop(self) -> None:
         run_accept_loop(
@@ -859,7 +882,8 @@ class PhoneWebAppServer:
 
     def _serve_websocket(self, conn: socket.socket, client_ip: str, cid: str, initial_buf: bytes) -> None:
         conn.settimeout(8.0)
-        slot, prev_sock = self._allocate_slot(conn, client_ip, cid)
+        # A session that loses its slot here sees that the outbox changed hands, says why and ends by itself
+        slot, _prev_sock = self._allocate_slot(conn, client_ip, cid)
         if slot is None:
             try:
                 conn.sendall(_ws_encode_server_frame(OP_CLOSE, close_payload(4409, b"All 6 slots full")))
@@ -871,12 +895,6 @@ class PhoneWebAppServer:
         box.claim(conn)
         session_started = False
         try:
-            if prev_sock is not None and prev_sock is not conn:
-                try:
-                    prev_sock.close()
-                except Exception:
-                    pass
-
             # Connect (or reuse) native Legacy Lab WebSocket client for this phone slot
             ll_cli = self._ensure_legacylab_client(slot)
             snap = self._rewrite_snapshot_assets(ll_cli.get_snapshot())
@@ -907,9 +925,12 @@ class PhoneWebAppServer:
                 pass
         finally:
             box.release(conn, clear_frames=False)
+            if slot.client_sock is not conn and slot.client_sock is not None:
+                send_replaced(conn)
             with self._lock:
                 if slot.client_sock is conn:
                     slot.client_sock = None
+                    slot.away_since = time.monotonic()
                     if session_started:
                         # The phone keeps its reservation (and Legacy Lab client) to reconnect
                         slot.is_client_connected = False
@@ -962,6 +983,7 @@ class PhoneWebAppServer:
     def _process_phone_message(self, slot: PhoneWebAppSlot, msg: Dict[str, Any]) -> None:
         mtype = str(msg.get("t") or "").strip().lower()
         if mtype == "ping":
+            slot.enqueue_json({"t": "pong"})  # the page watches for silence
             return
         if mtype == "hello":
             dev = str(msg.get("device") or "Smartphone")[:48]

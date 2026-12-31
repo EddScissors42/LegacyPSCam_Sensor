@@ -83,6 +83,27 @@ def _clamp(v: float, lo: float, hi: float) -> float:
         return v
     return lo if v < lo else (hi if v > hi else v)
 
+
+PITCH_WRONG_FRAMES = 90  # about 3 s
+TORSO_PITCH_STEP = 1.0e-4   # rad per frame while only the torso is seen (about 10 degrees a minute)
+PARTIAL_SCALE_FRAMES = 60
+
+
+def _legs_extended(joints) -> bool:
+    """Hips-to-ankles at least 1.4 x shoulders-to-hips (about 1.7 standing): not seated, not in a squat. Y grows down."""
+    torso = joints[0][1] - joints[SPINE_SHOULDER][1]
+    return torso > 0.0 and (joints[14][1] + joints[18][1]) * 0.5 - joints[0][1] >= 1.4 * torso
+
+
+def _whole_body_leans_alike(joints, depth_gain: float) -> bool:
+    """A tilted camera leans the torso and the legs by the same angle; a bow leans only one of them."""
+    hip, sh_c = joints[0], joints[SPINE_SHOULDER]
+    ank_y, ank_z = (joints[14][1] + joints[18][1]) * 0.5, (joints[14][2] + joints[18][2]) * 0.5
+    torso = math.atan2((sh_c[2] - hip[2]) * depth_gain, hip[1] - sh_c[1])
+    legs = math.atan2((hip[2] - ank_z) * depth_gain, ank_y - hip[1])
+    return abs(torso - legs) <= 0.17
+
+
 class SkeletonCalibrator:
     """
     Calibrates skeleton height and coordinate frame to match Just Dance Kinect expectations.
@@ -135,6 +156,10 @@ class SkeletonCalibrator:
         self._pitch_samples = []        # Upright standing pitch buffer (median-filtered, locked after ~40 frames)
         self._pitch_seeded_from_room = False
         self._pitch_drift_streak = 0
+        self._pitch_from_torso = False  # samples of a body whose legs were not seen
+        self._pitch_wrong_n = 0         # frames in a row that agree with each other and not with camera_pitch_rad
+        self._pitch_wrong_mean = 0.0
+        self._partial_n = 0             # frames the size of a body without extended legs was averaged over
         self.room_wall_z_m = None       # Optional empty-room background wall depth (m) from Skalitz Tuner
         self.tuner_baseline_z_m = None  # Optional neutral standing Z (m) from Skalitz Tuner
         self._seed_room_pitch()
@@ -327,6 +352,9 @@ class SkeletonCalibrator:
         self._pitch_samples = []
         self._pitch_seeded_from_room = False
         self._pitch_drift_streak = 0
+        self._pitch_from_torso = False
+        self._pitch_wrong_n = 0
+        self._partial_n = 0
         self._seed_room_pitch()
 
     def observe_camera_pitch(self, joints, stereo_depths=None) -> bool:
@@ -353,10 +381,11 @@ class SkeletonCalibrator:
         depth_gain = float(self.cfg.get('depth_gain', 0.78))
         ank_l = joints[14]
         ank_r = joints[18]
-        use_full = (
-            ank_l[3] >= 0.55 and ank_r[3] >= 0.55
-            and abs(ank_l[1] - ank_r[1]) <= 0.12
-        )
+        ankles = ank_l[3] >= 0.55 and ank_r[3] >= 0.55
+        # Seated, squatting or knees up: shoulders over ankles says nothing about the camera
+        if ankles and not _legs_extended(joints):
+            return False
+        use_full = ankles and abs(ank_l[1] - ank_r[1]) <= 0.12
         used_stereo_pitch = False
         if stereo_depths and use_full:
             sh_zs = [stereo_depths[j][2] for j in (SPINE_SHOULDER, 4, 8) if j in stereo_depths and stereo_depths[j][3] >= 0.55 and 0.8 <= stereo_depths[j][2] <= 4.5]
@@ -379,7 +408,7 @@ class SkeletonCalibrator:
                     return False
                 dz_k = (sh_c[2] - base_z) * depth_gain
             else:
-                if len(self._pitch_samples) >= 40:
+                if len(self._pitch_samples) >= 40 and not self._pitch_from_torso:
                     return False
                 dy_k = -(sh_c[1] - hip[1])
                 if dy_k < 0.35:
@@ -392,10 +421,18 @@ class SkeletonCalibrator:
             return False
         clamped_pitch = max(-0.384, min(0.384, raw_pitch))
 
+        # The torso alone leans with the dancer (chair, sofa, bending to the PC): only until the legs are seen once
+        if use_full and self._pitch_from_torso:
+            self._pitch_from_torso = False
+            self._pitch_samples = []
+        elif not use_full and not self._pitch_samples:
+            self._pitch_from_torso = True
+
         # Auto-invalidate seeded room pitch if the physical camera was moved (> 4 deg for 10 clean frames)
         if self._pitch_seeded_from_room:
             if abs(clamped_pitch - self.camera_pitch_rad) > math.radians(4.0):
-                self._pitch_drift_streak += 1
+                if not use_full or _whole_body_leans_alike(joints, depth_gain):  # else a bow, not the camera
+                    self._pitch_drift_streak += 1
                 if self._pitch_drift_streak >= 10:
                     self._pitch_seeded_from_room = False
                     self._pitch_drift_streak = 0
@@ -417,10 +454,44 @@ class SkeletonCalibrator:
 
         # Continuous ultra-calm pitch adaptation on clean upright full-body frames
         target = 0.0 if abs(clamped_pitch) < 0.0436 else clamped_pitch
+        if self._pitch_from_torso:
+            # Legs never seen: a constant crawl settles on the usual posture (a median), whatever the size of a bow
+            self.camera_pitch_rad += _clamp(target - self.camera_pitch_rad, -TORSO_PITCH_STEP, TORSO_PITCH_STEP)
+            return True
+        if not _whole_body_leans_alike(joints, depth_gain):
+            self._pitch_wrong_n = 0  # a bow or a lunge, not the camera
+            return False
         if abs(target - self.camera_pitch_rad) <= 0.18:
             self.camera_pitch_rad = 0.99 * self.camera_pitch_rad + 0.01 * target
+            self._pitch_wrong_n = 0
             return True
+        if self._pitch_wrong_n and abs(clamped_pitch - self._pitch_wrong_mean) <= math.radians(3.0):
+            self._pitch_wrong_n += 1
+            self._pitch_wrong_mean += (clamped_pitch - self._pitch_wrong_mean) / self._pitch_wrong_n
+            if self._pitch_wrong_n >= PITCH_WRONG_FRAMES:  # far off and steady: learned wrong, or the camera was moved
+                self.camera_pitch_rad = self._pitch_wrong_mean
+                self._pitch_samples = [self._pitch_wrong_mean]
+                self._pitch_wrong_n = 0
+                return True
+        else:
+            self._pitch_wrong_mean = clamped_pitch
+            self._pitch_wrong_n = 1
         return False
+
+    def needs_calibration(self, ankles_in_frame: bool) -> bool:
+        """True while the size is unknown, still being averaged, or may be upgraded to one taken from head to toe."""
+        if not self.is_calibrated:
+            return True
+        return self.calibration_tier != "full_body" and (ankles_in_frame or self._partial_n < PARTIAL_SCALE_FRAMES)
+
+    def _take_partial_scale(self, scale: float) -> None:
+        """
+        Size of a body seen without extended legs: the first frame counts at once, the next ones are averaged in, and
+        then it stays (a seated body with its ankles in view was measured again from every single frame).
+        """
+        if self._partial_n < PARTIAL_SCALE_FRAMES:
+            self._partial_n += 1
+            self.scale = scale if self._partial_n == 1 else self.scale + (scale - self.scale) / self._partial_n
 
     def refine_full_body_scale(self, joints) -> bool:
         """
@@ -437,7 +508,7 @@ class SkeletonCalibrator:
         ank_r = joints[18]
         if min(head[3], hip[3], sh_l[3], sh_r[3], ank_l[3], ank_r[3]) < 0.50:
             return False
-        if abs(sh_l[1] - sh_r[1]) > 0.12 or (hip[1] - head[1]) < 0.45:
+        if abs(sh_l[1] - sh_r[1]) > 0.12 or (hip[1] - head[1]) < 0.45 or not _legs_extended(joints):
             return False
         ank_mid = (
             (ank_l[0] + ank_r[0]) * 0.5,
@@ -462,6 +533,7 @@ class SkeletonCalibrator:
         self.calibration_tier = "none"
         self.scale = 1.15
         self._scale_samples = 0
+        self._partial_n = 0
 
     def calibrate(self, joints, legs_visible=True, hips_visible=True):
         # joints: the 25 Kinect v2 joints (x, y, z, conf)
@@ -487,7 +559,7 @@ class SkeletonCalibrator:
             return _clamp(self.target_height_m / max(0.1, raw_h), lo, hi)
 
         # Tier 1: Full-body (Ankles visible & detected)
-        if legs_visible and head[3] >= 0.25 and ank_l[3] >= 0.25 and ank_r[3] >= 0.25:
+        if legs_visible and head[3] >= 0.25 and ank_l[3] >= 0.25 and ank_r[3] >= 0.25 and _legs_extended(joints):
             ank_mid = (
                 (ank_l[0] + ank_r[0]) * 0.5,
                 (ank_l[1] + ank_r[1]) * 0.5,
@@ -519,7 +591,7 @@ class SkeletonCalibrator:
             )
             raw_height = max(torso * 3.05, head_to_hip * 1.95)
             if 0.5 <= raw_height <= 3.0:
-                self.scale = _clamp_scale(raw_height, partial=True)
+                self._take_partial_scale(_clamp_scale(raw_height, partial=True))
                 self.origin = [hip[0], hip[1], hip[2]]
                 self.is_calibrated = True
                 self.calibration_tier = "flexible_torso"
@@ -539,7 +611,7 @@ class SkeletonCalibrator:
             )
             raw_height = max(sh_w * 4.6, head_to_sh * 4.0)
             if 0.4 <= raw_height <= 3.2:
-                self.scale = _clamp_scale(raw_height, partial=True)
+                self._take_partial_scale(_clamp_scale(raw_height, partial=True))
                 if hips_visible and hip[3] >= 0.25:
                     self.origin = [hip[0], hip[1], hip[2]]
                 else:
@@ -949,6 +1021,7 @@ class CameraSpaceYTracker:
     GRAVITY_MPS2 = 9.81
     BASELINE_KEEP_S = 3.0     # A dropout shorter than this keeps the standing reference
     STILL_STAND_S = 1.5       # Standing still this long re-learns the standing reference
+    MAX_AIR_S = 1.0           # Off the floor line for longer is not a jump
 
     def __init__(self, cfg=None):
         self.cfg = cfg or {}
@@ -963,6 +1036,7 @@ class CameraSpaceYTracker:
         self._airborne_vy = 0.0
         self._baseline_lost_ts = None
         self._still_s = 0.0
+        self._air_s = 0.0
         self._still_hip_y = None
 
     def reset(self, preserve_baseline=False):
@@ -976,6 +1050,7 @@ class CameraSpaceYTracker:
             self.base_torso_h = None
             self._baseline_lost_ts = None
         self._still_s = 0.0
+        self._air_s = 0.0
         self._still_hip_y = None
         self.offset = 0.0
         self.valid = False
@@ -1078,6 +1153,11 @@ class CameraSpaceYTracker:
                             is_airborne = True
                     if abs(mid_foot_y - float(floor_y_norm)) <= 0.035 and abs(ank_l_y - ank_r_y) <= 0.05:
                         feet_planted = True
+
+            # A jump lasts well under a second: longer means the dancer moved and the floor line is not theirs any more
+            self._air_s = self._air_s + dt_sec if is_airborne else 0.0
+            if self._air_s > self.MAX_AIR_S:
+                is_airborne = False
 
             if standing_still:
                 is_airborne = False

@@ -159,6 +159,14 @@ class _AdaptiveSmootherArmGuardsMixin:
             fixed = list(joints)
             for l_idx, r_idx in ((4, 8), (5, 9), (6, 10), (7, 11)):
                 fixed[l_idx], fixed[r_idx] = fixed[r_idx], fixed[l_idx]
+            # The network may flip the whole body or the shoulders alone: the legs follow only if the hip line turned too
+            prev = self.prev_joints
+            if prev is not None and len(prev) >= 20 and len(fixed) >= 20:
+                now = [fixed[16][k] - fixed[12][k] for k in range(3)]
+                was = [prev[16][k] - prev[12][k] for k in range(3)]
+                if min(math.hypot(*now), math.hypot(*was)) >= 0.08 and sum(a * b for a, b in zip(now, was, strict=True)) < 0.0:
+                    for l_idx in range(12, 16):
+                        fixed[l_idx], fixed[l_idx + 4] = fixed[l_idx + 4], fixed[l_idx]
             return fixed
 
         self._spin_flip_streak = 0

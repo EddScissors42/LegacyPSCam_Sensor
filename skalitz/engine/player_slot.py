@@ -290,6 +290,7 @@ class PlayerSlotState:
     PersonLockController, temporal segmentation EMA, and LongTermIdentityProfile.
     """
     MASK_INTERNAL_W = 320
+    IDENTITY_HOLD_S = 6.0  # a dancer gone for longer leaves an empty room (their colours stay remembered)
     MASK_INTERNAL_H = 240
     # Torso joints (room Z + forward/back lean), Elbows/Wrists (arm-thrust Z fusion) & Ankles (Stereo Auto-Pitch)
     _STEREO_TORSO_JOINTS = (0, 1, SPINE_SHOULDER, 3, 4, 5, 6, 8, 9, 10, 12, 14, 16, 18)
@@ -350,6 +351,7 @@ class PlayerSlotState:
         self.conf_hold = JointConfidenceHold()
         # {joint: network confidence} of the leg joints _resolve_leg invented in this frame
         self._guessed_legs: Dict[int, float] = {}
+        self._absent_s = 0.0  # since the coasting ended with nobody found
         self.camera_x_tracker = CameraSpaceXTracker(cfg=self.cfg)
         self.camera_y_tracker = CameraSpaceYTracker(cfg=self.cfg)
         self.person_lock = PersonLockController(cfg=self.cfg)
@@ -407,7 +409,7 @@ class PlayerSlotState:
         """True when this slot currently holds an active/coasting confirmed human dancer."""
         return (
             self.person_lock.coasting.last_joints_3d is not None
-            or self.person_lock.identity.is_locked
+            or (self.person_lock.identity.is_locked and self._absent_s < self.IDENTITY_HOLD_S)
             or self.last_norm_landmarks is not None
         )
 
@@ -436,6 +438,7 @@ class PlayerSlotState:
         self._deferred_mask_args = None
         self._dt_since_detection = 0.0
         self._dt_since_advance = 0.0
+        self._absent_s = 0.0
         if reset_identity:
             self.identity_profile.reset()
 
@@ -566,6 +569,7 @@ class PlayerSlotState:
             )
         if is_staggered_hold:
             return None
+        self._absent_s += tick_dt
         self.reset_transient()
         return None
 
@@ -647,6 +651,7 @@ class PlayerSlotState:
                 return early
 
         self.last_norm_landmarks = det.norm_lm
+        self._absent_s = 0.0
         t_slot_start = time.perf_counter()
         dt_infer, dt_advance = self._consume_pending_dt(ctx.dt_infer)
         w, h = ctx.w, ctx.h
@@ -730,7 +735,7 @@ class PlayerSlotState:
         rejected = lock.rejected_streak if lock is not None else 0
         if not self.person_lock.validate_candidate(gate_img, det.norm_lm, dt=ctx.dt_infer):
             return False, self.handle_missing(dt=ctx.dt_infer, frame_w=ctx.w, frame_h=ctx.h)
-        if lock is not None and rejected >= lock.RELEASE_STREAK:
+        if lock is not None and rejected and lock.rejected_streak == 0 and lock.stable_frames == 1:
             self.body_cache.note_absence()    # the lock gave up on the known dancer: this may be another one
         return True, None
 
@@ -974,7 +979,7 @@ class PlayerSlotState:
             and (not small_space or self.small_space.legs_trusted)
         )
         old_scale = self.calibrator.scale if self.calibrator.is_calibrated else None
-        if not self.calibrator.is_calibrated or (self.calibrator.calibration_tier != "full_body" and ankles_in_frame):
+        if self.calibrator.needs_calibration(ankles_in_frame):
             self.calibrator.calibrate(anchored, legs_visible=ankles_in_frame, hips_visible=raw.hips_visible and (not small_space or self.small_space.hips_seen))
         elif ankles_in_frame:
             self.calibrator.refine_full_body_scale(anchored)
@@ -1152,6 +1157,9 @@ class PlayerSlotState:
         stereo_engine = ctx.stereo_engine
         infer_ms_ema = ctx.infer_ms_ema
         sgbm_paused = infer_ms_ema is not None and float(infer_ms_ema) > 30.0
+        if ctx.segmentation_mode in ("fast", "geometric"):  # those silhouettes never read it
+            self._cached_stereo_bg_mask = None
+            return None
         if (
             not sgbm_paused
             and est_player_z is not None
@@ -1524,6 +1532,7 @@ class PlayerSlotState:
             depth_gain=depth_gain,
             hand_quat_smoother=self.hand_quat_smoother,
             dt=dt_infer,
+            hands_swapped=self._arms_exchanged() != bool(self.smoother._last_cross_unswapped),
         )
         return PlayerFrame(
             slot_index=self.slot_index,
@@ -1540,6 +1549,11 @@ class PlayerSlotState:
             center_z=cz,
         )
 
+    def _arms_exchanged(self) -> bool:
+        """True when the arms of this frame sit on the other side than the network labelled them (wrists may differ)."""
+        flow, tick = bool(self.wrist_flow.last_optical_unswapped), bool(self.smoother._last_tick_swapped)
+        return (flow != tick) != bool(getattr(self.smoother, "_last_spin_unflipped", False))
+
     def _hold_published_confidence(
         self, body25: Optional[Dict[str, Any]], dt: Optional[float], seen_norm_lm: Any, staggered: bool = False
     ) -> None:
@@ -1552,9 +1566,9 @@ class PlayerSlotState:
         elif body25 and staggered:
             body25["joints"] = self.conf_hold.peek(body25["joints"])
         elif body25 and seen_norm_lm is None:
-            body25["joints"] = self.conf_hold.apply(body25["joints"], dt)
+            body25["joints"] = self.conf_hold.apply(body25["joints"], dt, guessed=self._guessed_legs)
         elif body25:
-            both = bool(self.wrist_flow.last_optical_unswapped) != bool(self.smoother._last_tick_swapped)
+            both = self._arms_exchanged()
             body25["joints"] = self.conf_hold.apply(
                 body25["joints"], dt, seen_norm_lm,
                 elbows_swapped=both != self.smoother._last_cross_elbows_swapped,

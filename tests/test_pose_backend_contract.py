@@ -30,6 +30,7 @@ from skalitz.engine.tracker import LEFT_SHOULDER, RIGHT_SHOULDER, SkalitzTracker
 # Every backend member skalitz/engine touches. Changed on purpose only.
 PINNED_BACKEND_SURFACE = {
     "detect_video",
+    "crop_gamma_lut",
     "reconfigure",
     "close",
     "detect_video_crops",

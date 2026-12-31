@@ -453,14 +453,14 @@ class TestHttpFrontCharacterization(unittest.TestCase):
             b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
             b"Connection: close\r\n\r\nInvalid or expired pairing token",
         )
-        self.assertEqual(out["ctrl"], b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
-        head, _, rest = out["web"].partition(b"\r\n\r\n")
-        self.assertEqual(
-            head + b"\r\n\r\n",
-            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            + f"Sec-WebSocket-Accept: {RFC_ACCEPT}\r\n\r\n".encode(),
-        )
-        self.assertEqual(rest, b"\x88\x11" + struct.pack("!H", 4403) + b"Session expired")
+        for k in ("ctrl", "web"):  # the page must read "session over", not a lost link it would retry forever
+            head, _, rest = out[k].partition(b"\r\n\r\n")
+            self.assertEqual(
+                head + b"\r\n\r\n",
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + f"Sec-WebSocket-Accept: {RFC_ACCEPT}\r\n\r\n".encode(),
+            )
+            self.assertEqual(rest, b"\x88\x11" + struct.pack("!H", 4403) + b"Session expired")
 
     def test_redirect_non_ascii_path(self):
         out = {}

@@ -33,6 +33,7 @@ class DeviceController:
         self._ds4_probe_inflight: bool = False
         self._last_phone_cam_conn = None
         self._phone_start_lock = threading.Lock()
+        self._starting_lock = threading.Lock()  # guards only the two "starting" flags
         self._phone_starting: bool = False
         self._phone_ctrl_start_lock = threading.Lock()
         self._phone_ctrl_starting: bool = False
@@ -98,7 +99,7 @@ class DeviceController:
 
     def start_phone_cam_server_async(self, callback: Optional[Callable[[bool], None]] = None) -> None:
         """Starts Phone Camera TLS/HTTPS server off the Qt main thread so RSA-2048 keygen never freezes the UI."""
-        with self._phone_start_lock:
+        with self._starting_lock:  # not the start lock: the worker holds that one through the key generation
             if self._phone_starting:
                 return
             self._phone_starting = True
@@ -111,7 +112,7 @@ class DeviceController:
             except Exception:
                 ok = False
             finally:
-                with self._phone_start_lock:
+                with self._starting_lock:
                     self._phone_starting = False
             if callback:
                 try:
@@ -168,7 +169,8 @@ class DeviceController:
                 except Exception:
                     pass
 
-        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port))
+        kind = "Phone WebApp" if self.is_unified_webapp_enabled() else "Phone Camera"
+        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port, rule_name=f"Legacy PSCam Sensor ({kind})"))
         fw.setdefault("port", port)
         return fw
 
@@ -400,7 +402,7 @@ class DeviceController:
 
     def start_phone_ctrl_server_async(self, callback: Optional[Callable[[bool], None]] = None) -> None:
         """Starts the Phone Controller TLS/HTTPS server off the Qt main thread."""
-        with self._phone_ctrl_start_lock:
+        with self._starting_lock:
             if self._phone_ctrl_starting:
                 return
             self._phone_ctrl_starting = True
@@ -413,7 +415,7 @@ class DeviceController:
             except Exception:
                 ok = False
             finally:
-                with self._phone_ctrl_start_lock:
+                with self._starting_lock:
                     self._phone_ctrl_starting = False
             if callback:
                 try:
@@ -468,7 +470,7 @@ class DeviceController:
                     port = int(srv.actual_port)
             except Exception:
                 pass
-        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port))
+        fw = dict(PhoneCameraServer.check_windows_firewall_rule(port, rule_name="Legacy PSCam Sensor (Phone Controller)"))
         fw.setdefault("port", port)
         return fw
 
@@ -629,6 +631,7 @@ class DeviceController:
                         "device_present": True,
                         "controller_name": detected_name,
                         "connection_type": detected_type,
+                        "open_denied": bool(self._ds4 is not None and self._ds4.open_denied),
                     }
             except Exception:
                 pass

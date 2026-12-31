@@ -126,6 +126,7 @@ class SkalitzTracker(
     # appear within the radius (normalized picture units, growing with the time lost) of where they were
     # passes the tracking gate instead of the strict empty-room one.
     WARM_REACQUIRE_S = 6.0
+    RELAY_MAX_FAILURES = 5
     WARM_RADIUS_BASE = 0.20
     WARM_RADIUS_PER_S = 0.20
     WARM_RADIUS_MAX = 0.45
@@ -192,6 +193,7 @@ class SkalitzTracker(
         self.last_timestamp_ms = 0
         self.last_infer_perf = None
         self._last_capture_ts = None
+        self._relay_failed = 0
         self._pipeline_latency_ms_ema: Optional[float] = None
         self._infer_bgr = None
         self._infer_rgb = None
@@ -646,6 +648,11 @@ class SkalitzTracker(
             if lut is not None:
                 cv2.LUT(img_rgb, lut, dst=img_rgb)
         return img_rgb
+
+    def _light_crops(self, frame_bgr: np.ndarray) -> None:
+        """The dark-room / backlight curve for crops cut straight from the camera picture, measured on it as usual."""
+        self._apply_low_light_gamma(frame_bgr, lut_already_applied=True)
+        self.backend.crop_gamma_lut = self._low_light_lut
 
     def _prepare_inference_buffer(
         self,
@@ -1343,6 +1350,7 @@ class SkalitzTracker(
         sample_bgr: Optional[np.ndarray] = None
         if backend_takes_bgr_crops(self.backend):
             self._active_roi_box = None
+            self._light_crops(frame_bgr)
             crop_out = self.backend.detect_video_crops(
                 frame_bgr,
                 timestamp_ms,
@@ -1390,6 +1398,7 @@ class SkalitzTracker(
             # Slice native HD BGR crops directly into pre-allocated 256px slot buffers
             # (skips full-frame 640px resize + BGR2RGB conversion completely!)
             self._active_roi_box = None
+            self._light_crops(frame_bgr)
             crop_out = self.backend.detect_video_crops(
                 frame_bgr,
                 timestamp_ms,
@@ -1468,13 +1477,15 @@ class SkalitzTracker(
         self._relay_rgb_ring[ring_idx] = ring_buf
         if sample_bgr is not frame_bgr:
             self._relay_bgr_ring[ring_idx] = sample_bgr
+        clocks = (self.last_infer_perf, self._last_capture_ts)
         timestamp_ms, dt_infer, now_perf = self._next_monotonic_timestamp(capture_ts=capture_ts)
         pad_box = self._close_pad_box(now_perf)
         if pad_box is not None:
             self._pad_into_border(ring_buf)
 
-        fut = self.backend.submit_video_relay(ring_buf, timestamp_ms)
+        fut = None if self._relay_failed >= self.RELAY_MAX_FAILURES else self.backend.submit_video_relay(ring_buf, timestamp_ms)
         if fut is None:
+            self.last_infer_perf, self._last_capture_ts = clocks  # the synchronous path measures this frame again
             return None
         if self.max_players >= 2:
             self._path_counts["relay"] += 1
@@ -1558,8 +1569,11 @@ class SkalitzTracker(
         t_wait = time.perf_counter()
         try:
             result, infer_ms = job.future.result()
-        except Exception:
+            self._relay_failed = 0
+        except Exception as exc:
             result, infer_ms = [], 0.0
+            self._relay_failed += 1  # after a few in a row the synchronous path takes over, which reports its errors
+            log_throttled("relay_infer_err", "WARN", "TRACKING", f"Pose relay inference failed ({self._relay_failed} in a row): {exc}")
         t_post = time.perf_counter()
         get_gpu_accelerator().record_inference_time(float(infer_ms))
 

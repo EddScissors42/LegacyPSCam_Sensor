@@ -75,7 +75,7 @@ class TestSingleInstance(unittest.TestCase):
     def test_main_checks_before_starting_the_logger(self):
         src = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("enforce_single_instance()", src)
-        self.assertLess(src.index("enforce_single_instance()"), src.index("logger.initialize()"))
+        self.assertLess(src.index("enforce_single_instance()"), src.index("logger.initialize("))
 
 
 class TestTrayMenuColors(unittest.TestCase):

@@ -92,6 +92,7 @@ class UITrackingHandlersMixin:
     _bg_last_nudge: float
     _bg_poll_armed: bool
     _pending_headless: bool
+    _energy_save_timer: Optional[QTimer]
     _current_pscam_state: str
     _tray: Optional[BackgroundTray]
     camera_list: list
@@ -284,8 +285,13 @@ class UITrackingHandlersMixin:
             self.cfg["smoothing_alpha"] = p["smoothing_alpha"]
             self.cfg["detection_confidence"] = p["detection_confidence"]
             if p.get("low_end_mode"):
-                # Performance turns Eco Mode on (Lite AI 256p); the other presets leave it as it was
+                # Performance turns Eco Mode on (Lite AI 256p); leaving it gives back what was there before
+                if not self.cfg.get("low_end_mode"):
+                    self.cfg["low_end_by_preset"] = True
                 self.cfg["low_end_mode"] = True
+                self._sync_low_end_toggle()
+            elif self.cfg.pop("low_end_by_preset", False):
+                self.cfg["low_end_mode"] = False
                 self._sync_low_end_toggle()
 
             if hasattr(self, "slider_smooth"):
@@ -403,7 +409,13 @@ class UITrackingHandlersMixin:
     def _on_energy_scale_changed(self, value: float):
         """Experimental -> Energy Scale slider: the running tracking session picks it up within a frame."""
         self.cfg["energy_scale"] = round(min(1.0, max(0.30, float(value))), 2)
-        self._save_settings()
+        timer = self._energy_save_timer
+        if timer is None:  # one write when the slider rests, not one per step
+            timer = self._energy_save_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(300)
+            timer.timeout.connect(self._save_settings)
+        timer.start()
 
     def _on_conf_slider_changed(self, val: int):
         conf = round(val / 100.0, 2)
@@ -686,6 +698,10 @@ class UITrackingHandlersMixin:
             return
         # Abort cleanly if the user switched input device mode while validation was in flight
         if str(self.cfg.get("camera_mode", "pscam")) != str(mode):
+            self._pending_headless = False
+            self._bg_session = False
+            # The camera opened for the other device would stay busy; closing it can take a moment
+            threading.Thread(target=self.controller.release_staged_prewarmed_camera, daemon=True).start()
             self._update_start_button_state()
             return
         headless = bool(getattr(self, "_pending_headless", False))

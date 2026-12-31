@@ -76,6 +76,10 @@ def demux_stereo_frame_yuy2(
     Returns (left_yuy2, right_yuy2), each of shape (eye_h, eye_w, 2) with dtype=uint8.
     When `dst_left` and `dst_right` are supplied with shape `(eye_h, eye_w, 2)` and dtype `uint8`,
     copies directly into them with zero heap allocation.
+
+    Eye names follow the PS4 Camera labels, not the stereo-geometry convention. For stereo
+    the RIGHT plane is the geometric LEFT camera of the pair (the scene appears ~d px further
+    right in it). Disparity d = u_right - u_left >= 0 and depth Z = f * B / d.
     """
     image_bytes = geom.eye_h * geom.row_bytes
     if raw_frame_buffer.size < image_bytes:
@@ -130,6 +134,9 @@ def yuy2_to_bgr(yuy2_plane: np.ndarray, dst: Optional[np.ndarray] = None) -> np.
     return cv2.cvtColor(yuy2_plane, cv2.COLOR_YUV2BGR_YUY2)
 
 
+_PICTURE_RING = 6
+
+
 class PS4CameraBackend:
     """
     Native User-Space Streaming Engine for PlayStation 4 Camera Slim.
@@ -157,6 +164,7 @@ class PS4CameraBackend:
 
         self.running = False
         self.thread: Optional[threading.Thread] = None
+        self._old_thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
         self.reconnect_failures = 0   # consecutive restarts that produced no frame (read by diagnostics)
         self._new_frame_event = threading.Event()
@@ -173,9 +181,10 @@ class PS4CameraBackend:
         # Pre-allocated zero-copy buffers (eliminates ~491 MB/s of NumPy churn at 60 FPS)
         self._left_yuy2_buf: Optional[np.ndarray] = None
         self._right_yuy2_buf: Optional[np.ndarray] = None
-        self._bgr_ring: list[Optional[np.ndarray]] = [None, None]
+        # A picture is still being read by the pose relay up to three camera frames after it was handed out
+        self._bgr_ring: list[Optional[np.ndarray]] = [None] * _PICTURE_RING
         self._bgr_ring_idx: int = 0
-        self._secondary_mono_ring: list[Optional[np.ndarray]] = [None, None]
+        self._secondary_mono_ring: list[Optional[np.ndarray]] = [None] * _PICTURE_RING
         self._secondary_mono_ring_idx: int = 0
         self._demuxed_seq: int = 0
         self._demuxed_pts: int = 0
@@ -226,11 +235,11 @@ class PS4CameraBackend:
         h, w = src.shape[:2]
         ring = getattr(self, "_bgr_ring", None)
         if ring is None:
-            ring = [None, None]
+            ring = [None] * _PICTURE_RING
             self._bgr_ring = ring
             self._bgr_ring_idx = 0
         slot = int(getattr(self, "_bgr_ring_idx", 0))
-        self._bgr_ring_idx = 1 - slot
+        self._bgr_ring_idx = (slot + 1) % len(ring)
         dst = ring[slot]
         if dst is None or dst.shape != (h, w, 3) or dst.dtype != np.uint8:
             dst = np.empty((h, w, 3), dtype=np.uint8)
@@ -261,13 +270,16 @@ class PS4CameraBackend:
         """
         if self.running:
             return True
+        # A stream thread that stop() could not wait for (it was uploading the firmware) still owns the camera handle
+        old, self._old_thread = self._old_thread, None
+        if old is not None and old.is_alive():
+            old.join(timeout=10.0)
+            if old.is_alive():
+                self._old_thread = old
+                return False
 
-        if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
+        if not self._open_device():
             return False
-        try:
-            self.usb_dev.set_anti_motion_blur(self.anti_motion_blur)
-        except Exception:
-            pass
 
         self.running = True
         self.thread = threading.Thread(
@@ -276,6 +288,16 @@ class PS4CameraBackend:
             name="PS4IsochStreamThread",
         )
         self.thread.start()
+        return True
+
+    def _open_device(self) -> bool:
+        """Opens the camera with the settings of this backend (also after every reconnection)."""
+        if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
+            return False
+        try:
+            self.usb_dev.set_anti_motion_blur(self.anti_motion_blur)
+        except Exception:
+            pass
         return True
 
     def stop(self) -> None:
@@ -298,6 +320,8 @@ class PS4CameraBackend:
         self.thread = None
         if th is None or not th.is_alive():
             self.usb_dev.close()
+        else:
+            self._old_thread = th
 
     def _ensure_demuxed(self) -> bool:
         """
@@ -430,11 +454,11 @@ class PS4CameraBackend:
                 sec_plane = right_yuy2[:, :, 0] if active_eye == EYE_LEFT else left_yuy2[:, :, 0]
                 m_ring = getattr(self, "_secondary_mono_ring", None)
                 if m_ring is None:
-                    m_ring = [None, None]
+                    m_ring = [None] * _PICTURE_RING
                     self._secondary_mono_ring = m_ring
                     self._secondary_mono_ring_idx = 0
                 m_slot = int(getattr(self, "_secondary_mono_ring_idx", 0))
-                self._secondary_mono_ring_idx = 1 - m_slot
+                self._secondary_mono_ring_idx = (m_slot + 1) % len(m_ring)
                 dst_mono = m_ring[m_slot]
                 if dst_mono is None or dst_mono.shape != sec_plane.shape or dst_mono.dtype != np.uint8:
                     dst_mono = np.empty(sec_plane.shape, dtype=np.uint8)
@@ -623,7 +647,7 @@ class PS4CameraBackend:
                 if not self.usb_dev.is_open:
                     if not self.auto_reconnect:
                         break
-                    if not self.usb_dev.open(self.target_w, self.target_h, self.target_fps):
+                    if not self._open_device():
                         self._note_reconnect_failure("open")
                         self._sleep_while_running(self._reconnect_delay_s())
                         continue
@@ -631,7 +655,10 @@ class PS4CameraBackend:
                 seq_before = self._frame_seq
                 self._run_single_session()
 
-                if self.running and self.auto_reconnect:
+                if self.running and not self.auto_reconnect:
+                    ps4_log("WARN", "[PS4-STREAM] USB stream interrupted (auto_reconnect is off).", key="reconnect")
+                    break
+                if self.running:
                     if self._frame_seq != seq_before:
                         self.reconnect_failures = 0   # it streamed: a fresh drop, not a failing setup
                     else:
@@ -643,6 +670,9 @@ class PS4CameraBackend:
             # stop() gives up waiting after 2.5 s (a firmware upload inside open() can take ~20 s) and then
             # leaves the handle to this thread: close it here, or WinUSB keeps the camera locked for the
             # next session. Skip it if a newer start() already owns the device.
+            if not self.auto_reconnect and self.thread is threading.current_thread():
+                self.running = False   # is_connected tells the app
+                self._new_frame_event.set()
             if not self.running and self.thread in (None, threading.current_thread()):
                 self.usb_dev.close()
 
@@ -704,7 +734,8 @@ class PS4CameraBackend:
         write_pos = 0
         last_fid = -1
         frame_pts = 0
-        frame_pts_valid = False
+        frame_done = False  # the frame in progress was published
+        whole_t = time.perf_counter()  # last whole frame
         consecutive_timeouts = 0
         consecutive_gen_errors = 0
         urb_submitted = [False] * num_urb
@@ -810,26 +841,21 @@ class PS4CameraBackend:
 
                         if hdr12:
                             fid = b1 & 0x01
-                            # Check FID boundary FIRST so the completed frame publishes with its own PTS,
-                            # and the first packet of the new frame immediately captures the new frame's PTS.
-                            if last_fid >= 0 and fid != last_fid:
-                                if write_pos >= frame_bytes:
-                                    try:
-                                        self._publish_raw_frame(accum_np, geom, frame_pts)
-                                    except Exception as e:
-                                        ps4_log("ERROR", f"[PS4-STREAM] Frame latch error: {e}", key="frame_latch")
+                            pts = (
+                                iso_buf[off + 2]
+                                | (iso_buf[off + 3] << 8)
+                                | (iso_buf[off + 4] << 16)
+                                | (iso_buf[off + 5] << 24)
+                            )
+                            # Every packet of a frame has the same camera counter (150 MHz). Another one under the same
+                            # FID (more than 1 ms away) means a stretch with two FID changes was lost: another frame.
+                            if last_fid >= 0 and (
+                                fid != last_fid or 150_000 < ((pts - frame_pts) & 0xFFFFFFFF) < 0x1_0000_0000 - 150_000
+                            ):
                                 write_pos = 0
-                                frame_pts_valid = False
+                                frame_done = False
                             last_fid = fid
-
-                            if not frame_pts_valid:
-                                frame_pts = (
-                                    iso_buf[off + 2]
-                                    | (iso_buf[off + 3] << 8)
-                                    | (iso_buf[off + 4] << 16)
-                                    | (iso_buf[off + 5] << 24)
-                                )
-                                frame_pts_valid = True
+                            frame_pts = pts
 
                         plen = length - strip
                         if 0 < plen <= max_accum and (off + strip + plen) <= total_buf_size:
@@ -837,6 +863,19 @@ class PS4CameraBackend:
                                 write_pos = 0
                             ctypes.memmove(accum_addr + write_pos, iso_buf_addr + off + strip, plen)
                             write_pos += plen
+                            # Published with its last byte, not when the next frame starts (up to 4 ms later)
+                            if not frame_done and write_pos >= frame_bytes and last_fid >= 0:
+                                frame_done = True
+                                whole_t = time.perf_counter()
+                                try:
+                                    self._publish_raw_frame(accum_np, geom, frame_pts)
+                                except Exception as e:
+                                    ps4_log("ERROR", f"[PS4-STREAM] Frame latch error: {e}", key="frame_latch")
+
+                # Transfers that complete without ever making a frame look healthy one by one: open the camera again
+                if time.perf_counter() - whole_t > 3.0:
+                    ps4_log("WARN", "[PS4-STREAM] No whole frame for 3 s: opening the camera again.", key="no_frame")
+                    break
 
                 # Re-submit this URB to keep the ring full
                 api.kernel32.ResetEvent(events[urb_idx])

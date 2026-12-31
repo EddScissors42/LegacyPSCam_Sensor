@@ -77,6 +77,7 @@ class PS4UsbDevice:
         self.geometry: IspGeometry = DEFAULT_ISP_GEOMETRY
         self._is_open: bool = False
         self.led_on: bool = False
+        self._led_wanted: bool = True   # what the app asked for: a reconnection keeps it
 
     @property
     def is_open(self) -> bool:
@@ -234,7 +235,7 @@ class PS4UsbDevice:
 
             self._is_open = True
             # Light the front LED like the console does while the camera is in use (cosmetic: never fails open)
-            if not self.set_led(True):
+            if self._led_wanted and not self.set_led(True):
                 ps4_log("WARN", "[PS4-USB] Front LED could not be turned on.", key="led")
             ps4_log(
                 "INFO",
@@ -386,6 +387,7 @@ class PS4UsbDevice:
 
     def set_led(self, on: bool) -> bool:
         """Turns the camera's front LED on or off. Returns True if the camera accepted the write."""
+        self._led_wanted = bool(on)
         with self.lock:
             ok = self._ov580_register_write(OV580_LED_REG, 0x01 if on else 0x00)
             if ok:

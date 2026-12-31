@@ -11,7 +11,7 @@ Este documento apresenta o passo a passo completo para preparar o ambiente, inst
 - **Portas USB:**
   - Para Webcams comuns: Porta USB 2.0 ou superior.
   - Para **PlayStation 4 Camera:** **Porta USB 3.0 (azul) obrigatória**, pois o sensor duplo da PS4 Camera requer a largura de banda total do USB 3.0 para alimentar o stream de 60 FPS.
-- **Espaço em Disco:** Menos de 150 MB (contra os 632 MB da versão original).
+- **Espaço em Disco:** Cerca de 1 GB com o Python e as dependências (MediaPipe, OpenCV e Qt).
 
 ---
 

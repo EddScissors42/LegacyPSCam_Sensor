@@ -5,6 +5,18 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### Full review of the app and the engine
+- **Update and settings:** the updated app no longer starts from the old copy's deleted unpack folder ("Failed to load Python DLL"), a renamed one-file exe updates correctly, a failed update is explained once on the next start, and Background Mode no longer keeps the app open during an update. New installs turn Eco Mode on by CPU count, and leaving the Performance preset gives back the previous Eco Mode.
+- **Camera:** the PS4 Camera reopens after 3 s without a whole frame and keeps its LED and anti motion blur, a webcam never stands in for it, and a camera that does not open says why in the window.
+- **Engine:** slow, self-correcting camera tilt while only the torso is seen, steady size for a seated body, no false jump when stepping back, legs and hands follow a corrected left/right swap, a dancer gone for 6 s leaves an empty room, one `ENTER` per raised arm, and the relay, silhouette process and 30 Hz grid recover from errors by themselves.
+- **Controllers and phones:** the DS4 motion scale locks only with the controller at rest, a DS4 held by another app is named as such, the phone gyroscope axes follow the W3C order, the new WebApp keeps the screen awake on Android, dead Wi-Fi links reconnect after 10 s, two tabs no longer fight for one slot, and a phone that left frees its player.
+- **Game link:** a game without elevation can write to an elevated app's channels, and rumble stops when the game closes.
+- **Release build:** the Windows steps stop at the first command that fails.
+
+---
+
 ## v0.15.3 (Alpha)
 
 ### Security hardening, macOS UI guards & runtime lifecycle fixes

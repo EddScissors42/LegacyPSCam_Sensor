@@ -1641,15 +1641,14 @@ class StaticBackgroundRejector:
         Filters sorted `(score, (w_lm, n_lm, seg_obj))` candidates through exclusion zones and
         secondary static-ghost rejection. Returns `(kept_candidates, suppressed_count)`.
         """
-        if not candidates or not (
-            bool(self.cfg.get("static_ghost_filter_enabled", True)) or bool(self.cfg.get("small_space_assist_enabled", False))
-        ):
+        zones = self._parse_exclusion_zones(self.cfg)
+        lock_static = bool(self.cfg.get("static_ghost_filter_enabled", True)) or bool(self.cfg.get("small_space_assist_enabled", False))
+        if not candidates or not (lock_static or zones):
             self.last_suppressed_count = 0
             return candidates, 0
 
         now_t = time.perf_counter() if now_ts is None else float(now_ts)
         self.tracks = [t for t in self.tracks if (now_t - t.last_ts) <= self.STALE_TIMEOUT_S]
-        zones = self._parse_exclusion_zones(self.cfg)
         lock_duration_s = max(1.0, float(self.cfg.get("static_ghost_lock_s", 3.2)))
 
         kept: List[Tuple[float, Tuple[Any, Any, Any]]] = []
@@ -1680,7 +1679,7 @@ class StaticBackgroundRejector:
             #    - Always drops extra detections beyond max_players (idx >= max_players) when static-locked.
             #    - In 2P mode, only drops idx == 1 if it is sub-pixel frozen while P1 is actively moving
             #      (prevents two standing dancers in a menu from alternatingly suppressing each other).
-            if tr.is_locked_static:
+            if lock_static and tr.is_locked_static:
                 if idx >= min_protected:
                     suppressed += 1
                     continue

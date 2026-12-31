@@ -334,12 +334,32 @@ class TestFixedRoomMemory(unittest.TestCase):
         upright_0deg[3] = (0.0, -0.72, 2.00, 0.95)
         upright_0deg[4] = (-0.20, -0.50, 2.00, 0.95)
         upright_0deg[8] = (0.20, -0.50, 2.00, 0.95)
-        upright_0deg[14] = (-0.10, 0.50, 2.00, 0.95)
-        upright_0deg[18] = (0.10, 0.50, 2.00, 0.95)
+        upright_0deg[14] = (-0.10, 0.86, 2.00, 0.95)
+        upright_0deg[18] = (0.10, 0.86, 2.00, 0.95)
         for _ in range(12):
             cal.observe_camera_pitch(upright_0deg)
         self.assertFalse(cal._pitch_seeded_from_room)
         self.assertLess(abs(cal.camera_pitch_deg), 2.0)
+
+        # Started on the sofa with the legs out of view: the lean of the torso is dropped once the person stands
+        cal = SkeletonCalibrator(cfg={})
+        sofa = list(upright_0deg)
+        sofa[20] = (0.0, -0.45, 2.25, 0.95)
+        sofa[14], sofa[18] = (-0.10, 0.4, 2.0, 0.1), (0.10, 0.4, 2.0, 0.1)
+        for _ in range(45):
+            cal.observe_camera_pitch(sofa)
+        self.assertGreater(cal.camera_pitch_deg, 15.0)
+        for _ in range(45):
+            cal.observe_camera_pitch(upright_0deg)
+        self.assertLess(abs(cal.camera_pitch_deg), 1.0)
+
+        # The size of a seated body is not the size of the dancer
+        seated = list(upright_0deg)
+        seated[14], seated[18] = (-0.10, 0.45, 2.0, 0.95), (0.10, 0.45, 2.0, 0.95)
+        self.assertTrue(cal.calibrate(seated))
+        self.assertNotEqual(cal.calibration_tier, "full_body")
+        self.assertTrue(cal.calibrate(upright_0deg))
+        self.assertEqual(cal.calibration_tier, "full_body")
 
         # Body cache floor seed + auto-readapt when camera moves (ankles now at 0.72 instead of 0.90)
         bc = SessionBodyCache()

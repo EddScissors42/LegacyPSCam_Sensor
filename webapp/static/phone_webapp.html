@@ -1040,11 +1040,16 @@
     }
   }
 
+  let wakeLock = null;
   async function requestWakeLock() {
+    if (wakeLock || !("wakeLock" in navigator) || document.visibilityState !== "visible") return;
     try {
-      if ("wakeLock" in navigator) await navigator.wakeLock.request("screen");
+      const lock = await navigator.wakeLock.request("screen");
+      wakeLock = lock;
+      lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
     } catch (_) {}
   }
+  document.addEventListener("pointerdown", requestWakeLock, { passive: true });  // some browsers want a touch first
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
     requestWakeLock();
@@ -1096,6 +1101,7 @@
   // Auto-start motion on Android (no explicit iOS permission prompt needed)
   if (!(typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function")) {
     startMotionListener();
+    requestWakeLock();
   }
   sensorBanner.addEventListener("click", enableTracking);
 
@@ -1569,6 +1575,7 @@
   let reconnectDelayMs = 300;
   let pageUnloading = false;
 
+  let lastRx = Date.now();
   function connectWS() {
     if (kickedByPc || pageUnloading) return;
     clearTimeout(reconnectTimer);
@@ -1590,12 +1597,14 @@
         return;
       }
       reconnectDelayMs = 300;
+      lastRx = Date.now();
       connPill.textContent = "Linking...";
       connPill.className = "conn-pill warn";
       wsSend({ t: "hello", device: deviceLabel, platform });
     };
     sock.onmessage = (ev) => {
       if (myGen !== wsGen) return;
+      lastRx = Date.now();
       try { handleMsg(JSON.parse(ev.data)); } catch (_) {}
     };
     sock.onerror = () => {
@@ -1606,9 +1615,9 @@
       if (myGen !== wsGen) return;
       if (ws === sock) ws = null;
       const code = ev ? ev.code : 0;
-      if (kickedByPc || pageUnloading || code === 4001 || code === 4401 || code === 4403 || code === 4409) {
+      if (kickedByPc || pageUnloading || code === 4001 || code === 4401 || code === 4403 || code === 4409 || code === 4410) {
         kickedByPc = true;
-        connPill.textContent = code === 4409 ? "Slots Full" : "Disconnected";
+        connPill.textContent = code === 4409 ? "Slots Full" : code === 4410 ? "Open on another tab" : "Disconnected";
         connPill.className = "conn-pill err";
         setDanceLock(false);
         return;
@@ -1751,7 +1760,12 @@
     ensurePoseLandmarker().catch(() => {});
   });
 
-  setInterval(() => wsSend({ t: "ping" }), 4000);
+  setInterval(() => {
+    // A dropped Wi-Fi link can look open for minutes: the server answers every ping, so silence means it is gone
+    if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastRx > 10000) { connectWS(); return; }
+    wsSend({ t: "ping" });
+  }, 4000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) lastRx = Date.now(); });
   connectWS();
 })();
 </script>

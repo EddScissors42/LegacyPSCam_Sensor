@@ -706,6 +706,8 @@ class DS4Controller:
     def is_connected(self) -> bool:
         return self._handle is not None and self.state.connected
 
+    open_denied = False  # the last connect() found a controller that another program holds
+
     def connect(self, device_path: Optional[str] = None, permissive: Optional[bool] = None) -> bool:
         """
         Connects to the DualShock 4 or compatible controller (via USB or Bluetooth),
@@ -720,6 +722,7 @@ class DS4Controller:
 
             perm = self.permissive_mode if permissive is None else permissive
             paths = [device_path] if device_path else find_ds4_devices(permissive=perm)
+            self.open_denied = False
             if not paths:
                 self.state.connected = False
                 self.state.is_usb = False
@@ -756,6 +759,8 @@ class DS4Controller:
                     )
 
                 if h == -1 or h == wintypes.HANDLE(-1).value:
+                    if ctypes.get_last_error() in (5, 32):  # access denied / sharing: another program holds it
+                        self.open_denied = True
                     continue
 
                 # Query report lengths via HID capabilities to ensure this is the Gamepad/Motion interface
@@ -876,6 +881,8 @@ class DS4Controller:
             threading.Thread(target=_stop_initial_rumble, daemon=True).start()
             return True
 
+    GYRO_STILL_LSB = 500.0  # about 30 degrees per second
+
     @staticmethod
     def quantize_imu_scale_lsb(raw_mag: float) -> float:
         """Maps a static 1G raw accelerometer magnitude to the nearest DS4/clone LSB-per-G tier."""
@@ -896,8 +903,13 @@ class DS4Controller:
         prev_mag: Optional[float],
         from_candidate_scan: bool = False,
         lock_sample_count: int = 12,
+        gyro_mag: float = 0.0,
     ) -> Tuple[float, bool, Optional[float]]:
         """
+        Still means: the gyroscope at rest, and a steady pull close to 1 G of one of the known scales. A swing holds
+        its acceleration steady for a moment too, and locked the wrong scale for the whole connection. A controller
+        that rests at an odd value is accepted after five times as long.
+
         Locks IMU LSB/G scale once during a brief stillness window so peak dance swings
         (>1.46G on 8192 LSB/G Sony DS4) never corrupt the active scale mid-song.
         """
@@ -908,13 +920,15 @@ class DS4Controller:
             scale_lsb = DS4Controller.quantize_imu_scale_lsb(raw_mag)
 
         if 1500.0 <= raw_mag <= 22000.0:
-            if prev_mag is not None and abs(raw_mag - prev_mag) <= 600.0:
+            if prev_mag is not None and abs(raw_mag - prev_mag) <= 600.0 and gyro_mag <= DS4Controller.GYRO_STILL_LSB:
                 rest_samples.append(raw_mag)
                 if len(rest_samples) >= lock_sample_count:
                     ordered = sorted(rest_samples)
                     med = ordered[len(ordered) // 2]
-                    scale_lsb = DS4Controller.quantize_imu_scale_lsb(med)
-                    scale_locked = True
+                    near = DS4Controller.quantize_imu_scale_lsb(med)
+                    if abs(med / near - 1.0) <= 0.12 or len(rest_samples) >= 5 * lock_sample_count:
+                        scale_lsb = near
+                        scale_locked = True
             else:
                 rest_samples.clear()
             prev_mag = raw_mag
@@ -1704,6 +1718,8 @@ class DS4Controller:
                     rest_mag_samples,
                     prev_raw_mag,
                     from_candidate_scan=from_candidate_scan,
+                    lock_sample_count=60,
+                    gyro_mag=math.sqrt(float(gyro_x * gyro_x + gyro_y * gyro_y + gyro_z * gyro_z)),
                 )
 
             # If controller is streaming zeroes (sleeping IMU on BT clone),

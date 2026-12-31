@@ -668,6 +668,15 @@ class WsOutbox:
         return True
 
 
+def send_replaced(sock: socket.socket) -> None:
+    """Last word to a page whose place was taken by another one. Without it that page came back and took it again."""
+    try:
+        sock.settimeout(1.0)
+        sock.sendall(encode_frame(OP_CLOSE, close_payload(4410, b"Opened on another page")))
+    except Exception:
+        pass
+
+
 class WsMidFrameTimeout(Exception):
     """The peer stalled inside a frame (not between frames); the session ends."""
 

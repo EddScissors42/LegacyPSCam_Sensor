@@ -241,7 +241,7 @@ class PS4DriverInstaller:
         try:
             from sensor.config_manager import get_app_data_dir
             appdata_tools = get_app_data_dir() / "tools"
-            candidates.append(appdata_tools / "wdi-simple.exe")
+            # Not wdi-simple.exe: it would run elevated, and any program of the user can write in this folder
             candidates.append(appdata_tools / "zadig-2.9.exe")
         except Exception:
             pass
@@ -688,7 +688,7 @@ try {{
 
     Write-Step 74 'Removing temporary private signing key...'
     if ($CertThumb) {{
-        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -Force -ErrorAction SilentlyContinue
+        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -DeleteKey -Force -ErrorAction SilentlyContinue
         $CertThumb = $null
     }}
 
@@ -712,7 +712,7 @@ try {{
     exit 1
 }} finally {{
     if ($CertThumb) {{
-        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -Force -ErrorAction SilentlyContinue
+        Remove-Item "Cert:\\LocalMachine\\My\\$CertThumb" -DeleteKey -Force -ErrorAction SilentlyContinue
     }}
 }}
 """
@@ -827,7 +827,7 @@ try {{
                     while True:
                         if progress_file.is_file():
                             try:
-                                raw = progress_file.read_text(encoding="utf-8", errors="ignore").strip()
+                                raw = progress_file.read_text(encoding="utf-8-sig", errors="ignore").strip()
                                 if raw and raw != last_progress_raw and "|" in raw:
                                     last_progress_raw = raw
                                     pct_s, step_s = raw.split("|", 1)
@@ -848,7 +848,7 @@ try {{
             # Parse structured result written by the elevated script
             if result_file.is_file():
                 try:
-                    res_raw = result_file.read_text(encoding="utf-8", errors="ignore").strip()
+                    res_raw = result_file.read_text(encoding="utf-8-sig", errors="ignore").strip()
                     parts = res_raw.split("|", 2)
                     if len(parts) == 3:
                         tag, code_s, detail = parts
@@ -891,7 +891,10 @@ try {{
 
         _emit(10, "Checking current WinUSB driver status...")
         status = PS4DriverInstaller.verify_driver_status()
-        if not force_reinstall and (status["winusb_interface_active"] or status["driver_store_staged"]):
+        # A package in the driver store is enough only while the camera is unplugged: plugged in, it has to be bound to it
+        if not force_reinstall and (
+            status["winusb_interface_active"] or (status["driver_store_staged"] and not status["hardware_connected"])
+        ):
             _emit(100, "WinUSB driver already installed and verified.")
             return {
                 "ok": True,
@@ -941,13 +944,13 @@ try {{
         )
         _emit(94, "Verifying WinUSB driver registration...")
         PS4DriverInstaller.invalidate_cache()
-        if ok or PS4DriverInstaller.is_driver_installed(use_cache=False):
-            _emit(96, "WinUSB driver package registered successfully.")
-            return {"ok": True, "code": "ok", "message": msg, "helper_path": ""}
-
-        if "cancelled" in msg.lower():
+        if not ok and "cancelled" in msg.lower():
             _emit(0, "Installation cancelled (UAC declined).")
             return {"ok": False, "code": "cancelled", "message": msg, "helper_path": ""}
+
+        if ok or (not force_reinstall and PS4DriverInstaller.is_driver_installed(use_cache=False)):
+            _emit(96, "WinUSB driver package registered successfully.")
+            return {"ok": True, "code": "ok", "message": msg, "helper_path": ""}
 
         _emit(50, "Windows blocked driver package — Zadig fallback available.")
         return {
@@ -977,15 +980,31 @@ try {{
             f"foreach ($store in @('Cert:\\LocalMachine\\My', 'Cert:\\LocalMachine\\Root', 'Cert:\\LocalMachine\\TrustedPublisher')) {{\n"
             f"    Get-ChildItem -Path $store -ErrorAction SilentlyContinue | "
             f"Where-Object {{ $_.Subject -eq '{subj}' }} | "
-            f"Remove-Item -Force -ErrorAction SilentlyContinue\n"
+            f"ForEach-Object {{\n"
+            f"        if ($store -like '*\\My') {{ Remove-Item -Path \"$store\\$($_.Thumbprint)\" -DeleteKey -Force -ErrorAction SilentlyContinue }}\n"
+            f"        else {{ Remove-Item -Path \"$store\\$($_.Thumbprint)\" -Force -ErrorAction SilentlyContinue }}\n"
+            f"    }}\n"
             f"}}\n"
+            f"exit @(Get-ChildItem -Path 'Cert:\\LocalMachine\\Root' | Where-Object {{ $_.Subject -eq '{subj}' }}).Count\n"
         )
 
     @staticmethod
-    def _remove_local_driver_certificates() -> None:
-        """Best-effort elevated removal of the local code-signing certificate installed by this app."""
+    def _local_driver_certificate_present() -> bool:
+        """True when this PC still trusts the local driver signer (no administrator rights needed)."""
+        name = PS4DriverInstaller.LOCAL_CERT_SUBJECT.removeprefix("CN=")
+        try:
+            return subprocess.run(
+                ["certutil", "-store", "Root", name], capture_output=True, stdin=subprocess.DEVNULL, timeout=10.0,
+                **hidden_subprocess_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
+    def _remove_local_driver_certificates() -> bool:
+        """Elevated removal of the local code-signing certificates installed by this app. False if any is left."""
         if os.name != "nt":
-            return
+            return True
         tmp_dir: Optional[Path] = None
         try:
             import secrets
@@ -1027,11 +1046,14 @@ try {{
             sei.nShow = 0
             if shell32.ShellExecuteExW(ctypes.byref(sei)) and sei.hProcess:
                 try:
-                    kernel32.WaitForSingleObject(sei.hProcess, 10000)
+                    done = kernel32.WaitForSingleObject(sei.hProcess, 20000) == 0
+                    code = wintypes.DWORD(1)
+                    kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(code))
+                    return done and code.value == 0
                 finally:
                     kernel32.CloseHandle(sei.hProcess)
         except Exception:
-            pass
+            pass   # reported as not removed
         finally:
             if tmp_dir is not None:
                 try:
@@ -1039,6 +1061,7 @@ try {{
                     shutil.rmtree(tmp_dir, ignore_errors=True)
                 except Exception:
                     pass
+        return False
 
     @staticmethod
     def uninstall_own_driver() -> tuple[bool, str]:
@@ -1048,7 +1071,7 @@ try {{
         """
         packages = PS4DriverInstaller.query_published_inf_packages(use_cache=False)
         own_pkgs = [p for p in packages if p.get("is_own")]
-        if not own_pkgs:
+        if not own_pkgs and not PS4DriverInstaller._local_driver_certificate_present():
             return True, "No Legacy PSCam Sensor driver package found to remove."
 
         for pkg in own_pkgs:
@@ -1058,6 +1081,8 @@ try {{
                 PS4DriverInstaller.invalidate_cache()
                 return False, msg
 
-        PS4DriverInstaller._remove_local_driver_certificates()
+        certs_gone = PS4DriverInstaller._remove_local_driver_certificates()
         PS4DriverInstaller.invalidate_cache()
+        if not certs_gone:
+            return False, "The driver was removed, but its local signing certificate was not. Uninstall again to remove it."
         return True, "Legacy PSCam Sensor driver package and local signing certificate removed cleanly."

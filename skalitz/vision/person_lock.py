@@ -369,7 +369,8 @@ class DancerIdentityLock:
     Prevents the tracker from jumping to bystanders walking behind/in front of the player or
     to background furniture during rapid dance moves.
     """
-    RELEASE_STREAK = 18    # rejected frames after which the lock takes whoever is there
+    RELEASE_STREAK = 18    # rejected frames after which the lock takes whoever is there...
+    RELEASE_S = 0.60       # ...and at least this long, so 60 pictures a second do not halve the wait
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None):
         self.cfg = dict(cfg) if cfg else {}
@@ -380,6 +381,7 @@ class DancerIdentityLock:
         self.locked_bbox: Tuple[float, float, float, float] = (0.15, 0.05, 0.85, 0.95)
         self.ref_hist: Optional[np.ndarray] = None
         self.rejected_streak: int = 0
+        self.rejected_s: float = 0.0
         self.stable_frames: int = 0
         self._locked_in_floor: bool = False
 
@@ -412,6 +414,7 @@ class DancerIdentityLock:
         self.locked_bbox = (0.15, 0.05, 0.85, 0.95)
         self.ref_hist = None
         self.rejected_streak = 0
+        self.rejected_s = 0.0
         self.stable_frames = 0
         self._locked_in_floor = False
 
@@ -554,6 +557,7 @@ class DancerIdentityLock:
             self.ref_hist = cand_hist
             self.is_locked = True
             self.rejected_streak = 0
+            self.rejected_s = 0.0
             self.stable_frames = 1
             self._locked_in_floor = cand_floor
             return True
@@ -572,7 +576,8 @@ class DancerIdentityLock:
             dt_scale = min(1.55, float(dt) / 0.036)
         # Expand search radius modestly during rejection streaks so fast leaps can re-lock
         # without ever widening across the whole room and accepting distant bystanders.
-        max_jump = base_jump * dt_scale * (1.0 + 0.06 * min(8, self.rejected_streak))
+        first_jump = base_jump * dt_scale
+        max_jump = first_jump * (1.0 + 0.06 * min(8, self.rejected_streak))
         scale_ratio = max(sh_w, 1e-3) / max(self.locked_sh_w, 1e-3)
 
         color_corr = 1.0
@@ -612,17 +617,21 @@ class DancerIdentityLock:
                 is_impostor = True
             elif dist > max_jump * 1.85:
                 is_impostor = True
+        elif dist > first_jump and color_corr < color_thresh:
+            is_impostor = True  # the wider radius is for the dancer who leapt, not for somebody in another shirt
 
         if is_impostor:
             self.rejected_streak += 1
+            self.rejected_s += float(dt) if dt is not None and math.isfinite(dt) and dt > 0.0 else 1.0 / 30.0
             # Release lock promptly (~0.6-1.2s, 18 frames) so legitimate fast re-entry never stalls
-            if self.rejected_streak > self.RELEASE_STREAK:
+            if self.rejected_streak > self.RELEASE_STREAK and self.rejected_s >= self.RELEASE_S:
                 self.reset()
                 return self.validate_candidate(frame_bgr, norm_landmarks, dt=dt)
             return False
 
         # Candidate accepted -> update locked dancer state
         self.rejected_streak = 0
+        self.rejected_s = 0.0
         self.stable_frames += 1
         alpha_pos = 0.65
         self.locked_cx = (1.0 - alpha_pos) * self.locked_cx + alpha_pos * cx

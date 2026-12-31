@@ -23,5 +23,13 @@
     <h1>Pairing Session Expired</h1>
     <p>This link is no longer active. Please scan the current QR Code on your PC to connect your phone camera.</p>
   </div>
+  <script>
+    // A page that was only reloaded still has its token: try it once (removed first, so an old one cannot loop)
+    try {
+      const token = sessionStorage.getItem("lps_token");
+      sessionStorage.removeItem("lps_token");
+      if (token && !new URLSearchParams(location.search).get("t")) location.replace("/?t=" + encodeURIComponent(token));
+    } catch (e) {}
+  </script>
 </body>
 </html>

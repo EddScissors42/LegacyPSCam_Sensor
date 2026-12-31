@@ -6,6 +6,7 @@ Always delivers pristine, un-mirrored frames to the pose tracker.
 """
 from __future__ import annotations
 
+from collections import deque
 import os
 import sys
 import threading
@@ -13,6 +14,7 @@ import time
 from typing import Optional
 import cv2
 
+from .camera_win32 import get_windows_camera_names_win32
 from .framebus_reader import FrameBusReader
 from .ps4_backend import (
     PS4CameraBackend,
@@ -58,15 +60,38 @@ class TimestampPLL:
         self.alpha_phase = float(alpha_phase)
         self.beta_freq = float(beta_freq)
         self._t_est: Optional[float] = None
+        self._raw_last: Optional[float] = None
+        self._steps: deque = deque(maxlen=15)
 
     def reset(self, nominal_fps: Optional[float] = None) -> None:
         if nominal_fps is not None and float(nominal_fps) > 5.0:
             self.t_nom = 1.0 / max(10.0, min(240.0, float(nominal_fps)))
         self.t_period = self.t_nom
         self._t_est = None
+        self._raw_last = None
+        self._steps.clear()
+
+    def _follow_real_rate(self, raw_t: float) -> None:
+        """
+        A webcam that promises 30 FPS and delivers 20 to 25 in low light: the usual step is then no multiple of the
+        nominal one, and forcing it onto that grid gave steps of 33 and 67 ms. The usual step becomes the nominal one.
+        """
+        if self._raw_last is not None and 0.0 < raw_t - self._raw_last < 0.25:
+            self._steps.append(raw_t - self._raw_last)
+        self._raw_last = raw_t
+        if len(self._steps) < self._steps.maxlen:
+            return
+        # Total time over whole steps: the jitter of each arrival cancels out, and a dropped frame counts as two steps
+        usual = sorted(self._steps)[len(self._steps) // 2]
+        step = sum(self._steps) / sum(max(1, round(s / usual)) for s in self._steps)
+        k = max(1, round(step / self.t_nom))
+        if abs(step / (k * self.t_nom) - 1.0) > 0.045:
+            self.t_nom = self.t_period = max(1.0 / 240.0, min(0.1, step))
+            self._steps.clear()
 
     def update(self, raw_ts: float) -> float:
         raw_t = float(raw_ts)
+        self._follow_real_rate(raw_t)
         if self._t_est is None:
             self._t_est = raw_t
             return raw_t
@@ -564,6 +589,19 @@ class LatestFrameCamera:
         self._log_camera_event("WARN", err_msg)
         return False
 
+    def _pscam4win_present(self) -> bool:
+        """True when the legacy PSCam4Win driver serves the camera (its FrameBus, or a DirectShow camera of that name)."""
+        reader = FrameBusReader()
+        try:
+            if reader.is_connected:
+                return True
+        finally:
+            reader.close()
+        names = get_windows_camera_names_win32() or []
+        if not 0 <= int(self.camera_index) < len(names):
+            return False
+        return any(k in names[int(self.camera_index)].lower() for k in ("ps4", "playstation", "ov580", "pscam"))
+
     def _open_directshow_or_framebus(self):
         """Opens DirectShow / Media Foundation OpenCV VideoCapture (and FrameBus fallback for legacy PS4 driver)."""
         if self.is_pscam and os.name == "nt":
@@ -600,6 +638,12 @@ class LatestFrameCamera:
         if self.is_pscam and os.name == "nt" and self.ps4_backend_mode != "pscam4win":
             if self._open_ps4_native():
                 return
+            # Camera 0 may be a webcam: only a real PSCam4Win camera may stand in for the PlayStation one
+            if not self._pscam4win_present():
+                raise RuntimeError(
+                    "The PlayStation 4 Camera could not be opened. Close other programs that use it, or unplug it and "
+                    "plug it in again."
+                )
 
         # 2. Legacy FrameBus / DirectShow Path
         self._open_directshow_or_framebus()

@@ -261,12 +261,17 @@ class HandQuaternionSmoother:
         return out
 
 
+_LEFT_HAND_LM = (LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB)
+_RIGHT_HAND_LM = (RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB)
+
+
 def refresh_derived_joints(
     joints: List[Tuple[float, float, float, float]],
     world_lm: Any = None,
     norm_lm: Any = None,
     scale: float = 1.0,
     depth_gain: float = 0.78,
+    hands_swapped: bool = False,
 ) -> Optional[List[Tuple[float, float, float, float]]]:
     """
     Returns the 25 Kinect v2 joints with the derived ones rebuilt from the final skeleton:
@@ -343,8 +348,9 @@ def refresh_derived_joints(
             )
         return hand_tip, thumb_pt
 
-    tip_l, thumb_l = _build_hand_tip_and_thumb(j25[6], j25[7], LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0)
-    tip_r, thumb_r = _build_hand_tip_and_thumb(j25[10], j25[11], RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0)
+    own, other = (_LEFT_HAND_LM, _RIGHT_HAND_LM) if not hands_swapped else (_RIGHT_HAND_LM, _LEFT_HAND_LM)
+    tip_l, thumb_l = _build_hand_tip_and_thumb(j25[6], j25[7], *own, 1.0)
+    tip_r, thumb_r = _build_hand_tip_and_thumb(j25[10], j25[11], *other, -1.0)
     j25[2] = neck
     j25[21], j25[22], j25[23], j25[24] = tip_l, thumb_l, tip_r, thumb_r
     return j25
@@ -392,14 +398,18 @@ def build_durango_body25(
     depth_gain: float = 0.78,
     hand_quat_smoother: Optional[HandQuaternionSmoother] = None,
     dt: Optional[float] = None,
+    hands_swapped: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
+    hands_swapped: the engine put the arms on the other side than the network's labels, so each hand is read from the
+    landmarks of the opposite label.
+
     Builds the JDB2 body dictionary from the engine's 25 Kinect v2 joints:
       - 25 Joints in official JointType order (derived Neck / HandTip / Thumb rebuilt by `refresh_derived_joints`)
       - 25 canonical JointOrientations quaternions (qx, qy, qz, qw)
       - Torso Lean (x, y) in [-1..1] and HandState/Confidence metadata
     """
-    j25 = refresh_derived_joints(joints, world_lm=world_lm, norm_lm=norm_lm, scale=scale, depth_gain=depth_gain)
+    j25 = refresh_derived_joints(joints, world_lm=world_lm, norm_lm=norm_lm, scale=scale, depth_gain=depth_gain, hands_swapped=hands_swapped)
     if j25 is None:
         return None
     spine_base = j25[0]
@@ -495,10 +505,10 @@ def build_durango_body25(
         return (bx / bn, by / bn, bz / bn)
 
     palm_fwd_l, hstate_l, hconf_l = _compute_palm_basis_and_state(
-        LEFT_WRIST, LEFT_INDEX, LEFT_PINKY, LEFT_THUMB, 1.0, torso_fwd
+        *(_LEFT_HAND_LM if not hands_swapped else _RIGHT_HAND_LM), 1.0, torso_fwd
     )
     palm_fwd_r, hstate_r, hconf_r = _compute_palm_basis_and_state(
-        RIGHT_WRIST, RIGHT_INDEX, RIGHT_PINKY, RIGHT_THUMB, -1.0, torso_fwd
+        *(_RIGHT_HAND_LM if not hands_swapped else _LEFT_HAND_LM), -1.0, torso_fwd
     )
     # Clamp forearm/palm axial pronation-supination twist to physiological +/-85 deg
     fo_dir_l = (j25[6][0] - j25[5][0], j25[6][1] - j25[5][1], j25[6][2] - j25[5][2])

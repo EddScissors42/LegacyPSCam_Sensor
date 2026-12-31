@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List, Set, Tuple
 
 from .ipc_names import ipc_namespace
+from .psmove_shared_memory import clear_psmove_feedback
 
 # Win32 Constants
 PROCESS_CREATE_THREAD = 0x0002
@@ -160,6 +161,7 @@ class KinectEmulatorDaemon:
 
         # Expected SHA-256 digests for staged proxy DLLs (re-verified right before LoadLibraryW injection)
         self._staged_dll_hashes: Dict[str, str] = {}
+        self._hook_retry: Dict[int, Tuple[int, float]] = {}  # pid -> (failed hooks, not before)
 
         # Resolve paths to 32-bit & 64-bit Kinect v2 (Durango 25-joint) and PS Move proxy DLLs
         self.proxy_dll_path = self._stage_proxy_dll(self._resolve_proxy_dll_path("Legacy20.dll"), "Legacy20.dll")
@@ -633,6 +635,7 @@ class KinectEmulatorDaemon:
                             self.attached_mode = None
                             self.kinect_hooked = False
                             self.psmove_hooked = False
+                        clear_psmove_feedback(cur_pid)
                         self._notify_status(False, cur_name, cur_pid)
                     else:
                         # On-demand mode switch while game is already running (never double-inject upfront)
@@ -664,9 +667,16 @@ class KinectEmulatorDaemon:
                 # Under a test IPC namespace the hooked game would read the real channels, not the test ones:
                 # never attach to a running game from a test.
                 targets = [] if ipc_namespace() else self._scan_for_game_processes()
+                self._hook_retry = {t["pid"]: self._hook_retry.get(t["pid"], (0, 0.0)) for t in targets}
+                if not targets and self.last_error_code:  # the game that refused the hook is gone
+                    with self._lock:
+                        self.last_error_code = self.last_error_message = ""
                 for target in targets:
                     pid = target["pid"]
                     name = target["name"]
+                    failures, not_before = self._hook_retry[pid]
+                    if time.monotonic() < not_before:
+                        continue
                     is_32 = self._is_target_32bit(pid)
                     if is_32 is None:
                         self._log_diag_once(
@@ -702,6 +712,13 @@ class KinectEmulatorDaemon:
                             self.last_error_message = ""
                         self._notify_status(True, name, pid)
                         break
+                    # Fast while the game boots; then a hook that keeps failing is tried ever less often (each try
+                    # hashes the DLL and starts a thread in the game)
+                    failures += 1
+                    wait = 0.0 if failures < 20 else min(5.0, 0.2 * 2.0 ** min(5, failures - 20))
+                    if "TIMEOUT" in self.last_error_code:
+                        wait = 10.0
+                    self._hook_retry[pid] = (failures, time.monotonic() + wait)
 
             except Exception as exc:
                 self._log_diag_once(0, "MONITOR_LOOP_ERR", f"Monitor loop error: {exc}")

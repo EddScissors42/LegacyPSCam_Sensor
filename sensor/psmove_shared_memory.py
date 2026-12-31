@@ -412,6 +412,15 @@ class PSMoveSharedMemory:
             "output_reports": int(out_rep),
         }
 
+    def clear_feedback(self, game_pid: int) -> None:
+        """A game that crashed or was killed never says goodbye: ends its rumble and its link."""
+        fb = self.read_feedback()
+        if fb["game_pid"] != int(game_pid) or not (fb["game_connected"] or fb["rumble"]):
+            return
+        self.write_feedback_for_test(
+            False, fb["led_rgb"], 0, 0, (fb["fb_seq"] | 1) + 1 & 0xFFFFFFFF, fb["input_reports"], fb["output_reports"]
+        )
+
     def write_feedback_for_test(
         self,
         game_connected: bool,
@@ -470,6 +479,14 @@ def get_psmove_slot_bridge(slot_idx: int = 0) -> PSMoveSharedMemory:
             inst = PSMoveSharedMemory(name=name)
             _psmove_slot_bridges[idx] = inst
         return inst
+
+
+def clear_psmove_feedback(game_pid: int) -> None:
+    """clear_feedback() on every open virtual controller."""
+    with _psmove_bridge_lock:
+        bridges = list(_psmove_slot_bridges.values())
+    for bridge in bridges:
+        bridge.clear_feedback(game_pid)
 
 
 def get_psmove_bridge() -> PSMoveSharedMemory:

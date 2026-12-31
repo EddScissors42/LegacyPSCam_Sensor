@@ -11,6 +11,9 @@ jobs:
   test-windows:
     name: Test Suite & Modular Unit Tests (Windows)
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash  # stops at the first command that fails; PowerShell reports only the last one
 
     env:
       QT_QPA_PLATFORM: offscreen

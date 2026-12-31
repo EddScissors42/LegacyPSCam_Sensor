@@ -257,6 +257,7 @@
 
 <script>
 const sessionToken = new URLSearchParams(location.search).get("t") || "";
+try { if (sessionToken) sessionStorage.setItem("lps_token", sessionToken); } catch (e) {}  // lets a reload reconnect
 // Strip the pairing token from the browser URL bar/history once captured in memory
 if (sessionToken && window.history && window.history.replaceState) {
   try {
@@ -1170,14 +1171,38 @@ function startHeartbeat() {
   }, 2000);
 }
 
+// The camera and the link were let go because the page was in the background or lost Wi-Fi, not ended by the PC
+let resumable = false;
+
+function pauseSession(reasonText, isError) {
+  shutdownSession(reasonText, isError);
+  resumable = true;
+}
+
+function resumeSession() {
+  if (!resumable || document.hidden) return;
+  resumable = false;
+  manualDisconnect = false;
+  reconnectAttempts = 0;
+  setStatus("warn", "Reconnecting...");
+  requestWakeLock();
+  startCamera();
+  connectWebSocket();
+}
+document.addEventListener("click", resumeSession);
+
 function handleSocketDrop(code) {
   stopCaptureLoop();
+  if (code === 4410) {
+    shutdownSession("This camera was opened on another page or phone.", false);
+    return;
+  }
   if (manualDisconnect || code === 1000 || code === 4001) {
     shutdownSession("Session ended. Scan the current QR Code on PC to connect again.", false);
     return;
   }
   if (document.hidden || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-    shutdownSession("Connection closed. Scan the QR Code on PC to reconnect.", true);
+    pauseSession("Connection lost. Tap the screen to reconnect, or scan the QR Code again.", true);
     return;
   }
   reconnectAttempts++;
@@ -1280,7 +1305,7 @@ document.addEventListener("visibilitychange", () => {
     if (hiddenShutdownTimer) clearTimeout(hiddenShutdownTimer);
     hiddenShutdownTimer = setTimeout(() => {
       if (document.hidden) {
-        shutdownSession("Paused in background. Scan the QR Code to reconnect.", false);
+        pauseSession("Paused in background. Tap the screen to reconnect.", false);
       }
     }, 3000);
   } else {
@@ -1288,6 +1313,7 @@ document.addEventListener("visibilitychange", () => {
       clearTimeout(hiddenShutdownTimer);
       hiddenShutdownTimer = null;
     }
+    resumeSession();
     // Re-acquire screen WakeLock (browsers automatically release it on tab hide)
     if (!manualDisconnect) {
       requestWakeLock();

@@ -57,6 +57,7 @@ from sensor.lan_wss import (
     run_accept_loop,
     sniff_tls,
     token_matches,
+    send_replaced,
     ws_accept,
     ws_origin_allowed,
     ws_switching_protocols,
@@ -527,6 +528,10 @@ class PhoneCameraServer:
                     except OSError:
                         continue
                     val = str(raw_val)
+                    if PhoneCameraServer._blocks_this_app(val):
+                        # Left by a cancelled Windows prompt; a block wins over any allow rule
+                        result["blocked_by_app_rule"] = True
+                        continue
                     if f"LPort={port_str}" not in val:
                         continue
                     fields = PhoneCameraServer._parse_firewall_rule(val)
@@ -551,10 +556,25 @@ class PhoneCameraServer:
                                 result["covers_private"] = True
                         if result["covers_public"] and result["covers_private"]:
                             result["port_rule_allowed"] = True
-                            break
         except Exception:
             pass
+        if result.get("blocked_by_app_rule"):
+            result["port_rule_allowed"] = False
         return result
+
+    @staticmethod
+    def _blocks_this_app(val: str) -> bool:
+        """True for an active inbound rule that blocks this executable (packaged app only, never python.exe)."""
+        if not getattr(sys, "frozen", False) or "Action=Block" not in val:
+            return False
+        fields = PhoneCameraServer._parse_firewall_rule(val)
+        app = os.path.normcase(os.path.expandvars((fields.get("app") or [""])[0]))
+        return (
+            app == os.path.normcase(sys.executable)
+            and (fields.get("active") or [""])[0].lower() == "true"
+            and (fields.get("dir") or [""])[0].lower() == "in"
+            and (fields.get("protocol") or [""])[0] in ("6", "")
+        )
 
     @staticmethod
     def _parse_firewall_rule(val: str) -> Dict[str, List[str]]:
@@ -598,6 +618,8 @@ class PhoneCameraServer:
             f'netsh advfirewall firewall add rule name="{safe_rule}" '
             f'dir=in action=allow protocol=TCP localport={port_int} remoteip=localsubnet profile=any enable=yes'
         )
+        if cls.check_windows_firewall_rule(port_int, rule_name=safe_rule).get("blocked_by_app_rule"):
+            cmd_str = f'netsh advfirewall firewall delete rule name=all dir=in program="{sys.executable}" >nul 2>&1 & {cmd_str}'
         try:
             is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
@@ -1108,7 +1130,6 @@ class PhoneCameraServer:
     ) -> None:
         sock.settimeout(5.0)
         with self._lock:
-            old_sock = self._client_sock
             self._client_sock = sock
             self.is_client_connected = True
             self.client_ip = client_ip
@@ -1118,12 +1139,7 @@ class PhoneCameraServer:
         box = self._ws_box
         box.claim(sock)
 
-        if old_sock is not None and old_sock is not sock:
-            try:
-                old_sock.close()
-            except Exception:
-                pass
-
+        # The session of `old_sock` sees that the outbox changed hands, says why and ends by itself
         # Push current target configuration immediately upon WebSocket connect (queued in outbox)
         self.configure_stream(force_push=True)
 
@@ -1154,6 +1170,8 @@ class PhoneCameraServer:
                 pass
         finally:
             box.release(sock, clear_frames=True)
+            if self._client_sock is not sock and self._client_sock is not None:
+                send_replaced(sock)
             with self._lock:
                 if self._client_sock is sock:
                     self._client_sock = None
