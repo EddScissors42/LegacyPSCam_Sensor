@@ -359,6 +359,7 @@ class PlayerSlotState:
         self.mask_builder = SilhouetteMaskBuilder()
         self._mask_lock = threading.Lock()
         self.last_norm_landmarks: Any = None
+        self.last_world_landmarks: Any = None   # of the same pose (read by the game admission)
         self._warned_stereo_err: bool = False
         # Empty-room entry confirmation gate (prevents spinning fans/bedsheets from latching on 1-2 noisy frames)
         self._entry_confirm_streak: int = 0
@@ -429,7 +430,7 @@ class PlayerSlotState:
         self.person_lock.reset()
         with self._mask_lock:
             self.mask_builder.reset()
-        self.last_norm_landmarks = None
+        self.last_norm_landmarks = self.last_world_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
         self._last_leg_offsets.clear()
@@ -456,7 +457,7 @@ class PlayerSlotState:
         self.person_lock.reset(preserve_identity=True)
         with self._mask_lock:
             self.mask_builder.reset()
-        self.last_norm_landmarks = None
+        self.last_norm_landmarks = self.last_world_landmarks = None
         self._entry_confirm_streak = 0
         self._entry_prev_anchor = None
         self._last_leg_offsets.clear()
@@ -651,6 +652,7 @@ class PlayerSlotState:
                 return early
 
         self.last_norm_landmarks = det.norm_lm
+        self.last_world_landmarks = det.world_lm
         self._absent_s = 0.0
         t_slot_start = time.perf_counter()
         dt_infer, dt_advance = self._consume_pending_dt(ctx.dt_infer)

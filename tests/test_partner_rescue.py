@@ -32,8 +32,8 @@ class _Backend:
 
 def _tracker(backend, xs=(0.40, 0.58)):
     tr = SkalitzTracker.__new__(SkalitzTracker)
-    tr.max_players, tr.cfg, tr.backend, tr.segmentation_mode = 2, {}, backend, "geometric"
-    tr._path_counts = {}
+    tr.max_players, tr.cfg, tr.backend, tr.segmentation_mode = max(2, len(xs)), {}, backend, "geometric"
+    tr._path_counts, tr._squad_seed, tr._squad_seed_frames = {}, [], 0
     tr.slots = [SimpleNamespace(is_currently_tracked=True, last_norm_landmarks=_make_person_landmarks(x)) for x in xs]
     return tr
 
@@ -68,10 +68,48 @@ class TestPartnerRescue(unittest.TestCase):
         be2 = _Backend(answer_x=0.59)
         self.assertEqual(len(_tracker(be2)._rescue_lost_partner(self.frame, 1000, _found(0.41) + _found(0.58))), 2)
         self.assertEqual(be2.calls, [], "both found: no rescue crop")
-        solo = _tracker(be2)
-        solo.slots[1].is_currently_tracked = False
+        solo = _tracker(be2, xs=(0.40,))
         self.assertEqual(len(solo._rescue_lost_partner(self.frame, 1000, _found(0.41))), 1)
-        self.assertEqual(be2.calls, [])
+        self.assertEqual(be2.calls, [], "the only dancer, where they were")
+
+    def test_one_dancer_followed_and_somebody_else_found(self):
+        tr = _tracker(_Backend(answer_x=0.31), xs=(0.30,))
+        out = tr._rescue_lost_partner(self.frame, 1000, _found(0.70))
+        self.assertEqual(len(out), 2, "the dancer is still there: two people")
+        self.assertEqual([tr._shoulder_centre(d.norm_landmarks)[0] for d in tr._squad_seed], [0.70])
+        gone = _tracker(_Backend(answer_x=None), xs=(0.30,))
+        self.assertEqual(gone._rescue_lost_partner(self.frame, 1000, _found(0.70)), [], "nobody moves that far in a frame")
+        gone.slots[0]._dt_since_detection = 0.13
+        self.assertEqual(len(gone._rescue_lost_partner(self.frame, 1000, _found(0.70))), 1, "they changed place")
+        self.assertEqual(gone._squad_seed_frames, 0)
+
+    def test_a_newcomer_waits_while_a_dancer_just_seen_is_missing(self):
+        """Two dancers and, in one frame, only somebody else found: they got the slot of the dancer not looked for."""
+        be = _Backend(answer_x=0.30)
+        tr = _tracker(be, xs=(0.30, 0.52))
+        tr.max_players = 4
+        tr.slots[0]._dt_since_detection = 0.03
+        out = tr._rescue_lost_partner(self.frame, 1000, _found(0.80))
+        self.assertEqual([round(tr._shoulder_centre(d.norm_landmarks)[0], 2) for d in out], [0.30])
+        self.assertEqual(be.calls[0][2], [0], "the longest unseen first")
+        tr.slots[1]._dt_since_detection = 0.20
+        tr.slots[0]._dt_since_detection = 0.25
+        self.assertEqual(len(tr._rescue_lost_partner(self.frame, 1000, _found(0.80))), 2, "gone for a while: let them in")
+
+    def test_a_second_pose_on_the_dancer_found_is_not_a_third_person(self):
+        tr = _tracker(_Backend(answer_x=0.58))
+        tr.max_players = 4
+        out = tr._rescue_lost_partner(self.frame, 1000, _found(0.41) + _found(0.42))
+        self.assertEqual([round(tr._shoulder_centre(d.norm_landmarks)[0], 2) for d in out], [0.41, 0.58])
+
+    def test_three_dancers_the_one_not_found_is_looked_for(self):
+        be = _Backend(answer_x=0.50)
+        tr = _tracker(be, xs=(0.25, 0.50, 0.75))
+        out = tr._rescue_lost_partner(self.frame, 1000, _found(0.26) + _found(0.74))
+        self.assertEqual(len(out), 3)
+        self.assertEqual(be.calls[0][2], [1])
+        for x in (0.26, 0.74):
+            self.assertEqual(tuple(be.calls[0][0][int(.36 * 480), int(x * 640)]), (114, 114, 114), "both are painted over")
 
 
 if __name__ == "__main__":

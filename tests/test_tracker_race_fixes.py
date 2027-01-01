@@ -119,7 +119,7 @@ class TestStaleProbeIn2P(unittest.TestCase):
             done: Future = Future()
             done.set_result([_dancer(0.85)])
             tr._solo_probe_future = done
-            tr._probe_streak = 1
+            tr._probe_streak, tr._probe_hit_ts = 1, time.perf_counter()
             for i, cx in enumerate((0.20, 0.50)):
                 tr.slots[i].last_norm_landmarks = _dancer(cx).norm_landmarks
                 tr.slots[i]._dt_since_detection = 0.0

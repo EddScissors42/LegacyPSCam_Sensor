@@ -5,6 +5,13 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
+## Unreleased
+
+### Two to four dancers
+- **Somebody who joins late, or dances beside player 1 from the start:** two people in view from the first second could take turns in player 1's slot on every frame, and the second one never joined. Each now keeps their own slot, also with three or four people close together: whoever is missing from a frame is looked for where they were, with the others painted over. Who joins is measured from one side of every move to the other, so quick moves that end where they began count, and so do steps with the arms down; time spent walking does not.
+
+---
+
 ## v0.15.4 (Alpha)
 
 ### Webcams opened by device, with the reason when they fail (DroidCam report)

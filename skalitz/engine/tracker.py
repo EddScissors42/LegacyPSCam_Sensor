@@ -260,6 +260,7 @@ class SkalitzTracker(
         # [_path_counts: SkalitzTracker, counted by every mixin; _probe_streak: TrackerProbeAndIdleMixin]
         self._path_counts: Dict[str, int] = {"relay": 0, "duo": 0, "sync": 0, "probe_hits": 0, "probe_runs": 0, "probe_skips": 0, "idle_runs": 0, "idle_skips": 0}
         self._probe_streak = 0
+        self._probe_hit_ts: float = -1e9
         # Idle mode (empty, still room) [owner: TrackerProbeAndIdleMixin]
         self._room_empty_since: Optional[float] = None
         self._idle_last_run: float = -1e9
@@ -1411,17 +1412,17 @@ class SkalitzTracker(
             prepared_full_buf = True
             crop_out = self.backend.detect_video_crops(self._infer_rgb, timestamp_ms, p2_crops)
 
-        valid_crop_pairs = [(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None]
-        if len(crop_out) == 2 and len(valid_crop_pairs) == 2:
+        found = self._remap_crop_pairs([(det_slot, s_box) for det_slot, s_box in crop_out if det_slot is not None])
+        if len(found) == 2:
             self._parallel_2p_partial_streak = 0
-            return self._remap_crop_pairs(valid_crop_pairs), sample_bgr, prepared_full_buf
-        if len(valid_crop_pairs) >= 1 and self._parallel_2p_partial_streak < 1:
+            return found, sample_bgr, prepared_full_buf
+        if found and self._parallel_2p_partial_streak < 1:
             # Partial miss (e.g. 1 player stepped outside crop): keep valid detections on THIS
             # frame to avoid a ~55 ms synchronous double-inference spike, let the missing slot
             # coast for 1 tick (16 ms), and schedule full-frame discovery on the NEXT frame.
             self._parallel_2p_partial_streak += 1
             self._reset_crop_lanes()
-            return self._remap_crop_pairs(valid_crop_pairs), sample_bgr, prepared_full_buf
+            return found, sample_bgr, prepared_full_buf
         # Both crops missed or 2nd consecutive partial miss -> synchronous full-frame fallback
         self._parallel_2p_partial_streak = 0
         self._reset_crop_lanes()
@@ -1583,6 +1584,9 @@ class SkalitzTracker(
         else:
             self.frames_relay_1p += 1
             self.frames_fullframe += 1
+            # Each relay lane holds on to whoever it found: with two people in the picture they sit on one each
+            if job.roi_box is None and self.max_players >= 2 and len(self._tracked_slot_indices()) == 1:
+                result = self._rescue_lost_partner(job.frame_bgr, self.last_timestamp_ms, result)
 
         try:
             return self._finalize_detections(
@@ -1698,7 +1702,7 @@ class SkalitzTracker(
         game_to_engine: Optional[Dict[int, int]] = None
         if self.max_players >= 2:
             players_out, game_to_engine = self._game_slot_pipeline(
-                active_slots, players_out, now_perf, stereo=frame_left is not None
+                active_slots, players_out, now_perf, stereo=frame_left is not None, aspect=w / max(1, h)
             )
 
         tracked_mask, active_count = self._tracked_mask_and_count(players_out)
@@ -1879,12 +1883,13 @@ class SkalitzTracker(
                 self._remember_warm_anchor(pf_mp.norm_landmarks, now_perf, slot_idx=s_idx)
 
     def _game_slot_pipeline(
-        self, active_slots: List[PlayerSlotState], players_out: List[Any], now_perf: float, stereo: bool
+        self, active_slots: List[PlayerSlotState], players_out: List[Any], now_perf: float, stereo: bool,
+        aspect: float = 1.0,
     ) -> Tuple[List[Any], Dict[int, int]]:
         """2P-4P: duplicate-slot release, game admission (unless disabled), then the stable game-slot order."""
         players_out = self._release_duplicate_slots(active_slots, players_out, now_perf, stereo=stereo)
         if bool(self.cfg.get("game_admission_enabled", True)):
-            players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=stereo)
+            players_out = self._admit_for_game(active_slots, players_out, now_perf, stereo=stereo, aspect=aspect)
         return self._to_game_slots(active_slots, players_out, now_perf)
 
     @staticmethod

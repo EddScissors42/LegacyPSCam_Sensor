@@ -48,6 +48,28 @@ class TestSingleDancerStaysInItsSlot(unittest.TestCase):
         assignments, _ = assoc.match(slots, [_make_person_landmarks(0.45)], _frame((30, 30, 200)), dt=1 / 30, now=t + .5)
         self.assertEqual(assignments, {0: 0})
 
+    def test_clothes_do_not_move_a_dancer_to_the_person_beside_them(self):
+        """Two people with alike clothes, 0.2 of the picture apart, and one pose: it is whose place it is."""
+        for n_slots in (2, 4):
+            with self.subTest(slots=n_slots):
+                assoc = MultiPlayerAssociator(max_players=n_slots)
+                from skalitz.vision.player_reid import LongTermIdentityProfile
+                slots = [SimpleNamespace(identity_profile=LongTermIdentityProfile(i)) for i in range(n_slots)]
+                red, t = _frame((30, 30, 200)), time.perf_counter()
+                pair = [_make_person_landmarks(0.30), _make_person_landmarks(0.52)]
+                for k in range(40):
+                    assoc.match(slots, pair, red, dt=1 / 30, now=t + k / 30)
+                own = {i: s.identity_profile.cx for i, s in enumerate(slots) if s.identity_profile.active}
+                left, right = sorted(own, key=own.get)
+                slots[left].identity_profile.similarity_to = lambda _sig: 0.95
+                slots[right].identity_profile.similarity_to = lambda _sig: 0.30
+                got, _ = assoc.match(slots, [_make_person_landmarks(0.51)], red, dt=1 / 30, now=t + 40 / 30)
+                self.assertEqual(got, {right: 0})
+                # a little off towards the other one, and the other one far off: nobody changes place
+                mid = [_make_person_landmarks(0.51), _make_person_landmarks(0.39)]
+                got, _ = assoc.match(slots, mid, red, dt=1 / 30, now=t + 41 / 30)
+                self.assertEqual(got, {left: 1, right: 0})
+
     def test_a_far_newcomer_still_gets_its_own_slot(self):
         assoc, slots, t = self._enrolled(x=0.25)
         red, green = _frame((30, 30, 200)), _frame((30, 200, 30))

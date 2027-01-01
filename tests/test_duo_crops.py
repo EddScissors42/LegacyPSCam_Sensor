@@ -73,8 +73,10 @@ class TestSeedCropPlan(unittest.TestCase):
     def test_third_dancer_takes_the_first_empty_slot(self):
         tr = self._tracker(2, 4)
         tr._squad_seed = [SimpleNamespace(norm_landmarks=_body(0.85, 0.06))]
-        _boxes, indices = tr._seed_crop_plan()
+        boxes, indices = tr._seed_crop_plan()
         self.assertEqual(indices, [0, 1, 2])
+        for i, b in enumerate(boxes):       # two people in one crop: the same one found twice
+            self.assertEqual([c for c in (0.20, 0.45, 0.85) if b[0] < c < b[2]], [(0.20, 0.45, 0.85)[i]])
 
 
 if __name__ == "__main__":

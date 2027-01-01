@@ -62,6 +62,47 @@ class _RelayBackend:
         pass
 
 
+class _RoomBackend(_RelayBackend):
+    """People at `places`: every search finds one of them, in turns, and a crop finds who is in it and not painted over."""
+
+    supports_bgr_crops = True
+
+    def __init__(self, places) -> None:
+        super().__init__(workers=2)
+        self.places = places
+        self.turn = 0
+
+    def _one(self):
+        self.turn += 1
+        return [_dancer(self.places[self.turn % len(self.places)])]
+
+    def crops_ready(self):
+        return True
+
+    def detect_video(self, image_rgb, timestamp_ms):
+        return self._one()
+
+    def submit_video_relay(self, image_rgb, timestamp_ms):
+        fut: Future = Future()
+        fut.set_result((self._one(), 10.0))
+        return fut
+
+    def detect_video_crops(self, image, timestamp_ms, crop_boxes, **_kw):
+        h, w = image.shape[:2]
+        out = []
+        for box in crop_boxes:
+            x0, y0, x1, y1 = box
+            here = [p for p in self.places if x0 < p < x1 and int(image[int(0.45 * h), int(p * w)][0]) == 200]
+            det = _dancer(here[0]) if here else None
+            if det is not None:
+                det.norm_landmarks = [
+                    SimpleNamespace(x=(p.x - x0) / (x1 - x0), y=(p.y - y0) / (y1 - y0), z=0.0, visibility=.95, presence=.95)
+                    for p in det.norm_landmarks
+                ]
+            out.append((det, box))
+        return out
+
+
 class _Camera:
     def __init__(self, frames: int) -> None:
         self._left = frames
@@ -220,6 +261,64 @@ class TestSolo2PRelay(unittest.TestCase):
             self.assertGreater(tracker._duo_hold_until, time.perf_counter() + 1.0)
         finally:
             tracker.close()
+
+    def test_probe_hits_need_not_be_in_a_row(self):
+        tracker, _ = self._tracker()
+        try:
+            self._follow(tracker)
+            now = time.perf_counter()
+
+            def read(at, *dets):
+                fut: Future = Future()
+                fut.set_result(list(dets))
+                tracker._solo_probe_future = fut
+                tracker._collect_probe(now + at, 1)
+                return tracker._squad_seed_frames
+
+            self.assertEqual(read(0.0, _dancer(0.70)), 0)
+            self.assertEqual(read(0.3), 0, "a miss in between")
+            self.assertGreater(read(0.6, _dancer(0.70)), 0, "seen twice within a second")
+            tracker._squad_seed_frames = 0
+            self.assertEqual(read(5.0, _dancer(0.70)), 0)
+            self.assertEqual(read(6.5, _dancer(0.70)), 0, "two hits too far apart are two first hits")
+        finally:
+            tracker.close()
+
+    def _dance(self, backend, frames):
+        """Runs the tracker as the pose thread does, with player 1 followed at 0.30; slot centres per frame (30 a second)."""
+        clock = [time.perf_counter()]
+        patch = mock.patch("time.perf_counter", lambda: clock[0])
+        patch.start()
+        tracker = SkalitzTracker(max_players=2, backend=backend, cfg={"_target_fps": 30.0})
+        img, seen = np.full((240, 320, 3), 200, np.uint8), []
+        try:
+            self._follow(tracker)
+            for _ in range(frames):
+                clock[0] += 1 / 30
+                job = tracker.prepare_relay_job(img)
+                if job is not None:
+                    tracker.finalize_relay_job(job)
+                else:
+                    tracker.process_frame_multi(img)
+                seen.append([
+                    round(tracker._shoulder_centre(s.last_norm_landmarks)[0], 2) if s.is_currently_tracked else None
+                    for s in tracker.slots[:2]
+                ])
+        finally:
+            patch.stop()
+            tracker.close()
+        return seen
+
+    def test_relay_lanes_on_two_people_do_not_take_turns_in_one_slot(self):
+        """Two lanes that each hold on to another person gave player 1 their poses in turns."""
+        seen = self._dance(_RoomBackend([0.30, 0.70]), 20)
+        self.assertEqual({a for a, _ in seen}, {0.30}, "player 1 never leaves their place")
+        self.assertEqual(seen[-1][1], 0.70, "and the other person is followed as the second dancer")
+
+    def test_a_dancer_who_changed_place_is_followed_there(self):
+        """Nobody at the old place once the one found is painted over: the same dancer, somewhere else."""
+        seen = self._dance(_RoomBackend([0.70]), 20)
+        self.assertEqual(seen[-1], [0.70, None])
 
     def test_two_freshly_detected_slots_keep_the_full_2p_path(self):
         tracker, _ = self._tracker()
@@ -542,6 +641,19 @@ class TestPipelined2PCrops(unittest.TestCase):
             self.assertEqual(tracker._parallel_2p_miss_cooldown, 4)
             self.assertIsNone(tracker.prepare_relay_job(frame))
             self.assertEqual(tracker._parallel_2p_miss_cooldown, 4, "only the sync path counts the cooldown down")
+        finally:
+            tracker.close()
+
+    def test_two_crops_of_the_same_person_are_one_and_a_miss(self):
+        """Dancers coming close: the crop of one shows the other, who was given to both."""
+        tracker, _ = self._tracker()
+        try:
+            out = tracker._remap_duo_crops([(_dancer(0.75), (0.0, 0.0, 0.5, 1.0)), (_dancer(0.125), (0.3, 0.0, 0.9, 1.0))])
+            self.assertEqual([round(tracker._shoulder_centre(d.norm_landmarks)[0], 3) for d in out], [0.375])
+            self.assertEqual(tracker._parallel_2p_miss_cooldown, 4, "the other one is looked for in the full picture")
+            tracker._parallel_2p_miss_cooldown = 0
+            self.assertEqual(len(tracker._remap_duo_crops([(_dancer(0.5), (0.0, 0.0, 0.5, 1.0)), (_dancer(0.5), (0.5, 0.0, 1.0, 1.0))])), 2)
+            self.assertEqual(tracker._parallel_2p_miss_cooldown, 0)
         finally:
             tracker.close()
 

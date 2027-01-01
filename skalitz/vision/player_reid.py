@@ -928,6 +928,15 @@ class MultiPlayerAssociator:
     # a short loss pays the appearance-heavy re-entry cost), or one person shows up as a second player. A lost
     # slot with memory must not take an active dancer's pose either. Same rules as the 2-slot single-pose case.
     UNTRACKED_STEAL_PENALTY = 2.0
+    # How far to the side a dancer seen a moment ago is expected: LEAP_WIDTHS shoulder widths (what the pose itself
+    # jumps) plus LEAP_SPEED per second. Further off a pose costs more and more, up to LEAP_PENALTY at LEAP_FULL times
+    # as far: more than any likeness of clothes gives, less than an empty slot. After LEAP_S unseen they can be anywhere.
+    LEAP_S = 0.30
+    LEAP_WIDTHS = 0.3
+    LEAP_SPEED = 3.75               # about 1.5 m/s
+    LEAP_MIN = 0.025                # share of the picture
+    LEAP_FULL = 3.0
+    LEAP_PENALTY = 1.0
 
     def __init__(self, max_players: int = 2):
         self.max_players = max(1, min(4, int(max_players)))
@@ -1014,6 +1023,7 @@ class MultiPlayerAssociator:
                 # the silhouette's temporal EMA, with the key the silhouette child process keeps it under
                 slot_a.mask_builder, slot_b.mask_builder = slot_b.mask_builder, slot_a.mask_builder
         slot_a.last_norm_landmarks, slot_b.last_norm_landmarks = slot_b.last_norm_landmarks, slot_a.last_norm_landmarks
+        slot_a.last_world_landmarks, slot_b.last_world_landmarks = slot_b.last_world_landmarks, slot_a.last_world_landmarks
 
     def match(
         self,
@@ -1080,6 +1090,11 @@ class MultiPlayerAssociator:
             scale_cost = abs(math.log(max(0.25, min(4.0, max(sh_w, 1e-3) / max(prof.sh_w, 1e-3)))))
 
             if prof.active:
+                leap, ago = 0.0, max(0.0, now_t - prof.last_seen_time)
+                if ago <= self.LEAP_S:
+                    near = max(self.LEAP_MIN, (self.LEAP_WIDTHS + self.LEAP_SPEED * ago) * max(sh_w, prof.sh_w))
+                    beyond = abs(cx - prof.cx) / near - 1.0   # not from the prediction: a wrong jump sets its speed
+                    leap = self.LEAP_PENALTY * min(1.0, max(0.0, beyond / (self.LEAP_FULL - 1.0)))
                 vel_len = math.hypot(prof.vx, prof.vy)
                 disp_x = cx - prof.cx
                 disp_y = cy - prof.cy
@@ -1091,8 +1106,8 @@ class MultiPlayerAssociator:
                 if crowded:
                     # During close arm/body overlap, shirt color patches are partially occluded ->
                     # rely slightly more on predicted spatial trajectory and momentum.
-                    return max(0.0, 1.25 * dist + 0.60 * app_cost + 0.20 * scale_cost + vel_align_bonus)
-                return max(0.0, 1.05 * dist + 0.85 * app_cost + 0.20 * scale_cost + vel_align_bonus)
+                    return leap + max(0.0, 1.25 * dist + 0.60 * app_cost + 0.20 * scale_cost + vel_align_bonus)
+                return leap + max(0.0, 1.05 * dist + 0.85 * app_cost + 0.20 * scale_cost + vel_align_bonus)
             else:
                 # Re-entry after temporary exit: rely primarily on long-term visual appearance memory!
                 return 0.25 * dist + 1.35 * app_cost + 0.30 * scale_cost

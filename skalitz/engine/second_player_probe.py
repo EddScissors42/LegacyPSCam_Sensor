@@ -50,6 +50,7 @@ class TrackerProbeAndIdleMixin:
     _probe_last_run: float
     _probe_thumb: Optional[np.ndarray]
     _probe_streak: int
+    _probe_hit_ts: float
     _room_empty_since: Optional[float]
     _idle_last_run: float
     _idle_thumb: Optional[np.ndarray]
@@ -69,8 +70,14 @@ class TrackerProbeAndIdleMixin:
     # A slot counts as a dancer in view only with a real detection this recent (not coasting, not a
     # held identity lock): one dancer re-found in slot 2 while slot 1 still holds them is still one dancer
     SOLO_2P_FRESH_S = 0.30
-    SOLO_2P_PROBE_CONFIRM = 2          # probes in a row that must see the second dancer
+    # Probes that must see the second dancer, at most SOLO_2P_PROBE_WITHIN_S apart (not in a row: with several
+    # people in the picture, or a dancer with an arm over their face, every other probe misses)
+    SOLO_2P_PROBE_CONFIRM = 2
+    SOLO_2P_PROBE_WITHIN_S = 1.0
     SOLO_2P_MIN_HEIGHT_RATIO = 0.60    # second dancer's height vs the tallest body seen
+    NEWCOMER_GAP_WIDTHS = 1.5          # shoulder widths from a followed dancer (see _newcomer_gap)
+    NEWCOMER_GAP_MIN = 0.12            # and share of the picture, at least and at most
+    NEWCOMER_GAP_MAX = 0.20
     # A pose that was tracked, never moved, never joined the game and was lost marks its place as a still
     # ghost (an object the network reads as a person). For STATIC_GHOST_S the probe ignores a pose standing
     # there (within STATIC_GHOST_REACH shoulder widths, similar size) unless its wrists moved by
@@ -108,7 +115,7 @@ class TrackerProbeAndIdleMixin:
 
     def _collect_probe(self, now: float, n_fresh: int) -> None:
         """
-        Reads a finished probe. Two hits in a row confirm a newcomer, and the probe's own detection seeds
+        Reads a finished probe. Two hits at most SOLO_2P_PROBE_WITHIN_S apart confirm a newcomer, and the last one seeds
         the next frames' candidates (`_squad_seed`). With one dancer in view the next frames also take the
         full 2P path (`_duo_hold_until`).
         """
@@ -127,7 +134,12 @@ class TrackerProbeAndIdleMixin:
         except Exception:
             dets = []
         newcomers = self._probe_newcomers(dets)
-        self._probe_streak = self._probe_streak + 1 if newcomers else 0
+        if now - self._probe_hit_ts > self.SOLO_2P_PROBE_WITHIN_S:
+            self._probe_streak = 0
+        if not newcomers:
+            return
+        self._probe_hit_ts = now
+        self._probe_streak += 1
         if self._probe_streak < self.SOLO_2P_PROBE_CONFIRM:
             return
         self._probe_streak = 0
@@ -142,15 +154,19 @@ class TrackerProbeAndIdleMixin:
                 interval_s=10.0,
             )
         else:
-            self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
-            self._squad_seed = newcomers
-            self._squad_seed_frames = self.SQUAD_SEED_FRAMES
-            self._solo_block_reason = "probe saw a second dancer"
-            log_throttled(
-                "solo_2p_join", "INFO", "TRACKING_2P",
-                "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
-                interval_s=10.0,
-            )
+            self._seed_second_dancer(now, newcomers, "probe saw a second dancer")
+
+    def _seed_second_dancer(self, now: float, newcomers: List[Any], reason: str) -> None:
+        """One dancer followed and another one confirmed: the next frames take the full 2P path and look there."""
+        self._duo_hold_until = now + self.SOLO_2P_JOIN_HOLD_S
+        self._squad_seed = newcomers
+        self._squad_seed_frames = self.SQUAD_SEED_FRAMES
+        self._solo_block_reason = reason
+        log_throttled(
+            "solo_2p_join", "INFO", "TRACKING_2P",
+            "Second dancer seen: switching from the 1-dancer relay to the full 2P path.",
+            interval_s=10.0,
+        )
 
     def _take_squad_seed(self, result: Any) -> Any:
         """Adds the probe's newcomer to this frame's candidates unless one already stands there."""
@@ -166,6 +182,8 @@ class TrackerProbeAndIdleMixin:
             lms = getattr(det, "norm_landmarks", None)
             if lms is not None and len(lms) > max(LEFT_SHOULDER, RIGHT_SHOULDER):
                 have.append(0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x)))
+        if not have and self._tracked_slot_indices():
+            return result   # alone in the frame, the newcomer would be taken for the followed dancer
         for det in self._squad_seed:
             lms = det.norm_landmarks
             cx = 0.5 * (float(lms[LEFT_SHOULDER].x) + float(lms[RIGHT_SHOULDER].x))
@@ -372,16 +390,23 @@ class TrackerProbeAndIdleMixin:
                 continue   # a second pose on part of the dancer already followed (seated, on the floor)
             if self._is_static_ghost(lms, time.perf_counter()):
                 continue   # an object that was already read as a still person here
-            cands.append((0.5 * (float(ls.x) + float(rs.x)), _landmark_height(lms), det))
+            cands.append((self._shoulder_centre(lms), _landmark_height(lms), det))
         ref_h = max([h for _, h, _d in cands] + [_landmark_height(k) for k in known_all] + [0.0])
         min_h = self.SOLO_2P_MIN_HEIGHT_RATIO * ref_h
         sized = [(c, d) for c, h, d in cands if h >= min_h]
-        if len(known_all) <= 1 and len(sized) >= 2 and abs(sized[0][0] - sized[1][0]) >= 0.12:
+        if len(known_all) <= 1 and len(sized) >= 2 and abs(sized[0][0][0] - sized[1][0][0]) >= self.NEWCOMER_GAP_MIN:
             return [d for _c, d in sized]
         if sized and known is not None:
-            kx = [0.5 * (float(k[LEFT_SHOULDER].x) + float(k[RIGHT_SHOULDER].x)) for k in known_all]
-            return [d for c, d in sized if all(abs(c - x) >= 0.20 for x in kx)]
+            kc = [self._shoulder_centre(k) for k in known_all]
+            return [d for c, d in sized if all(abs(c[0] - k[0]) >= self._newcomer_gap(c[2], k[2]) for k in kc)]
         return []
+
+    def _newcomer_gap(self, width_a: float, width_b: float) -> float:
+        """How far apart (share of the picture) two shoulder centres are two people: by their size, so dancers far
+        from the camera can stand side by side."""
+        return min(
+            self.NEWCOMER_GAP_MAX, max(self.NEWCOMER_GAP_MIN, self.NEWCOMER_GAP_WIDTHS * max(width_a, width_b))
+        )
 
 
 __all__ = ["TrackerProbeAndIdleMixin"]

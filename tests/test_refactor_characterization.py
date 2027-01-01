@@ -469,12 +469,12 @@ _GOLDEN = {
     "one_player_relay": "e2d4c4c893f7b6ff98ba0aeec70b6ddd9a543b7f1f52fbd0c92a6be4c02ac20a",
     "one_player_warm_reacquire": "25ac1b0d303f303a18dc2b2399f890687ce8972f75c9f36094d4e470baa69be6",
     "one_player_idle": "1e64835627d5dc85f0cc90174664f54488bbfffca1d9014e18ad148be0894ba7",
-    "two_player_bgr_crops": "759743dc6751d9d3c710ffa9e709ce5fd314d26fc2f8867d84fac27c359d733e",
-    "two_player_rgb_crops": "0c7550a20dc7bb1ff25c58e5d9686ed0dd8c3bae71811adde84436c03e50842b",
-    "two_player_pipelined": "71a6babe88f0ec7fdba86fdb74636d62c8d96e536494ea7b8e4b04c9b34d8caf",
-    "four_player_checkerboard": "13e3afe165423facb6ac75954b03e376359eb65af8dc794cd69f651b0e549beb",
-    "four_player_checkerboard_rgb": "8db87b8639e7163f6fba2ef128725764d6eb881c9b4345028c0bf506931f8847",
-    "four_player_seed": "8d7b0b95547e802c735ac278c0808e0dcf5c8446c797a6a7abd8617f28cb7663",
+    "two_player_bgr_crops": "6f1025346b83bee3ef8383595875d6f93d6990d2c982544500f3a592cbe145fa",
+    "two_player_rgb_crops": "7d281b8ddba0889caf7d35cee4d20e5258699f553287bbbfcbb71bf83a53c92b",
+    "two_player_pipelined": "a1c9f48e9a2bc9356e8ab434d82dbe2fc8e39ac2ace5785efa8284c9ac084674",
+    "four_player_checkerboard": "83e54b6bb3ddb9add28c025d5358001112eed893eb63b72e080783ef52b4d128",
+    "four_player_checkerboard_rgb": "a413b4df59aba434f59bbd83fd08c6602e444bad985093a2af77e2284efdd778",
+    "four_player_seed": "2dc66b7464e45c6290c7c8b322c18589f71e9aaa68b34e94bfae57fddce0aed3",
     "one_player_stereo": "20e8a3aa2eb29b689cc70736fbadb95318068d5a792e1f308b8756686ab07989",
     "two_player_masks_inline": "2a28f2f60df8d84b6ebf961eb17728e42d50b0dc1975ce686c87d3569b783ee9",
     "two_player_masks_pose_ready": "4cfd25ce91f4472c062edb412206bf1b1f93e2d89bd25299ebeea398e7565580",
@@ -552,7 +552,7 @@ class TestTrackerGoldenTraces(_CharacterizationBase):
     def test_four_player_seed(self):
         rows = scenario_four_player_seed(self)
         # The newcomer's first box crosses over its neighbour's: decided per frame, not frozen for the scene
-        self.assertEqual(_counts(rows), (12, 1, 77, 0))
+        self.assertEqual(_counts(rows), (14, 1, 75, 0))
         self.assertGreater(rows[-1][5][2], rows[-2][5][2], "back on the checkerboard at the end of the scene")
         self.assertEqual(dict(rows[-1][6]).get("seed"), 1)
         self._check("four_player_seed", rows, _GOLDEN["four_player_seed"])
@@ -887,10 +887,10 @@ def admission_no_ankles_and_low_wrists(h: _AdmissionHarness) -> List[set]:
 
 
 _ADMISSION_GOLDEN = {
-    "join": "82fb49366a19ecdf80b7f843ffd864c8f73de617893e435ddf7489f94670318b",
-    "watcher_and_still_player": "822fe6f500d72ce682819f34ea8e373d44ec979edb0c00cda566922a729666bf",
-    "handover": "bb21277fd66054400c98920336d9dc143ec5cf97cf2c9ce45810c4e5124a22f9",
-    "no_ankles_and_low_wrists": "34a152dfa7ecbb9d685b0d09de88d7ab86418052348e04c639c072feaa96c8d2",
+    "join": "5745e949d72513442bff0a187b12d3e48a48d8084a258b1380e4535250ace267",
+    "watcher_and_still_player": "7b12358830b8b83f06ff4faef493d277b1c17b92e12a01209cdaf8434b42f916",
+    "handover": "b350559c3a59c247a64527b4f14e80a429d782ce0fe5337e1cd59ceebc866569",
+    "no_ankles_and_low_wrists": "16bd4cccd8db5145ed79241ebcd61e9dd992d36398adaaa362694377da0b0410",
 }
 
 

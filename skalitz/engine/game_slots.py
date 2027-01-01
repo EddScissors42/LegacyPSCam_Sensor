@@ -15,9 +15,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from skalitz.kinematics.landmarks import (
     LEFT_ANKLE,
+    LEFT_HIP,
     LEFT_SHOULDER,
     LEFT_WRIST,
     RIGHT_ANKLE,
+    RIGHT_HIP,
     RIGHT_SHOULDER,
     RIGHT_WRIST,
 )
@@ -32,30 +34,76 @@ def _landmark_height(lms: Any) -> float:
     return max(ys) - min(ys)
 
 
-def _rel_points(lms: Any, indices: Tuple[int, ...], sh_x: float, sh_y: float, unit: float, guard_len: bool) -> list:
+def _body_scale(lms: Any, world: Any, aspect: float) -> float:
     """
-    Landmarks `indices` relative to the shoulder centre, in `unit`s; None for one seen with visibility or
-    presence under 0.5. `guard_len`: an index past the end of `lms` (no ankles) is None instead of an error.
+    Picture heights per metre of the body: how far its landmarks lie from the hips in the picture against the same
+    distances in metres. It tells how near somebody is whatever the pose (a squat does not look like walking away).
+    0 when unknown.
     """
-    pts = []
+    if not lms or not world or len(lms) <= RIGHT_HIP or len(world) < len(lms):
+        return 0.0
+    x = 0.5 * (float(lms[LEFT_HIP].x) + float(lms[RIGHT_HIP].x)) * aspect
+    y = 0.5 * (float(lms[LEFT_HIP].y) + float(lms[RIGHT_HIP].y))
+    u = 0.5 * (float(world[LEFT_HIP].x) + float(world[RIGHT_HIP].x))
+    v = 0.5 * (float(world[LEFT_HIP].y) + float(world[RIGHT_HIP].y))
+    both = metres = 0.0
+    for i, (p, q) in enumerate(zip(lms, world, strict=False)):
+        if 0 < i < LEFT_SHOULDER:
+            continue   # one point for the head
+        m = math.hypot(float(q.x) - u, float(q.y) - v)
+        both += math.hypot(float(p.x) * aspect - x, float(p.y) - y) * m
+        metres += m * m
+    return both / metres if metres > 1e-6 and math.isfinite(both) else 0.0
+
+
+def _seen_points(
+    lms: Any, indices: Tuple[int, ...], x0: float, y0: float, aspect: float
+) -> List[Optional[Tuple[float, float]]]:
+    """
+    Landmarks `indices` from the point (x0, y0), in picture heights (`aspect` turns widths into heights, so a
+    sideways move counts as much as one up or down); None for one not there or seen with visibility or presence
+    under 0.5.
+    """
+    pts: List[Optional[Tuple[float, float]]] = []
     for idx in indices:
-        if guard_len:
-            p = lms[idx] if len(lms) > idx else None
-            ok = p is not None and min(float(getattr(p, "visibility", 1.0)), float(getattr(p, "presence", 1.0))) >= 0.5
-        else:
-            p = lms[idx]
-            ok = min(float(getattr(p, "visibility", 1.0)), float(getattr(p, "presence", 1.0))) >= 0.5
-        pts.append(((float(p.x) - sh_x) / unit, (float(p.y) - sh_y) / unit) if ok else None)
+        p = lms[idx] if len(lms) > idx else None
+        ok = p is not None and min(float(getattr(p, "visibility", 1.0)), float(getattr(p, "presence", 1.0))) >= 0.5
+        pts.append(((float(p.x) - x0) * aspect, float(p.y) - y0) if ok else None)
     return pts
 
 
-def _step_sum(prev_pts: Any, cur_pts: Any, deadband: float) -> float:
-    """Motion between two samples: per point seen in both, its move (capped at 1.5) less `deadband`, summed."""
-    step = 0.0
-    for r0, r1 in zip(prev_pts, cur_pts, strict=True):
-        if r0 is not None and r1 is not None:
-            step += max(0.0, min(1.5, math.hypot(r1[0] - r0[0], r1[1] - r0[1])) - deadband)
-    return step
+class _Swing:
+    """How far some points went to each side since the last sample: an arm that goes up and down within one beat
+    ends where it began, so comparing the two ends only would read a dancer as standing still."""
+
+    __slots__ = ("box",)
+
+    def __init__(self, pts: Any):
+        self.box = [None if p is None else [p[0], p[1], p[0], p[1]] for p in pts]
+
+    def widen(self, pts: Any) -> None:
+        for b, p in zip(self.box, pts, strict=True):
+            if b is not None and p is not None:   # in view at the last sample too
+                b[0], b[1], b[2], b[3] = min(b[0], p[0]), min(b[1], p[1]), max(b[2], p[0]), max(b[3], p[1])
+
+    def step(self, unit: float, cap: float, deadband: float) -> float:
+        """Each point's move from one side to the other in `unit`s (at most `cap`) less `deadband`, summed. One unit
+        for the whole swing: it grows with a raised arm, and still hands measured with it frame by frame would move."""
+        return sum(
+            max(0.0, min(cap, math.hypot(b[2] - b[0], b[3] - b[1]) / unit) - deadband)
+            for b in self.box if b is not None
+        )
+
+
+def _push_sample(samples: Any, now: float, value: float, window_s: float) -> None:
+    samples.append((now, value))
+    while now - samples[0][0] > window_s:
+        samples.popleft()
+
+
+def _change(samples: Any) -> float:
+    """How far the last value is from the oldest one in the window."""
+    return abs(samples[-1][1] - samples[0][1]) if samples else 0.0
 
 
 def _landmark_box(lms: Any, min_vis: float = 0.3) -> Optional[Tuple[float, float, float, float]]:
@@ -117,20 +165,26 @@ class TrackerGameSlotsMixin:
     _dup_since: Dict[Tuple[int, int], float]
 
     # Game admission (2P-4P): the first dancer goes to the game at once; anyone joining while another is
-    # in the game is tracked but kept out of it until they dance: ADMIT_MIN_S in view, wrists moving
-    # ADMIT_ACTIVITY body units (relative to their own shoulders) over ADMIT_WINDOW_S, standing in place
-    # (at most ADMIT_MAX_DRIFT body units over 1 s, so people walking past never qualify) and, on the
-    # stereo PlayStation Camera, within ADMIT_MAX_DZ_M of a dancer already in the game. A dancer standing
+    # in the game is tracked but kept out of it until they dance: ADMIT_MIN_S in view, wrists (from
+    # their own shoulders) and ankles (on the floor) moving ADMIT_ACTIVITY body units from one side to the other
+    # (_Swing) over ADMIT_WINDOW_S and, on the stereo PlayStation Camera, within ADMIT_MAX_DZ_M of a dancer already
+    # in the game. Arms and legs swing while somebody walks too: nobody joins while ADMIT_MAX_DRIFT body units away
+    # from where they were WALK_S ago (steps to both sides of one place are dancing), and nothing counts up to the
+    # last time they went that far per second, or got WALK_NEARER times as large or as small. A dancer standing
     # still for OUT_STILL_S while another one dances leaves the game until they dance again: to stay in, wrist
     # and ankle motion together only need STAY_LEVEL (steps with the arms down, slow parts of a song count),
     # and frames where they are not seen (overlap coasting, a held lock) do not count as standing still.
     ADMIT_MIN_S = 1.5
     ADMIT_WINDOW_S = 3.0
-    ADMIT_ACTIVITY = 3.2
+    ADMIT_ACTIVITY = 4.0
     ACTIVITY_SMOOTH_S = 0.1
     ACTIVITY_SAMPLE_S = 0.4
+    ACTIVITY_HALF_FRAME_S = 0.017   # a sample is due this much early: one more frame would stretch it to the beat of the song
     ACTIVITY_DEADBAND = 0.3
-    ADMIT_MAX_DRIFT = 1.5
+    ACTIVITY_STEP_CAP = 1.5
+    ADMIT_MAX_DRIFT = 1.5           # about 0.6 m
+    WALK_S = 2.0
+    WALK_NEARER = 1.5
     ADMIT_MAX_DZ_M = 1.2
     ACTIVE_LEVEL = 3.0
     STAY_LEVEL = 1.5
@@ -200,11 +254,13 @@ class TrackerGameSlotsMixin:
             "ema_t": None,
             "moves": deque(),
             "drift": deque(),
+            "size": deque(),
+            "walked": -1e9,
+            "away": False,
             "last_active": 0.0,
             "pos": None,
             "shadow_t": None,
             "legs": deque(),
-            "legs_prev": None,
             "tick": None,
             "unseen_s": 0.0,
         }
@@ -228,11 +284,12 @@ class TrackerGameSlotsMixin:
         return None
 
     def _admit_for_game(
-        self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool
+        self, active_slots: List[Any], players_out: List[Any], now: float, stereo: bool, aspect: float = 1.0
     ) -> List[Any]:
         """
         2P-4P: keeps out of the game (body, tracked bit and silhouette) any dancer not admitted yet, so a
         person watching, filming or walking past is never a player. Tracking itself is not touched.
+        `aspect`: width / height of the camera picture.
         """
         adm = self._admission
         while len(adm) < len(active_slots):
@@ -240,7 +297,7 @@ class TrackerGameSlotsMixin:
         # Per-slot activity: wrist motion relative to the dancer's own shoulders, and how far the body drifts
         for i, slot in enumerate(active_slots):
             pf = players_out[i] if i < len(players_out) else None
-            self._update_admission_activity(i, adm[i], slot, pf, now)
+            self._update_admission_activity(i, adm[i], slot, pf, now, aspect)
 
         tracked = [i for i, s in enumerate(active_slots) if s.is_currently_tracked]
         self._mark_admission_shadows(adm, tracked, now)
@@ -277,12 +334,15 @@ class TrackerGameSlotsMixin:
         for i, a in enumerate(list(getattr(self, "_admission", []))):
             self._end_admission_record(i, a, now)
 
-    def _update_admission_activity(self, i: int, a: Dict[str, Any], slot: Any, pf: Any, now: float) -> None:
+    def _update_admission_activity(
+        self, i: int, a: Dict[str, Any], slot: Any, pf: Any, now: float, aspect: float = 1.0
+    ) -> None:
         """
         One slot's admission bookkeeping for this frame. A slot no longer tracked ends its record (a still
         pose that never danced becomes a static ghost, an in-game player leaves a handover ghost). A tracked
-        slot seen this frame adds its wrist and ankle motion (relative to its own shoulders, sampled every
-        ACTIVITY_SAMPLE_S) and its drift to the windows, and refreshes `last_active` while it dances.
+        slot seen this frame widens its wrist swing (from its own shoulders) and ankle swing; every
+        ACTIVITY_SAMPLE_S the swing, the place and the size go to the windows, and `last_active` is refreshed
+        while it dances.
         """
         if not slot.is_currently_tracked:
             self._end_admission_record(i, a, now)
@@ -299,22 +359,33 @@ class TrackerGameSlotsMixin:
             return
         sh_x, sh_y, sh_w = c
         a["pos"] = (sh_x, sh_y, sh_w)
-        unit = max(sh_w, 0.25 * _landmark_height(lms), 1e-3)
-        raw = _rel_points(lms, (LEFT_WRIST, RIGHT_WRIST), sh_x, sh_y, unit, guard_len=False)
-        rel = self._smooth_admission_wrists(a, raw, now)
-        legs = _rel_points(lms, (LEFT_ANKLE, RIGHT_ANKLE), sh_x, sh_y, unit, guard_len=True)
-        prev = a["prev"]
-        if prev is not None and now - prev[0] < self.ACTIVITY_SAMPLE_S:
-            return
-        step = _step_sum(prev[1], rel, self.ACTIVITY_DEADBAND) if prev is not None else 0.0
-        a["prev"] = (now, rel)
-        legs_prev = a.get("legs_prev")
-        leg_step = _step_sum(legs_prev, legs, self.ACTIVITY_DEADBAND) if legs_prev is not None else 0.0
-        a["legs_prev"] = legs
-        self._push_admission_sample(a, now, step, leg_step, sh_x / unit)
+        ls, rs = lms[LEFT_SHOULDER], lms[RIGHT_SHOULDER]
+        unit = max(
+            math.hypot((float(rs.x) - float(ls.x)) * aspect, float(rs.y) - float(ls.y)),
+            0.25 * _landmark_height(lms), 1e-3,
+        )
+        pts = self._smooth_admission_points(
+            a, _seen_points(lms, (LEFT_WRIST, RIGHT_WRIST), sh_x, sh_y, aspect)
+            + _seen_points(lms, (LEFT_ANKLE, RIGHT_ANKLE), 0.0, 0.0, aspect), now,
+        )
+        rel, legs = pts[:2], pts[2:]
+        # Places are compared in today's units: somebody who turns gets narrower, and a place in units of that would jump
+        x, far = sh_x * aspect, self.ADMIT_MAX_DRIFT * unit
+        a["away"] = bool(a["drift"]) and abs(x - a["drift"][0][1]) > far
+        prev = a["prev"]   # (time, wrist swing, ankle swing) since the last sample
+        step = leg_step = 0.0
+        if prev is not None:
+            prev[1].widen(rel)
+            prev[2].widen(legs)
+            if now - prev[0] < self.ACTIVITY_SAMPLE_S - self.ACTIVITY_HALF_FRAME_S:
+                return
+            step, leg_step = (q.step(unit, self.ACTIVITY_STEP_CAP, self.ACTIVITY_DEADBAND) for q in prev[1:])
+        a["prev"] = (now, _Swing(rel), _Swing(legs))
+        scale = _body_scale(lms, getattr(slot, "last_world_landmarks", None), aspect)
+        self._push_admission_sample(a, now, step, leg_step, x, scale, far)
 
-    def _smooth_admission_wrists(self, a: Dict[str, Any], raw: List[Any], now: float) -> List[Any]:
-        """Short smoothing of the wrist positions (time-based, so the same at 30 and 60 FPS); stored in `a`."""
+    def _smooth_admission_points(self, a: Dict[str, Any], raw: List[Any], now: float) -> List[Any]:
+        """Short smoothing of the wrist and ankle positions (time-based, so the same at 30 and 60 FPS); stored in `a`."""
         ema = a["ema"]
         k = 1.0 if ema is None else 1.0 - math.exp(-max(0.0, now - a["ema_t"]) / self.ACTIVITY_SMOOTH_S)
         rel = []
@@ -329,17 +400,18 @@ class TrackerGameSlotsMixin:
         a["ema"], a["ema_t"] = rel, now
         return rel
 
-    def _push_admission_sample(self, a: Dict[str, Any], now: float, step: float, leg_step: float, drift_x: float) -> None:
-        """Adds one activity sample to the ADMIT_WINDOW_S windows (1 s for drift); marks the slot active."""
-        a.setdefault("legs", deque()).append((now, leg_step))
-        while a["legs"] and now - a["legs"][0][0] > self.ADMIT_WINDOW_S:
-            a["legs"].popleft()
-        a["moves"].append((now, step))
-        a["drift"].append((now, drift_x))
-        while a["moves"] and now - a["moves"][0][0] > self.ADMIT_WINDOW_S:
-            a["moves"].popleft()
-        while a["drift"] and now - a["drift"][0][0] > 1.0:
-            a["drift"].popleft()
+    def _push_admission_sample(
+        self, a: Dict[str, Any], now: float, step: float, leg_step: float, x: float, scale: float, far: float
+    ) -> None:
+        """Adds one sample to the windows (motion over ADMIT_WINDOW_S, place and size over WALK_S), notes
+        somebody walking (`far` per second) and marks the slot active."""
+        _push_sample(a["moves"], now, step, self.ADMIT_WINDOW_S)
+        _push_sample(a["legs"], now, leg_step, self.ADMIT_WINDOW_S)
+        _push_sample(a["drift"], now, x, self.WALK_S)
+        if scale > 0.0:
+            _push_sample(a["size"], now, math.log(scale), self.WALK_S)
+        if _change(a["drift"]) > far * max(1.0, now - a["drift"][0][0]) or _change(a["size"]) > math.log(self.WALK_NEARER):
+            a["walked"] = now
         arms = sum(s for _, s in a["moves"])
         if arms >= self.ACTIVE_LEVEL or (a["in_game"] and arms + sum(s for _, s in a["legs"]) >= self.STAY_LEVEL):
             a["last_active"] = now
@@ -362,12 +434,8 @@ class TrackerGameSlotsMixin:
 
     @staticmethod
     def _admission_activity(a: Dict[str, Any]) -> float:
-        return sum(s for _, s in a["moves"])
-
-    @staticmethod
-    def _admission_drift(a: Dict[str, Any]) -> float:
-        d = a["drift"]
-        return abs(d[-1][1] - d[0][1]) if len(d) >= 2 else 0.0
+        """How much they moved on the spot (wrists and ankles, since they last walked)."""
+        return sum(s for q in (a["moves"], a["legs"]) for t, s in q if t > a["walked"])
 
     def _decide_admission(
         self, i: int, adm: List[Dict[str, Any]], tracked: List[int], players_out: List[Any], now: float, stereo: bool
@@ -389,6 +457,7 @@ class TrackerGameSlotsMixin:
                 a["held"] = True
                 a["since"] = now
                 a["moves"].clear()
+                a["legs"].clear()
                 log_throttled(
                     f"admit_out_{i}", "INFO", "TRACKING_MP",
                     f"P{i + 1} stood still while others danced: out of the game until they dance.",
@@ -415,8 +484,8 @@ class TrackerGameSlotsMixin:
         a["held"] = True
         if (
             now - a["since"] < self.ADMIT_MIN_S
+            or a["away"]
             or self._admission_activity(a) < self.ADMIT_ACTIVITY
-            or self._admission_drift(a) > self.ADMIT_MAX_DRIFT
         ):
             return
         if stereo:

@@ -103,8 +103,11 @@ class TrackerCropSchedulerMixin:
         "_shoulder_centre",             # TrackerGameSlotsMixin
         "_tracked_slot_indices",        # TrackerProbeAndIdleMixin
         "_maybe_probe_second_player",   # TrackerProbeAndIdleMixin
+        "_newcomer_gap",                # TrackerProbeAndIdleMixin (and NEWCOMER_GAP_MIN)
+        "_probe_newcomers",             # TrackerProbeAndIdleMixin
+        "_seed_second_dancer",          # TrackerProbeAndIdleMixin
     )
-    _CROP_HOST_CONSTANTS = ("MASK_INTERNAL_W", "MASK_INTERNAL_H")
+    _CROP_HOST_CONSTANTS = ("MASK_INTERNAL_W", "MASK_INTERNAL_H", "NEWCOMER_GAP_MIN")
 
     # Owned state (initialized in SkalitzTracker.__init__)
     _roi_box: Optional[Tuple[float, float, float, float]]
@@ -127,14 +130,15 @@ class TrackerCropSchedulerMixin:
     CB_CROSSOVER_IOU = 0.45
     DUO_SPLIT_MARGIN = 0.03  # each 2P crop may reach this far past the line between the two dancers
 
-    # Partner rescue (2P and elastic 3P/4P with two dancers): when the whole-picture search finds one of two
-    # tracked dancers (two people close together read as one), the found body is painted over and the other
-    # one is searched in a crop where they were last seen
+    # Partner rescue (2P-4P): when the whole-picture search lacks a followed dancer (two people close together
+    # read as one), everybody found is painted over and the missing one is searched in a crop where they were
+    # last seen, one per frame
+    RESCUE_WAIT_S = 0.12
     RESCUE_PAD_X = 0.10
     RESCUE_PAD_Y = 0.08
     RESCUE_MIN_W = 0.30
     RESCUE_MIN_H = 0.50
-    RESCUE_MIN_GAP = 0.5        # the rescued pose's shoulders must be this many shoulder widths from the found one
+    RESCUE_MIN_GAP = 0.5        # shoulder widths between two people at least (_same_spot)
     _BODY_SEGMENTS = (
         (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 25), (25, 27),
         (24, 26), (26, 28), (11, 12), (23, 24), (15, 19), (16, 20), (27, 31), (28, 32),
@@ -324,81 +328,125 @@ class TrackerCropSchedulerMixin:
         return boxes
 
     def _rescue_lost_partner(self, frame_bgr: Any, timestamp_ms: int, result: Any) -> Any:
-        """Returns `result` plus the missing one of two tracked dancers when a masked crop finds them."""
+        """
+        Returns `result` plus one followed dancer it lacks, when a crop where they were last seen shows them once
+        everybody found is painted over. With one dancer followed and only somebody else found, this tells two
+        people (both stay in `result`, and the other one is taken in as a newcomer) from one who changed place.
+        A newcomer found while a dancer seen RESCUE_WAIT_S ago is still missing waits: they would get that dancer's slot.
+        """
         try:
+            dets = list(result or [])
             if (
-                self.max_players < 2 or not bool(self.cfg.get("partner_rescue_enabled", True))
+                not dets or frame_bgr is None or not bool(self.cfg.get("partner_rescue_enabled", True))
                 or self.backend is None or not backend_has_crops(self.backend) or not self._crops_ready()
             ):
                 return result
-            dets = list(result or [])
-            if len(dets) != 1 or frame_bgr is None:
-                return result
             tracked = [i for i in self._tracked_slot_indices() if self.slots[i].last_norm_landmarks is not None]
-            if len(tracked) != 2:
+            found = [self._shoulder_centre(d.norm_landmarks) for d in dets]
+            last = {i: self._shoulder_centre(self.slots[i].last_norm_landmarks) for i in tracked}
+            if any(c is None for c in found) or any(c is None for c in last.values()):
                 return result
-            found_lms = dets[0].norm_landmarks
-            found = self._shoulder_centre(found_lms)
-            last = [self._shoulder_centre(self.slots[i].last_norm_landmarks) for i in tracked]
-            if found is None or any(c is None for c in last):
+            owner = self._dancers_found(found, last)
+            unseen = {
+                i: float(getattr(self.slots[i], "_dt_since_detection", 0.0) or 0.0) for i in tracked if i not in owner
+            }
+            if not unseen:
                 return result
-            dist = [math.hypot(found[0] - c[0], found[1] - c[1]) for c in last]
-            owner = 0 if dist[0] <= dist[1] else 1
-            missing_idx, missing_c = tracked[1 - owner], last[1 - owner]
-            sh = max(found[2], missing_c[2], 1e-3)
-            if math.hypot(found[0] - missing_c[0], found[1] - missing_c[1]) < self.RESCUE_MIN_GAP * sh:
-                return result      # they were on the same spot: nobody else to look for
-            h, w = frame_bgr.shape[:2]
-            box = self._rescue_box(self.slots[missing_idx].last_norm_landmarks)
-            if box is None:
-                return result
-            buf = getattr(self, "_rescue_buf", None)
-            if buf is None or buf.shape != frame_bgr.shape:
-                buf = np.empty_like(frame_bgr)
-                self._rescue_buf = buf
-            np.copyto(buf, frame_bgr)
-            thick = max(6, int(0.75 * found[2] * w))
-            pts = {}
-            for k in range(min(33, len(found_lms))):
-                lm = found_lms[k]
-                if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.3:
-                    pts[k] = (int(float(lm.x) * w), int(float(lm.y) * h))
-            for a, b in self._BODY_SEGMENTS:
-                if a in pts and b in pts:
-                    cv2.line(buf, pts[a], pts[b], (114, 114, 114), thick)
-            torso = [pts[k] for k in (11, 12, 24, 23) if k in pts]
-            if len(torso) == 4:
-                cv2.fillConvexPoly(buf, np.array(torso, np.int32), (114, 114, 114))
-            if 0 in pts:
-                cv2.circle(buf, pts[0], max(4, int(0.6 * found[2] * w)), (114, 114, 114), -1)
-            if backend_takes_bgr_crops(self.backend):
-                crop_out = self.backend.detect_video_crops(
-                    buf, timestamp_ms, [box], max_crop_w=256, src_is_bgr=True, slot_indices=[missing_idx]
+            # One crop per frame, for the longest unseen; on the same spot as somebody found there is nobody to look for
+            far = [i for i in unseen if not any(self._same_spot(c, last[i]) for c in found)]
+            idx = max(far, key=unseen.get, default=None)
+            again = None if idx is None else self._search_where_last_seen(frame_bgr, timestamp_ms, idx, dets, found)
+            if again is not None:
+                del unseen[idx]
+                self._path_counts["rescue"] = self._path_counts.get("rescue", 0) + 1
+                log_throttled(
+                    "partner_rescue", "INFO", "TRACKING_2P",
+                    f"P{idx + 1} re-found with a masked crop (people close together read as one).",
+                    interval_s=10.0,
                 )
-            else:
-                crop_out = self.backend.detect_video_crops(
-                    cv2.cvtColor(buf, cv2.COLOR_BGR2RGB), timestamp_ms, [box], slot_indices=[missing_idx]
-                )
-            if not crop_out or crop_out[0][0] is None:
-                return result
-            det, snapped = crop_out[0]
-            r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, snapped)
-            got = self._shoulder_centre(r_nlm)
-            if got is None or math.hypot(got[0] - found[0], got[1] - found[1]) < self.RESCUE_MIN_GAP * sh:
-                return result
-            self._path_counts["rescue"] = self._path_counts.get("rescue", 0) + 1
-            log_throttled(
-                "partner_rescue", "INFO", "TRACKING_2P",
-                f"P{missing_idx + 1} re-found beside P{tracked[owner] + 1} with a masked crop "
-                f"(two dancers close together read as one).",
-                interval_s=10.0,
-            )
-            return dets + [
-                RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg)
+                if len(tracked) == 1 and self._squad_seed_frames <= 0:
+                    newcomers = self._probe_newcomers(dets)
+                    if newcomers:
+                        self._seed_second_dancer(
+                            time.perf_counter(), newcomers, "two people found where one was followed"
+                        )
+            waits = min(unseen.values(), default=self.RESCUE_WAIT_S) < self.RESCUE_WAIT_S
+            mine = [found[j] for j in owner.values()]
+            dets = [   # a second pose on a dancer already found is nobody new
+                d for j, d in enumerate(dets)
+                if j in owner.values() or not (waits or any(self._same_spot(found[j], c) for c in mine))
             ]
+            return dets + ([again] if again is not None else [])
         except Exception as exc:
             log_throttled("partner_rescue_err", "WARN", "TRACKING_2P", f"Partner rescue skipped: {exc}", interval_s=30.0)
             return result
+
+    def _same_spot(self, a: Tuple[float, float, float], b: Tuple[float, float, float]) -> bool:
+        """Whether two shoulder centres (x, y, width) are too close to be two people."""
+        return math.hypot(a[0] - b[0], a[1] - b[1]) < self.RESCUE_MIN_GAP * max(a[2], b[2], 1e-3)
+
+    def _search_where_last_seen(
+        self, frame_bgr: Any, timestamp_ms: int, idx: int, dets: List[Any], found: List[Tuple[float, float, float]]
+    ) -> Optional[RawPoseDetection]:
+        """Slot `idx`'s dancer in a crop where they were last seen, with everybody found painted over."""
+        box = self._rescue_box(self.slots[idx].last_norm_landmarks)
+        if box is None:
+            return None
+        buf = getattr(self, "_rescue_buf", None)
+        if buf is None or buf.shape != frame_bgr.shape:
+            buf = np.empty_like(frame_bgr)
+            self._rescue_buf = buf
+        np.copyto(buf, frame_bgr)
+        for det, c in zip(dets, found, strict=True):
+            self._paint_over(buf, det.norm_landmarks, c[2])
+        if backend_takes_bgr_crops(self.backend):
+            crop_out = self.backend.detect_video_crops(
+                buf, timestamp_ms, [box], max_crop_w=256, src_is_bgr=True, slot_indices=[idx]
+            )
+        else:
+            crop_out = self.backend.detect_video_crops(
+                cv2.cvtColor(buf, cv2.COLOR_BGR2RGB), timestamp_ms, [box], slot_indices=[idx]
+            )
+        if not crop_out or crop_out[0][0] is None:
+            return None
+        det, snapped = crop_out[0]
+        r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, snapped)
+        got = self._shoulder_centre(r_nlm)
+        if got is None or any(self._same_spot(got, c) for c in found):
+            return None
+        return RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg)
+
+    def _dancers_found(
+        self, found: List[Tuple[float, float, float]], last: Dict[int, Tuple[float, float, float]]
+    ) -> Dict[int, int]:
+        """Which of the `found` shoulder centres is each followed dancer's: {slot: index}, the nearest pairs first."""
+        owner: Dict[int, int] = {}
+        for dist, j, i in sorted(
+            (math.hypot(c[0] - k[0], c[1] - k[1]), j, i) for j, c in enumerate(found) for i, k in last.items()
+        ):
+            if dist > self._newcomer_gap(found[j][2], last[i][2]):
+                break   # somebody else, or a dancer who changed place
+            if i not in owner and j not in owner.values():
+                owner[i] = j
+        return owner
+
+    def _paint_over(self, img: np.ndarray, lms: Any, shoulder_w: float) -> None:
+        """Paints a body (limbs, torso, head) grey."""
+        h, w = img.shape[:2]
+        thick = max(6, int(0.75 * shoulder_w * w))
+        pts = {}
+        for k in range(min(33, len(lms))):
+            lm = lms[k]
+            if min(float(getattr(lm, "visibility", 1.0)), float(getattr(lm, "presence", 1.0))) >= 0.3:
+                pts[k] = (int(float(lm.x) * w), int(float(lm.y) * h))
+        for a, b in self._BODY_SEGMENTS:
+            if a in pts and b in pts:
+                cv2.line(img, pts[a], pts[b], (114, 114, 114), thick)
+        torso = [pts[k] for k in (11, 12, 24, 23) if k in pts]
+        if len(torso) == 4:
+            cv2.fillConvexPoly(img, np.array(torso, np.int32), (114, 114, 114))
+        if 0 in pts:
+            cv2.circle(img, pts[0], max(4, int(0.6 * shoulder_w * w)), (114, 114, 114), -1)
 
     def _rescue_box(self, lms: Any) -> Optional[Tuple[float, float, float, float]]:
         pts = [
@@ -721,19 +769,28 @@ class TrackerCropSchedulerMixin:
         self._slot_roi_oversize = [0] * 4
 
     def _remap_crop_pairs(self, pairs: Any) -> List[RawPoseDetection]:
-        """Maps `(detection, crop box)` pairs (detection not None) back to full-frame RawPoseDetections."""
+        """
+        Maps `(detection, crop box)` pairs (detection not None) back to full-frame RawPoseDetections. Two crops that
+        found the same person (dancers coming close: the crop of one shows the other too) give one of them.
+        """
         out: List[RawPoseDetection] = []
+        centres: List[Any] = []
         for det, box in pairs:
             r_nlm, r_seg = self._remap_crop_detection(det.norm_landmarks, det.segmentation_mask, box)
+            c = self._shoulder_centre(r_nlm)
+            if c is not None and any(self._same_spot(c, k) for k in centres):
+                continue
+            if c is not None:
+                centres.append(c)
             out.append(RawPoseDetection(world_landmarks=det.world_landmarks, norm_landmarks=r_nlm, segmentation_mask=r_seg))
         return out
 
     def _remap_duo_crops(self, crop_out: Any) -> List[RawPoseDetection]:
         """Maps a pipelined 2P job's crop results back to the frame; a missed crop sends the next frames full-frame."""
-        valid = [(det, box) for det, box in (crop_out or []) if det is not None]
-        if len(valid) < 2:
+        found = self._remap_crop_pairs([(det, box) for det, box in (crop_out or []) if det is not None])
+        if len(found) < 2:
             self._reset_crop_lanes()
-        return self._remap_crop_pairs(valid)
+        return found
 
     def _seed_crop_plan(self) -> Optional[Tuple[List[Tuple[float, float, float, float]], List[int]]]:
         """
@@ -771,7 +828,7 @@ class TrackerCropSchedulerMixin:
         added = 0
         for det in self._squad_seed:
             sc = self._shoulder_centre(getattr(det, "norm_landmarks", None))
-            if sc is None or added >= len(empty) or any(abs(sc[0] - c) < 0.15 for c in centres):
+            if sc is None or added >= len(empty) or any(abs(sc[0] - c) < self.NEWCOMER_GAP_MIN for c in centres):
                 continue
             box, _ov = self._compute_hysteresis_stage_box(det.norm_landmarks, None, 0)
             if box is None:
@@ -783,6 +840,15 @@ class TrackerCropSchedulerMixin:
         if added == 0:
             self._squad_seed_frames = 0  # every newcomer is followed now
             return None
+        # A crop with two people finds one of them twice: each ends a little past halfway to the next person
+        m = self.DUO_SPLIT_MARGIN
+        boxes = [
+            (
+                max([b[0]] + [0.5 * (c + o) - m for o in centres if o < c]), b[1],
+                min([b[2]] + [0.5 * (c + o) + m for o in centres if o > c]), b[3],
+            )
+            for b, c in zip(boxes, centres, strict=True)
+        ]
         return boxes, indices
 
 
