@@ -61,6 +61,10 @@ PALETTE_LIGHT = {
     "tooltip_fg": "#FFFFFF",
     "tooltip_border": "#3A3A3C",
 
+    # Message boxes: always set together, so Windows dark mode cannot paint white text on a white window
+    "msgbox_bg": "#FFFFFF",
+    "msgbox_fg": "#000000",
+
     # Typography (Apple HIG Neutral Labels)
     "text_main": "#1D1D1F",        # Primary label ink
     "text_muted": "#6E6E73",       # Secondary label neutral gray
@@ -123,6 +127,9 @@ PALETTE_DARK = {
     "tooltip_bg": "#232A38",
     "tooltip_fg": "#F2F4F8",
     "tooltip_border": "#3A455C",
+
+    "msgbox_bg": "#1C212C",
+    "msgbox_fg": "#F1F5F9",
 
     # Typography
     "text_main": "#F2F4F8",

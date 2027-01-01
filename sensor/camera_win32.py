@@ -152,8 +152,14 @@ def get_hardware_snapshot() -> tuple[str, ...]:
 
 
 def get_windows_camera_names_win32() -> Optional[list[str]]:
+    """Friendly names of `get_windows_camera_devices_win32`, in the same order."""
+    devices = get_windows_camera_devices_win32()
+    return None if devices is None else [name for name, _instance_id in devices]
+
+
+def get_windows_camera_devices_win32() -> Optional[list[tuple[str, str]]]:
     """
-    Enumerates active Windows video capture device friendly names directly via Win32 SetupAPI
+    Enumerates active Windows video capture devices (friendly name, PnP instance id) directly via Win32 SetupAPI
     (`KSCATEGORY_VIDEO_CAMERA` and `GUID_DEVCLASS_CAMERA` with `DIGCF_PRESENT`).
     Executes in ~2-5ms in-process without spawning PowerShell (~645ms).
     Returns a list (possibly empty `[]` when 0 cameras are attached) on success, or `None` if
@@ -206,6 +212,14 @@ def get_windows_camera_names_win32() -> Optional[list[str]]:
             ctypes.POINTER(wintypes.DWORD),
         ]
         setupapi.SetupDiGetDeviceRegistryPropertyW.restype = wintypes.BOOL
+        setupapi.SetupDiGetDeviceInstanceIdW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(SP_DEVINFO_DATA),
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        setupapi.SetupDiGetDeviceInstanceIdW.restype = wintypes.BOOL
         setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
 
         DIGCF_PRESENT = 0x00000002
@@ -228,7 +242,7 @@ def get_windows_camera_names_win32() -> Optional[list[str]]:
             (wintypes.BYTE * 8)(0x82, 0x51, 0x57, 0x9E, 0xF9, 0x33, 0x89, 0x0F),
         )
 
-        names: list[str] = []
+        devices: list[tuple[str, str]] = []
         seen: set[int] = set()  # both queries list the same devices; two cameras may share one name
         invalid_handle = ctypes.c_void_p(-1).value
         queries = (
@@ -265,11 +279,14 @@ def get_windows_camera_names_win32() -> Optional[list[str]]:
                                 break
                     if val and int(dev_data.DevInst) not in seen:
                         seen.add(int(dev_data.DevInst))
-                        names.append(val)
+                        got_id = setupapi.SetupDiGetDeviceInstanceIdW(
+                            h_info, ctypes.byref(dev_data), buf, len(buf), None
+                        )
+                        devices.append((val, buf.value if got_id else ""))
             finally:
                 setupapi.SetupDiDestroyDeviceInfoList(h_info)
 
-        return names
+        return devices
     except Exception:
         return None
 

@@ -143,6 +143,7 @@ a = Analysis(
         'sensor.auto_updater',
         'sensor.camera_capture',
         'sensor.camera_manager',
+        'sensor.camera_devices_win32',
         'sensor.camera_win32',
         'sensor.config_manager',
         'sensor.controller_sessions',

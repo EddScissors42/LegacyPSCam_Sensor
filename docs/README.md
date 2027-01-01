@@ -69,7 +69,7 @@ LegacyPSCam_Sensor/
 ├── main.py                     # CLI launcher and entry point (--version, --portable, --start, --mode, --camera)
 ├── version.py                  # Official versioning & build metadata (app + Skalitz ENGINE_VERSION single source of truth)
 ├── test_suite.py               # 19 isolated automated test suites + modular unittest runner (--only, --module, --list; 19/19 PASSED)
-├── tests/                      # 86 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
+├── tests/                      # 94 modular unittest suites (tests/test_*.py: tracking_math, controllers_and_cli, audit_fixes, lan_wss, skalitz_isolation, critical_audit_fixes, hardening_and_debt_fixes, ...)
 ├── pyproject.toml              # Static analysis (ruff) configuration
 ├── CHANGELOG.md                # Chronological version & release history
 ├── config.json                 # Local template for user preferences (stored in %APPDATA%\LegacyPSCam_Sensor\)
@@ -118,6 +118,7 @@ LegacyPSCam_Sensor/
 ├── sensor/                     # Hardware, IPC, Session & Network layer
 │   ├── ps4_backend/            # Native WinUSB PlayStation 4 Camera Backend
 │   ├── camera_manager.py       # Camera discovery, PS4 state machine & compatibility facade
+│   ├── camera_devices_win32.py # Finds a webcam in the MSMF / DirectShow lists + Windows camera privacy switches
 │   ├── camera_win32.py         # Win32 ctypes helpers (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32)
 │   ├── gesture_win32.py        # Isolated Win32 callbacks for raised-arm ENTER gesture
 │   ├── framebus_reader.py      # Direct seqlock IPC reader for PSCam4Win FrameBus YUY2 memory

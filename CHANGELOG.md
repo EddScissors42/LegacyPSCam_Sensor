@@ -7,6 +7,12 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ## Unreleased
 
+### Webcams opened by device, with the reason when they fail (DroidCam report)
+- **The right camera (`sensor/camera_devices_win32.py`, `sensor/camera_capture.py`):** Media Foundation, DirectShow and the app list cameras in different orders, but the app used one number for all three, so a fallback or a recovery could open another camera. The webcam is now looked up in each backend's own list by device id, then by name, and a backend that does not have it is skipped.
+- **Says why:** the log records the camera name and what each backend answered (`MSMF #1: refused after 12 ms; DSHOW: not listed`), and the error window names the camera and the Windows privacy switch that blocks it, if one is off. It also has tips for virtual cameras (DroidCam, Iriun, OBS).
+- **No image:** a webcam that opens but sends no image, even through DirectShow, ends the session with that reason instead of leaving an empty preview.
+- **Message boxes (`ui/styles.py`):** with Windows in dark mode and the app in the light theme, the buttons were white on white. Text and buttons are now black on white in the light theme, and light on dark in the dark theme.
+
 ### Full review of the app and the engine
 - **Update and settings:** the updated app no longer starts from the old copy's deleted unpack folder ("Failed to load Python DLL"), a renamed one-file exe updates correctly, a failed update is explained once on the next start, and Background Mode no longer keeps the app open during an update. New installs turn Eco Mode on by CPU count, and leaving the Performance preset gives back the previous Eco Mode.
 - **Camera:** the PS4 Camera reopens after 3 s without a whole frame and keeps its LED and anti motion blur, a webcam never stands in for it, and a camera that does not open says why in the window.

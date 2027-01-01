@@ -73,6 +73,7 @@ LegacyPSCam_Sensor/
 │   │   ├── diag.py             # ps4_log: mensagens do backend no console e no session.log (repetidas limitadas)
 │   │   └── driver_installer.py # Verificação PnP, assinatura local PKI + pnputil /scan-devices, wdi-simple e download sob demanda do Zadig
 │   ├── camera_manager.py       # Descoberta, máquina de estados PS4 Camera e fachada de re-export
+│   ├── camera_devices_win32.py # Listas de câmeras do Media Foundation e do DirectShow (ctypes/COM, sem abrir câmera) e chaves de privacidade
 │   ├── camera_win32.py         # Interop Win32 ctypes (CfgMgr32 PnP <3ms, SetupAPI ~3ms, Toolhelp32 e UAC)
 │   ├── gesture_win32.py        # Callbacks Win32 isolados para gesto de braço levantado (SendInput ENTER e detecção de janela/processo)
 │   ├── framebus_reader.py      # Leitor IPC seqlock de memória compartilhada PSCam4Win (FrameBus YUY2 -> BGR)
@@ -256,6 +257,7 @@ flowchart TD
 - **Snapshot Rápido de Hardware PnP (`get_hardware_snapshot` em `camera_win32.py`):** Utiliza diretamente a DLL nativa `cfgmgr32.dll` (`CM_Get_Device_ID_ListW`) com filtro de dispositivos presentes, retornando uma assinatura de hardware em menos de **3 milissegundos**, sem a sobrecarga de subprocessos como `pnputil`.
 - **Máquina de Estados da PS4 Camera (`get_ps4_camera_state`):** Rastreia os IDs de hardware USB (`VID_05A9&PID_0580` do bootloader e `VID_05A9&PID_058B` do sensor ativo) e a contagem de câmeras virtuais (`SWD\VCAMDEVAPI`) para determinar o status exato da câmera.
 - **Negociação de Formatos (FourCC):** Identifica a PlayStation 4 Camera (`is_pscam=True`) e preserva o stream nativo em **YUY2 / NV12**, evitando a definição forçada de `'MJPG'` que corrompe a negociação com a câmera virtual do driver.
+- **Câmera Certa em Cada Backend (`camera_devices_win32.py`):** O OpenCV abre a câmera pela posição na lista do próprio backend, e MSMF, DirectShow e SetupAPI podem ter ordens diferentes. Na primeira abertura, `LatestFrameCamera` guarda qual dispositivo o índice do app representa e procura esse dispositivo (id PnP, depois nome) na lista do MSMF e na do DirectShow. Se um backend não tem a câmera, ele é pulado (o outro continua como último recurso, inclusive na recuperação); `CAP_ANY` só é usado quando a câmera não pôde ser identificada. A lista do DirectShow leva ~0,5 s e só é lida quando o MSMF não serve. `first_frame_overdue()` indica a webcam que abriu e não enviou nenhuma imagem (8 s no DirectShow, 30 s no Media Foundation ou no total), e a sessão termina com esse motivo.
 - **Enumeração de Dispositivos:** Cruza os índices do OpenCV com a lista de dispositivos PnP do Windows via SetupAPI (`camera_win32.py`, ~3ms) com fallback WinRT/PowerShell para exibir nomes amigáveis na interface.
 - **Câmera travada ou trocada:** a PS4 Camera é reaberta depois de 3 s sem um quadro inteiro, com o LED e o anti-borrão que estavam ativos. Uma webcam nunca entra no lugar da PS4 Camera. Se a câmera não abre, o motivo aparece na janela (`take_last_failure`).
 

@@ -213,6 +213,7 @@ class _CameraTrackingSession(PreviewCanvasRendererMixin):
         except BaseException:
             self._abort_setup()
             raise
+        self.ended_without_image = False
         try:
             self._loop()
         except Exception as e:
@@ -225,7 +226,7 @@ class _CameraTrackingSession(PreviewCanvasRendererMixin):
                 return True
         finally:
             self._teardown()
-        return True
+        return not self.ended_without_image
 
     # ------------------------------------------------------------------------------------------------
     # Setup
@@ -644,7 +645,16 @@ class _CameraTrackingSession(PreviewCanvasRendererMixin):
         self.applied_energy_scale = _sync_energy_scale(self.config, self.tracker, self.applied_energy_scale)
         if self.energy_cal is not None:
             _publish_energy_calibration(self.energy_cal, self.applied_energy_scale, self.session_logger)
-        return self._phone_link_expired()
+        return self._phone_link_expired() or self._camera_sent_no_image()
+
+    def _camera_sent_no_image(self) -> bool:
+        """Ends the session, with the reason in the error window, when the webcam opened but never sent an image."""
+        overdue = getattr(self.camera, "first_frame_overdue", None)
+        if overdue is None or overdue() is not True:
+            return False
+        self.ended_without_image = True
+        _note_failure("CAMERA", "Tracking stopped", RuntimeError(self.camera.no_image_message()))
+        return True
 
     def _phone_link_expired(self) -> bool:
         camera = self.camera

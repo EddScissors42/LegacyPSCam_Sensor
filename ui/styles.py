@@ -22,6 +22,30 @@ def build_main_stylesheet(
             color: {p["text_main"]};
             font-family: '{font_body}', 'Segoe UI', sans-serif;
         }}
+        QMessageBox {{
+            background-color: {p["msgbox_bg"]};
+        }}
+        QMessageBox QLabel {{
+            background: transparent;
+            color: {p["msgbox_fg"]};
+        }}
+        QMessageBox QPushButton {{
+            background-color: {p["input_bg"]};
+            color: {p["msgbox_fg"]};
+            border: 1px solid {p["input_border"]};
+            border-radius: 8px;
+            padding: 6px 16px;
+            min-width: 64px;
+        }}
+        QMessageBox QPushButton:hover {{
+            background-color: {p["btn_sec_hover"]};
+        }}
+        QMessageBox QPushButton:pressed {{
+            background-color: {p["btn_sec_pressed"]};
+        }}
+        QMessageBox QPushButton:default, QMessageBox QPushButton:focus {{
+            border-color: {p["ps_blue"]};
+        }}
         QToolTip {{
             background-color: {p["tooltip_bg"]};
             color: {p["tooltip_fg"]};

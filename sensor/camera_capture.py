@@ -14,7 +14,14 @@ import time
 from typing import Optional
 import cv2
 
-from .camera_win32 import get_windows_camera_names_win32
+from .camera_devices_win32 import (
+    CameraDevice,
+    camera_privacy_block,
+    device_key,
+    find_camera_index,
+    list_backend_cameras,
+)
+from .camera_win32 import get_windows_camera_devices_win32, get_windows_camera_names_win32
 from .framebus_reader import FrameBusReader
 from .ps4_backend import (
     PS4CameraBackend,
@@ -208,12 +215,20 @@ class LatestFrameCamera:
         self._stall_recovery_count = 0
         self._last_recovery_ts = 0.0
         self._tried_dshow_fallback = False
+        self._device: Optional[CameraDevice] = None  # the webcam `camera_index` meant when it was first opened
+        self._device_known = False
+        self._other_device_keys: frozenset[str] = frozenset()
+        self._open_report = ""                       # what each video backend answered in the last open
+        self._live_since = self._open_ts
+        self._first_frame_wait_from = self._open_ts
+        self._first_fallback_running = False
 
         self.fps_counter = 0
         self.fps_last_time = time.time()
         self.measured_fps = float(target_fps)
 
         self._open_and_negotiate()
+        self._live_since = time.perf_counter()  # a slow driver can take many seconds just to open
 
     def _start_capture_thread(self):
         self.running = True
@@ -292,6 +307,98 @@ class LatestFrameCamera:
         except Exception:
             pass
 
+    def _identify_device(self) -> None:
+        """
+        Remembers which webcam `camera_index` (a position in the app's own list) means. Done once: after a webcam
+        is unplugged the same position is another camera.
+        """
+        if self._device_known:
+            return
+        self._device_known = True
+        devices = get_windows_camera_devices_win32() or []
+        if 0 <= int(self.camera_index) < len(devices):
+            name, instance_id = devices[int(self.camera_index)]
+            self._device = CameraDevice(name, device_key(instance_id))
+            self._other_device_keys = frozenset(
+                device_key(other_id) for i, (_n, other_id) in enumerate(devices) if other_id and i != int(self.camera_index)
+            )
+
+    def _camera_label(self) -> str:
+        return f'"{self._device.name}"' if self._device is not None else f"camera {self.camera_index}"
+
+    def _backend_index(self, backend: str) -> Optional[int]:
+        """Position of this webcam in the backend's own list; None when the backend does not have it."""
+        listed = list_backend_cameras(backend) if self._device is not None else None
+        if self._device is None or listed is None:
+            return int(self.camera_index)
+        return find_camera_index(self._device, listed, self._other_device_keys)
+
+    def _try_webcam_backends(self, prefer_dshow: bool):
+        """Opens the webcam with the first backend that accepts it. Returns (capture or None, backend name, index)."""
+        self._identify_device()
+        os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+        backends = [("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW)]
+        if prefer_dshow:
+            backends.reverse()  # Media Foundation stays as the last resort for a camera DirectShow does not have
+        if self._device is None:
+            # Only for a camera we cannot name: this tries the same number again in every backend's own list
+            backends.append(("AUTO", cv2.CAP_ANY))
+        report = []
+        for backend, api in backends:
+            index = self._backend_index(backend) if backend != "AUTO" else int(self.camera_index)
+            if index is None:
+                report.append(f"{backend}: not listed")
+                continue
+            started = time.perf_counter()
+            cap = cv2.VideoCapture(index, api)
+            took_ms = 1000.0 * (time.perf_counter() - started)
+            if cap.isOpened():
+                report.append(f"{backend} #{index}: opened in {took_ms:.0f} ms")
+                self._open_report = "; ".join(report)
+                return cap, backend, index
+            try:
+                cap.release()
+            except Exception:
+                pass
+            report.append(f"{backend} #{index}: refused after {took_ms:.0f} ms")
+        self._open_report = "; ".join(report)
+        return None, "", None
+
+    @staticmethod
+    def _privacy_hint() -> str:
+        switch = camera_privacy_block()
+        if not switch:
+            return ""
+        return f' Windows is blocking it: turn on "{switch}" in Settings > Privacy & security > Camera.'
+
+    def _open_failure_message(self) -> str:
+        """Why the webcam did not open, for the error window; the log also gets each backend's answer."""
+        hint = self._privacy_hint()
+        phase = " during warm-up" if self.is_prewarming else ""
+        self._log_camera_event(
+            "ERROR",
+            f"Camera {self.camera_index} ({self._camera_label()}) did not open{phase}: "
+            f"{self._open_report or 'no answer'}.{hint or ' No Windows camera privacy switch is off.'}",
+        )
+        return f"Could not open {self._camera_label()}.{hint}"
+
+    def first_frame_overdue(self) -> bool:
+        """
+        True when a live webcam opened but has not sent a single image. Media Foundation gets the whole
+        FIRST_FRAME_MAX_S: it alone can hold the first read for 10 s, and DirectShow has to be tried after it.
+        """
+        if self.frame_seq > 0 or self.is_pscam or self.is_phone_cam or self.is_prewarming:
+            return False
+        now = time.perf_counter()
+        if now - self._live_since >= self.FIRST_FRAME_MAX_S:
+            return True
+        if self._first_fallback_running or self._webcam_backend_name == "MSMF":
+            return False
+        return now - self._first_frame_wait_from >= self.FIRST_FRAME_TIMEOUT_S
+
+    def no_image_message(self) -> str:
+        return f"{self._camera_label()} opened but sent no image.{self._privacy_hint()}"
+
     def _open_webcam_capture(self, prefer_dshow: bool = False) -> bool:
         """
         Opens and negotiates OpenCV VideoCapture for standard USB webcams or legacy DirectShow PS4 Camera.
@@ -299,27 +406,10 @@ class LatestFrameCamera:
         """
         backend_name = "AUTO"
         cap = None
+        opened_index: Optional[int] = self.camera_index
         with _CAMERA_HW_LOCK:
             if not self.is_pscam and os.name == "nt":
-                if not prefer_dshow:
-                    os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-                    cap = cv2.VideoCapture(self.camera_index, cv2.CAP_MSMF)
-                    backend_name = "MSMF"
-                if cap is None or not cap.isOpened():
-                    if cap is not None:
-                        try:
-                            cap.release()
-                        except Exception:
-                            pass
-                    cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
-                    backend_name = "DSHOW"
-                if not cap.isOpened():
-                    try:
-                        cap.release()
-                    except Exception:
-                        pass
-                    cap = cv2.VideoCapture(self.camera_index)
-                    backend_name = "AUTO"
+                cap, backend_name, opened_index = self._try_webcam_backends(prefer_dshow)
             elif os.name == "nt":
                 cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
                 backend_name = "DSHOW"
@@ -334,7 +424,7 @@ class LatestFrameCamera:
                 # macOS: AVFoundation only (asks for camera permission on first use); others: OpenCV default
                 cap, backend_name = open_non_windows_capture(self.camera_index)
 
-            if not cap.isOpened():
+            if cap is None or not cap.isOpened():
                 self.cap = cap
                 return False
 
@@ -398,18 +488,23 @@ class LatestFrameCamera:
             self._webcam_fourcc = self._decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
             now_mono = time.perf_counter()
             self._open_ts = now_mono
+            self._first_frame_wait_from = now_mono
             self._last_good_frame_ts = now_mono
             self._consecutive_read_failures = 0
             self._slow_dshow_streak = 0
 
         msg = (
-            f"Aberta câmera {self.camera_index} [{self._webcam_backend_name}/{self._webcam_fourcc}]: "
+            f"Aberta câmera {self.camera_index} ({self._camera_label()}) "
+            f"[{self._webcam_backend_name} #{opened_index}/{self._webcam_fourcc}]: "
             f"Solicitado {self.target_w}x{self.target_h}@{self.target_fps}fps | "
             f"Obtido: {self.actual_w}x{self.actual_h}@{self.actual_fps:.1f}fps"
         )
         print(f"[CAMERA] {msg}")
         self._log_camera_event("INFO", msg)
         return True
+
+    FIRST_FRAME_TIMEOUT_S = 8.0    # a webcam with no image this long after DirectShow opened it has failed
+    FIRST_FRAME_MAX_S = 30.0       # the same, counting every backend and retry
 
     # Anti-Motion-Blur exposure tuning
     EXPOSURE_SETTLE_FRAMES = 6     # frames ignored after each change, while the sensor settles
@@ -584,7 +679,7 @@ class LatestFrameCamera:
             self._log_camera_event("WARN", msg)
             return True
 
-        err_msg = f"Webcam stream recovery attempt failed ({reason}, prefer_dshow={prefer_dshow})."
+        err_msg = f"Webcam stream recovery attempt failed ({reason}): {self._open_report or 'no answer'}."
         print(f"[CAMERA] {err_msg}")
         self._log_camera_event("WARN", err_msg)
         return False
@@ -624,7 +719,7 @@ class LatestFrameCamera:
                     except Exception:
                         pass
                     self.fb_reader = None
-                raise RuntimeError(f"Não foi possível abrir a câmera índice {self.camera_index}.")
+                raise RuntimeError(self._open_failure_message())
 
         self._start_capture_thread()
 
@@ -765,8 +860,13 @@ class LatestFrameCamera:
                         and not self._tried_dshow_fallback
                         and (now_mono - self._open_ts) >= 2.0
                     ):
+                        self._first_fallback_running = True
                         self._tried_dshow_fallback = True
-                        self._recover_webcam_stream(prefer_dshow=True, reason="msmf_no_first_frame")
+                        try:
+                            self._recover_webcam_stream(prefer_dshow=True, reason="msmf_no_first_frame")
+                        finally:
+                            self._first_frame_wait_from = time.perf_counter()
+                            self._first_fallback_running = False
                         continue
                     # Mid-session USB webcam stall auto-recovery (>= 20 failed reads or > 2.5s stall)
                     if (
@@ -1127,6 +1227,7 @@ class LatestFrameCamera:
             self.fps_counter = 0
             self.fps_last_time = time.time()
             self._last_good_frame_ts = now_mono
+            self._live_since = self._first_frame_wait_from = now_mono
             if self.frame_seq == 0:
                 self._open_ts = now_mono
                 self._consecutive_read_failures = 0

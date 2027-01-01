@@ -5,6 +5,7 @@ calibration presets/sliders, 1P/2P mode selection, and Start/Stop Tracking lifec
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -764,7 +765,8 @@ class UITrackingHandlersMixin:
                 detail = f" ({err_msg})" if err_msg else ""
                 self._tray_notify(
                     "Tracking stopped",
-                    f"The {self._device_label(mode)} session ended with an error{detail}.",
+                    f"The {self._device_label(mode)} session ended with an error{detail}. Tracking starts the next time "
+                    "Just Dance opens, or open Legacy PSCam from the tray to start it.",
                     warning=True,
                 )
             return
@@ -801,6 +803,13 @@ class UITrackingHandlersMixin:
                     "• Check if the webcam is properly connected to USB.\n"
                     "• Make sure no other application (OBS, Zoom, Discord) is locking the webcam."
                 )
+                if os.name == "nt":
+                    tips += (
+                        "\n• In Windows Settings > Privacy & security > Camera, turn on "
+                        "\"Let desktop apps access your camera\".\n"
+                        "• Virtual camera (DroidCam, Iriun, OBS): start its PC app and connect the phone first. If it "
+                        "still fails, install its latest version and restart Windows."
+                    )
             else:
                 tips = (
                     "• Check if the PlayStation 4 Camera is connected to a USB 3.0 port.\n"

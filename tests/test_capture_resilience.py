@@ -22,6 +22,13 @@ from skalitz.engine.async_pipeline import AsyncPoseWorker
 from tests._platform import windows_only
 
 
+def setUpModule():
+    # The fakes replace cv2.VideoCapture only: without this the real camera lists of the PC would be read
+    patcher = mock.patch("sensor.camera_capture.get_windows_camera_devices_win32", lambda: [])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class _FakeCap:
     """Webcam whose exposure state outlives the handle, like a real UVC driver."""
 

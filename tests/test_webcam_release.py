@@ -13,6 +13,13 @@ from unittest import mock
 import sensor.camera_capture as cc
 
 
+def setUpModule():
+    # The fakes replace cv2.VideoCapture only: without this the real camera lists of the PC would be read
+    patcher = mock.patch("sensor.camera_capture.get_windows_camera_devices_win32", lambda: [])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class _Cap:
     """Fake VideoCapture: counts open handles; read() fails so the loop goes into stall recovery."""
 
