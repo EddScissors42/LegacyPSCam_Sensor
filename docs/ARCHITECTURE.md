@@ -89,7 +89,10 @@ LegacyPSCam_Sensor/
 │   ├── kinect_shared_memory.py # Driver IPC singleton KinectBridge com locks isolados pose/imagem (JDB2, JMI1/2, JXC1)
 │   ├── ipc_names.py            # Nome efetivo de cada canal: o do contrato, ou com sufixo de teste (LEGACYPSCAM_IPC_NAMESPACE)
 │   ├── cpu_scheduler.py        # Escalonador anti-contenção Windows (detecção P/E-cores, prioridade por thread e afinidade de threads auxiliares)
-│   ├── tracking_session.py     # Orquestrador da sessão multi-thread (injeta MediaPipePoseBackend no SkalitzTracker + CpuScheduler + preview OpenCV + hotkeys)
+│   ├── tracking_session.py     # Orquestrador da sessão de câmera multi-thread (_CameraTrackingSession + SkalitzTracker + workers IPC/GPU)
+│   ├── preview_window.py       # Janela de preview OpenCV/Win32 (PiP HWND_TOPMOST, ícones multi-resolução, visibilidade e timer 1ms/QoS)
+│   ├── session_telemetry.py    # Telemetria de sessão, referência passiva IMU do celular (energy_scale) e persistência de calibração de sala
+│   ├── controller_sessions.py  # Sessões dedicadas de controle de movimento (DualShock 4 HID e Phone Controller -> PS Move ZCM2)
 │   ├── update_checker.py       # Verificador assíncrono de releases estáveis no GitHub (/releases/latest, extração de assets & changelog)
 │   ├── auto_updater.py         # Motor de Auto-Update in-app (SHA-256 obrigatório, anti-Zip-Slip, swap atômico .bak + relançamento onefile/onedir)
 │   └── config_manager.py       # Gerenciamento de configurações e resolução de caminhos (%APPDATA% / logs / portable)
@@ -315,13 +318,12 @@ flowchart TD
 - **Ordem Ótima do Pipeline:** O esqueleto anatômico é suavizado pelo estimador *antes* da translação lateral de sala e do encaixe de slots. Isso assegura que a suavização não restrinja nem atrase a seleção dinâmica de dançarinos.
 - **`build_body_mask` Nativo em `320x240`:** Gera e aplica o fechamento morfológico da máscara de segmentação anatômica diretamente na resolução nativa do Kinect (`320x240`), reduzindo em 13x o custo de CPU em câmeras `1280x800` e fundindo via bitwise-OR com a segmentação neural do MediaPipe.
 
-### 5. `tracking_session.py` (`_CameraTrackingSession`) — Orquestrador do Loop de Rastreamento
-- **Responsabilidade:** Conecta todos os módulos durante o jogo por meio da classe `_CameraTrackingSession` (chamada por `run_tracking_session`), garantindo liberação determinística de câmera, workers, telemetria e ponte IPC mesmo se a inicialização ou o encerramento falharem:
-  1. Abre a câmera via `LatestFrameCamera`.
-  2. Inicializa o `SkalitzTracker` injetando `backend_factory=create_pose_backend` (`pose_backends`) e o `KinectBridge`.
-  3. No loop principal, aguarda apenas frames novos da câmera (`camera.read(only_new=True)`), processa o frame bruto na IA, grava os 25 joints e a máscara de imagem no `KinectBridge`, gera o frame espelhado com overlay visual (silhueta, contorno e esqueleto) e bombeia eventos de teclado (`cv2.waitKey(1)`).
-  4. Trata atalhos: `[C]` Recalibrar, `[O]` Rotacionar câmera, `[H]` Ciclar HUD, `[P]` Alternar modo Picture-in-Picture (Always-On-Top), `[Q/ESC]` Sair.
-  5. Fecha e desaloca os recursos de forma limpa ao encerrar.
+### 5. `tracking_session.py`, `preview_window.py`, `session_telemetry.py` e `controller_sessions.py` — Orquestração Modular de Sessões
+- **Responsabilidade:** Conecta todos os módulos durante o jogo de forma modular (mantendo re-exports 100% retrocompatíveis em `sensor.tracking_session`), garantindo liberação determinística de câmera, workers, telemetria e ponte IPC mesmo se a inicialização ou o encerramento falharem:
+  - **`tracking_session.py` (`_CameraTrackingSession` / `run_tracking_session`):** Orquestra exclusivamente o ciclo de vida da sessão óptica (câmera, `SkalitzTracker` com `backend_factory=create_pose_backend`, `CpuScheduler`, `AsyncPoseWorker` / `AsyncBridgeImageWorker` / `AsyncGPUCameraWorker` e loop de renderização/hotkeys `[C]`/`[O]`/`[H]`/`[D]`/`[P]`/`[Q/ESC]`).
+  - **`preview_window.py`:** Isola o gerenciamento de janela OpenCV/Win32 (`fit_window_size`, `apply_pip_window_state`, `apply_window_icon`, `is_window_minimized`, `is_window_background`, timer de 1 ms e QoS de processo).
+  - **`session_telemetry.py`:** Isola o rastreamento de falhas (`take_last_failure`), a referência passiva de energia IMU pelo celular (`attach_phone_reference`, `get_energy_calibration_status`), os resumos de telemetria CSV e a persistência segura da geometria da sala (`save_room_calibration`, preservando perfis do Skalitz Tuner).
+  - **`controller_sessions.py`:** Isola os loops dedicados de emulação PlayStation Move ZCM2 para **DualShock 4** (`run_ds4_tracking_session`, `_DS4AutoReconnect`) e **Phone Controller** (`run_phone_controller_session`).
 - **Garantias de encerramento:** cada recurso adquirido (câmera, tracker, ponte, emulador, janela de preview, telemetria, QoS, timer de alta resolução, escalonador de threads) tem uma flag de posse; `_release_once` limpa a flag antes de liberar e uma falha nunca pula os passos seguintes, então tudo o que foi adquirido é liberado exatamente uma vez, tanto no encerramento normal (`_teardown`) quanto numa falha da inicialização (`_abort_setup`). A telemetria sempre é parada: se o resumo da sessão falhar antes de `stop_telemetry_tracking(summary)`, `_teardown` a para mesmo assim, sem resumo. Numa falha da inicialização, o erro original é relançado mesmo se o `on_close_callback` também lançar (essa falha só vira um aviso).
 - **Erros do tracker no laço da pose (`AsyncPoseWorker._process_frame_multi_compat`):** a chamada de `process_frame_multi` só cai para as assinaturas antigas quando o próprio `TypeError` recusa as palavras-chave `offload_mask` / `on_pose_ready`; qualquer outro `TypeError` lançado dentro do tracker não é tentado de novo (o quadro nunca é processado duas vezes), vai para `last_error` e para o laço da pose como qualquer outra exceção do tracker.
 

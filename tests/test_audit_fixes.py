@@ -29,7 +29,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
 
     def test_ds4_session_has_no_undefined_bridge_name(self):
         """P0: run_ds4_tracking_session must not reference undefined `bridge` in finally."""
-        src = (PROJECT_ROOT / "sensor" / "tracking_session.py").read_text(encoding="utf-8")
+        src = (PROJECT_ROOT / "sensor" / "controller_sessions.py").read_text(encoding="utf-8")
         tree = ast.parse(src)
         fn_node = next(
             n for n in ast.walk(tree)

@@ -13,6 +13,15 @@ from typing import Optional, Tuple, Dict, Any, Callable
 from sensor.config_manager import ConfigManager, parse_preset
 
 
+def _log_dev_ctrl_warn(key: str, message: str, interval_s: float = 15.0) -> None:
+    """Emits a rate-limited device controller warning to `session.log` without raising."""
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_throttled(key, "WARN", "DEVICE_CTRL", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
+
+
 class DeviceController:
     """
     Manages non-optical hardware and network inputs:
@@ -117,8 +126,8 @@ class DeviceController:
             if callback:
                 try:
                     callback(ok)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("phone_cam_start_cb_err", f"Phone Camera start callback failed: {exc}")
 
         threading.Thread(target=_worker, daemon=True, name="PhoneCamStartThread").start()
 
@@ -156,8 +165,8 @@ class DeviceController:
                     srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                     if srv is not None and srv.running:
                         port = int(srv.actual_port)
-                except Exception:
-                    pass
+                except (ImportError, AttributeError, TypeError, ValueError) as exc:
+                    _log_dev_ctrl_warn("webapp_fw_port_err", f"Failed to read Phone WebApp active port: {exc}")
         else:
             port = int(self.cfg.get("phone_cam_port", 8443))
             if "sensor.phone_camera" in sys.modules:
@@ -166,8 +175,8 @@ class DeviceController:
                     srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
                     if srv is not None and srv.running:
                         port = int(srv.actual_port)
-                except Exception:
-                    pass
+                except (ImportError, AttributeError, TypeError, ValueError) as exc:
+                    _log_dev_ctrl_warn("phone_cam_fw_port_err", f"Failed to read Phone Camera active port: {exc}")
 
         kind = "Phone WebApp" if self.is_unified_webapp_enabled() else "Phone Camera"
         fw = dict(PhoneCameraServer.check_windows_firewall_rule(port, rule_name=f"Legacy PSCam Sensor ({kind})"))
@@ -183,8 +192,8 @@ class DeviceController:
                     srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
                     if srv is not None and srv.running:
                         srv.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("stop_inactive_pcam_err", f"Failed to stop inactive Phone Camera server: {exc}")
         else:
             if "webapp.server" in sys.modules:
                 try:
@@ -192,8 +201,8 @@ class DeviceController:
                     srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                     if srv is not None and srv.running:
                         srv.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("stop_inactive_webapp_err", f"Failed to stop inactive Phone WebApp server: {exc}")
 
     def allow_phone_cam_firewall_async(self, callback: Optional[Callable[[bool, str], None]] = None):
         """Adds the Windows Defender Firewall inbound rule on a background thread (never blocks Qt UI)."""
@@ -248,8 +257,8 @@ class DeviceController:
             srv = sensor.get_phone_camera_server()
             if hasattr(srv, "set_dark_mode"):
                 srv.set_dark_mode(bool(enabled))
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_dev_ctrl_warn("phone_cam_theme_err", f"Failed to push theme to Phone Camera server: {exc}")
 
     def disconnect_phone_webapp_slot(self, slot_idx: int) -> bool:
         """Disconnects a single player slot (0..5) in Unified Phone WebApp mode."""
@@ -420,8 +429,8 @@ class DeviceController:
             if callback:
                 try:
                     callback(ok)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("phone_ctrl_start_cb_err", f"Phone Controller start callback failed: {exc}")
 
         threading.Thread(target=_worker, daemon=True, name="PhoneCtrlStartThread").start()
 
@@ -468,8 +477,8 @@ class DeviceController:
                 srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
                 if srv is not None and srv.running:
                     port = int(srv.actual_port)
-            except Exception:
-                pass
+            except (ImportError, AttributeError, TypeError, ValueError) as exc:
+                _log_dev_ctrl_warn("phone_ctrl_fw_port_err", f"Failed to read Phone Controller active port: {exc}")
         fw = dict(PhoneCameraServer.check_windows_firewall_rule(port, rule_name="Legacy PSCam Sensor (Phone Controller)"))
         fw.setdefault("port", port)
         return fw
@@ -491,8 +500,8 @@ class DeviceController:
             if callback:
                 try:
                     callback(bool(ok), str(msg))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("phone_ctrl_fw_cb_err", f"Phone Controller firewall callback failed: {exc}")
 
         threading.Thread(target=_worker, daemon=True, name="PhoneCtrlFirewallThread").start()
 
@@ -508,16 +517,16 @@ class DeviceController:
         self.cfg["phone_ctrl_sensitivity"] = float(sens)
         try:
             self.get_phone_ctrl_server().sensitivity = float(sens)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_dev_ctrl_warn("phone_ctrl_sens_err", f"Failed to update Phone Controller sensitivity: {exc}")
         self.cfg_mgr.save()
 
     def set_phone_ctrl_sync_feedback(self, enabled: bool) -> None:
         self.cfg["phone_ctrl_sync_feedback"] = bool(enabled)
         try:
             self.get_phone_ctrl_server().sync_feedback = bool(enabled)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_dev_ctrl_warn("phone_ctrl_sync_err", f"Failed to update Phone Controller feedback sync: {exc}")
         self.cfg_mgr.save()
 
     def set_phone_ctrl_dark_mode(self, enabled: bool) -> None:
@@ -526,8 +535,8 @@ class DeviceController:
             return
         try:
             self.get_phone_ctrl_server().set_dark_mode(bool(enabled))
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_dev_ctrl_warn("phone_ctrl_theme_err", f"Failed to push theme to Phone Controller server: {exc}")
 
     def remove_phone_ctrl_slot(self, slot_idx: int) -> bool:
         """Explicitly removes a player from slot 0..3 and frees its exclusive reconnect reservation."""
@@ -633,8 +642,8 @@ class DeviceController:
                         "connection_type": detected_type,
                         "open_denied": bool(self._ds4 is not None and self._ds4.open_denied),
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("ds4_probe_err", f"Background DualShock 4 HID probe failed: {exc}", interval_s=30.0)
             finally:
                 with self._ds4_probe_lock:
                     self._ds4_probe_cache = result
@@ -669,8 +678,8 @@ class DeviceController:
             if callback:
                 try:
                     callback(ok)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_dev_ctrl_warn("ds4_connect_cb_err", f"DS4 connect callback failed: {exc}")
 
         threading.Thread(target=worker, daemon=True, name="DS4ConnectThread").start()
 
@@ -705,8 +714,8 @@ class DeviceController:
         if self._ds4 is not None:
             try:
                 self._ds4.disconnect()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("ds4_disconnect_err", f"Failed to disconnect DualShock 4: {exc}")
 
     def trigger_test_rumble(self) -> bool:
         ds4 = self.get_ds4()
@@ -777,29 +786,29 @@ class DeviceController:
         if self._ds4 is not None:
             try:
                 self._ds4.disconnect()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("cleanup_ds4_err", f"DS4 cleanup warning: {exc}")
         if "sensor.phone_camera" in sys.modules:
             try:
                 import sensor.phone_camera as _pcam_mod
                 srv = getattr(_pcam_mod, "_GLOBAL_PHONE_CAMERA_SERVER", None)
                 if srv is not None:
                     srv.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("cleanup_pcam_err", f"Phone Camera server cleanup warning: {exc}")
         if "sensor.phone_controller" in sys.modules:
             try:
                 import sensor.phone_controller as _pc_mod
                 srv = getattr(_pc_mod, "_GLOBAL_PHONE_CTRL_SERVER", None)
                 if srv is not None:
                     srv.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("cleanup_pctrl_err", f"Phone Controller server cleanup warning: {exc}")
         if "webapp.server" in sys.modules:
             try:
                 import webapp.server as _pw_mod
                 srv = getattr(_pw_mod, "_GLOBAL_PHONE_WEBAPP_SERVER", None)
                 if srv is not None:
                     srv.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_dev_ctrl_warn("cleanup_webapp_err", f"Phone WebApp server cleanup warning: {exc}")

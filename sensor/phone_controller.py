@@ -97,6 +97,33 @@ GOLD_MOVE_SFX_OFFSET_S: float = 2.3  # Skip 2.3s pre-warm so "YEAH!" aligns righ
 _GOLD_SFX_MAX_BYTES: int = 512 * 1024  # Cap at 512 KB for instant LAN decode on iOS Safari
 
 
+def _log_phone_ctrl_warn(key: str, message: str, interval_s: float = 10.0) -> None:
+    """Emits a rate-limited diagnostic entry to `session.log` without raising."""
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_throttled(key, "WARN", "PHONE_CTRL", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
+
+
+def _sendall_quietly(sock: Any, payload: bytes) -> None:
+    fn = getattr(sock, "sendall", None)
+    if fn is not None:
+        try:
+            fn(payload)
+        except (OSError, ssl.SSLError):
+            return
+
+
+def _close_sock_quietly(sock: Any) -> None:
+    fn = getattr(sock, "close", None)
+    if fn is not None:
+        try:
+            fn()
+        except (OSError, ssl.SSLError):
+            return
+
+
 def load_gold_move_sfx_bytes() -> Optional[bytes]:
     """
     Loads the short Gold Move ("YEAH!") MP3 SFX bytes for the Phone Controller WebApp.
@@ -106,13 +133,13 @@ def load_gold_move_sfx_bytes() -> Optional[bytes]:
     try:
         from sensor.config_manager import get_app_data_dir
         candidates.append(get_app_data_dir() / "sfx" / "gold_move.mp3")
-    except Exception:
-        pass
+    except (ImportError, OSError) as exc:
+        _log_phone_ctrl_warn("sfx_appdata_path_err", f"Failed to resolve AppData Gold Move SFX path: {exc}")
     try:
         from assets import SFX_GOLD_MOVE_PATH
         candidates.append(SFX_GOLD_MOVE_PATH)
-    except Exception:
-        pass
+    except ImportError as exc:
+        _log_phone_ctrl_warn("sfx_asset_path_err", f"Failed to resolve bundled Gold Move SFX path: {exc}")
     for p in candidates:
         try:
             if p.is_file() and 0 < p.stat().st_size <= _GOLD_SFX_MAX_BYTES:
@@ -841,19 +868,13 @@ class PhoneControllerServer:
         if sock is not None:
             close_fr = self._build_ws_frame(OP_CLOSE, close_payload(4401, b"Removed from player slot"))
             if not slot.ws_box.request_close(sock, [close_fr]):
-                try:
-                    sock.sendall(close_fr)
-                except Exception:
-                    pass
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+                _sendall_quietly(sock, close_fr)
+                _close_sock_quietly(sock)
         if shm is not None:
             try:
                 shm.write_inactive()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_phone_ctrl_warn("slot_remove_shm_err", f"Failed to clear PS Move slot {slot.slot_idx}: {exc}")
         return True
 
     def regenerate_token(self) -> str:
@@ -929,8 +950,8 @@ class PhoneControllerServer:
         for shm in shms:
             try:
                 shm.write_inactive()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_phone_ctrl_warn("stop_stream_shm_err", f"Failed to mark PS Move slot inactive: {exc}")
         self.send_command({"cmd": "session", "active": False, "in_song": False})
 
     def _enqueue_psmove_action(self, action: str, slot_idx: int = 0) -> bool:
@@ -1084,8 +1105,10 @@ class PhoneControllerServer:
                 continue
             try:
                 self._execute_psmove_action(act, slot_idx=slot_idx)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_phone_ctrl_warn(
+                    "macro_action_err", f"PS Move action '{act}' failed on slot {slot_idx}: {exc}", interval_s=5.0
+                )
 
     # Phones stream IMU at ~60 Hz; beyond this age the last gyro sample is no longer motion
     STALE_GYRO_S = 0.15
@@ -1257,12 +1280,12 @@ class PhoneControllerServer:
                                 fb_seq=fb_seq,
                                 output_reports=out_reports,
                             )
-                        except Exception:
+                        except (OSError, RuntimeError, AttributeError):
                             pass
                         slot._rumble_prev_game = game_rumble_now
                         slot._rumble_prev_ctrl = ctrl_rumble_now
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_phone_ctrl_warn("feedback_poll_err", f"Phone Controller feedback poll error: {exc}", interval_s=10.0)
             time.sleep(0.012)
 
     def _slot_status_locked(self, slot: PhoneControllerSlot, now: float) -> Dict[str, Any]:
@@ -1375,7 +1398,7 @@ class PhoneControllerServer:
             except OSError:
                 try:
                     s.close()
-                except Exception:
+                except OSError:
                     pass
 
         if srv is None:
@@ -1421,15 +1444,12 @@ class PhoneControllerServer:
                 self._server_sock = None
 
         for sock in socks_to_close:
-            try:
-                sock.close()
-            except Exception:
-                pass
+            _close_sock_quietly(sock)
         for shm in shms_to_close:
             try:
                 shm.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_phone_ctrl_warn("stop_shm_close_err", f"Failed to close PS Move shared memory: {exc}")
         if self._accept_thread is not None and self._accept_thread.is_alive():
             self._accept_thread.join(timeout=1.0)
         self._accept_thread = None
@@ -1453,7 +1473,7 @@ class PhoneControllerServer:
             raw_sock.settimeout(HANDSHAKE_TIMEOUT_S)
             try:
                 raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except Exception:
+            except OSError:
                 pass
 
             sniffed, is_tls, ssl_ctx = sniff_tls(raw_sock, self._snapshot_ssl_ctx)
@@ -1500,13 +1520,14 @@ class PhoneControllerServer:
                 return
 
             self._route_request(conn, req, addr, token_valid, client_id, is_tls=is_tls)
-        except Exception:
+        except (OSError, ssl.SSLError, WsProtocolError):
             pass
+        except Exception as exc:
+            _log_phone_ctrl_warn(
+                "conn_handler_err", f"Unexpected request error from {addr[0]}: {type(exc).__name__}: {exc}"
+            )
         finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            _close_sock_quietly(conn)
 
     _SEC_HEADERS = (
         "Cache-Control: no-store\r\n"
@@ -1534,11 +1555,11 @@ class PhoneControllerServer:
                     allowed_hosts.extend(
                         item["ip"] for item in PhoneCameraServer.list_local_lan_ips() if item.get("ip")
                     )
-                except Exception:
-                    pass
+                except OSError as exc:
+                    _log_phone_ctrl_warn("lan_ip_list_err", f"LAN IP discovery failed during Origin check: {exc}")
                 try:
                     allowed_hosts.append(conn.getsockname()[0])
-                except Exception:
+                except OSError:
                     pass
                 if not ws_origin_allowed(
                     ws_origin,
@@ -1727,7 +1748,7 @@ class PhoneControllerServer:
         if slot is None:
             try:
                 self._ws_send_frame(None, conn, OP_CLOSE, close_payload(4409, b"All 4 player slots are full"))
-            except Exception:
+            except (OSError, ssl.SSLError):
                 pass
             return
 
@@ -1748,8 +1769,12 @@ class PhoneControllerServer:
         self._send_welcome(slot)
         try:
             self._ws_read_loop(slot, conn, reader)
-        except Exception:
+        except (OSError, ssl.SSLError, WsProtocolError):
             pass
+        except Exception as exc:
+            _log_phone_ctrl_warn(
+                "ws_read_loop_err", f"Unexpected WebSocket read loop error for {client_ip}: {type(exc).__name__}: {exc}"
+            )
         finally:
             box.release(conn, clear_frames=False)
             if slot.client_sock is not conn and slot.client_sock is not None:
@@ -1818,8 +1843,13 @@ class PhoneControllerServer:
                 msg = json.loads(bytes(message[1]).decode("utf-8", errors="ignore"))
                 if isinstance(msg, dict):
                     self._process_client_message(msg, slot_idx=slot.slot_idx)
-            except Exception:
-                pass
+            except json.JSONDecodeError as exc:
+                _log_phone_ctrl_warn("ws_json_err", f"Malformed JSON from slot {slot.slot_idx + 1}: {exc}")
+            except Exception as exc:
+                _log_phone_ctrl_warn(
+                    "ws_msg_err",
+                    f"Error processing Phone Controller message on slot {slot.slot_idx + 1}: {type(exc).__name__}: {exc}",
+                )
 
     def _process_client_message(self, msg: Dict[str, Any], slot_idx: int = 0) -> None:
         if slot_idx < 0 or slot_idx >= self.MAX_SLOTS:
@@ -1844,7 +1874,7 @@ class PhoneControllerServer:
                     else:
                         try:
                             slot.battery_pct = max(0, min(100, int(raw_b)))
-                        except Exception:
+                        except (TypeError, ValueError):
                             pass
                 if "charging" in msg:
                     slot.is_charging = bool(msg["charging"])
@@ -1858,7 +1888,7 @@ class PhoneControllerServer:
                 else:
                     try:
                         slot.battery_pct = max(0, min(100, int(raw_b)))
-                    except Exception:
+                    except (TypeError, ValueError):
                         pass
                 if "charging" in msg:
                     slot.is_charging = bool(msg["charging"])
@@ -1936,8 +1966,8 @@ class PhoneControllerServer:
             if imu_obs is not None:
                 try:
                     imu_obs(slot.slot_idx, obs_dev, filt_accel, filt_gyro, obs_hz, btns)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_phone_ctrl_warn("imu_observer_err", f"Passive IMU observer error: {exc}")
 
             if streaming and shm is not None and not macro_busy:
                 acc_counts, gyro_counts = phone_imu_to_psmove_counts(

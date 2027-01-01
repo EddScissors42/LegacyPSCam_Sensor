@@ -13,6 +13,32 @@ from sensor.config_manager import ConfigManager, parse_preset, PRESETS_PSCAM, PR
 from sensor.camera_manager import CameraManager, CameraInfo, LatestFrameCamera
 
 
+def _log_cam_ctrl_warn(key: str, message: str, interval_s: float = 15.0) -> None:
+    """Logs a rate-limited camera controller warning to `session.log` without raising."""
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_throttled(key, "WARN", "CAMERA", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
+
+
+def _release_cam_safely(cam: Any, key: str = "cam_release_err") -> None:
+    if cam is None:
+        return
+    try:
+        cam.release()
+    except Exception as exc:
+        _log_cam_ctrl_warn(key, f"Failed to release camera handle cleanly: {exc}")
+
+
+def _join_thread_safely(th: Optional[threading.Thread], timeout: float) -> None:
+    if th is not None and th.is_alive() and th is not threading.current_thread():
+        try:
+            th.join(timeout=timeout)
+        except RuntimeError as exc:
+            _log_cam_ctrl_warn("cam_thread_join_err", f"Thread join warning ({th.name}): {exc}")
+
+
 _EARLY_HOLD_LOCK = threading.Lock()
 _EARLY_HOLD: Dict[str, Any] = {"thread": None, "cam": None, "cancelled": False}
 
@@ -56,10 +82,7 @@ def start_early_webcam_hold(cfg: dict) -> bool:
             cam = None
         with _EARLY_HOLD_LOCK:
             if _EARLY_HOLD["cancelled"] and cam is not None:
-                try:
-                    cam.release()
-                except Exception:
-                    pass
+                _release_cam_safely(cam, "early_hold_cancel_release_err")
                 cam = None
             _EARLY_HOLD["cam"] = cam
 
@@ -91,10 +114,7 @@ def _cancel_early_webcam_hold() -> None:
         cam = _EARLY_HOLD["cam"]
         _EARLY_HOLD.update(thread=None, cam=None)
     if cam is not None:
-        try:
-            cam.release()
-        except Exception:
-            pass
+        _release_cam_safely(cam, "early_hold_release_err")
 
 
 class CameraController(QObject):
@@ -159,8 +179,8 @@ class CameraController(QObject):
         """Remembers the PnP state a discovery saw, so the periodic check does not repeat that discovery."""
         try:
             self._last_hw_snapshot = self.get_hardware_snapshot()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_cam_ctrl_warn("hw_snapshot_err", f"PnP hardware snapshot query failed: {exc}")
 
     def check_hardware_changes(self) -> bool:
         """Checks if USB camera hardware was plugged/unplugged since the last discovery."""
@@ -170,8 +190,8 @@ class CameraController(QObject):
             try:
                 from sensor.ps4_backend import PS4DriverInstaller
                 PS4DriverInstaller.invalidate_cache()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_cam_ctrl_warn("ps4_cache_inval_err", f"PS4DriverInstaller cache invalidation failed: {exc}")
             return True
         return False
 
@@ -301,21 +321,9 @@ class CameraController(QObject):
             prev_closer = self._closer_thread
 
         if sync:
-            if prev_closer is not None and prev_closer.is_alive():
-                try:
-                    prev_closer.join(timeout=2.0)
-                except Exception:
-                    pass
-            if th is not None and th.is_alive():
-                try:
-                    th.join(timeout=1.5)
-                except Exception:
-                    pass
-            if cam is not None:
-                try:
-                    cam.release()
-                except Exception:
-                    pass
+            _join_thread_safely(prev_closer, 2.0)
+            _join_thread_safely(th, 1.5)
+            _release_cam_safely(cam, "warmup_sync_release_err")
             return
 
         if cam is None and (th is None or not th.is_alive()):
@@ -323,21 +331,9 @@ class CameraController(QObject):
 
         def _close_cam():
             try:
-                if prev_closer is not None and prev_closer.is_alive():
-                    try:
-                        prev_closer.join(timeout=2.0)
-                    except Exception:
-                        pass
-                if th is not None and th.is_alive():
-                    try:
-                        th.join(timeout=1.5)
-                    except Exception:
-                        pass
-                if cam is not None:
-                    try:
-                        cam.release()
-                    except Exception:
-                        pass
+                _join_thread_safely(prev_closer, 2.0)
+                _join_thread_safely(th, 1.5)
+                _release_cam_safely(cam, "warmup_async_release_err")
             finally:
                 with self._warmup_lock:
                     if self._closer_thread is threading.current_thread():
@@ -368,11 +364,7 @@ class CameraController(QObject):
                 # Wait for any previous background closer to finish releasing DirectShow/WinUSB handles
                 with self._warmup_lock:
                     closer = self._closer_thread
-                if closer is not None and closer.is_alive():
-                    try:
-                        closer.join(timeout=2.0)
-                    except Exception:
-                        pass
+                _join_thread_safely(closer, 2.0)
 
                 if self._is_closing or self._is_tracking_active or my_gen != getattr(self, "_warmup_gen", 0):
                     return
@@ -418,10 +410,7 @@ class CameraController(QObject):
                     self._prewarmed_camera = None
 
                 if old_cam is not None:
-                    try:
-                        old_cam.release()
-                    except Exception:
-                        pass
+                    _release_cam_safely(old_cam, "warmup_replace_release_err")
 
                 if self._is_closing or self._is_tracking_active or my_gen != getattr(self, "_warmup_gen", 0):
                     return
@@ -477,10 +466,7 @@ class CameraController(QObject):
                 self._prewarmed_camera = cam
                 cam = None
         if cam is not None:
-            try:
-                cam.release()
-            except Exception:
-                pass
+            _release_cam_safely(cam, "claim_early_hold_release_err")
 
     def take_prewarmed_camera(self, wait_s: float = 1.5) -> Optional[LatestFrameCamera]:
         """
@@ -491,16 +477,8 @@ class CameraController(QObject):
         with self._warmup_lock:
             closer = self._closer_thread
             th = self._warmup_thread
-        if closer is not None and closer.is_alive():
-            try:
-                closer.join(timeout=2.0)
-            except Exception:
-                pass
-        if th is not None and th.is_alive():
-            try:
-                th.join(timeout=max(0.0, float(wait_s)))
-            except Exception:
-                pass
+        _join_thread_safely(closer, 2.0)
+        _join_thread_safely(th, max(0.0, float(wait_s)))
 
         with self._warmup_lock:
             cam = self._prewarmed_camera

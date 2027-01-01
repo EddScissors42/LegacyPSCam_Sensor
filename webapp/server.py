@@ -71,6 +71,33 @@ _PHONE_WEBAPP_FIREWALL_RULE_NAME = "Legacy PSCam Sensor (Phone WebApp)"
 _DEFAULT_PORT = 8445
 
 
+def _log_webapp_warn(key: str, message: str, interval_s: float = 10.0) -> None:
+    """Emits a rate-limited diagnostic warning to `session.log` without raising."""
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_throttled(key, "WARN", "PHONE_WEBAPP", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
+
+
+def _sendall_quietly(sock: Any, payload: bytes) -> None:
+    fn = getattr(sock, "sendall", None)
+    if fn is not None:
+        try:
+            fn(payload)
+        except (OSError, ssl.SSLError):
+            return
+
+
+def _close_sock_quietly(sock: Any) -> None:
+    fn = getattr(sock, "close", None)
+    if fn is not None:
+        try:
+            fn()
+        except (OSError, ssl.SSLError):
+            return
+
+
 def _resolve_pose_model_full_path() -> Optional[Path]:
     """Resolves the bundled offline `models/pose_landmarker_full.task` path for LAN serving."""
     try:
@@ -78,7 +105,7 @@ def _resolve_pose_model_full_path() -> Optional[Path]:
         p = Path(get_model_path("full"))
         if p.is_file():
             return p
-    except Exception:
+    except (ImportError, OSError, ValueError, RuntimeError):
         pass
     local_p = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_full.task"
     if local_p.is_file():
@@ -93,7 +120,7 @@ def _resolve_pose_model_lite_path() -> Optional[Path]:
         p = ModelManager.resolve_optional_lite_crop_model()
         if p is not None and p.is_file():
             return p
-    except Exception:
+    except (ImportError, OSError, ValueError, RuntimeError):
         pass
     local_p = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_lite.task"
     if local_p.is_file():
@@ -279,8 +306,8 @@ class PhoneWebAppSlot:
         if cli is not None:
             try:
                 cli.stop(wait=False)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_webapp_warn("ll_client_stop_err", f"Failed to stop LegacyLabPhoneClient cleanly: {exc}")
 
     def clear(self) -> None:
         self.stop_legacylab()
@@ -394,8 +421,8 @@ class PhoneWebAppServer:
                     self._pose_rec_path = Path(get_logs_dir()) / time.strftime("webapp_pose_%Y%m%d_%H%M%S.jsonl")
                 with self._pose_rec_path.open("a", encoding="utf-8") as f:
                     f.write(line + "\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_webapp_warn("pose_record_err", f"Failed to append WebApp pose record: {exc}", interval_s=15.0)
 
     @staticmethod
     def check_windows_firewall_rule(port: int) -> Dict[str, Any]:
@@ -465,7 +492,7 @@ class PhoneWebAppServer:
         if srv is not None:
             try:
                 srv.close()
-            except Exception:
+            except OSError:
                 pass
         self.disconnect_all(rotate_token=False)
         thr = self._accept_thread
@@ -490,15 +517,9 @@ class PhoneWebAppServer:
             kick_fr = _ws_encode_server_frame(OP_TEXT, b'{"t":"kicked"}')
             close_fr = _ws_encode_server_frame(OP_CLOSE, close_payload(4401, b"Removed from player slot"))
             if not slot.ws_box.request_close(sock, [kick_fr, close_fr]):
-                try:
-                    sock.sendall(kick_fr)
-                    sock.sendall(close_fr)
-                except Exception:
-                    pass
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+                _sendall_quietly(sock, kick_fr)
+                _sendall_quietly(sock, close_fr)
+                _close_sock_quietly(sock)
         return True
 
     def disconnect_all(self, rotate_token: bool = True) -> None:
@@ -514,10 +535,7 @@ class PhoneWebAppServer:
             if rotate_token:
                 self.session_token = secrets.token_urlsafe(12)
         for sk in direct_close_socks:
-            try:
-                sk.close()
-            except Exception:
-                pass
+            _close_sock_quietly(sk)
 
     def probe_legacylab(self, max_age_s: float = 2.0) -> Optional[Dict[str, Any]]:
         now = time.perf_counter()
@@ -589,14 +607,14 @@ class PhoneWebAppServer:
         finally:
             try:
                 raw_conn.close()
-            except Exception:
+            except OSError:
                 pass
 
     def _handle_connection(self, raw_conn: socket.socket, client_ip: str) -> None:
         raw_conn.settimeout(HANDSHAKE_TIMEOUT_S)
         try:
             raw_conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except Exception:
+        except OSError:
             pass
         conn: socket.socket = raw_conn
         try:
@@ -607,12 +625,12 @@ class PhoneWebAppServer:
                 conn = sniffed
                 if is_tls:
                     conn.settimeout(HANDSHAKE_TIMEOUT_S)
-            except Exception:
+            except (OSError, ssl.SSLError):
                 return
 
             try:
                 status, req_data = read_request_head(conn, total_s=HEAD_DEADLINE_S, per_recv_s=HEAD_DEADLINE_S)
-            except Exception:
+            except (OSError, ssl.SSLError):
                 return
             if status == HEAD_TOO_LARGE:
                 try:
@@ -620,7 +638,7 @@ class PhoneWebAppServer:
                         b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
                         b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                     )
-                except Exception:
+                except (OSError, ssl.SSLError):
                     pass
                 return
             if status != HEAD_OK:
@@ -633,7 +651,7 @@ class PhoneWebAppServer:
             if conn is not raw_conn:
                 try:
                     conn.close()
-                except Exception:
+                except (OSError, ssl.SSLError):
                     pass
 
     def _dispatch_request(self, conn: socket.socket, req: HttpRequest, client_ip: str, is_tls: bool) -> None:
@@ -646,7 +664,7 @@ class PhoneWebAppServer:
                 return
             try:
                 conn.sendall(https_redirect(self.get_active_ip(), self.actual_port, req.raw_path))
-            except Exception:
+            except (OSError, ssl.SSLError):
                 pass
             return
         if not is_tls and client_ip not in LOOPBACK_ADDRS:
@@ -673,11 +691,11 @@ class PhoneWebAppServer:
                     allowed_hosts.extend(
                         item["ip"] for item in PhoneCameraServer.list_local_lan_ips() if item.get("ip")
                     )
-                except Exception:
-                    pass
+                except OSError as exc:
+                    _log_webapp_warn("lan_ip_list_err", f"LAN IP discovery failed during Origin check: {exc}")
                 try:
                     allowed_hosts.append(conn.getsockname()[0])
-                except Exception:
+                except OSError:
                     pass
                 if not ws_origin_allowed(
                     ws_origin,
@@ -790,7 +808,7 @@ class PhoneWebAppServer:
         )
         try:
             conn.sendall(resp)
-        except Exception:
+        except (OSError, ssl.SSLError):
             pass
 
     def _allocate_slot(self, conn: socket.socket, client_ip: str, cid: str) -> Tuple[Optional[PhoneWebAppSlot], Optional[socket.socket]]:
@@ -887,7 +905,7 @@ class PhoneWebAppServer:
         if slot is None:
             try:
                 conn.sendall(_ws_encode_server_frame(OP_CLOSE, close_payload(4409, b"All 6 slots full")))
-            except Exception:
+            except (OSError, ssl.SSLError):
                 pass
             return
 
@@ -921,8 +939,13 @@ class PhoneWebAppServer:
             session_started = True
             try:
                 self._ws_read_loop(slot, conn, reader)
-            except Exception:
+            except (OSError, ssl.SSLError, WsProtocolError):
                 pass
+            except Exception as exc:
+                _log_webapp_warn(
+                    "ws_read_loop_err",
+                    f"Unexpected WebSocket read loop error for {client_ip}: {type(exc).__name__}: {exc}",
+                )
         finally:
             box.release(conn, clear_frames=False)
             if slot.client_sock is not conn and slot.client_sock is not None:
@@ -976,8 +999,13 @@ class PhoneWebAppServer:
                     msg = json.loads(bytes(message[1]).decode("utf-8", errors="ignore"))
                     if isinstance(msg, dict):
                         self._process_phone_message(slot, msg)
-                except Exception:
-                    pass
+                except json.JSONDecodeError as exc:
+                    _log_webapp_warn("ws_json_err", f"Malformed JSON from WebApp slot {slot.slot_idx + 1}: {exc}")
+                except Exception as exc:
+                    _log_webapp_warn(
+                        "ws_msg_err",
+                        f"Error processing WebApp message on slot {slot.slot_idx + 1}: {type(exc).__name__}: {exc}",
+                    )
             box.drain(conn)
 
     def _process_phone_message(self, slot: PhoneWebAppSlot, msg: Dict[str, Any]) -> None:
@@ -1020,9 +1048,13 @@ class PhoneWebAppServer:
 
         if mtype == "coach":
             try:
-                ll.send_change_coach(int(msg.get("id", 0)))
-            except Exception:
-                pass
+                coach_id = int(msg.get("id", 0))
+            except (TypeError, ValueError):
+                return
+            try:
+                ll.send_change_coach(coach_id)
+            except Exception as exc:
+                _log_webapp_warn("coach_change_err", f"Failed to send coach selection to Legacy Lab: {exc}")
             return
 
         if mtype == "cam_pose":

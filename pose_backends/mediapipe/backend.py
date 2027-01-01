@@ -21,8 +21,30 @@ from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
 from pose_backends.mediapipe.model_manager import ModelManager
-from skalitz.logging_bridge import log_event
+from skalitz.logging_bridge import log_event, log_throttled
 from skalitz.types import RawPoseDetection
+
+
+def _close_detector_safely(detector: Any, label: str = "detector") -> None:
+    """Closes a MediaPipe PoseLandmarker instance, reporting unexpected errors via throttled log."""
+    if detector is None:
+        return
+    try:
+        detector.close()
+    except Exception as exc:
+        log_throttled(f"mp_close_{label}", "WARN", "TRACKING", f"Error closing MediaPipe {label}: {exc}", interval_s=30.0)
+
+
+def _shutdown_pool_safely(pool: Optional[ThreadPoolExecutor], label: str = "pool") -> None:
+    """Shuts down a worker ThreadPoolExecutor cleanly, reporting unexpected errors via throttled log."""
+    if pool is None:
+        return
+    try:
+        pool.shutdown(wait=True, cancel_futures=True)
+    except Exception as exc:
+        log_throttled(
+            f"mp_pool_{label}", "WARN", "TRACKING", f"Error shutting down MediaPipe {label}: {exc}", interval_s=30.0
+        )
 
 
 def _supports_cpu_num_threads() -> bool:
@@ -233,10 +255,7 @@ class MediaPipePoseBackend:
     def _close_retired(self) -> None:
         retired = getattr(self, "_retired_detectors", None) or []
         while retired:
-            try:
-                retired.pop().close()
-            except Exception:
-                pass
+            _close_detector_safely(retired.pop(), "retired_detector")
 
     def _create_single_landmarker(
         self,
@@ -399,10 +418,7 @@ class MediaPipePoseBackend:
         self.low_fps_tracking = enabled
         old = self.detector
         self.detector = None
-        try:
-            old.close()
-        except Exception:
-            pass
+        _close_detector_safely(old, "main_low_fps_swap")
         self._init_detector()
         return True
 
@@ -446,16 +462,9 @@ class MediaPipePoseBackend:
 
     @staticmethod
     def _discard_detectors(dets: List[Any], pool: Optional[ThreadPoolExecutor] = None) -> None:
-        if pool is not None:
-            try:
-                pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+        _shutdown_pool_safely(pool, "discard_slot_pool")
         for d in dets:
-            try:
-                d.close()
-            except Exception:
-                pass
+            _close_detector_safely(d, "discard_slot_detector")
 
     def _install_slot_detectors(self, built: Tuple[List[Any], ThreadPoolExecutor, str]) -> None:
         dets, pool, variant = built
@@ -522,16 +531,10 @@ class MediaPipePoseBackend:
     def _close_slot_detectors(self) -> None:
         self._close_extra_crop_lanes()
         if self._slot_pool is not None:
-            try:
-                self._slot_pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+            _shutdown_pool_safely(self._slot_pool, "slot_pool")
             self._slot_pool = None
         for d in self._slot_detectors:
-            try:
-                d.close()
-            except Exception:
-                pass
+            _close_detector_safely(d, "slot_detector")
         self._slot_detectors = []
         self._slot_last_ts = [0, 0]
 
@@ -586,10 +589,7 @@ class MediaPipePoseBackend:
     def _discard_relay_build(self, built: Tuple[List[Any], List[ThreadPoolExecutor]]) -> None:
         dets, pools = built
         for pool in pools:
-            try:
-                pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+            _shutdown_pool_safely(pool, "discard_relay_pool")
         self._discard_detectors(dets)
 
     def _install_relay_detectors(self, built: Tuple[List[Any], List[ThreadPoolExecutor]]) -> None:
@@ -641,16 +641,10 @@ class MediaPipePoseBackend:
 
     def _close_relay_detectors(self) -> None:
         for pool in self._relay_pools:
-            try:
-                pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+            _shutdown_pool_safely(pool, "relay_pool")
         self._relay_pools = []
         for d in self._relay_detectors:
-            try:
-                d.close()
-            except Exception:
-                pass
+            _close_detector_safely(d, "relay_detector")
         self._relay_detectors = []
         self._relay_last_ts = [0] * max(2, int(getattr(self, "relay_worker_count", 2)))
         self._relay_next_idx = 0
@@ -748,16 +742,10 @@ class MediaPipePoseBackend:
 
     def _close_probe(self) -> None:
         if getattr(self, "_probe_pool", None) is not None:
-            try:
-                self._probe_pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+            _shutdown_pool_safely(self._probe_pool, "probe_pool")
         self._probe_pool = None
         if getattr(self, "_probe_detector", None) is not None:
-            try:
-                self._probe_detector.close()
-            except Exception:
-                pass
+            _close_detector_safely(self._probe_detector, "probe_detector")
         self._probe_detector = None
         self._probe_last_ts = 0
 
@@ -955,11 +943,7 @@ class MediaPipePoseBackend:
             try:
                 out.append((fut.result(), snapped))
             except Exception as exc:
-                try:
-                    from skalitz.logging_bridge import log_throttled
-                    log_throttled("mp_crop_err", "WARN", "TRACKING_2P", f"MediaPipe 2P crop inference error: {exc}", interval_s=5.0)
-                except Exception:
-                    pass
+                log_throttled("mp_crop_err", "WARN", "TRACKING_2P", f"MediaPipe 2P crop inference error: {exc}", interval_s=5.0)
                 out.append((None, snapped))
         return out
 
@@ -1033,15 +1017,9 @@ class MediaPipePoseBackend:
 
     def _close_extra_crop_lanes(self) -> None:
         for dets, pool, _ts, _cb, _rb in getattr(self, "_extra_crop_lanes", []):
-            try:
-                pool.shutdown(wait=True, cancel_futures=True)
-            except Exception:
-                pass
+            _shutdown_pool_safely(pool, "extra_crop_lane_pool")
             for d in dets:
-                try:
-                    d.close()
-                except Exception:
-                    pass
+                _close_detector_safely(d, "extra_crop_lane_detector")
         self._extra_crop_lanes = []
 
     @property
@@ -1142,8 +1120,8 @@ class MediaPipePoseBackend:
             try:
                 self.detector.close()
                 print("[TRACKER] MediaPipe Pose Landmarker terminated.")
-            except Exception:
-                pass
+            except Exception as exc:
+                log_throttled("mp_close_main", "WARN", "TRACKING", f"Error closing MediaPipe landmarker: {exc}", interval_s=30.0)
             self.detector = None
         self._close_retired()
         self._main_last_ts = 0

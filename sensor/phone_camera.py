@@ -98,15 +98,23 @@ def load_webapp_html(filename: str, fallback: str = "") -> str:
     try:
         if target_path.exists():
             return target_path.read_text(encoding="utf-8")
-    except Exception as e:
-        try:
-            from sensor.session_logger import get_session_logger
-            get_session_logger().log_throttled(
-                f"webapp_load_{filename}", "WARN", "PHONE_CAM", f"Failed to read {target_path}: {e}"
-            )
-        except Exception:
-            pass
+    except OSError as e:
+        _log_phone_cam_throttled(f"webapp_load_{filename}", "WARN", f"Failed to read {target_path}: {e}")
     return fallback
+
+
+def _log_phone_cam_throttled(
+    key: str,
+    level: str,
+    message: str,
+    interval_s: float = 10.0,
+) -> None:
+    """Emits a rate-limited diagnostic entry to `session.log` without raising."""
+    try:
+        from sensor.session_logger import get_session_logger
+        get_session_logger().log_throttled(key, level, "PHONE_CAM", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
 
 
 EXPIRED_SESSION_HTML = load_webapp_html("expired_session.html", _FALLBACK_EXPIRED_HTML)
@@ -173,7 +181,7 @@ def _is_virtual_or_vpn_adapter(name: str, description: str, if_type: int, ip: st
         # Docker / WSL / Hyper-V commonly allocate 172.17-31.x.x without a physical LAN gateway
         if not has_gateway and addr in ipaddress.IPv4Network("172.16.0.0/12"):
             return True
-    except Exception:
+    except ValueError:
         pass
     return False
 
@@ -207,7 +215,7 @@ def _score_lan_candidate(ip: str, name: str, description: str, if_type: int, has
             score += 5
         else:
             score -= 20
-    except Exception:
+    except ValueError:
         pass
 
     # Prefer the OS default outbound route IP only when it belongs to a non-virtual LAN adapter
@@ -405,7 +413,7 @@ class PhoneCameraServer:
                 ip = s.getsockname()[0]
                 if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
                     return ip
-        except Exception:
+        except OSError:
             pass
         return ""
 
@@ -474,7 +482,7 @@ class PhoneCameraServer:
                             "has_gateway": False,
                             "score": score,
                         }
-            except Exception:
+            except OSError:
                 pass
 
         ranked = sorted(by_ip.values(), key=lambda x: (-x["score"], x["ip"]))
@@ -556,8 +564,8 @@ class PhoneCameraServer:
                                 result["covers_private"] = True
                         if result["covers_public"] and result["covers_private"]:
                             result["port_rule_allowed"] = True
-        except Exception:
-            pass
+        except (ImportError, OSError) as exc:
+            _log_phone_cam_throttled("firewall_reg_err", "DEBUG", f"Windows Firewall registry probe skipped: {exc}", interval_s=60.0)
         if result.get("blocked_by_app_rule"):
             result["port_rule_allowed"] = False
         return result
@@ -772,7 +780,7 @@ class PhoneCameraServer:
                 "PHONE_CAM",
                 f"Server listening on {bind_host}:{self.actual_port} | URL={safe_url} | IPs={all_lan_ips}",
             )
-        except Exception:
+        except (ImportError, OSError, RuntimeError, AttributeError):
             pass
         return True
 
@@ -782,14 +790,14 @@ class PhoneCameraServer:
         if self._server_sock is not None:
             try:
                 self._server_sock.close()
-            except Exception:
+            except OSError:
                 pass
             self._server_sock = None
         th = self._accept_thread
         if th is not None and th.is_alive() and th is not threading.current_thread():
             try:
                 th.join(timeout=1.5)
-            except Exception:
+            except RuntimeError:
                 pass
         self._accept_thread = None
 
@@ -812,15 +820,15 @@ class PhoneCameraServer:
             if not owned_by_ws_loop:
                 try:
                     self._ws_send_frame_locked(sock, OP_TEXT, disconnect_json)
-                except Exception:
+                except (OSError, ssl.SSLError):
                     pass
                 try:
                     self._ws_send_frame_locked(sock, OP_CLOSE, close_payload(4001))
-                except Exception:
+                except (OSError, ssl.SSLError):
                     pass
                 try:
                     sock.close()
-                except Exception:
+                except (OSError, ssl.SSLError):
                     pass
 
     def set_dark_mode(self, enabled: bool) -> None:
@@ -833,8 +841,8 @@ class PhoneCameraServer:
         if sock is not None and connected:
             try:
                 self._ws_send_text_locked(sock, json.dumps({"type": "theme", "dark_mode": val}))
-            except Exception:
-                pass
+            except (OSError, ssl.SSLError) as exc:
+                _log_phone_cam_throttled("theme_push_err", "DEBUG", f"Failed to push theme to Phone Camera client: {exc}")
 
     def set_streaming_active(self, active: bool) -> None:
         """Toggles phone between active video streaming and cool low-power Standby mode."""
@@ -899,8 +907,8 @@ class PhoneCameraServer:
             })
             try:
                 self._ws_send_text_locked(sock, msg)
-            except Exception:
-                pass
+            except (OSError, ssl.SSLError) as exc:
+                _log_phone_cam_throttled("cfg_push_err", "DEBUG", f"Failed to push stream config to Phone Camera: {exc}")
 
     def read_frame(self, only_new: bool = True) -> Optional[np.ndarray]:
         """Returns the latest decoded BGR frame from the connected smartphone."""
@@ -945,7 +953,7 @@ class PhoneCameraServer:
             try:
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
-            except Exception:
+            except OSError:
                 pass
 
             # Auto-detect TLS ClientHello (first byte 0x16) vs plain HTTP on the same port
@@ -1001,19 +1009,14 @@ class PhoneCameraServer:
             else:
                 self._send_webapp_page(conn, token_valid)
         except Exception as e:
-            try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().log_throttled(
-                    "phone_cam_conn_err",
-                    "DEBUG",
-                    "PHONE_CAM",
-                    f"Connection error from {addr[0]}: {type(e).__name__}: {e}",
-                )
-            except Exception:
-                pass
+            _log_phone_cam_throttled(
+                "phone_cam_conn_err",
+                "DEBUG",
+                f"Connection error from {addr[0]}: {type(e).__name__}: {e}",
+            )
             try:
                 conn.close()
-            except Exception:
+            except (OSError, ssl.SSLError):
                 pass
 
     def _upgrade_websocket(
@@ -1041,11 +1044,11 @@ class PhoneCameraServer:
             allowed_hosts = [self.get_active_ip()]
             try:
                 allowed_hosts.extend(item["ip"] for item in self.list_local_lan_ips() if item.get("ip"))
-            except Exception:
-                pass
+            except OSError as exc:
+                _log_phone_cam_throttled("lan_ip_list_err", "WARN", f"LAN IP discovery failed during Origin check: {exc}")
             try:
                 allowed_hosts.append(conn.getsockname()[0])
-            except Exception:
+            except OSError:
                 pass
             if not ws_origin_allowed(
                 ws_origin,
@@ -1158,16 +1161,11 @@ class PhoneCameraServer:
             if box.drain(sock):
                 self._ws_session_loop(sock, reader)
         except Exception as e:
-            try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().log_throttled(
-                    "phone_cam_ws_err",
-                    "DEBUG",
-                    "PHONE_CAM",
-                    f"WebSocket session closed or interrupted for {client_ip}: {e}",
-                )
-            except Exception:
-                pass
+            _log_phone_cam_throttled(
+                "phone_cam_ws_err",
+                "DEBUG",
+                f"WebSocket session closed or interrupted for {client_ip}: {e}",
+            )
         finally:
             box.release(sock, clear_frames=True)
             if self._client_sock is not sock and self._client_sock is not None:
@@ -1179,7 +1177,7 @@ class PhoneCameraServer:
                     self.measured_fps = 0.0
             try:
                 sock.close()
-            except Exception:
+            except (OSError, ssl.SSLError):
                 pass
 
     def _ws_session_loop(self, sock: socket.socket, reader: BufferedWsReader) -> None:
@@ -1242,14 +1240,8 @@ class PhoneCameraServer:
     def _handle_json_message(self, raw_json: str, sock: Optional[socket.socket] = None) -> None:
         try:
             msg = json.loads(raw_json)
-        except Exception as e:
-            try:
-                from sensor.session_logger import get_session_logger
-                get_session_logger().log_throttled(
-                    "phone_cam_json_err", "WARN", "PHONE_CAM", f"Malformed JSON from smartphone client: {e}"
-                )
-            except Exception:
-                pass
+        except json.JSONDecodeError as e:
+            _log_phone_cam_throttled("phone_cam_json_err", "WARN", f"Malformed JSON from smartphone client: {e}")
             return
         if not isinstance(msg, dict):
             return

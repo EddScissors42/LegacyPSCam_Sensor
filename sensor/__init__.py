@@ -158,9 +158,12 @@ _LAZY_SYMBOL_MAP = {
 _LAZY_SUBMODULES = {
     "camera_manager",
     "config_manager",
+    "controller_sessions",
     "kinect_emulator",
     "kinect_shared_memory",
+    "preview_window",
     "session_logger",
+    "session_telemetry",
     "camera_capture",
     "camera_win32",
     "framebus_reader",

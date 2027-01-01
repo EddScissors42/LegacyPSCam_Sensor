@@ -23,6 +23,31 @@ from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 import cv2
 import numpy as np
 
+from skalitz.logging_bridge import log_throttled
+
+
+def _log_worker_throttled(
+    logger_obj: Any,
+    key: str,
+    level: str,
+    category: str,
+    message: str,
+    interval_s: Optional[float] = None,
+) -> None:
+    """Emits a rate-limited log entry through the injected worker logger or `skalitz.logging_bridge`."""
+    if logger_obj is not None:
+        try:
+            fn = getattr(logger_obj, "log_throttled", None)
+            if fn is not None:
+                if interval_s is None:
+                    fn(key, level, category, message)
+                else:
+                    fn(key, level, category, message, interval_s=interval_s)
+                return
+        except (OSError, RuntimeError, AttributeError, TypeError):
+            return
+    log_throttled(key, level, category, message, interval_s=10.0 if interval_s is None else interval_s)
+
 
 def compute_optimal_opencv_threads(cpu_cores: Optional[int] = None) -> int:
     """
@@ -272,8 +297,10 @@ class AsyncGPUCameraWorker:
         if self._thread_init_cb is not None:
             try:
                 self._thread_init_cb("gpu_aux")
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_throttled(
+                    self._logger, "gpu_aux_thread_init_err", "WARN", "GPU-AUX", f"GPU aux thread init failed: {exc}"
+                )
         while True:
             with self._cond:
                 while self._running and self._pending is None:
@@ -323,17 +350,15 @@ class AsyncGPUCameraWorker:
                         elif hasattr(self._gpu_accel, "aux_throttled_events"):
                             self._gpu_accel.aux_throttled_events += 1
                         if self._logger is not None:
-                            try:
-                                self._logger.log_throttled(
-                                    "gpu_aux_throttle",
-                                    "INFO",
-                                    "GPU-AUX",
-                                    f"GPU contention detected ({elapsed_ms:.1f}ms > {self.slow_threshold_ms:.1f}ms); "
-                                    f"throttling 5th thread to 15 Hz for 10s to protect game FPS.",
-                                    interval_s=10.0,
-                                )
-                            except Exception:
-                                pass
+                            _log_worker_throttled(
+                                self._logger,
+                                "gpu_aux_throttle",
+                                "INFO",
+                                "GPU-AUX",
+                                f"GPU contention detected ({elapsed_ms:.1f}ms > {self.slow_threshold_ms:.1f}ms); "
+                                f"throttling 5th thread to 15 Hz for 10s to protect game FPS.",
+                                interval_s=10.0,
+                            )
                 else:
                     self._slow_streak = 0
                     with self._cond:
@@ -342,12 +367,14 @@ class AsyncGPUCameraWorker:
             except Exception as exc:
                 self._error_streak += 1
                 if self._logger is not None:
-                    try:
-                        self._logger.log_throttled(
-                            "gpu_aux_err", "WARN", "GPU-AUX", f"5th-thread OpenCL job error: {exc}", interval_s=10.0
-                        )
-                    except Exception:
-                        pass
+                    _log_worker_throttled(
+                        self._logger,
+                        "gpu_aux_err",
+                        "WARN",
+                        "GPU-AUX",
+                        f"5th-thread OpenCL job error: {exc}",
+                        interval_s=10.0,
+                    )
                 if self._error_streak >= 3:
                     with self._cond:
                         self._running = False
@@ -562,8 +589,10 @@ class AsyncBridgeImageWorker:
         if self._thread_init_cb is not None:
             try:
                 self._thread_init_cb("ipc_image")
-            except Exception:
-                pass
+            except Exception as exc:
+                log_throttled(
+                    "ipc_image_thread_init_err", "WARN", "IPC_IMAGE", f"IPC image thread init failed: {exc}", interval_s=10.0
+                )
         while True:
             with self._cond:
                 while self._running and self._pending is None:
@@ -673,11 +702,9 @@ class AsyncBridgeImageWorker:
                 else:
                     self.bgra_writes += 1
             except Exception as exc:
-                try:
-                    from skalitz.logging_bridge import log_throttled
-                    log_throttled("ipc_image_worker_err", "WARN", "IPC_IMAGE", f"AsyncBridgeImageWorker error: {exc}", interval_s=5.0)
-                except Exception:
-                    pass
+                log_throttled(
+                    "ipc_image_worker_err", "WARN", "IPC_IMAGE", f"AsyncBridgeImageWorker error: {exc}", interval_s=5.0
+                )
             finally:
                 if local_mask_buf is not None:
                     local_mask_buf.release()
@@ -1041,8 +1068,10 @@ class AsyncPoseWorker:
         if self._thread_init_cb is not None:
             try:
                 self._thread_init_cb("pose")
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_throttled(
+                    self._logger, "pose_thread_init_err", "WARN", "PIPELINE", f"Pose thread init failed: {exc}"
+                )
         st = self._new_loop_state()
         try:
             while not self._is_stopping():
@@ -1083,8 +1112,15 @@ class AsyncPoseWorker:
         for job_entry in st.in_flight:
             try:
                 job_entry[0].future.result(timeout=0.5)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_throttled(
+                    self._logger,
+                    "relay_drain_err",
+                    "WARN",
+                    "PIPELINE",
+                    f"Discarded in-flight relay job failed during drain: {exc}",
+                    interval_s=10.0,
+                )
         st.in_flight.clear()
 
     def _handle_recalibrate(self, st: _PoseLoopState) -> None:
@@ -1092,8 +1128,10 @@ class AsyncPoseWorker:
         self._await_in_flight(st)
         try:
             self._tracker.recalibrate()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_worker_throttled(
+                self._logger, "recalibrate_err", "WARN", "TRACKING", f"Tracker recalibrate() failed: {exc}"
+            )
 
     def _read_next_frame(self, st: _PoseLoopState) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray], float]:
         frame_secondary = None
@@ -1138,16 +1176,14 @@ class AsyncPoseWorker:
             self._bridge.write_multi(
                 empty_slots, None, None, tracked_mask=0, skip_bgra=True, players_body25=empty_slots
             )
-        try:
-            self._logger.log_throttled(
-                "camera_stall",
-                "WARN",
-                "PIPELINE",
-                f"No camera frame for {self.CAMERA_STALL_S:.2f}s; player reported as not tracked.",
-                interval_s=5.0,
-            )
-        except Exception:
-            pass
+        _log_worker_throttled(
+            self._logger,
+            "camera_stall",
+            "WARN",
+            "PIPELINE",
+            f"No camera frame for {self.CAMERA_STALL_S:.2f}s; player reported as not tracked.",
+            interval_s=5.0,
+        )
 
     def _on_new_frame(
         self, st: _PoseLoopState, frame: np.ndarray, frame_secondary: Optional[np.ndarray], cam_fps: float
@@ -1625,12 +1661,9 @@ class AsyncPoseWorker:
             )
             self._log_gpu_and_path_diagnostics()
         except Exception as e:
-            try:
-                self._logger.log_throttled(
-                    "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
-                )
-            except Exception:
-                pass
+            _log_worker_throttled(
+                self._logger, "telemetry_cam_err", "WARN", "TELEMETRY", f"Camera telemetry sample error: {e}"
+            )
         return hand_speed
 
     def _log_gpu_and_path_diagnostics(self) -> None:

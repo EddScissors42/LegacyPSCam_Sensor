@@ -15,6 +15,15 @@ import numpy as np
 
 from .ipc_names import open_shared_channel
 
+
+def _log_ipc_warn(key: str, message: str, interval_s: float = 15.0) -> None:
+    """Logs a rate-limited shared-memory IPC warning to `session.log` without raising."""
+    try:
+        from .session_logger import get_session_logger
+        get_session_logger().log_throttled(key, "WARN", "IPC", message, interval_s=interval_s)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return
+
 # --- 1. Kinect v2 / Durango 25-Joint Body Bridge Constants (4,976 bytes, JDB2 v2, 6 slots) ---
 BODY25_MAX_PLAYERS = 6
 BODY25_JOINT_COUNT = 25
@@ -266,8 +275,8 @@ class KinectBody25SharedMemory:
                         self.seq = (self.seq + 1) & 0xFFFFFFFF
                         self.mm.seek(8)
                         self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, BufferError) as rec_exc:
+                        _log_ipc_warn("body25_recover_err", f"Body25 seqlock recovery failed: {rec_exc}")
                 print(f"[WARN] Error writing Body25 to shared memory: {e}")
                 return False
 
@@ -292,14 +301,15 @@ class KinectBody25SharedMemory:
                 self.mm.write(struct.pack('<I', self.seq))
                 odd_written = False
                 return True
-            except Exception:
+            except Exception as exc:
                 if odd_written and self.mm is not None:
                     try:
                         self.seq = (self.seq + 1) & 0xFFFFFFFF
                         self.mm.seek(8)
                         self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
+                    except (OSError, ValueError, BufferError):
                         pass
+                _log_ipc_warn("body25_empty_err", f"Body25 write_empty failed: {exc}")
                 return False
 
     def close(self):
@@ -308,8 +318,8 @@ class KinectBody25SharedMemory:
                 try:
                     self.write_empty()
                     self.mm.close()
-                except Exception:
-                    pass
+                except (OSError, ValueError, BufferError) as exc:
+                    _log_ipc_warn("body25_close_err", f"Body25 mmap close warning: {exc}")
                 self.mm = None
                 self.is_connected = False
 
@@ -524,14 +534,14 @@ class KinectImageSharedMemory:
                         self.mm_v1.seek(8)
                         self.mm_v1.write(struct.pack('<II', self.seq_v1, 0))
                         self.seq = self.seq_v1
-                    except Exception:
+                    except (OSError, ValueError, BufferError):
                         pass
                 if v2_odd and self.mm_v2 is not None:
                     try:
                         self.seq_v2 = (self.seq_v2 + 1) & 0xFFFFFFFF
                         self.mm_v2.seek(8)
                         self.mm_v2.write(struct.pack('<II', self.seq_v2, 0))
-                    except Exception:
+                    except (OSError, ValueError, BufferError):
                         pass
                 print(f"[WARN] Error writing image to shared memory: {e}")
                 return False
@@ -545,14 +555,14 @@ class KinectImageSharedMemory:
             if self.mm_v1 is not None:
                 try:
                     self.mm_v1.close()
-                except Exception:
-                    pass
+                except (OSError, ValueError, BufferError) as exc:
+                    _log_ipc_warn("img_v1_close_err", f"JMI1 mmap close warning: {exc}")
                 self.mm_v1 = None
             if self.mm_v2 is not None:
                 try:
                     self.mm_v2.close()
-                except Exception:
-                    pass
+                except (OSError, ValueError, BufferError) as exc:
+                    _log_ipc_warn("img_v2_close_err", f"JMI2 mmap close warning: {exc}")
                 self.mm_v2 = None
             self.mm = None
             self.is_connected = False
@@ -616,7 +626,7 @@ class KinectCoachXSharedMemory:
                         self.seq = (self.seq + 1) & 0xFFFFFFFF
                         self.mm.seek(8)
                         self.mm.write(struct.pack('<II', self.seq, 0))
-                    except Exception:
+                    except (OSError, ValueError, BufferError):
                         pass
                 print(f"[WARN] Error writing CoachX to shared memory: {e}")
                 return False
@@ -626,8 +636,8 @@ class KinectCoachXSharedMemory:
             if self.mm is not None:
                 try:
                     self.mm.close()
-                except Exception:
-                    pass
+                except (OSError, ValueError, BufferError) as exc:
+                    _log_ipc_warn("coachx_close_err", f"CoachX mmap close warning: {exc}")
                 self.mm = None
                 self.is_connected = False
 
@@ -778,8 +788,8 @@ class Body25Pacer:
                 _, slots, mask, floor_y, head_uv = s
                 try:
                     self._writer.write_bodies(slots, tracked=mask > 0, floor_y=floor_y, head_uv=head_uv)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_ipc_warn("body25_pacer_err", f"Body25Pacer write_bodies error: {exc}", interval_s=5.0)
             next_t += self.TICK_S
             wait = next_t - time.perf_counter()
             if wait > 0:
@@ -965,8 +975,8 @@ def get_kinect_bridge() -> KinectBridge:
             if _bridge_singleton is not None:
                 try:
                     _bridge_singleton.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_ipc_warn("bridge_reinit_close_err", f"Error closing stale KinectBridge singleton: {exc}")
             _bridge_singleton = KinectBridge()
         return _bridge_singleton
 
