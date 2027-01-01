@@ -5,7 +5,7 @@ For the current feature catalog, see [`docs/FEATURES.md`](docs/FEATURES.md).
 
 ---
 
-## Unreleased
+## v0.15.4 (Alpha)
 
 ### Webcams opened by device, with the reason when they fail (DroidCam report)
 - **The right camera (`sensor/camera_devices_win32.py`, `sensor/camera_capture.py`):** Media Foundation, DirectShow and the app list cameras in different orders, but the app used one number for all three, so a fallback or a recovery could open another camera. The webcam is now looked up in each backend's own list by device id, then by name, and a backend that does not have it is skipped.
